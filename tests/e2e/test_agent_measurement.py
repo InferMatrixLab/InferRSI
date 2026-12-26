@@ -518,6 +518,34 @@ def test_static_errors_retry_before_measurement(tmp_path, monkeypatch, patch_rep
         "def live():\n    print(value)\n    value = 1\n",
         "4 F823",
     ),
+    (
+        "if True:\n    x = missing\nif False:\n    y = 0\n",
+        "if None:\n    z = 0\nif True:\n    x = missing\nif False:\n    y = 0\n",
+        None,
+    ),
+    (
+        "def f():\n    for k in (1,):\n        x = missing\n",
+        "def f():\n    for j in (2,):\n        z = 0\n    for k in (1,):\n        x = missing\n",
+        None,
+    ),
+    (
+        "try:\n    x = missing\nexcept ValueError:\n    pass\n",
+        "try:\n    z = 0\nexcept TypeError:\n    pass\n"
+        "try:\n    x = missing\nexcept ValueError:\n    pass\n",
+        None,
+    ),
+    (
+        "if True:\n    x = missing\n",
+        "if True:\n    x = 0\nif True:\n    x = missing\n",
+        None,
+    ),
+    ("if True:\n    x = missing\n", "if False:\n    x = missing\nif True:\n    x = 0\n", "2 F821"),
+    ("if True:\n    x = missing\n", "if None:\n    x = 0\nif True:\n    x = (missing)\n", None),
+    (
+        "def f(x):\n    return missing\n",
+        "def f(y):\n    return missing\ndef f(x):\n    return 0\n",
+        "2 F821",
+    ),
     ("x = missing\n", "x = missing + 1\n", None),
     ("x = missing\n", "x = 0\ny = missing\n", "2 F821"),
     ("x = (\n", "x = missing\n", "1 F821"),

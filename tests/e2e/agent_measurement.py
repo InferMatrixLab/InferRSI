@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from contextlib import contextmanager, nullcontext
 from difflib import SequenceMatcher
 from importlib.machinery import PathFinder
@@ -97,19 +98,18 @@ def _check_vllm_imports(name, source, previous):
                 )
 
 
-def _scoped_lines(source):
-    """Label code rows by their enclosing blocks and record same-line statement boundaries."""
+def _python_layout(source):
+    """Collect source rows, enclosing blocks and same-line statement boundaries."""
     lines = source.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     rows = {row: line for row, line in enumerate(lines, 1)
             if line.strip() and not line.lstrip().startswith("#")}
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        # Ruff can understand syntax newer than the driver's Python.
-        return rows, None
-    scopes = [()] * len(lines)
+        return rows, None, None
+    scopes = [None] * len(lines)
     statements = {}
-    occurrences = {}
+    blocks = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.stmt):
             statements.setdefault(node.lineno, []).append(node.col_offset)
@@ -120,15 +120,47 @@ def _scoped_lines(source):
             if not block:
                 continue
             start, end = block[0].lineno - 1, block[-1].end_lineno
-            key = (*scopes[start], type(node).__name__, getattr(node, "name", None), field)
-            occurrences[key] = occurrences.get(key, 0) + 1
-            scopes[start:end] = [(*key, occurrences[key])] * (end - start)
-    return {row: (scopes[row - 1], line) for row, line in rows.items()}, statements
+            header = getattr(node, "name", None)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                header = (node.name, ast.dump(node.args))
+            elif isinstance(node, (ast.If, ast.While)):
+                header = ast.dump(node.test)
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                header = (ast.dump(node.target), ast.dump(node.iter))
+            elif isinstance(node, ast.ExceptHandler):
+                header = ast.dump(node.type) if node.type else None
+            elif isinstance(node, ast.match_case):
+                header = ast.dump(node.pattern)
+            kind = (type(node).__name__, header, field)
+            group = (scopes[start], kind)
+            siblings = blocks.setdefault(group, [])
+            scope = (group, len(siblings))
+            siblings.append(tuple(lines[start:end]))
+            scopes[start:end] = [scope] * (end - start)
+    return {row: (scopes[row - 1], line) for row, line in rows.items()}, statements, blocks
+
+
+def _align_blocks(before, after):
+    """Pair siblings within matched parents. For insertions/deletions require matching bodies."""
+    mapped = {None: None}
+    for (parent, kind), old in before.items():
+        if parent not in mapped:
+            continue
+        target = (mapped[parent], kind)
+        new = after.get(target, [])
+        if len(old) == len(new):
+            pairs = zip(range(len(old)), range(len(new)), strict=True)
+        else:
+            counts = Counter(old + new)
+            unique = {body: j for j, body in enumerate(new) if counts[body] == 2}
+            pairs = ((i, unique[body]) for i, body in enumerate(old) if body in unique)
+        for i, j in pairs:
+            mapped[((parent, kind), i)] = (target, j)
+    return mapped
 
 
 def _statement_index(line, column, starts):
-    # Ruff reports character columns, while AST offsets count UTF-8 bytes.
-    offset = len(line[:column].encode())
+    offset = len(line[:column].encode("utf-8"))
     return sum(start <= offset for start in starts)
 
 
@@ -137,9 +169,9 @@ def _retained_python_issues(previous, source, issues):
     if not issues:
         return set()
     try:
-        before, old_statements = _scoped_lines(previous)
-        after, new_statements = _scoped_lines(source)
-    except (SyntaxError, UnicodeError):
+        before, old_statements, old_blocks = _python_layout(previous)
+        after, new_statements, new_blocks = _python_layout(source)
+    except UnicodeError:
         return set()
     if old_statements is None or new_statements is None:
         if list(before.values()) != list(after.values()):
@@ -150,12 +182,18 @@ def _retained_python_issues(previous, source, issues):
              issue["location"]["column"])
             for issue in issues if issue["location"]["row"] in row_map
         }
+    scopes = _align_blocks(old_blocks, new_blocks)
     old_rows, new_rows = list(before), list(after)
-    rows = {}
-    alignment = SequenceMatcher(None, list(before.values()), list(after.values()))
-    for tag, first, end, start, stop in alignment.get_opcodes():
-        if tag == "equal" or (tag == "replace" and end - first == stop - start):
-            rows.update(zip(old_rows[first:end], new_rows[start:stop], strict=True))
+    old_lines = [(scopes.get(scope, object()), line) for scope, line in before.values()]
+    new_lines = list(after.values())
+    if old_lines == new_lines:
+        rows = dict(zip(old_rows, new_rows, strict=True))
+    else:
+        rows = {}
+        alignment = SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+        for tag, first, end, start, stop in alignment.get_opcodes():
+            if tag == "equal" or (tag == "replace" and end - first == stop - start):
+                rows.update(zip(old_rows[first:end], new_rows[start:stop], strict=True))
 
     retained = set()
     for issue in issues:
@@ -165,7 +203,7 @@ def _retained_python_issues(previous, source, issues):
         new_row = rows[old_row]
         old_scope, old_line = before[old_row]
         new_scope, new_line = after[new_row]
-        if old_scope != new_scope:
+        if old_scope not in scopes or scopes[old_scope] != new_scope:
             continue
         column = issue["location"]["column"]
         if old_line == new_line:
@@ -173,7 +211,9 @@ def _retained_python_issues(previous, source, issues):
             continue
         start = column - 1
         end = issue["end_location"]["column"] - 1
-        for left, right, size in SequenceMatcher(None, old_line, new_line).get_matching_blocks():
+        for left, right, size in SequenceMatcher(
+            None, old_line, new_line, autojunk=False
+        ).get_matching_blocks():
             if left <= start and end <= left + size:
                 new_column = right + start - left
                 old_index = _statement_index(old_line, start, old_statements.get(old_row, ()))
