@@ -83,11 +83,12 @@ def make_reference(root, commit):
         "measured_at": "2026-12-21T00:00:00+00:00",
         "host": "host-sha256:test-host",
         "runtime_id": "native:test-runtime",
-        "workload_sha256": PROTOCOL.workload_sha256(),
+        "workload_sha256": PROTOCOL.workload_sha256("ascend"),
         "model_revision": PROTOCOL.SPEC["model_revision"],
         "devices": list(NPU_DEVICES),
         "build": {"commit": commit, "describe": commit[:12]},
         "serve_args": PROTOCOL.serve_defaults("ascend"),
+        "serve_env": {"HCCL_DETERMINISTIC": "true"},
         "reference_videos": videos,
         "audio_sha256": dict(AUDIO),
     }
@@ -231,6 +232,7 @@ def test_validate_arguments_freezes_the_reference_and_arguments(engine):
     ("runtime_id", None, "provenance field runtime_id"),
     ("audio_sha256.8step", "not-a-digest", "decoded PCM sha256"),
     ("serve_args.num-gpus", "2", "serve_args disagree"),
+    ("serve_env.HCCL_DETERMINISTIC", "false", "serve_env"),
 ])
 def test_invalid_reference(engine, key, value, message):
     _, repo, _, task, model, reference = engine
@@ -245,6 +247,24 @@ def test_invalid_reference(engine, key, value, message):
         settings_for(task, reference, repo, model)
     path.write_bytes(original)
     assert settings_for(task, reference, repo, model)["repo"] == str(repo.resolve())
+
+
+def test_legacy_workload_is_valid_only_for_cuda(engine):
+    _, _, _, _, _, reference = engine
+    path = reference / "reference.json"
+    doc = json.loads(path.read_bytes())
+    doc.pop("serve_env", None)
+    # Before the HCCL pin, both backends used this same fingerprint.
+    keys = ("request", "scenarios", "serve_defaults", "serve_by_backend")
+    legacy = json.dumps({k: SPEC[k] for k in keys}, sort_keys=True, separators=(",", ":"))
+    doc["workload_sha256"] = hashlib.sha256(legacy.encode()).hexdigest()
+    assert doc["workload_sha256"] != PROTOCOL.workload_sha256("ascend")
+    write_json(path, doc)
+    with pytest.raises(ValueError, match="regenerate"):
+        PROTOCOL.reference_static(reference)
+    doc.update(devices=GPU_DEVICES, serve_args=PROTOCOL.serve_defaults("cuda"))
+    write_json(path, doc)
+    assert PROTOCOL.reference_static(reference)["devices"] == GPU_DEVICES
 
 
 def test_missing_reference_inputs(engine):
@@ -417,7 +437,7 @@ def test_real_media_replay(engine, bench, monkeypatch):
     bench.write_snapshot(output, candidate)
     (output / "engine.patch").write_bytes(patch.encode())
     ref = json.loads((reference / "reference.json").read_bytes())
-    ref["workload_sha256"] = PROTOCOL.workload_sha256()
+    ref["workload_sha256"] = PROTOCOL.workload_sha256("ascend")
     record = {"http_code": 200, "rc": 0, "mp4": media, "mp4_sha256": sha(clip), "e2e_s": 10}
     for name in SCENARIOS:
         shutil.copyfile(clip, reference / ref["reference_videos"][name])
@@ -698,8 +718,8 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
 
     monkeypatch.setattr(bench, "probe_mp4", fake_probe)
     monkeypatch.setattr(PROTOCOL, "probe_mp4", fake_probe)
-    monkeypatch.setattr(bench, "start_server", lambda *a, **k: (
-        object(), PROTOCOL.serve_defaults(k.get("backend") or "ascend")))
+    start = Mock(side_effect=lambda *a, **k: (object(), PROTOCOL.serve_defaults(k["backend"])))
+    monkeypatch.setattr(bench, "start_server", start)
     monkeypatch.setattr(bench, "stop_server", lambda proc: None)
     monkeypatch.setattr(bench, "run_request", fake_request)
     monkeypatch.setattr(PROTOCOL, "ffmpeg_metric",
@@ -722,6 +742,7 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
     assert document["e2e"] == {"8step": 100.0, "50step": 200.0}
     assert document["build"]["commit"] == commit
     assert document["devices"] == NPU_DEVICES
+    assert document["serve_env"] == {"HCCL_DETERMINISTIC": "true"}
     assert document["audio_sha256"] == AUDIO
     assert set(document["reference_videos"]) == set(SCENARIOS)
 
@@ -735,6 +756,8 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
                 "--repo", str(repo), "--model", str(model), "--reference", str(reference_dir),
                 "--python", sys.executable]
     assert bench.main() == 0
+    # Reference, candidate timing and quality must all receive the device backend.
+    assert [call.kwargs["backend"] for call in start.call_args_list] == ["ascend"] * 3
     result = json.loads((output / "result.json").read_bytes())
     assert result["status"] == "completed" and result["verdict"] == "PASS"
     assert result["gate_ratio"] == pytest.approx(0.9)

@@ -35,6 +35,7 @@ from optimization import (
     collect_tree_hashes,
     effective_serve_args,
     evaluate,
+    fixed_serve_env,
     parser,
     probe_mp4,
     quality_decision,
@@ -167,8 +168,13 @@ def model_revision(root):
 
 
 def reference_identity(root):
-    return {"devices": device_uuids(), "host": host_name(), "runtime_id": runtime_id(),
-            "workload_sha256": workload_sha256(), "model_revision": model_revision(root)}
+    devices = device_uuids()
+    backend = validate_devices(devices)
+    identity = {"devices": devices, "host": host_name(), "runtime_id": runtime_id(),
+                "workload_sha256": workload_sha256(backend), "model_revision": model_revision(root)}
+    if env := fixed_serve_env(backend):
+        identity["serve_env"] = env
+    return identity
 
 
 def serve_argv(python, engine, root, port, overrides=None, *, backend):
@@ -202,6 +208,7 @@ def server_environment(engine, log_path, backend, ipc_root):
     for key in ("TMPDIR", "TMP", "TEMP", "VLLM_RPC_BASE_PATH"):
         env[key] = str(ipc_root)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env.update(fixed_serve_env(backend))
     if backend == "ascend":
         env.setdefault("MINDIE_SD_FA_TYPE", "ascend_laser_attention")
         env.setdefault("HF_HUB_OFFLINE", "1")
@@ -468,7 +475,7 @@ def run(args):
     identity = reference_identity(args.model)
     backend = validate_devices(identity["devices"])
     if candidate:
-        changed = [key for key in identity if identity[key] != reference[key]]
+        changed = [key for key, value in identity.items() if value != reference.get(key)]
         if changed:
             fail(f"reference provenance mismatch: {', '.join(changed)}")
         settings = {"reference": str(args.reference.resolve()), "tier": args.tier,
