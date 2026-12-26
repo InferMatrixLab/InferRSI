@@ -184,7 +184,7 @@ local bundles. No installation or publishing. Run `python -m pytest tests/apps -
 | [plugins/build_codex_plugin.py](plugins/build_codex_plugin.py) | file | Build a Codex archive | `build_codex_plugin.py` |
 | [plugins/build_dsh_plugin.py](plugins/build_dsh_plugin.py) | module | Build a DeepSeek Harness bundle | `build_dsh_plugin.py` |
 | [plugins/build_workswarm_plugin.py](plugins/build_workswarm_plugin.py) | file | Build a WorkSwarm archive | `build_workswarm_plugin.py` |
-| [plugins/plugin_bundle.py](plugins/plugin_bundle.py) | support | Select and package shared plugin runtime bytes | `plugin_bundle.py` |
+| [plugins/plugin_bundle.py](plugins/plugin_bundle.py) | support | Package shared runtime bytes and the checksummed feedback helpers | `plugin_bundle.py` |
 
 ## Release
 
@@ -194,7 +194,7 @@ GitHub notes. Run `python -m pytest tests/repository -k release` with offline fi
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
-| [release/check_release.py](release/check_release.py) | file | Plan releases and verify packages from an independent copy | `check_release.py` |
+| [release/check_release.py](release/check_release.py) | file | Plan releases, verify packages and check manual plugin feedback archives against their source | `check_release.py` |
 | [release/check_release_windows_tasks.py](release/check_release_windows_tasks.py) | file | Exercise Task CLI against an installed Windows wheel | `check_release_windows_tasks.py` |
 | [release/generate_release_notes.py](release/generate_release_notes.py) | file | Generate a bounded optional release overview | `generate_release_notes.py` |
 | [release/stage_release_knowledge.py](release/stage_release_knowledge.py) | file | Prepare permitted generated files in a staging tree | `stage_release_knowledge.py` |
@@ -219,7 +219,7 @@ Run `python tools/evidence/validate_evidence.py` and `python -m pytest tests/rep
 | [evidence/evidence_archives.py](evidence/evidence_archives.py) | support | Normalize and bound archive reads for verification | `evidence_archives.py` |
 | [evidence/optimization_records.py](evidence/optimization_records.py) | support | Validate and prepare redacted optimization records | `optimization_records.py` |
 | [evidence/rebuild_model_evidence.py](evidence/rebuild_model_evidence.py) | file | Regenerate compact views from verified archives | `rebuild_model_evidence.py` |
-| [evidence/submit_optimization_record.py](evidence/submit_optimization_record.py) | file | Prepare, review or explicitly submit a record | `submit_optimization_record.py` |
+| [evidence/submit_optimization_record.py](evidence/submit_optimization_record.py) | file | Prepare, review or explicitly submit a native record from a checkout or the bundled feedback skill | `submit_optimization_record.py` |
 | [evidence/campaign_summary_chart.py](evidence/campaign_summary_chart.py) | file | Render a campaign summary from records | `campaign_summary_chart.py` |
 
 ## Φ-Bench

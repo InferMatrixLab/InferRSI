@@ -13,6 +13,9 @@ import zipfile
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[2]
+FEEDBACK_SCRIPTS = (
+    "submit_optimization_record.py", "optimization_records.py", "evidence_archives.py",
+)
 
 
 def _io_path(path: Path) -> Path:
@@ -41,8 +44,27 @@ def _version(path: Path) -> str:
     raise ValueError("Runtime __version__ is missing")
 
 
+def bundle_feedback(project: Path, skills: Path) -> dict[str, str]:
+    """Ship one local submission workflow without the checkout or any run data."""
+    feedback = skills / "inferrsi-feedback"
+    scripts = feedback / "scripts"
+    scripts.mkdir(parents=True)
+    shutil.copyfile(project / "plugins/inferrsi/skills/inferrsi-feedback/SKILL.md",
+                    feedback / "SKILL.md")
+    hashes = {}
+    for name in FEEDBACK_SCRIPTS:
+        source = project / "tools/evidence" / name
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f"Missing or linked feedback helper: {name}")
+        data = source.read_bytes()
+        (scripts / name).write_bytes(data)
+        hashes[name] = hashlib.sha256(data).hexdigest()
+    return hashes
+
+
 def bundle_runtime(source: Path, runtime: Path, *, plugin_version: str,
-                   runtime_version: str, include_generation: bool = False) -> int:
+                   runtime_version: str, include_generation: bool = False,
+                   feedback_files: dict[str, str] | None = None) -> int:
     """Stage the canonical runtime and resource manifest for a host package."""
     # The K02 resource roots add a directory level to every canonical resource
     # name. Stage through an extended path so a caller's ordinary destination
@@ -123,6 +145,7 @@ def bundle_runtime(source: Path, runtime: Path, *, plugin_version: str,
         "runtime_version": runtime_version,
         "content_sha256": hashlib.sha256(identity.encode("utf-8")).hexdigest(),
         "files": hashes,
+        **({"feedback_files": feedback_files} if feedback_files else {}),
     })
     return len(hashes)
 
@@ -208,6 +231,7 @@ def build_bundle(
         runtime_files = bundle_runtime(
             source, runtime, plugin_version=metadata["version"], runtime_version=runtime_version,
             include_generation=True,
+            feedback_files=bundle_feedback(project, plugin / "skills"),
         )
         if compact_runtime:
             manifest = json.loads((runtime / "manifest.json").read_text(encoding="utf-8"))

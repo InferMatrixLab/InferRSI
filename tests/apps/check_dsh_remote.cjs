@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { createHash, generateKeyPairSync } = require('node:crypto');
-const { copyFile, mkdtemp, mkdir, writeFile, rm } = require('node:fs/promises');
+const { readFileSync } = require('node:fs');
+const { copyFile, mkdtemp, mkdir, writeFile, realpath, rm } = require('node:fs/promises');
 const http = require('node:http');
 const { spawnSync } = require('node:child_process');
 const net = require('node:net');
@@ -17,7 +18,9 @@ const userKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey
 const fingerprint = 'SHA256:' + createHash('sha256').update(utils.parseKey(hostKey).getPublicSSH())
   .digest('base64').replace(/=+$/u, '');
 const status = utils.sftp.STATUS_CODE;
-const root = '/workspace/repository';
+const feedback = process.argv[2] === '--feedback';
+const root = feedback ? process.argv[3] : '/workspace/repository';
+const transfers = { lists: 0, opens: 0 };
 const files = new Map([
   [root, { directory: true }],
   [root + '/bench.py', { content: Buffer.from('print("benchmark")\n') }],
@@ -35,6 +38,29 @@ let waitingChannel;
 const commands = [];
 const payloads = [];
 const peers = new Set();
+const bootstrapPrefix = "    exec \"$executable\" -I -u -c '";
+
+async function checkPythonFallback(command) {
+  if (process.platform === 'win32') return;
+  const repository = await realpath(await mkdtemp(path.join(os.tmpdir(), 'dsh-python-')));
+  try {
+    const python = spawnSync(process.env.INFERRSI_TEST_PYTHON || 'python', ['-c', 'import sys; print(sys.executable)'],
+      { encoding: 'utf8' }).stdout.trim();
+    await writeFile(path.join(repository, 'python3'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+    await writeFile(path.join(repository, 'python3.12'),
+      `#!/bin/sh\nexec '${python.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o700 });
+    const script = path.join(repository, 'probe.py');
+    await writeFile(script, 'print("compatible Python reached the script")\n');
+    const result = spawnSync('/bin/sh', ['-c', command], {
+      input: JSON.stringify({ mode: 'script', repository, script, args: [] }),
+      encoding: 'utf8', env: { ...process.env, PATH: repository },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), 'compatible Python reached the script');
+  } finally {
+    await rm(repository, { recursive: true, force: true });
+  }
+}
 
 function operationClock() {
   let now = 0;
@@ -93,7 +119,10 @@ function serveSftp(sftp) {
     if (!file) return sftp.status(id, status.NO_SUCH_FILE);
     sftp.attrs(id, attributes(file));
   });
-  sftp.on('OPENDIR', (id, filename) => handle(id, { directory: resolved(filename), done: false }));
+  sftp.on('OPENDIR', (id, filename) => {
+    transfers.lists++;
+    handle(id, { directory: resolved(filename), done: false });
+  });
   sftp.on('READDIR', (id, token) => {
     const value = handles.get(token.toString());
     if (value.done) return sftp.status(id, status.EOF);
@@ -103,6 +132,7 @@ function serveSftp(sftp) {
     sftp.name(id, entries);
   });
   sftp.on('OPEN', (id, filename, flags, attrs) => {
+    transfers.opens++;
     const real = resolved(filename);
     if ((flags & utils.sftp.OPEN_MODE.CREAT) !== 0) {
       if (files.has(real)) return sftp.status(id, status.FAILURE);
@@ -148,6 +178,49 @@ const dashboardServer = http.createServer((request, response) => {
   response.end(JSON.stringify({ dashboard: true, path: request.url }));
 });
 
+async function checkFeedbackTransfer(options, sessionId) {
+  const [bundle, output, local, answer] = process.argv.slice(4);
+  assert.ok(['no', 'unanswered', 'yes'].includes(answer));
+  const { createRemoteManager } = require(path.join(bundle, 'remote.cjs'));
+  const manager = createRemoteManager({ runtimeDir: path.join(bundle, 'runtime'), Client });
+  try {
+    assert.deepEqual(await manager.test(options, { sessionId }), { status: 'verify_host', fingerprint });
+    const connection = await manager.test({ ...options, fingerprint }, { sessionId });
+    const run = request => manager.run(sessionId, connection.connectionId, request);
+    const args = ['export', '--input', 'campaign', '--output', output];
+    assert.equal((await run({ operation: 'cli', args })).exitCode, 0);
+
+    const archive = readFileSync(path.join(bundle, 'remote-runtime.zip')).toString('base64');
+    const metadata = require(path.join(bundle, 'package.json')).inferrsiRemoteRuntime;
+    const request = { mode: 'cli', repository: root, args, archive,
+      entry_protocol: metadata.entryProtocol };
+    assert.deepEqual(payloads, [request]);
+    const source = readFileSync(path.join(bundle, 'remote.cjs'), 'utf8');
+    const bootstrap = source.split('const BOOTSTRAP = String.raw`')[1].split('`;')[0];
+    const result = spawnSync(process.env.INFERRSI_TEST_PYTHON, ['-I', '-S', '-u', '-c', bootstrap],
+      { cwd: root, input: JSON.stringify(request), encoding: 'utf8', timeout: 45000 });
+    assert.equal(result.status, 0, result.stderr);
+
+    const names = ['artifacts.json', 'campaign-result.json', 'report.html', 'report.md'];
+    files.set(output, { directory: true });
+    for (const name of names) {
+      const file = path.join(output, name);
+      files.set(file, { content: readFileSync(file) });
+    }
+    if (answer === 'yes') {
+      const listing = await run({ operation: 'list', path: output });
+      assert.deepEqual(listing.entries.map(item => item.name).sort(), names);
+      for (const name of names) {
+        const file = await run({ operation: 'read', path: path.join(output, name) });
+        await writeFile(path.join(local, name), file.content, { flag: 'wx', mode: 0o600 });
+      }
+    }
+    assert.deepEqual(transfers, answer === 'yes' ? { lists: 1, opens: 4 } : { lists: 0, opens: 0 });
+  } finally {
+    manager.dispose();
+  }
+}
+
 async function main() {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'inferrsi-remote-check-'));
   const runtimeDir = path.join(directory, 'runtime');
@@ -187,7 +260,7 @@ async function main() {
             channel.end();
             return;
           }
-          assert.ok(info.command.startsWith("python3 -I -u -c '"));
+          assert.ok(info.command.includes(bootstrapPrefix));
           let text = '';
           channel.on('data', chunk => { text += chunk.toString('utf8'); });
           channel.on('end', () => {
@@ -260,6 +333,10 @@ async function main() {
     benchmark: 'bench.py', quality: 'quality.sh' };
   const sessionId = 'synthetic-session';
   try {
+    if (feedback) {
+      await checkFeedbackTransfer(options, sessionId);
+      return;
+    }
     if (process.argv.includes('--serve')) {
       const keyFile = path.join(directory, 'synthetic-user-key.pem');
       await writeFile(keyFile, userKey, { mode: 0o600 });
@@ -307,10 +384,13 @@ async function main() {
     assert.equal(script.exitCode, 0);
     assert.equal(payloads.at(-1).script, root + '/bench.py');
     assert.deepEqual(payloads.at(-1).args, [injection]);
-    const bootstrap = commands.at(-1).slice("python3 -I -u -c '".length, -1).replaceAll("'\\''", "'");
+    const command = commands.at(-1);
+    const start = command.indexOf(bootstrapPrefix) + bootstrapPrefix.length;
+    const bootstrap = command.slice(start, command.lastIndexOf("'\n  fi")).replaceAll("'\\''", "'");
     const compilation = spawnSync(process.env.INFERRSI_TEST_PYTHON || 'python', ['-I', '-c',
       'import sys; compile(sys.stdin.read(), "remote-bootstrap", "exec")'], { input: bootstrap, encoding: 'utf8' });
     assert.equal(compilation.status, 0, 'Remote Python bootstrap did not compile');
+    await checkPythonFallback(command);
     await manager.run(sessionId, id, { operation: 'cli', args: ['collect', 'synthetic', '--limit', '1'] });
     assert.equal(Buffer.from(payloads.at(-1).archive, 'base64').toString(), 'synthetic-runtime-archive');
     assert.equal(payloads.at(-1).entry_protocol, packageMetadata.inferrsiRemoteRuntime.entryProtocol);
@@ -324,12 +404,18 @@ async function main() {
     const search = await manager.run(sessionId, id, { operation: 'cli', args: findArgs });
     assert.equal(search.exitCode, 0);
     assert.deepEqual(payloads.at(-1).args, findArgs);
+    const exportArgs = ['export', '--input', 'campaign', '--output', 'delivery'];
+    const exported = await manager.run(sessionId, id, { operation: 'cli', args: exportArgs });
+    assert.equal(exported.exitCode, 0);
+    assert.deepEqual(payloads.at(-1).args, exportArgs);
     const beforeUnsupported = commands.length;
     for (const args of [
       ['plugin', 'capabilities', '--json'], ['plugin', 'capabilities', '--operation-modes'],
       ['plugin', 'invoke', 'standalone_local', 'read', 'x', '--revision', 'r'],
       ['plugin', 'invoke', 'session_bound', 'find', 'x', '--session', '/remote/s'],
       ['task', 'preview', '/remote/task.yaml', '--json'], ['profile'], ['evaluate'],
+      ['task', 'intake', 'evaluate', '--record', 'intake.json', '--json'],
+      ['task', 'input'], ['feedback', 'publish'],
     ]) {
       const cached = { operation_modes: [{ id: 'profile' }, { id: 'task.preview' }] };
       await assert.rejects(manager.run(sessionId, id, { operation: 'cli', args, cached }),

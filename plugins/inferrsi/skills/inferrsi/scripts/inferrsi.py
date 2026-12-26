@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -65,6 +66,23 @@ def main(*, launcher_path: Path | None = None) -> int:
     # argv is passed as JSON so the CLI can quote it for the host's shell.
     launcher = launcher_path.resolve() if launcher_path is not None else script
     os.environ["INFERRSI_LAUNCHER"] = json.dumps([sys.executable, "-X", "utf8", str(launcher)])
+
+    if args[:1] == ["feedback"]:
+        scripts = launcher.parents[2] / "inferrsi-feedback" / "scripts"
+        names = {"submit_optimization_record.py", "optimization_records.py", "evidence_archives.py"}
+        try:
+            if (scripts.is_symlink() or {p.name for p in scripts.iterdir()} != names
+                    or any((scripts / name).is_symlink() for name in names)
+                    or {name: hashlib.sha256((scripts / name).read_bytes()).hexdigest()
+                        for name in names} != manifest.get("feedback_files")):
+                raise ValueError
+        except (OSError, ValueError):
+            print("Invalid InferRSI feedback helpers. Reinstall the plugin.", file=sys.stderr)
+            return 2
+        sys.path.insert(0, str(scripts))
+        from submit_optimization_record import main as feedback_main
+
+        return feedback_main(args[1:], standalone=True)
 
     from inferrsi.apps.cli import main as cli_main
     from inferrsi.apps.cli.atomic_knowledge import bundled_knowledge_seal

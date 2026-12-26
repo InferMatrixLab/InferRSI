@@ -8,18 +8,24 @@ runs and campaigns. The manual-install preview implements the DSH slice of
 
 ## Build and install
 
-From the InferRSI source checkout, build the native bundle with Python 3.10+.
+Build and verify the DSH tarball manually from the same InferRSI source
+checkout with Python 3.10+. The tag workflow publishes plugin ZIPs for Codex
+and WorkSwarm only.
 
 ```text
 python -m tools.plugins.build_dsh_plugin
+python tools/release/check_release.py feedback dist/inferrsi-dsh.tgz --host dsh
 ```
 
-The command creates `dist/inferrsi-dsh.tgz` and prints its SHA-256. Use
-`--output <new-path>.tgz` to build again. The archive includes the entry skill,
-launcher, Python runtime, knowledge, and license. Keep the printed checksum
-with the archive when moving it to another machine. The archive includes the
-pure JavaScript SSH transport with its license notices, Python runtime and
-knowledge resources.
+The first command creates `dist/inferrsi-dsh.tgz` and prints its SHA-256.
+Use `--output <new-path>.tgz` to build again. The second compares both skills,
+the launcher, the three feedback helpers, registration (`index.js`) and the
+remote bridge (`remote-host.cjs` and `remote.cjs`) with the build checkout.
+It rejects missing or extra helpers and checks that the manifest lists exactly
+their SHA-256 digests. Keep the printed checksum with the
+archive when moving it to another machine. The archive includes `inferrsi`,
+`inferrsi-feedback`, the launcher, Python runtime, knowledge resources,
+license and pure JavaScript SSH transport with its license notices.
 
 On the DSH machine, select the profile you use and install the archive. The
 examples use `web`. Use an absolute archive path so it resolves from the
@@ -128,6 +134,33 @@ until submitted through the normal DSH message path. Reloading or switching
 sessions closes the unsent form. The form is a Web client contribution; the
 native entry skill remains available in other profiles.
 
+## Submit an optimization trace
+
+After delivering an interactive optimization result, the agent asks once
+whether to preview a redacted trace locally. The run stays private by default.
+If you decline or do not reply, the agent stops without exporting anything.
+It skips the question for private, offline or unattended work. You can still
+ask `使用inferrsi-feedback反馈优化trace` later.
+
+For a remote run, the bridge confines both export paths to the selected
+repository. A session outside that root requires a separately authorized local
+delivery. Export creates a private snapshot that can contain sensitive data.
+Use a fresh, private, Git-ignored temporary directory inside the repository
+and outside the session. Verify the output is ignored before exporting.
+The only new remote CLI operation for feedback is `export`. The bridge has no
+delete operation. Arrange an authorized cleanup method outside the bridge
+before exporting. If none is available, skip the export.
+
+The agent must ask separately for transfer permission before reading the four
+files. The bridge cannot enforce this check. With permission, verify the local
+copy after transfer. Otherwise, leave the files unread. In either case, use the
+agreed method to remove only the temporary remote copy. Preserve the session
+and report any files left behind if cleanup fails.
+
+The bridge cannot publish feedback. Separately confirm the exact staged files,
+PR text and destination (`InferMatrixLab/InferRSI`) before publication using
+local Git and an authenticated GitHub CLI.
+
 ## Import a task from YAML
 
 Open **给 Agent 的 YAML 模板** in the form and click **复制 YAML 模板**. Give the
@@ -204,9 +237,11 @@ can change repository code, including designated scripts or Git hooks, and
 `run_script` / `cli run` can execute that edited code with the SSH user's
 permissions. Treat the repository, selected scripts and edits as trusted parts
 of the authorized task. There is no arbitrary shell-command operation, but path
-containment does not isolate the effects of code that is executed. Remote
-Python 3.10+, Git, the selected
-engine, accelerator runtime and model resources must be prepared separately.
+containment does not isolate the effects of code that is executed. Prepare
+Git, the selected engine, accelerator runtime and model resources on the
+remote host. The bridge uses `python3` when it meets the 3.10 minimum and
+otherwise looks for a compatible versioned Python executable on the remote
+shell's PATH.
 
 For `run_script`, supply `maxMinutes` from the task's remaining time budget.
 Long CLI operations can use the same explicit limit; `cli run` also retains its

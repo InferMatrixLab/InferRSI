@@ -20,6 +20,9 @@ inferrsi/
   assets/infermatrix-icon.png
   skills/inferrsi/SKILL.md
   skills/inferrsi/scripts/inferrsi.py
+  skills/inferrsi-feedback/SKILL.md
+  skills/inferrsi-feedback/agents/openai.yaml
+  skills/inferrsi-feedback/scripts/
   skills/inferrsi-grilling/SKILL.md
   skills/inferrsi-grilling/agents/openai.yaml
   skills/inferrsi-grilling/references/grilling.md
@@ -106,6 +109,25 @@ initialize it.
 If the launcher reports a runtime cache verification failure, stop InferRSI
 invocations and remove the named cache entry. The next invocation recreates it
 from the installed plugin.
+
+## Share an optimization trace
+
+After reporting an interactive optimization result, the agent offers a choice
+once per run. **Keep private** is the default. **Preview trace** prepares a
+redacted summary locally. You can also ask later in the optimization workspace.
+
+> $inferrsi-feedback Preview the trace from this run. Keep my prompt private.
+
+The installed plugin exports one retained native session without rerunning it.
+You can review failed attempts, the result, verification status and omissions
+without a separate checkout, GitHub account or network access. Prompts and
+measurements are omitted by default. Keep private material out of any excerpt.
+
+If you choose to submit, the agent uses Git and an authenticated GitHub CLI
+to prepare an isolated submission checkout. Check the exact files, public Git
+identity, destination and PR text before approving. Only separate approval
+allows a push and public PR to InferMatrixLab/InferRSI. Declining or skipping
+feedback leaves the result unchanged.
 
 ## Optional Grilling interview
 

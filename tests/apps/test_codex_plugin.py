@@ -20,13 +20,14 @@ import yaml
 from inferrsi.knowledge.catalog import _split_skill_metadata
 from plugins._shared.compact_runtime import cache_runtime
 from tests.apps import test_project_optimization
+from tests.apps.test_result_delivery import make_campaign
 from tests.fixtures.campaign_intake import write_start_record
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.plugin_preview import assert_preview_contract
 from tests.fixtures.plugin_references import assert_packaged_skill_references
 from tools.plugins.build_codex_plugin import build_plugin
 from tools.plugins.build_workswarm_plugin import build_plugin as build_workswarm_plugin
-from tools.plugins.plugin_bundle import PROJECT, _io_path, _version
+from tools.plugins.plugin_bundle import FEEDBACK_SCRIPTS, PROJECT, _io_path, _version
 from tools.release.check_release import CODEX_MAX_ZIP_ENTRIES, check_plugin
 
 try:
@@ -49,13 +50,17 @@ def distribution(tmp_path_factory, request):
     return extracted / "inferrsi"
 
 
-def invoke(distribution, cwd, *args, skill="inferrsi"):
-    launcher = distribution / "skills" / skill / "scripts/inferrsi.py"
-    cache_base = distribution.parent / "runtime-cache"
+def invoke(distribution, cwd, *args, skill="inferrsi", timeout=45):
+    return _invoke_skill(distribution / "skills", cwd, *args, skill=skill, timeout=timeout)
+
+
+def _invoke_skill(skills, cwd, *args, skill="inferrsi", timeout=45):
+    launcher = skills / skill / "scripts/inferrsi.py"
+    cache_base = skills.parent.parent / "runtime-cache"
     cache_base.mkdir(exist_ok=True)
     return subprocess.run(
         [sys.executable, "-I", "-S", "-X", "utf8", str(launcher), *args],
-        cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=45,
+        cwd=cwd, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
         env=dict(os.environ, LOCALAPPDATA=str(cache_base), TMPDIR=str(cache_base),
                  TEMP=str(cache_base), TMP=str(cache_base)),
     )
@@ -183,6 +188,114 @@ def test_bundled_project_uses_approved_intake_and_pinned_read(distribution, cpu_
         "path": latest["path"], "observation_sha256": latest["observation_sha256"],
     }
     assert state.read_bytes() == previous
+
+
+def test_installed_feedback_previews_then_reviews_one_record(distribution, tmp_path, monkeypatch):
+    assert_installed_feedback(distribution / "skills", tmp_path, monkeypatch)
+
+
+def assert_installed_feedback(skills, tmp_path, monkeypatch):
+    def run(cwd, *args):
+        return _invoke_skill(skills, cwd, *args, timeout=120 if os.name == "nt" else 45)
+
+    entry = (skills / "inferrsi/SKILL.md").read_text(encoding="utf-8")
+    feedback = skills / "inferrsi-feedback"
+    guide = (feedback / "SKILL.md").read_text(encoding="utf-8")
+    assert yaml.safe_load(guide.split("---", 2)[1])["name"] == "inferrsi-feedback"
+    assert guide == (PROJECT / "plugins/inferrsi/skills/inferrsi-feedback/SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert "使用inferrsi-feedback反馈优化trace" in guide
+    assert "../inferrsi/scripts/inferrsi.py" in guide
+    assert (feedback.parent / "inferrsi/scripts/inferrsi.py").is_file()
+    assert "feedback prepare" in guide and "--approved-review" in guide
+    records = "trace/evidence/records"
+    assert f"git sparse-checkout set {records}" in guide
+    assert f"git diff --cached -- {records}/<record-id>" in guide
+
+    def feedback_offer(text):
+        return " ".join(text.split("## Offer trace feedback\n", 1)[1].split("## ", 1)[0].split())
+
+    offer = feedback_offer(entry)
+    primary = PROJECT / "plugins/inferrsi/skills/inferrsi/SKILL.md"
+    assert offer == feedback_offer(primary.read_text(encoding="utf-8"))
+    assert offer.count("once per run") == 1
+    assert offer.index("final result") < offer.index("once per run")
+    for phrase in ("“Keep private” (default)", "“Preview trace”", "inferrsi-feedback",
+                   "sharing is disabled", "offline or private work", "unattended",
+                   "already answered", "status checks",
+                   "Use a native question card when available.",
+                   "Do not include trace data in the question.",
+                   "Do not block delivery on an answer.",
+                   "refusal or silence stop without exporting, contacting GitHub or uploading",
+                   "separate approval of the exact preview",
+                   "independent of any upstream code PR."):
+        assert phrase in offer, phrase
+    assert "report replay" in offer
+    for name in FEEDBACK_SCRIPTS:
+        assert (feedback / "scripts" / name).read_bytes() == (
+            PROJECT / "tools/evidence" / name
+        ).read_bytes()
+
+    workspace = tmp_path / "external project"
+    session = make_campaign(workspace, scores=(12, 5), final_verdict="FAIL")
+    (workspace / "submit_optimization_record.py").write_text("raise AssertionError")
+    scratch = tmp_path / "private scratch"
+    scratch.mkdir()
+    delivery = scratch / "delivery"
+    exported = run(workspace, "export", "--input", session, "--output", delivery)
+    assert exported.returncode == 0, exported.stderr
+    wrong = run(workspace, "feedback", "prepare", session, scratch)
+    assert wrong.returncode == 2 and "Use export" in wrong.stderr
+    prepared = run(workspace, "feedback", "prepare", delivery, scratch, "--withhold-prompt")
+    assert prepared.returncode == 0, prepared.stderr
+    record_id = json.loads(prepared.stdout)["record_id"]
+    record = scratch / record_id
+    assert not (record / "prompt.md").exists()
+    result = json.loads((record / "trace/02-result.json").read_bytes())
+    assert result["verdict"] == "FAIL" and result["metrics"] is None
+    attempts = json.loads((record / "trace/01-execution.json").read_bytes())["attempts"]
+    assert attempts[0]["verdict"] == "FAIL" and len(attempts) == 2
+    assert not (workspace / ".git").exists()
+
+    repo = scratch / "submission"
+    (repo / records).mkdir(parents=True)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo)
+
+    git("init", "-q", "-b", "main")
+    git("config", "user.name", "Example Contributor")
+    git("config", "user.email", "contributor@example.invalid")
+    (repo / records / "README.md").write_text("Run records\n", encoding="utf-8")
+    other = (repo / records).parent / "other-run"
+    other.mkdir()
+    (other / "report.md").write_text("Unrelated run\n", encoding="utf-8")
+    git("add", "trace")
+    git("commit", "-qm", "Synthetic base")
+    git("update-ref", "refs/remotes/inferrsi-record-upstream/main", "HEAD")
+    git("sparse-checkout", "set", records)
+    assert not other.exists()
+    git("switch", "-qc", f"codex/optimization-record/{record_id}")
+    git("remote", "add", "origin", "https://github.com/example-user/InferRSI.git")
+    blocked = run(repo, "feedback", "prepare", delivery, repo)
+    assert blocked.returncode == 2 and "outside the worktree" in blocked.stderr
+    staged = run(repo, "feedback", "stage", record)
+    assert staged.returncode == 0, staged.stderr
+    reviewed = run(repo, "feedback", "review", record_id)
+    assert reviewed.returncode == 0, reviewed.stderr
+    preview = json.loads(reviewed.stdout)
+    assert preview["repository"] == "InferMatrixLab/InferRSI"
+    assert len(preview["files"]) == 4 and preview["review_digest"]
+    scoped = git("diff", "--cached", "--name-only", "-z", "--", f"{records}/{record_id}")
+    assert scoped == b"".join(path.encode() + b"\0" for path in sorted(preview["files"]))
+    for path, digest in preview["files"].items():
+        assert hashlib.sha256(git("show", f":{path}")).hexdigest() == digest
+    denied = run(repo, "feedback", "publish", record_id, "--approved-review", "not-approved")
+    assert denied.returncode == 2 and "requires authorization" in denied.stderr
+    assert git("rev-parse", "HEAD") == git("rev-parse", "main")
 
 
 def test_bundled_day0_skill_links_intake(distribution, tmp_path):
@@ -732,6 +845,9 @@ def release_distribution(tmp_path_factory, request):
     for directory in directories:
         shutil.copytree(_io_path(PROJECT / directory), _io_path(project / directory),
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (project / "tools/evidence").mkdir(parents=True)
+    for name in FEEDBACK_SCRIPTS:
+        shutil.copyfile(PROJECT / "tools/evidence" / name, project / "tools/evidence" / name)
     readme = Path("docs/guides/plugins") / f"{host}-plugin.md"
     (project / readme).parent.mkdir(parents=True)
     shutil.copyfile(PROJECT / readme, project / readme)
@@ -815,6 +931,86 @@ def test_release_archive_rejects_missing_icon(release_distribution, tmp_path, mi
                 destination.writestr(entry, source.read(entry))
     with pytest.raises(ValueError, match=missing):
         check_plugin(changed, "v0.2.0", "codex")
+
+
+@pytest.mark.parametrize("broken", [
+    "skill", "helper", "stale-entry", "stale-feedback", "extra-helper", "extra-digest",
+    "stale-launcher", "stale-bootstrap", "stale-helper",
+])
+def test_release_requires_feedback_workflow(release_distribution, tmp_path, broken):
+    _, _, result = release_distribution
+    changed = tmp_path / "incomplete-feedback.zip"
+    root = "inferrsi/skills/inferrsi-feedback"
+    with zipfile.ZipFile(result["archive"]) as source:
+        files = {name: source.read(name) for name in source.namelist()}
+    metadata = "inferrsi/runtime/manifest.json"
+    manifest = json.loads(files[metadata])
+    if broken == "skill":
+        del files[f"{root}/SKILL.md"]
+    elif broken == "stale-entry":
+        entry = "inferrsi/skills/inferrsi/SKILL.md"
+        files[entry] = files[entry].split(b"## Offer trace feedback")[0]
+    elif broken == "stale-feedback":
+        files[f"{root}/SKILL.md"] = files[f"{root}/SKILL.md"].replace(b"--withhold-prompt", b"")
+    elif broken == "extra-helper":
+        files[f"{root}/scripts/obsolete.py"] = b""
+    elif broken == "extra-digest":
+        manifest["feedback_files"]["obsolete.py"] = hashlib.sha256(b"").hexdigest()
+    elif broken == "stale-launcher":
+        launcher = "inferrsi/runtime/launcher.py"
+        files[launcher] = files[launcher].replace(b'["feedback"]', b'["old"]')
+        manifest["launcher_sha256"] = hashlib.sha256(files[launcher]).hexdigest()
+    elif broken == "stale-bootstrap":
+        bootstrap = "inferrsi/skills/inferrsi/scripts/inferrsi.py"
+        files[bootstrap] = files[bootstrap].replace(b"launcher_path=Path(__file__)", b"")
+    else:
+        helper = "optimization_records.py"
+        files[f"{root}/scripts/{helper}"] += b"\n"
+        if broken == "stale-helper":
+            manifest["feedback_files"][helper] = hashlib.sha256(
+                files[f"{root}/scripts/{helper}"]
+            ).hexdigest()
+    files[metadata] = json.dumps(manifest).encode()
+    with zipfile.ZipFile(changed, "w") as output:
+        for name, data in files.items():
+            output.writestr(name, data)
+    with pytest.raises(ValueError, match="feedback"):
+        check_plugin(changed, "v0.2.0", result["host"])
+
+
+@pytest.mark.parametrize("release_distribution", ["codex"], indirect=True)
+@pytest.mark.parametrize("broken", ["missing", "stale"])
+def test_release_requires_codex_feedback_interface(release_distribution, tmp_path, broken):
+    interface = "inferrsi/skills/inferrsi-feedback/agents/openai.yaml"
+    changed = tmp_path / "broken-interface.zip"
+    with zipfile.ZipFile(release_distribution[2]["archive"]) as source:
+        files = {name: source.read(name) for name in source.namelist()}
+    if broken == "missing":
+        del files[interface]
+    else:
+        files[interface] = b"interface:\n  display_name: Old feedback entry\n"
+    with zipfile.ZipFile(changed, "w") as output:
+        for name, data in files.items():
+            output.writestr(name, data)
+    with pytest.raises(ValueError, match=r"inferrsi-feedback/agents/openai\.yaml"):
+        check_plugin(changed, "v0.2.0", "codex")
+
+
+@pytest.mark.parametrize("release_distribution", ["workswarm"], indirect=True)
+def test_release_requires_workswarm_feedback_registration(release_distribution, tmp_path):
+    result = release_distribution[2]
+    changed = tmp_path / "unregistered-feedback.zip"
+    with zipfile.ZipFile(result["archive"]) as source, zipfile.ZipFile(changed, "w") as output:
+        for item in source.infolist():
+            data = source.read(item)
+            if item.filename == "inferrsi/manifest.json":
+                manifest = json.loads(data)
+                manifest["skills"] = [s for s in manifest["skills"]
+                                      if s["dir"] != "./skills/inferrsi-feedback"]
+                data = json.dumps(manifest).encode()
+            output.writestr(item, data)
+    with pytest.raises(ValueError, match="both skills"):
+        check_plugin(changed, "v0.2.0", "workswarm")
 
 
 def test_release_archive_rejects_changed_runtime_bytes(release_distribution, tmp_path):
