@@ -62,6 +62,7 @@ def execute_ordinary(root, directory, plan, deadline):
 
 def _project_execute(root, directory, plan, deadline):
     from inferrsi.harness.evaluator import assess_project, inspect_project_step, project_steps
+    from inferrsi.harness.evaluator.project import POST_MEASUREMENT_ORDERS
     from inferrsi.harness.executor.candidates import identity, members, retain
     from inferrsi.harness.records.atomic_json import atomic_write_json
 
@@ -81,7 +82,7 @@ def _project_execute(root, directory, plan, deadline):
     end = started + min(plan["evaluation_timeout_seconds"], max(0, deadline - time.time()))
     for step in project_steps(plan["evaluation_settings"]):
         if (step["phase"] == "quality" and step["side"] == "baseline"
-                and plan["evaluation_settings"].get("quality_order") == "after_performance"):
+                and plan["evaluation_settings"].get("quality_order") in POST_MEASUREMENT_ORDERS):
             performance = assess_project(
                 directory, plan["evaluation_settings"], record, performance_only=True,
                 final_target=(plan.get("performance_target")
@@ -120,6 +121,13 @@ def _project_step(root, output, plan, end, step, source, baseline, *, sequential
                                    else "search")}
     if sequential:
         values["attempt_dir"] = str(output.parent)
+    from ..evaluator.project_runtime import step_limit
+
+    limit = step_limit(plan["evaluation_settings"], step.get("phase"))
+    if limit is not None:
+        end = min(end, time.monotonic() + limit)
+    values["remaining_seconds"] = str(max(0, end - time.monotonic()))
+    values["deadline_utc"] = str(time.time() + max(0, end - time.monotonic()))
     command = []
     for arg in step["argv"]:
         for key, value in values.items():
@@ -326,7 +334,7 @@ def receipt_mismatches(directory, plan, pending, execution, launches):
 
 
 def execute_project_single_side(root, directory, plan, deadline, pending):
-    from inferrsi.harness.evaluator.project import inspect_project_step
+    from inferrsi.harness.evaluator.project import assess_project_sequential, inspect_project_step
     from inferrsi.harness.executor.candidates import identity, members, retain
     from inferrsi.harness.records.atomic_json import atomic_write_json
 
@@ -364,6 +372,19 @@ def execute_project_single_side(root, directory, plan, deadline, pending):
         declared = {key: list(members(source)) for key, source in sources.items()}
         expected = {key: identity(source) for key, source in sources.items()}
         for step in steps:
+            if (step["phase"] == "quality" and kind in ("round", "final")
+                    and settings.get("quality_order") == "after_performance_pass"):
+                performance = assess_project_sequential(
+                    directory, settings, record,
+                    parent_value=pending["parent"]["score"] if pending["parent"] else None,
+                    initial_value=pending["initial"]["score"],
+                    cumulative_regression_limit=settings["cumulative_regression_limit"],
+                    performance_only=True,
+                    final_target=plan.get("performance_target") if kind == "final" else None,
+                )
+                if performance["verdict"] != "PASS":
+                    record["quality_skipped"] = "performance_not_passed"
+                    break
             step_start = time.time()
             result = _project_step(root, output, plan, end, step, sources[step["side"]],
                                    baseline, sequential=True)

@@ -246,12 +246,19 @@ def _optimization_start(start, *, project):
         start.add_argument("--quality-benchmark",
                            help="Dataset identity (including version/split) reported "
                                 "by the quality script")
-        start.add_argument("--quality-order", choices=("before_performance", "after_performance"),
-                           default="before_performance",
-                           help="One-shot projects: check quality after sampling each side "
-                                "in sequential mode, or only after a performance pass in AB/BA")
+        start.add_argument(
+            "--quality-order",
+            choices=("before_performance", "after_performance", "after_performance_pass"),
+            default="before_performance",
+            help="One-shot sequential projects: after_performance checks each side after "
+                 "sampling, even on a performance miss. after_performance_pass skips candidate "
+                 "quality on a miss. In AB/BA both options require a performance pass.",
+        )
         start.add_argument("--direction", choices=("minimize", "maximize"))
-        start.add_argument("--min-improvement-pct", type=float)
+        start.add_argument("--min-improvement-pct", type=float,
+                           help="Candidate retention gain over its comparison reference; "
+                                "0 still requires positive improvement. The final campaign "
+                                "target is a separate intake input")
         start.add_argument("--repetitions", type=int)
         start.add_argument("--warmups", type=int)
         start.add_argument("--decision", choices=("point", "paired"), default="point",

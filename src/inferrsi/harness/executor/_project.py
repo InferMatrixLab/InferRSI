@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 
 from inferrsi.harness.evaluator import MIN_PAIRS
+from inferrsi.harness.evaluator.project import QUALITY_ORDERS
 from inferrsi.harness.records.artifact_primitives import sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from inferrsi.harness.records.service_io import finite_number
@@ -13,9 +14,7 @@ PROJECT_DECISIONS = ("point", "paired")
 
 
 def validate_project(settings: dict) -> None:
-    if settings.get("quality_order", "before_performance") not in (
-        "before_performance", "after_performance",
-    ):
+    if settings.get("quality_order", "before_performance") not in QUALITY_ORDERS:
         raise ValueError("Choose a supported quality order")
     for key in ("measure_command", "quality_command"):
         command = settings[key]
@@ -63,7 +62,10 @@ def prepare_project(
     destination: Path, protocol: Path, instructions: Path, settings: dict, *, reference_guard=None,
 ) -> dict:
     """Retain the caller's explicit acceptance inputs, without inventing criteria."""
+    from ..evaluator import project_runtime
+
     validate_project(settings)
+    project_runtime.load(protocol, settings)
     if not protocol.is_dir() or protocol.is_symlink() or not instructions.is_file():
         raise ValueError("Existing protocol directory and task instructions are required")
     if destination.resolve().is_relative_to(protocol.resolve()):
