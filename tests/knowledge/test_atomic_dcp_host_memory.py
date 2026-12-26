@@ -13,7 +13,11 @@ from inferrsi.knowledge.atomic_generation import (
 )
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -40,15 +44,15 @@ def installed_skills(tmp_path_factory):
     for ref, old in REFS.items():
         name = ref.removeprefix("checkout:") + ".json"
         spec = ATOMS.parent / "compositions" / name
-        shutil.copyfile(spec, author / "compositions" / name)
-        desc = json.loads(spec.read_bytes())
+        desc = stage_historical_composition(spec, author)
         nodes = desc["metadata"]["composition"]["nodes"]
         assert desc["directory_resources"].keys() == old["resources"].keys()
         for path, node in desc["directory_resources"].items():
             atom_name = nodes[node]["ref"].removeprefix("checkout:") + ".json"
             descriptor = ATOMS / atom_name
-            raw = stage_library_atom(descriptor, author, pinned)
+            raw = stage_historical_atom(descriptor, author, pinned)
             assert digest(raw) == old["resources"][path]
+        revise_composition_nodes(author, pinned, desc, spec)
     target = root / "installed"
     seal = build_generation(
         author, target, permits=allow, source_roots={RELEASE["source_commit"]: pinned},

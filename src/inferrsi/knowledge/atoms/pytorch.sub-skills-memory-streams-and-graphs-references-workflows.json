@@ -113,7 +113,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/frameworks/pytorch/pytorch/sub-skills/memory-streams-and-graphs/references/workflows.md",
         "sha256": "f385877df2d8c6a97c1482aa3cbfba710342649d92c6856f44c34cbeb64af325"
       },

@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/host/host-memory-management/SKILL.md",
         "sha256": "1406a94aaaed8a882a4fca2f78d3dc60e335bdb2e4ae8ce994ea952cf29a92e3"
       },
@@ -159,61 +159,61 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:host-memory-management.original.navigation",
-          "revision": "sha256:990653068efa3d3f92b61bf166a56f06e509b38396a4b1905fdfc6cc482a3950"
+          "revision": "sha256:9e6dd0e9e4c74cec2ad8358e6d13296228f32a2781c783f154edd665a7953993"
         },
         "decision": {
           "ref": "checkout:host-memory-management.original.decision",
-          "revision": "sha256:df188655bc2327c9bf6f9ac5798e47b2869344cc75abdc732689f63ae1228542"
+          "revision": "sha256:60af3a2fc242da6510d3ed5459b6bd6078aca29f377b96932c8a83320589dcec"
         },
         "procedure": {
           "ref": "checkout:host-memory-management.original.procedure",
-          "revision": "sha256:48908f84f5ce584801291889da95b0f9142e4b7199b43d6dad89d0ecb4d2b1f9",
+          "revision": "sha256:41f4737ebb3220bde367cf7a3c44d5147c12492071e9be24ad3c47586e983054",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:host-memory-management.original",
-          "revision": "sha256:ea9236ad6e1b4ada111c5e269e941ff5b1699a667617bafae2a220f327062286"
+          "revision": "sha256:962e894a69b897af43183fb998c649f98a2f30a66a476088d6cf08489a144937"
         },
         "cpython-psf-license": {
           "role": "license-notice",
           "ref": "checkout:host-memory-management.cpython-psf-license",
-          "revision": "sha256:3d74dcb692a9d0f63dadf13225ae76a9fbf5acb908a148c91a413280c3cacaeb"
+          "revision": "sha256:b03a6e5c8b3356aa5bf42ebbed95af04e3dccfc70201ae7868f000a430a8cf81"
         },
         "cpython-free-threading-readset": {
           "ref": "checkout:host-memory-management.cpython-free-threading-readset",
-          "revision": "sha256:6dfc0caf9c0d34529139527d280273605fc4a5eff98035079614438c580116e4"
+          "revision": "sha256:e08a2543a55c6abe0b0d106f07518b9d8b5739a0b61ad9233141699cec72b583"
         },
         "legacy-source-notes": {
           "ref": "checkout:host-memory-management.legacy-source-notes",
-          "revision": "sha256:25fc259a2f2dddbfd581f03898a205bb7a77383f657f4cd5acd58e35a64d5370"
+          "revision": "sha256:81bdd7c6428072f54ef042d26c5526ae266e84fb1d2cdf53f02f4e9e83b89559"
         },
         "pytorch-license": {
           "role": "license-notice",
           "ref": "checkout:host-memory-management.pytorch-license",
-          "revision": "sha256:2d7c2a3540bde6674a5917e0a33f25a3ecafb5468b10e0e4b9d3fc3eaf6d20be"
+          "revision": "sha256:1dcd8f39719d4ad1314f87f1b6c6a1369b660ee3dee0ed638cba95a0d3d7359a"
         },
         "pytorch-host-copy-readset": {
           "ref": "checkout:host-memory-management.pytorch-host-copy-readset",
-          "revision": "sha256:1122950fdce69aa1e486a68cbec2f5e5cd6eaa80ffdf7a0c7ee48b8679741f3a"
+          "revision": "sha256:ba815fc8e48ca94af6928ae96df7d16dc22656570a308df5f2cf91dd05b6667c"
         },
         "pytorch-host-copy": {
           "ref": "checkout:host-memory-management.pytorch-host-copy",
-          "revision": "sha256:05706092c4bc55db771e00f4b0ba34acc6cec6de69725407ee7968ab0195fac9"
+          "revision": "sha256:13b177c131a18210c701fd15ed3cf5378e1bd895668ce24b55a90e30206af69a"
         },
         "vllm-ascend-license": {
           "role": "license-notice",
           "ref": "checkout:host-memory-management.vllm-ascend-license",
-          "revision": "sha256:b5b80cf6bfbae0e3159a9361e470c6d312e252309e1929c359e1656389c9a0d6"
+          "revision": "sha256:390f00829e4defd84be45dd0db182a5875ed79a338ba7c48da0b50bc8cd3ed39"
         },
         "vllm-ascend-native-offload-readset": {
           "ref": "checkout:host-memory-management.vllm-ascend-native-offload-readset",
-          "revision": "sha256:9f6c4d493d28f701d1b09f655e6a7998121427fccf2f8084a982302c4719afb8"
+          "revision": "sha256:b188fb9dd8c9c1530dc931ea7786f5db523ff5b09ad60fe69f3287dbb98b7871"
         },
         "vllm-ascend-native-offload": {
           "ref": "checkout:host-memory-management.vllm-ascend-native-offload",
-          "revision": "sha256:a038021078fc11a9ceb7d2a56ec4a1efebd7058ac1c05a7e9a07252c0dc93388"
+          "revision": "sha256:231021e055dbbadcf5eea5c8b3765614bb6a35b2d0e2a5f010c8548d131172af"
         }
       },
       "routes": {
