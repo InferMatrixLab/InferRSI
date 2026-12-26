@@ -48,7 +48,7 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `conditions` | `id`, `workload`, `model`, `precision`, `topology`, `runtime`, `timing_scope`, and an `effective_config` object |
 | `commands` | Argv arrays for `precheck`, `service`, `ready`, `warmup`, `measure`, `quality` and `stop`, each using a retained `{protocol}` script. Add `profile` to enable capture |
 | `sampling` | Positive `stage_timeout_seconds` and optional positive `profile_timeout_seconds`. Each of `baseline`, `candidate` and `final` declares positive integer `repetitions` and nonnegative integer `warmups`. Zero warmups require `warmup_reason` |
-| `sampling.mixed_review` | [Adaptive calibration and prefix review](#adaptive-mixed-baseline-for-s4-tasks) for a task-owned mixed client |
+| `sampling.mixed_review` | [Adaptive calibration and Top-5 review with truncated KL fallback](#adaptive-mixed-baseline-for-s4-tasks) for a task-owned mixed client |
 | `sampling.s4` | [Request matrix](#s4-request-matrix) for multistage fixed-length greedy generation |
 | `sampling.s4_mode` | Multistage services default to `matrix`. Use `task` for a dedicated task client without a matrix |
 | `scenarios` | Objects declaring unique string `id`, `workload`, positive integer `requests`, and positive integer `required_successes` no greater than requests |
@@ -226,8 +226,9 @@ command and cleanup.
    its score bound to this activation.
 2. Run `mixed.calibrate` below. The callback receives a one-based pilot number.
    Each call issues one complete wave of the formal prompts with fresh cache
-   isolation. Archive all pilot responses. Keep pilot data out of the formal
-   performance score.
+   isolation. Use pilot 1 as the quality anchor for all later pilots and
+   formal waves, even if performance stabilizes later. Archive all pilot
+   responses. Keep pilot data out of the formal performance score.
 3. Check the frozen schedule on independently restarted baseline services.
    Reuse the first unscored wave and optional accuracy step on each launch.
    Sample until the first qualifying confidence interval on each service.
@@ -259,7 +260,7 @@ mixed_task.configure(settings, protocol_directory, plan)
 ```
 
 For A/A calibration, retain each independent baseline's launch record and
-formal measurements. Exclude discovery, prefix confirmation and warmup waves.
+formal measurements. Exclude discovery and warmup waves.
 Pass at least two triples to `mixed.summarize_aa(plan, activations)`.
 Read each binding from that activation's `request.json` and compute its
 digest from the exact local corpus consumed by that launch. Preserve the
@@ -282,7 +283,7 @@ Run this check with the private plan. The public copy produced by
 `service_id`, `revision`, `conditions` and `effective_config`.
 Supply nonempty strings for the first two and a nonempty conditions object.
 An explicit empty configuration `{}` is valid if all launches use it.
-Prefix confirmation and every A/A launch must match the pilot's revision,
+Every A/A launch must match the pilot's revision,
 conditions and configuration. Nested JSON values must preserve their types
 and array order. Object key order is immaterial. Nonfinite numbers and
 non-JSON values are invalid. Each launch needs its own service ID, including
@@ -298,18 +299,15 @@ Compare that value to the proposed relative gain. Preserve the pooled
 `wave_spread_pct` and `wave_counts` for diagnosis only. Neither changes
 the cross-launch decision or the per-launch confidence sequence.
 
-For an optional second calibration boot, decide before measuring to use
-`mixed.confirm_prefixes(plan, waves, pilot_binding=first_binding,
-workload_sha256=corpus_sha256)`. Run this extra baseline with the selected
-schedule. Use the returned plan for the independent checks and configuration.
-The function checks service identity and baseline revision, requires a complete
-window and rejects a Top-5 alert, and intersects the original prefixes with all outputs
-of that boot. This can reduce false alarms at a cost in prefix coverage.
-It leaves the sampling policy, reference, coefficient and threshold intact.
-Keep these additional observations out of formal measurements. Never use
-candidate or held-out results to shorten the reference.
+New `mixed-baseline/v3` plans retain raw baseline Top-5 log probabilities.
+Intake checks the mixed calibration and baseline file for each planned stage.
+The consistency gate requires a complete window, so a single-sample A/B/B/A
+comparison cannot use it. A separate business scorer remains supported.
+Previously frozen v1 and v2 plans replay their original independent Top-5
+and stable-prefix checks, including any `mixed.confirm_prefixes` evidence.
+Recalibrate before starting a new campaign with an older protocol.
 
-Each new `mixed-baseline/v2` plan freezes a stopping rule. After one
+The default adaptive policy freezes a stopping rule. After one
 unscored priming wave and any user accuracy test, recompute the median of
 **all** complete waves after each observation. Stop at the first two-sided
 95% confidence sequence interval whose lower and upper bounds both lie within
@@ -361,8 +359,27 @@ Each complete pilot or review document has the usual
 `status`, `binding`, `scenarios` and a `requests` list in matrix order.
 Rows include a distinct `request_id`, `ordinal`, `kind`, `input_tokens`,
 `output_tokens`, `top_k=5` and, for retained rows, a `sample` list of
-`[chosen_id, [[token_id, logprob], ...]]` pairs. Retain all 32 rows' samples
+`[chosen_id, [[token_id, logprob], ...]]` steps. Retain all 32 rows' samples
 or the same valid 21-request stratified subset on every wave.
+
+When a baseline Top-5 ID drops out of a step's observed Top-5, the trusted
+client must retain its actual raw log probability from the same forward pass
+for KL review. Append a third list of `[token_id, logprob]` pairs to that step.
+Keep the original five pairs separate for overlap scoring. Use the same
+sampling settings and visible request format for all requests. Collect
+these values during measurement, since the alert depends on the whole
+window. Never resubmit a request to fill a gap.
+
+For example, the client can gather missing IDs from the current step's raw
+log probabilities before discarding the vocabulary vector. Here `anchor`
+is the retained step for the same request and position.
+
+```python
+step = [chosen_id, top5]
+missing = {i for i, _ in anchor[1]} - {i for i, _ in top5}
+if missing:
+    step.append([[i, float(raw_logprobs[i])] for i in sorted(missing)])
+```
 
 For each campaign measurement, write the request rows to `requests.json`
 beside its result, with the same `binding` and one-based `repetition`.
@@ -373,27 +390,58 @@ these records against the retained `mixed-baseline.json` and checks
 consistency-only score in percent. Retain the dataset, scorer, samples and
 unit from `mixed_task.quality(plan)`.
 
-The first scored pilot is the anchor for v2. At equal histories, including the
+At equal histories, including the
 first differing step, score the fraction of the five token IDs in common.
-Average steps within each request, requests within each wave, then the other
-retained pilots. Multiply this mean by `top5_coefficient` in `(0, 1]`. If at
+Average steps within each request, requests within each wave, then all pilots
+after pilot 1. Multiply this mean by `top5_coefficient` in `(0, 1]`. If at
 least half the formal waves fall below the frozen threshold, raise an alert.
 This includes a tie such as six of twelve waves. Raw
 probability mass anomalies are reported separately. This set comparison
 does not estimate total variation.
 
-Independently compute each request's longest common generated prefix across
-all retained pilots. For each pilot after the anchor, store the one-based
-first mismatch or `null` for agreement. Replay reconstructs each prefix from
-these positions and any confirmation boot before checking the saved tokens.
-`mixed.review_prefixes` takes token IDs alone. It records
-the first mismatch in each wave and flags a request when a strict majority
-diverges inside its prefix. An empty prefix means missing coverage. Without
-a business test, unresolved alerts or missing coverage make the assessment
-`INCONCLUSIVE`. With a business test, the frozen business score governs
-quality regardless of when the test runs. The `accuracy_first` flag describes
-test order only. Keep the diagnostics available for investigation. Agreement
-on these prefixes gives no assurance about later tokens or semantic accuracy.
+For baseline, candidate and final measurements, a Top-5 alert triggers KL
+review over the whole window. So does any change in the chosen token, a
+changed or missing raw log probability for any of the five baseline IDs, or
+excess probability mass. Even identical Top-5 sets and greedy choices can
+hide a distribution shift. Each wave reports the requests with different
+choices in `diverged` and whether all aligned scores match in `logprobs_match`.
+Include the first differing choice because the input histories still match
+at that step. Ignore subsequent steps for that request. Only a complete
+window with no trigger passes consistency immediately and records `kl: null`.
+
+At each compared step, use the full-vocabulary raw log probabilities for
+the same five baseline IDs on both sides. For each distribution, group
+the remaining probability into `Other = 1 - sum(exp(logprob_i))` over
+those five IDs. Compute forward KL from baseline to candidate in nats on
+these six buckets. This captures mass moving outside the baseline Top-5.
+Redistribution within Other is invisible. A zero baseline Other contributes
+zero. A positive baseline Other with zero candidate Other has no finite KL.
+Such positions, invalid probability mass and missing IDs count as `missing`
+and leave the review unresolved.
+
+Average steps within each request, requests within each wave and waves within
+the window. Also take the largest single-step KL in the window. Both statistics
+must be at or below their frozen limits. By default, `mixed.calibrate` uses the
+largest wave mean and largest step KL observed against pilot 1 across the
+later pilots. This includes pilots before performance stabilizes. Noisy pilots
+can lower the overlap threshold and raise the automatic KL limits. Check
+the pilot evidence before freezing. Identical pilots give zero limits. Include expected
+batch variation in the pilots or supply task-approved `kl_limits` with finite
+`mean` and `max` values in nats before calibration. For preapproved bounds, pass
+`kl_limits={"mean": mean_limit, "max": peak_limit}` to `mixed.calibrate`.
+Automatic calibration records per-wave evidence in `pilot_kl`. Incomplete
+pilot evidence sets `kl_limits` to `null`. Only tasks with an independent
+business scorer may use this diagnostic result. Consistency-only tasks
+require complete calibration or preapproved limits before intake.
+Explicit limits set `pilot_kl` to `null`.
+Inspect `execution.mixed_review.kl` for compared and missing position counts,
+measured values, limits and outcome.
+
+The consistency-only quality receipt must match the actual median Top-5
+overlap in percent even when KL clears an alert. A failed or incomplete KL
+review leaves consistency `INCONCLUSIVE`. If a task supplies a business test,
+its frozen score governs quality regardless of test order. The `accuracy_first`
+flag describes test order only.
 
 ### S4 request matrix
 

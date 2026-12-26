@@ -10,11 +10,15 @@ from ..records.service_io import finite_number, same_json
 from . import median_ci
 from ._s4_matrix import GEOMEAN_RATE, check_selection, geomean_rate, matrix
 
+KL_SCHEMA = "mixed-baseline/v3"
+_MAX_MASS = 1 + 1e-6
+
 
 @dataclass(frozen=True)
 class Policy:
     """Percentage points for CI precision. None replays the original fixed-window policy."""
 
+    schema = KL_SCHEMA
     top5_coefficient: float = 0.965
     spread_pct: float = 1.5
     median_spread_pct: float = 0.5
@@ -45,10 +49,6 @@ class Policy:
         else:
             del values["spread_pct"], values["median_spread_pct"]
         return values
-
-    @property
-    def schema(self):
-        return "mixed-baseline/v1" if self.ci_half_width_pct is None else "mixed-baseline/v2"
 
 
 def _spread(values):
@@ -151,8 +151,12 @@ def _token(value):
     return value
 
 
-def _prediction(step):
-    chosen, top = step
+def _prediction(step, *, allow_extra=False):
+    if not isinstance(step, (list, tuple)) or not (
+        len(step) == 2 or (allow_extra and len(step) == 3)
+    ):
+        raise ValueError("Invalid mixed prediction")
+    chosen, top = step[:2]
     if not isinstance(top, list) or len(top) != 5:
         raise ValueError("Expected five raw predictions")
     scores = {_token(i): score for i, score in top}
@@ -162,11 +166,20 @@ def _prediction(step):
         or scores.get(_token(chosen)) != max(scores.values())
     ):
         raise ValueError("Invalid or non-greedy mixed top-5")
-    excess = math.fsum(math.exp(x) for x in scores.values()) > 1 + 1e-6
-    return [chosen, sorted(scores)], excess
+    extra = {}
+    if len(step) == 3:
+        pairs = step[2]
+        if not isinstance(pairs, list) or len(pairs) > 5:
+            raise ValueError("Invalid supplemental mixed logprobs")
+        extra = {_token(i): score for i, score in pairs}
+        if (len(extra) != len(pairs) or scores.keys() & extra.keys()
+                or any(not finite_number(x) or x > min(scores.values()) for x in extra.values())):
+            raise ValueError("Invalid supplemental mixed logprobs")
+    excess = math.fsum(math.exp(x) for x in (*scores.values(), *extra.values())) > _MAX_MASS
+    return (chosen, scores, extra), excess
 
 
-def _wave(document, ids, binding, workload):
+def _wave(document, ids, binding, workload, *, allow_extra):
     cases = matrix("mixed")
     scenario = document["scenarios"]["mixed"]
     rows = document["requests"]
@@ -204,7 +217,8 @@ def _wave(document, ids, binding, workload):
         if "sample" in row:
             if len(row["sample"]) != case.output_tokens:
                 raise ValueError("Incomplete mixed sample")
-            steps, errors = zip(*map(_prediction, row["sample"]), strict=True)
+            predictions = (_prediction(step, allow_extra=allow_extra) for step in row["sample"])
+            steps, errors = zip(*predictions, strict=True)
             samples[str(case.ordinal)] = list(steps)
             excess += sum(errors)
     if len(samples) != len(cases):
@@ -212,18 +226,89 @@ def _wave(document, ids, binding, workload):
     return rate, samples, excess
 
 
-def _compare(reference, wave):
+def _compare(reference, wave, *, track_divergence=False):
     if wave.keys() != reference.keys():
         raise ValueError("Mixed request selection changed")
-    scores, lengths = {}, {}
+    scores, lengths, diverged = {}, {}, []
+    logprobs_match = True
     for key, base in reference.items():
         hits = []
-        for (a, left), (b, right) in zip(base, wave[key], strict=True):
-            hits.append(len(set(left).intersection(right)) / 5)
-            if a != b:
+        for left, right in zip(base, wave[key], strict=True):
+            hits.append(len(set(left[1]).intersection(right[1])) / 5)
+            if track_divergence and logprobs_match:
+                # A dropped baseline ID needs its observed score even if the choice agrees.
+                observed = right[1] | right[2]
+                logprobs_match = all(observed.get(i) == x for i, x in left[1].items())
+            if left[0] != right[0]:
+                diverged.append(key)
                 break
         scores[key], lengths[key] = mean(hits), len(hits)
-    return {"overlap": mean(scores.values()), "by_request": scores, "compared": lengths}
+    result = {"overlap": mean(scores.values()), "by_request": scores, "compared": lengths}
+    if track_divergence:
+        result.update(diverged=diverged, logprobs_match=logprobs_match)
+    return result
+
+
+def _truncated_kl(base, actual):
+    """Forward KL on the baseline's five IDs plus the remaining vocabulary."""
+    if not base.keys() <= actual.keys():
+        return None
+    p = {i: math.exp(x) for i, x in base.items()}
+    q = {i: math.exp(x) for i, x in actual.items()}
+    mass = math.fsum(p.values())
+    if mass > _MAX_MASS or math.fsum(q.values()) > _MAX_MASS:
+        return None
+    terms = [p[i] * (base[i] - actual[i]) for i in base]
+    if mass < 1:
+        q_mass = math.fsum(q[i] for i in base)
+        if q_mass >= 1:
+            return None
+        terms.append((1 - mass) * (math.log1p(-mass) - math.log1p(-q_mass)))
+    return max(0.0, math.fsum(terms))
+
+
+def _wave_kl(reference, sample, compared):
+    """Use the Top-5 comparison's common histories, including the first differing step."""
+    means, peak, missing = [], 0.0, 0
+    for key, count in compared.items():
+        values = []
+        for i in range(count):
+            base = reference[key][i][1]
+            _, top, extra = sample[key][i]
+            value = _truncated_kl(base, top | extra)
+            if value is None:
+                missing += 1
+            else:
+                values.append(value)
+        if values:
+            means.append(mean(values))
+            peak = max(peak, max(values))
+    if missing:
+        return {"missing": missing, "mean": None, "max": None}
+    return {"missing": 0, "mean": mean(means), "max": peak}
+
+
+def validate_kl_limits(limits):
+    if limits is None:
+        raise ValueError("INCONCLUSIVE: incomplete mixed KL calibration")
+    if (not isinstance(limits, dict) or limits.keys() != {"mean", "max"}
+            or not all(map(finite_number, limits.values()))
+            or not 0 <= limits["mean"] <= limits["max"]):
+        raise ValueError("Invalid mixed KL limits")
+
+
+def _pilot_limits(observed):
+    for wave in observed:
+        if type(wave["missing"]) is not int or wave["missing"] < 0:
+            raise ValueError("Invalid mixed KL coverage")
+        if wave["missing"]:
+            if wave["mean"] is not None or wave["max"] is not None:
+                raise ValueError("Unexpected partial mixed KL statistics")
+        else:
+            validate_kl_limits({"mean": wave["mean"], "max": wave["max"]})
+    if any(w["missing"] for w in observed):
+        return None
+    return {k: max(w[k] for w in observed) for k in ("mean", "max")}
 
 
 def _tokens(sample):
@@ -247,7 +332,7 @@ def _common_prefixes(reference, differences, count):
     return prefixes
 
 
-def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=False):
+def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=False, kl_limits=None):
     """After priming and optional QA, collect pilots until a schedule can be frozen."""
     if (
         not isinstance(workload_sha256, str)
@@ -255,6 +340,9 @@ def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=Fal
         or type(accuracy_first) is not bool
     ):
         raise ValueError("Invalid mixed calibration inputs")
+    if kl_limits is not None:
+        validate_kl_limits(kl_limits)
+        kl_limits = kl_limits.copy()
     ids, waves, rates, excess = set(), [], [], []
     for i in range(1, policy.max_pilots + 1):
         doc = next_wave(i)
@@ -262,7 +350,7 @@ def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=Fal
             binding = deepcopy(doc["binding"])
             pilot_binding = _baseline_binding(binding)
             workload = doc["scenarios"]["mixed"]["workload"]
-        rate, sample, errors = _wave(doc, ids, binding, workload)
+        rate, sample, errors = _wave(doc, ids, binding, workload, allow_extra=True)
         if waves and sample.keys() != waves[0].keys():
             raise ValueError("Mixed request selection changed")
         waves.append(sample)
@@ -276,19 +364,23 @@ def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=Fal
             raise median_ci.Unconverged(median_ci.interval(rates, policy.ci_half_width_pct))
         raise ValueError("INCONCLUSIVE: mixed pilots did not stabilize within budget")
 
-    stable = waves[schedule.get("first_stable_pilot", 1) - 1 :]
-    reference = stable[0]
-    overlaps = [_compare(reference, wave)["overlap"] for wave in stable[1:]]
+    # Clients need the anchor IDs before the performance window stabilizes.
+    reference = waves[0]
+    comparisons = [_compare(reference, wave) for wave in waves[1:]]
+    overlaps = [c["overlap"] for c in comparisons]
     average = mean(overlaps)
     if average <= 0:
         raise ValueError("INCONCLUSIVE: no baseline top-5 agreement")
-    anchor = _tokens(reference)
-    evidence = review_prefixes(anchor, [_tokens(w) for w in stable[1:]])["first_difference"]
-    prefixes = _common_prefixes(anchor, evidence, len(overlaps))
+    pilot_kl = None
+    if kl_limits is None:
+        pilot_kl = [_wave_kl(reference, wave, c["compared"])
+                    for wave, c in zip(waves[1:], comparisons, strict=True)]
+        kl_limits = _pilot_limits(pilot_kl)
     return {
         "schema": policy.schema,
+        "kl_limits": kl_limits,
+        "pilot_kl": pilot_kl,
         "pilot_binding": pilot_binding,
-        "pilot_first_difference": evidence,
         "workload": workload,
         "workload_sha256": workload_sha256,
         "accuracy_first": accuracy_first,
@@ -296,9 +388,10 @@ def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=Fal
         **schedule,
         "pilot_rates": rates,
         "mass_excess_steps": excess,
-        "reference": reference,
-        "prefixes": prefixes,
-        "stable_tokens": sum(map(len, prefixes.values())),
+        "reference": {
+            k: [[chosen, [[i, scores[i]] for i in sorted(scores)]] for chosen, scores, _ in steps]
+            for k, steps in reference.items()
+        },
         "retained_tokens": sum(map(len, reference.values())),
         "overlaps": overlaps,
         "mean_overlap": average,
@@ -337,8 +430,9 @@ def review_prefixes(prefixes, outputs):
 
 
 def validate_plan(plan):
-    """Check the original stopping point, schedule and retained calibration evidence."""
-    if "pilot_binding" in plan or "pilot_first_difference" in plan:
+    """Verify the frozen calibration and return the reference used for scoring."""
+    kl = plan["schema"] == KL_SCHEMA
+    if kl or "pilot_binding" in plan or "pilot_first_difference" in plan:
         _baseline_binding(plan.get("pilot_binding"))
     policy = Policy.from_frozen(plan["policy"])
     rates, overlaps = plan["pilot_rates"], plan["overlaps"]
@@ -350,36 +444,48 @@ def validate_plan(plan):
     ):
         raise ValueError("Invalid mixed pilot evidence")
     schedule = _schedule(rates, policy, qa)
+    legacy_schema = "mixed-baseline/v2" if adaptive(plan) else "mixed-baseline/v1"
     if (
-        plan["schema"] != policy.schema
+        plan["schema"] not in (KL_SCHEMA, legacy_schema)
         or policy.frozen() != plan["policy"]
         or not schedule
         or any(_schedule(rates[:i], policy, qa) for i in range(6, len(rates)))
         or any(plan[k] != v for k, v in schedule.items())
-        or len(overlaps) != len(rates) - schedule.get("first_stable_pilot", 1)
+        or len(overlaps) != len(rates) - (1 if kl else schedule.get("first_stable_pilot", 1))
         or not all(finite_number(x) and 0 <= x <= 1 for x in overlaps)
         or plan["mean_overlap"] != mean(overlaps)
         or not plan["mean_overlap"] > 0
         or plan["threshold"] != plan["mean_overlap"] * policy.top5_coefficient
     ):
         raise ValueError("Invalid mixed calibration or cutoff")
-    reference, prefixes = plan["reference"], plan["prefixes"]
+    reference = plan["reference"]
     cases = matrix("mixed")
     selected = [case.ordinal for case in cases if str(case.ordinal) in reference]
     if len(selected) != len(cases):
         check_selection(cases, selected)
     if (
         len(selected) != len(reference)
-        or prefixes.keys() != reference.keys()
-        or plan["stable_tokens"] != sum(map(len, prefixes.values()))
+        or any(len(reference[str(i)]) != cases[i - 1].output_tokens for i in selected)
         or plan["retained_tokens"] != sum(map(len, reference.values()))
+    ):
+        raise ValueError("Invalid mixed reference coverage")
+    if kl:
+        pilots = plan["pilot_kl"]
+        if pilots is None:
+            validate_kl_limits(plan.get("kl_limits"))
+        elif (not isinstance(pilots, list) or len(pilots) != len(overlaps)
+              or not same_json(_pilot_limits(pilots), plan["kl_limits"])):
+            raise ValueError("Mixed KL limits differ from calibration evidence")
+        return {k: [_prediction(step)[0] for step in steps] for k, steps in reference.items()}
+    prefixes = plan["prefixes"]
+    if (
+        prefixes.keys() != reference.keys()
+        or plan["stable_tokens"] != sum(map(len, prefixes.values()))
     ):
         raise ValueError("Invalid mixed prefix coverage")
     for i in selected:
         base, prefix = reference[str(i)], prefixes[str(i)]
-        if len(base) != cases[i - 1].output_tokens or prefix != [
-            step[0] for step in base[: len(prefix)]
-        ]:
+        if prefix != [step[0] for step in base[: len(prefix)]]:
             raise ValueError("Invalid stable prefix")
         for chosen, ids in base:
             if len(ids) != 5 or len(set(map(_token, ids))) != 5 or _token(chosen) not in ids:
@@ -406,6 +512,7 @@ def validate_plan(plan):
             )
         if prefixes != expected:
             raise ValueError("Stable prefixes differ from calibration evidence")
+    return reference
 
 
 def adaptive(plan):
@@ -439,23 +546,42 @@ def review(plan, waves, *, workload_sha256):
     return review_window(plan, waves)
 
 
+def _review_kl(reference, samples, comparisons, limits):
+    waves = [_wave_kl(reference, sample, c["compared"])
+             for sample, c in zip(samples, comparisons, strict=True)]
+    missing = sum(w["missing"] for w in waves)
+    count = sum(sum(c["compared"].values()) for c in comparisons)
+    average = None if missing else mean(w["mean"] for w in waves)
+    peak = None if missing else max(w["max"] for w in waves)
+    return {
+        "compared": count - missing,
+        "missing": missing,
+        "mean": average,
+        "max": peak,
+        "limits": limits,
+        "passed": (limits is not None and not missing
+                   and average <= limits["mean"] and peak <= limits["max"]),
+    }
+
+
 def review_window(plan, waves):
     """Use a fixed baseline. Neither the selected requests nor the cutoff may adapt."""
-    validate_plan(plan)
+    reference = validate_plan(plan)
     if not waves or (not adaptive(plan) and len(waves) != plan["sampling"]["repetitions"]):
         raise ValueError("Wrong mixed repetition count")
-    reference = plan["reference"]
-    ids, comparisons, outputs, excess, rates = set(), [], [], [], []
+    kl = plan["schema"] == KL_SCHEMA
+    ids, comparisons, samples, excess, rates = set(), [], [], [], []
     for doc in waves:
-        rate, sample, errors = _wave(doc, ids, waves[0]["binding"], plan["workload"])
-        comparisons.append(_compare(reference, sample))
-        outputs.append(_tokens(sample))
+        rate, sample, errors = _wave(
+            doc, ids, waves[0]["binding"], plan["workload"], allow_extra=kl
+        )
+        comparisons.append(_compare(reference, sample, track_divergence=kl))
+        samples.append(sample)
         excess.append(errors)
         rates.append(rate)
-    prefix = review_prefixes(plan["prefixes"], outputs)
     below = [i for i, c in enumerate(comparisons, 1) if c["overlap"] < plan["threshold"]]
     alert = 2 * len(below) >= len(waves)
-    return {
+    report = {
         "rates": rates,
         "median": median(rates),
         **({"median_ci": median_ci.verify(rates, plan["policy"])} if adaptive(plan) else {}),
@@ -465,13 +591,25 @@ def review_window(plan, waves):
         "below_threshold": below,
         "top5_alert": alert,
         "mass_excess_steps": excess,
-        "prefix": prefix,
-        "review_required": bool(alert or prefix["alerts"] or prefix["missing"]),
     }
+    if kl:
+        # Identical Top-5 sets can hide a different choice or shifted probability mass.
+        changed = any(c["diverged"] or not c["logprobs_match"] for c in comparisons)
+        result = None
+        if alert or changed or any(excess):
+            result = _review_kl(reference, samples, comparisons, plan["kl_limits"])
+        report.update(kl=result, review_required=result is not None and not result["passed"])
+    else:
+        prefix = review_prefixes(plan["prefixes"], [_tokens(s) for s in samples])
+        report.update(prefix=prefix,
+                      review_required=bool(alert or prefix["alerts"] or prefix["missing"]))
+    return report
 
 
 def confirm_prefixes(plan, waves, *, pilot_binding, workload_sha256):
-    """Optionally intersect prefixes with a separate baseline boot before freezing."""
+    """Intersect legacy prefixes with a separate baseline boot before freezing."""
+    if plan["schema"] == KL_SCHEMA:
+        raise ValueError("KL calibration does not use prefix confirmation")
     if "prefix_confirmation" in plan:
         raise ValueError("Mixed prefixes already confirmed")
     if not same_json(_baseline_binding(pilot_binding), plan.get("pilot_binding")):

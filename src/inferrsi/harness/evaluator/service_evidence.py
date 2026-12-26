@@ -821,6 +821,7 @@ def evaluation_reason(root, plan, record, *, operator=None):
             return "unverifiable_evaluation_evidence"
         if any(doc.get("status") != "completed" for doc in docs):
             return "unverifiable_evaluation_evidence"
+        review = None
         if "mixed_review" in settings["sampling"]:
             protocol = service_io.safe_path(root, record.get("protocol_path", "frozen/protocol"))
             review = mixed_task.evaluate(settings, protocol, directory, docs)
@@ -890,11 +891,10 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 score, passed = None, False
             elif reference_path or quality.get("status") == "completed":
                 score = service.service_quality_score(settings, quality)
-                if "mixed_review" in settings["sampling"]:
-                    mixed_task.check(settings, review, score)
                 reference = record.get("initial") or record.get("parent")
                 passed = service.service_quality_passed(
-                    settings, score, reference["quality_score"] if reference else score
+                    settings, score, reference["quality_score"] if reference else score,
+                    mixed_review=review,
                 )
             else:
                 return "unverifiable_evaluation_evidence"

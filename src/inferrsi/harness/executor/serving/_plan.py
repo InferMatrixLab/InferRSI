@@ -613,6 +613,9 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     for row in transitions:
         if level == _screening_evidence.LEVEL:
             _screening_evidence.validate_stage(settings, row["settings"])
+        if "mixed_review" in row["settings"]["sampling"]:
+            mixed_task.validate(row["settings"], new_campaign=True)
+            mixed_task.load(row["settings"], protocol)
         if s4.mode(row["settings"], level, new_campaign=True) == "matrix":
             policies[row["stage_id"]] = _s4_matrix.freeze_policy(row["settings"])
     if any("reference_guard" in row["settings"]
