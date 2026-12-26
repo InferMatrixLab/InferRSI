@@ -79,7 +79,7 @@ if [[ ${1:-} == --rsi-test ]]; then
 else
     omni_git_url=https://github.com/vllm-project/vllm-omni.git
     revision=${INFERRSI_E2E_OMNI_COMMIT:-}
-    base_image=${ASCEND_BASE_IMAGE:-quay.io/atlas-ci/vllm-ascend:v0.35.0}
+    base_image=${ASCEND_BASE_IMAGE:-quay.io/atlas-ci/vllm-ascend:v0.36.0rc0}
     track_main=0
     if [[ -z $revision ]]; then
       main_ref=$(sh tests/e2e/git-retry.sh ls-remote --exit-code "$omni_git_url" refs/heads/main)

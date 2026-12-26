@@ -465,7 +465,7 @@ same host cache path.
 | Variable | Value |
 | --- | --- |
 | `INFERRSI_E2E_IMAGE_REPOSITORY` | Writable registry repository without a tag, such as `registry.example.com/inference/inferrsi-a2-e2e`. |
-| `ASCEND_BASE_IMAGE` | Optional approved base image override. The Buildkite build defaults to `quay.io/atlas-ci/vllm-ascend:v0.35.0`. |
+| `ASCEND_BASE_IMAGE` | Optional approved base image override. The Buildkite build defaults to `quay.io/atlas-ci/vllm-ascend:v0.36.0rc0`. |
 | `INFERRSI_E2E_OMNI_COMMIT` | Optional full 40-character vLLM-Omni commit SHA. If unset, the build resolves the latest upstream `main` on every run. The same BuildKit builder can reuse Git objects from the previous shallow checkout. A missing or invalid cache triggers a fresh fetch. An older cached revision cannot replace the resolved commit. For a pinned commit the build also fetches upstream main's commit history for authorization. |
 | `INFERRSI_CODEX_BASE_URL`, `INFERRSI_CODEX_MODEL` | API base URL and model ID for a custom Responses API provider. Set both to select the provider at runtime. |
 | `HF_TOKEN` | Buildkite Secret for Hugging Face model downloads when the shared cache misses. |
