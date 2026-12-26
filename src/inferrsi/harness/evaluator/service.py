@@ -279,8 +279,10 @@ def service_quality_score(settings, document):
     return score
 
 
-def service_quality_passed(settings, score, reference=None):
+def service_quality_passed(settings, score, reference=None, *, mixed_review=None):
     config = settings["quality"]
+    if mixed_task.check(settings, mixed_review, score):
+        return True
     sign = 1 if config["direction"] == "maximize" else -1
     if config["mode"] == "absolute":
         return sign * (score - config["threshold"]) >= 0

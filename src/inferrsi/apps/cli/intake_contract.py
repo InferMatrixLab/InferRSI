@@ -20,6 +20,7 @@ import json
 import math
 
 from ...harness.evaluator import (
+    mixed_task,
     refresh_final_baseline,
     validate_quality_unit,
     validate_reference_guard,
@@ -608,13 +609,19 @@ def _frozen_conflicts(record: dict, spec: dict, frozen: dict | None) -> list[dic
     return conflicts
 
 
-def _service_quality_line(quality: dict, unit: str) -> str:
+def _service_quality_line(settings: dict, unit: str) -> str:
+    quality = settings["quality"]
     metric = quality["key"]
     higher = quality["direction"] == "maximize"
     direction = "higher is better" if higher else "lower is better"
     operator = ">=" if higher else "<="
     if quality["mode"] == "absolute":
         limit = str(quality["threshold"]).removesuffix(".0")
+        if mixed_task.uses_kl_fallback(settings):
+            kl = settings["sampling"]["mixed_review"]["kl_limits"]
+            return (f"Top-5 overlap >= {limit}% in more than half of the waves. Otherwise, "
+                    f"require complete truncated KL (Top-5 + Other) with mean <= {kl['mean']} "
+                    f"and maximum <= {kl['max']} nats.")
         return f"{metric} {operator} {limit} {unit} (absolute threshold; {direction})"
     tolerance = str(quality["tolerance"]).removesuffix(".0")
     sign = "-" if higher else "+"
@@ -749,7 +756,7 @@ def _performance_brief(record: dict, spec: dict) -> dict:
             if "performance_target" in launch:
                 brief.update(_service_performance_brief(launch))
             brief["quality_gate"] = _service_quality_line(
-                service_quality, values["protocol.quality_unit"])
+                launch["evaluation_settings"], values["protocol.quality_unit"])
             values["protocol.quality_mode"] = service_quality["mode"]
             values["protocol.quality_direction"] = service_quality["direction"]
             if service_quality["mode"] == "baseline_comparison":

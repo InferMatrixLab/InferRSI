@@ -14,6 +14,8 @@ SCORER = "mixed-top5-overlap/v1"
 
 def quality(plan):
     """A consistency-only contract for tasks without a separate quality test."""
+    if plan["schema"] == mixed.KL_SCHEMA:
+        mixed.validate_kl_limits(plan["kl_limits"])
     return {
         "mode": "absolute",
         "dataset": plan["workload"],
@@ -36,12 +38,16 @@ def _summary(plan):
             "accuracy_first",
             "mean_overlap",
             "threshold",
-            "stable_tokens",
             "retained_tokens",
         )
     }
     if "pilot_binding" in plan:
         summary["pilot_binding"] = plan["pilot_binding"]
+    if plan["schema"] == mixed.KL_SCHEMA:
+        limits = plan["kl_limits"]
+        summary.update(schema=mixed.KL_SCHEMA, kl_limits=limits.copy() if limits else None)
+    else:
+        summary["stable_tokens"] = plan["stable_tokens"]
     return summary
 
 
@@ -79,6 +85,15 @@ def validate(settings, *, new_campaign=False):
             raise ValueError("Missing mixed calibration")
         return
     config = sampling["mixed_review"]
+    if not isinstance(config, dict):
+        raise ValueError("Incomplete mixed calibration")
+    if new_campaign or "schema" in config or "kl_limits" in config:
+        if config.get("schema") != mixed.KL_SCHEMA or "kl_limits" not in config:
+            raise ValueError("Expected a mixed KL calibration")
+        if config["kl_limits"] is not None or settings["quality"].get("scorer") == SCORER:
+            mixed.validate_kl_limits(config["kl_limits"])
+    elif "stable_tokens" not in config:
+        raise ValueError("Missing legacy mixed prefix coverage")
     try:
         policy = mixed.Policy.from_frozen(config["policy"])
         primary = _primary(settings)
@@ -107,7 +122,7 @@ def validate(settings, *, new_campaign=False):
             or type(config["accuracy_first"]) is not bool
             or not 0 < config["mean_overlap"] <= 1
             or config["threshold"] != config["mean_overlap"] * policy.top5_coefficient
-            or not 0 <= config["stable_tokens"] <= config["retained_tokens"]
+            or not 0 <= config.get("stable_tokens", 0) <= config["retained_tokens"]
             or settings["scenarios"]
             != [
                 {
@@ -143,6 +158,12 @@ def adaptive(sampling):
     return "mixed_review" in sampling and mixed.adaptive(sampling["mixed_review"])
 
 
+def uses_kl_fallback(settings):
+    review = settings.get("sampling", {}).get("mixed_review", {})
+    return (settings["quality"].get("scorer") == SCORER
+            and review.get("schema") == mixed.KL_SCHEMA)
+
+
 def replay(directory, execution, receipt):
     """Read only actual measurement attempts, rejecting gaps and hidden extra waves."""
     names = [s["id"] for s in execution["steps"] if s["id"].startswith("measure-")]
@@ -176,10 +197,16 @@ def score(report):
 
 
 def check(settings, report, value):
-    """A business score is authoritative. Unresolved consistency alerts block promotion."""
-    if settings["quality"]["scorer"] != SCORER:
-        return
+    """Return whether the review settles quality without a separate scalar gate."""
+    if settings["quality"].get("scorer") != SCORER:
+        return False
+    fallback = uses_kl_fallback(settings)
+    if report is None:
+        if not fallback:
+            return False  # Legacy single-sample comparisons use their absolute threshold.
+        raise ValueError("Missing mixed quality review")
     if value != score(report):
         raise ValueError("Mixed quality score differs from the measured window")
     if report["review_required"]:
         raise ValueError("Mixed output needs accuracy review")
+    return fallback

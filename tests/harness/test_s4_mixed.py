@@ -1,10 +1,13 @@
 """Adaptive S4 task calibration, consensus and retained output replay."""
 
 import json
+import math
 from random import Random
+from types import SimpleNamespace
 
 import pytest
 
+from inferrsi.apps.cli import task_intake
 from inferrsi.harness.evaluator import (
     _s4_matrix,
     median_ci,
@@ -14,10 +17,12 @@ from inferrsi.harness.evaluator import (
     service,
     service_evidence,
 )
-from inferrsi.harness.executor.serving._plan import validate_service_settings
+from inferrsi.harness.executor.serving._plan import prepare_service, validate_service_settings
+from inferrsi.harness.executor.serving.comparison import ComparisonError, validate_comparison_plan
 from inferrsi.harness.manager.stream_pool.settlement import collect_settlement
+from tests.fixtures.service_reuse import call, settings
 from tests.fixtures.service_reuse import campaign as campaign
-from tests.fixtures.service_reuse import settings
+from tests.fixtures.serving_comparison import create_plan
 from tests.harness.test_s4 import start, submit
 
 CORPUS = "a" * 64
@@ -69,6 +74,30 @@ def review(plan, waves):
     return mixed.review(json.loads(json.dumps(plan)), waves, workload_sha256=CORPUS)
 
 
+def lower_overlap(doc, *, supplement=True):
+    for row in doc["requests"]:
+        for step in row.get("sample", []):
+            if supplement:
+                step.append([step[1][-1]])
+            step[1][-1] = [99, -2.0]
+
+
+def legacy_plan(plan):
+    """Rebuild the v1/v2 fixture for identical pilots."""
+    reference = {
+        k: [[chosen, [i for i, _ in top]] for chosen, top in steps]
+        for k, steps in plan["reference"].items()
+    }
+    return {
+        **{k: v for k, v in plan.items() if k not in ("kl_limits", "pilot_kl")},
+        "schema": "mixed-baseline/v2" if mixed.adaptive(plan) else "mixed-baseline/v1",
+        "reference": reference,
+        "prefixes": {k: [s[0] for s in steps] for k, steps in reference.items()},
+        "pilot_first_difference": {k: [None] * len(plan["overlaps"]) for k in reference},
+        "stable_tokens": plan["retained_tokens"],
+    }
+
+
 def activation(binding, rates, digest=CORPUS):
     docs = [wave(i, rate, binding=binding) for i, rate in enumerate(rates, 1)]
     return binding.copy(), docs, digest
@@ -89,7 +118,7 @@ def test_shortest_reproducible_median_and_automatic_warmups(qa, n):
     assert plan["first_stable_pilot"] == 3
     assert plan["pilot_rates"] == rates[: 2 + 2 * n]
     assert plan["mean_overlap"] == 1 and plan["threshold"] == 0.965
-    assert plan["retained_tokens"] == plan["stable_tokens"] == 928
+    assert plan["retained_tokens"] == 928 and "prefixes" not in plan
     assert not review(plan, [wave(i) for i in range(n)])["review_required"]
 
 
@@ -101,6 +130,21 @@ def test_budget_is_a_stop_and_not_a_fallback():
         )
 
 
+def test_fixed_schedule_always_uses_first_pilot_for_quality():
+    def pilot(i):
+        doc = wave(i, rate=80 if i == 1 else 100)
+        if i == 2:
+            lower_overlap(doc)
+        return doc
+
+    plan = calibrate(pilot)
+    assert plan["first_stable_pilot"] == 2
+    assert plan["reference"]["1"][0] == pilot(1)["requests"][0]["sample"][0]
+    assert plan["overlaps"] == [0.8] + [1] * 5
+    assert plan["kl_limits"] == {"mean": 0, "max": 0}
+    assert not review(plan, [pilot(i) for i in range(3, 6)])["review_required"]
+
+
 def test_first_divergence_counts_once_and_each_request_has_equal_weight():
     def pilot(i):
         doc = wave(i)
@@ -109,55 +153,188 @@ def test_first_divergence_counts_once_and_each_request_has_equal_weight():
             row["sample"] = [[7, [[t, -2] for t in range(5, 10)]]] + row["sample"][1:]
         return doc
 
-    plan = calibrate(pilot, policy=mixed.Policy(top5_coefficient=0.9, ci_half_width_pct=None))
+    with pytest.raises(ValueError, match="incomplete mixed KL calibration"):
+        mixed_task.quality(calibrate(pilot))
+    plan = calibrate(pilot, policy=mixed.Policy(top5_coefficient=0.9, ci_half_width_pct=None),
+                     kl_limits={"mean": 0, "max": 0})
     assert plan["mean_overlap"] == 31 / 32
     assert plan["threshold"] == 0.9 * (31 / 32)
-    assert plan["prefixes"]["1"] == []
-    result = review(plan, [pilot(i) for i in range(2, 5)])
+    docs = [pilot(i) for i in range(2, 5)]
+    result = review(plan, docs)
     assert result["comparisons"][0]["compared"]["1"] == 1
-    assert result["prefix"]["missing"] == ["1"] and result["review_required"]
+    assert result["kl"] is None and not result["review_required"]
+    for doc in docs:
+        lower_overlap(doc)
+    result = review(plan, docs)
+    assert result["kl"]["missing"] == 3 and result["review_required"]
 
 
-def test_prefix_and_overlap_are_independent():
+def test_top5_pass_skips_kl_review(monkeypatch):
+    monkeypatch.setattr(mixed, "review_prefixes", lambda *_: pytest.fail("unexpected prefix"))
     plan = calibrate()
     docs = [wave(i) for i in range(3)]
-    for i in range(2):
-        docs[i]["requests"][0]["sample"][2][0] = 1
-        report = review(plan, docs)
-        assert not report["top5_alert"]
-        assert report["review_required"] == bool(i)
-    assert report["prefix"]["alerts"] == ["1"]
-    assert report["prefix"]["first_difference"]["1"] == [3, 3, None]
-    assert mixed.review_prefixes({"a": [0]}, [{"a": [0, 1]}])["alerts"] == []
-    docs = [wave(i) for i in range(3)]
-    for i in range(2):
-        for row in docs[i]["requests"]:
-            for step in row["sample"]:
-                step[1][-1][0] = 99
+    lower_overlap(docs[0], supplement=False)
+    for doc in docs:
+        doc["requests"][0]["sample"][2][0] = 1
+    monkeypatch.setattr(mixed, "_truncated_kl", lambda *_: pytest.fail("unexpected KL"))
     report = review(plan, docs)
-    assert report["below_threshold"] == [1, 2]
-    assert report["top5_alert"] and report["prefix"]["alerts"] == []
-    assert not review(
-        calibrate(policy=mixed.Policy(top5_coefficient=0.8, ci_half_width_pct=None)), docs
-    )["top5_alert"]
+    assert not report["top5_alert"] and not report["review_required"]
+    assert report["kl"] is None and "prefix" not in report
+
+
+def test_truncated_kl_includes_first_divergence_but_not_different_histories():
+    plan = calibrate(kl_limits={"mean": 1e-6, "max": 1e-5})
+    docs = [wave(i) for i in range(3)]
+    for doc in docs:
+        lower_overlap(doc)
+        for row in doc["requests"]:
+            first, second = row["sample"][:2]
+            first[0] = 1
+            first[1][1][1] += 0.001
+            first[1].reverse()
+            second[2][0][1] = -1000
+    report = review(plan, docs)
+    assert report["below_threshold"] == [1, 2, 3]
+    assert report["kl"]["compared"] == 3 * 32
+    p = math.exp(-2)
+    tail = 1 - 5 * p
+    expected = -0.001 * p + tail * math.log(tail / (tail - p * math.expm1(0.001)))
+    assert report["kl"]["mean"] == pytest.approx(expected)
+    assert report["kl"]["max"] == pytest.approx(expected)
+    assert not report["review_required"]
+    docs[0]["requests"][0]["sample"][0][2][0][1] = -1000
+    report = review(plan, docs)
+    assert report["kl"]["max"] > 100 and report["review_required"]
+
+
+def test_truncated_kl_detects_probability_moving_outside_top5():
+    base = [-0.1875, -2.5, -3, -3.5, -5]
+    p_other = 1 - math.fsum(map(math.exp, base))
+    q_other = 1 - (1 - p_other) * math.exp(-10)
+
+    def pilot(i):
+        doc = wave(i)
+        for row in doc["requests"]:
+            row["sample"][0][1] = [[t, x] for t, x in enumerate(base)]
+        return doc
+
+    docs = [wave(i) for i in range(3)]
+    for doc in docs:
+        for row in doc["requests"]:
+            scores = [[t, x - 10] for t, x in enumerate(base)]
+            row["sample"][0] = [99, [[99, math.log(q_other)], *scores[:4]], scores[4:]]
+    report = review(calibrate(pilot), docs)
+    expected = 10 * (1 - p_other) + p_other * math.log(p_other / q_other)
+    assert report["top5_alert"] and report["review_required"]
+    assert report["kl"]["mean"] == pytest.approx(expected)
+    assert report["kl"]["max"] == pytest.approx(expected)
+
+
+def test_zero_or_invalid_other_mass_cannot_silently_clear_a_review():
+    full = {i: math.log(0.2) for i in range(5)}
+    partial = {i: math.log(0.1) for i in range(5)}
+    assert mixed._truncated_kl(full, full) == 0
+    assert mixed._truncated_kl(full, partial) == pytest.approx(math.log(2))
+    assert mixed._truncated_kl(partial, full) is None
+    assert mixed._truncated_kl(partial, {**partial, 99: 0}) is None
+
+
+def test_pilot_kl_limits_are_frozen_and_each_limit_is_binding():
+    def pilot(i):
+        doc = wave(i)
+        if i > 1:
+            doc["requests"][0]["sample"][0][1][-1][1] -= 0.1
+        return doc
+
+    plan = calibrate(pilot)
+    limits = plan["kl_limits"]
+    assert 0 < limits["mean"] < limits["max"]
+    with pytest.raises(ValueError, match="differ from calibration"):
+        mixed.validate_plan({**plan, "kl_limits": {**limits, "max": 1}})
+    docs = [wave(i) for i in range(3)]
+    for doc in docs:
+        lower_overlap(doc)
+        doc["requests"][0]["sample"][0][2][0][1] -= 0.1
+    result = review(plan, docs)["kl"]
+    assert result["passed"] and result["mean"] == limits["mean"] and result["max"] == limits["max"]
+    docs[0]["requests"][0]["sample"][1][2][0][1] -= 0.1
+    result = review(plan, docs)["kl"]
+    assert not result["passed"] and result["mean"] > limits["mean"]
+    assert result["max"] == limits["max"]
+    docs[0]["requests"][0]["sample"][0][2][0][1] -= 0.1
+    result = review(calibrate(kl_limits={"mean": limits["max"], "max": limits["max"]}), docs)["kl"]
+    assert not result["passed"] and result["mean"] < limits["max"] < result["max"]
+
+
+@pytest.mark.parametrize("limits", [
+    {"mean": -1, "max": 1}, {"mean": 1, "max": 0}, {"mean": 0, "max": float("inf")},
+    {"mean": False, "max": 1}, {"mean": 1},
+])
+def test_invalid_kl_limits_are_rejected_before_sampling(limits):
+    with pytest.raises(ValueError, match="KL limits"):
+        calibrate(lambda i: pytest.fail("unexpected sample"), kl_limits=limits)
+
+
+@pytest.mark.parametrize("extra", [[[4, float("nan")]], [[0, -2]], [[4, -1]], [[4, -2]] * 2])
+def test_invalid_supplemental_scores_cannot_clear_top5(extra):
+    docs = [wave(i) for i in range(3)]
+    for doc in docs:
+        lower_overlap(doc)
+    docs[0]["requests"][0]["sample"][0][2] = extra
+    with pytest.raises(ValueError, match="supplemental"):
+        review(calibrate(), docs)
 
 
 @pytest.mark.parametrize("below", [5, 6, 7])
-def test_even_window_top5_tie_requires_review(tmp_path, below):
+def test_even_window_top5_tie_triggers_kl_fallback(tmp_path, below):
     plan = mixed.calibrate(wave, workload_sha256=CORPUS)
     config = configuration(tmp_path, plan)
     docs = [wave(i, 90 if i == 0 else 100) for i in range(12)]
     for doc in docs[:below]:
-        for row in doc["requests"]:
-            for step in row["sample"]:
-                step[1][-1][0] = 99
+        lower_overlap(doc)
     report = review(plan, docs)
     assert report["top5_alert"] == (below >= 6)
-    if below == 5:
-        mixed_task.check(config, report, mixed_task.score(report))
-    else:
-        with pytest.raises(ValueError, match="needs accuracy review"):
-            mixed_task.check(config, report, mixed_task.score(report))
+    assert (report["kl"] is not None) == (below >= 6)
+    score = mixed_task.score(report)
+    assert service.service_quality_passed(config, score, mixed_review=report)
+    with pytest.raises(ValueError, match="Missing mixed quality review"):
+        service.service_quality_passed(config, score)
+    with pytest.raises(ValueError, match="differs"):
+        service.service_quality_passed(config, score + 1, mixed_review=report)
+
+
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_frozen_mixed_rule_preserves_legacy_parallel_review(tmp_path, adaptive):
+    plan = calibrate(policy=mixed.Policy(ci_half_width_pct=4 if adaptive else None))
+    config = configuration(tmp_path, plan)
+    path = tmp_path / "mixed-baseline.json"
+    legacy = legacy_plan(json.loads(path.read_text()))
+    path.write_text(json.dumps(legacy))
+    with pytest.raises(ValueError, match="baseline changed"):
+        mixed_task.load(config, tmp_path)
+    summary = config["sampling"]["mixed_review"]
+    del summary["schema"], summary["kl_limits"]
+    summary["stable_tokens"] = legacy["stable_tokens"]
+    mixed_task.validate(config)
+    assert service.service_quality_passed(config, 100)
+    assert not service.service_quality_passed(config, 80)
+    with pytest.raises(ValueError):
+        mixed_task.validate(config, new_campaign=True)
+    frozen = mixed_task.load(config, tmp_path)
+    docs = [wave(i) for i in range(7 if adaptive else 3)]
+    assert not mixed.review_window(frozen, docs)["review_required"]
+    for doc in docs:
+        doc["requests"][0]["sample"][2][0] = 1
+    report = mixed.review_window(frozen, docs)
+    assert not report["top5_alert"] and report["prefix"]["alerts"] == ["1"]
+    assert report["review_required"]
+    for doc in docs:
+        doc["requests"][0]["sample"][2][0] = 0
+        lower_overlap(doc, supplement=False)
+    report = mixed.review_window(frozen, docs)
+    assert report["top5_alert"] and not report["prefix"]["alerts"]
+    with pytest.raises(ValueError, match="needs accuracy review"):
+        service.service_quality_passed(config, mixed_task.score(report), mixed_review=report)
 
 
 def test_fixed_private_subset_and_incomplete_evidence():
@@ -177,13 +354,13 @@ def test_fixed_private_subset_and_incomplete_evidence():
     with pytest.raises(ValueError):
         review({**plan, "threshold": 0}, docs)
     with pytest.raises(ValueError):
-        review({**plan, "prefixes": {}}, docs)
+        review({**plan, "kl_limits": {}}, docs)
     docs[0]["requests"][chosen[0] - 1]["sample"][0][1][1][0] = 0
     with pytest.raises(ValueError):
         review(plan, docs)
 
 
-def configuration(protocol, plan, **objective):
+def configuration(protocol, plan, *, business=False, **objective):
     config = settings()
     config["scenarios"] = [
         {"id": "mixed", "requests": 32, "required_successes": 32, "workload": "text"}
@@ -198,7 +375,7 @@ def configuration(protocol, plan, **objective):
         **objective,
     )
     config["ranking"] = ["a"]
-    if not plan["accuracy_first"]:
+    if not (business or plan["accuracy_first"]):
         config["quality"] = mixed_task.quality(plan)
     return mixed_task.configure(config, protocol, plan)
 
@@ -207,13 +384,81 @@ def test_business_quality_precedence_and_frozen_roles(tmp_path):
     plan = calibrate(accuracy_first=True)
     config = configuration(tmp_path, plan)
     validate_service_settings(config, new_campaign=True)
-    mixed_task.check(config, {"review_required": True}, 0)
+    assert not service.service_quality_passed(config, 0, mixed_review={"review_required": False})
+    assert service.service_quality_passed(config, 1, mixed_review={"review_required": True})
     assert mixed_task.load(config, tmp_path)["threshold"] == 0.965
     with pytest.raises(ValueError):
         s4.mode(config, "l0")
     config["sampling"]["candidate"]["warmups"] += 1
     with pytest.raises(ValueError):
         validate_service_settings(config)
+
+
+@pytest.mark.parametrize("accuracy_first", [False, True])
+def test_incomplete_kl_pilots_are_diagnostic_only_for_business_quality(tmp_path, accuracy_first):
+    def pilot(i):
+        doc = wave(i)
+        if i == 2:
+            doc["requests"][0]["sample"][0][1][-1][0] = 99
+        return doc
+
+    plan = calibrate(pilot, accuracy_first=accuracy_first)
+    assert plan["kl_limits"] is None and plan["pilot_kl"][0]["missing"] == 1
+    config = configuration(tmp_path, plan, business=True)
+    frozen = mixed_task.load(config, tmp_path)
+    docs = [wave(i) for i in range(3)]
+    for doc in docs:
+        lower_overlap(doc)
+    report = mixed.review_window(frozen, docs)
+    assert report["kl"]["limits"] is None and report["review_required"]
+    assert service.service_quality_passed(config, 1, mixed_review=report)
+    assert not service.service_quality_passed(config, 0, mixed_review=report)
+    config["quality"] = mixed_task.quality(calibrate())
+    with pytest.raises(ValueError, match="incomplete mixed KL calibration"):
+        mixed_task.validate(config, new_campaign=True)
+
+
+@pytest.mark.parametrize("fault", ["legacy", "different_limits", None])
+def test_new_campaign_validates_mixed_formal_stage_at_freeze(campaign, fault):
+    from tests.apps.test_staged_evaluation import configure as configure_stages
+
+    configure_stages(campaign, limit=2, boundaries=(1,))
+    path = campaign["config"]
+    quick = json.loads(path.read_text())
+    quick["sampling"]["s4_mode"] = "task"
+    path.write_text(json.dumps(quick))
+    protocol = path.parent / "protocol"
+    formal = configuration(protocol, calibrate())
+    formal["protocol_id"] = "formal"
+    summary = formal["sampling"]["mixed_review"]
+    if fault == "legacy":
+        base = protocol / "mixed-baseline.json"
+        base.write_text(json.dumps(legacy_plan(json.loads(base.read_text()))))
+        del summary["schema"], summary["kl_limits"]
+        summary["stable_tokens"] = summary["retained_tokens"]
+    elif fault == "different_limits":
+        summary["kl_limits"]["max"] = 1
+    (protocol / "formal.json").write_text(json.dumps(formal))
+    args = SimpleNamespace(
+        evaluation_config=path, repo=campaign["repo"], protocol=protocol, multistage=True,
+        instructions=path.parent / "TASK.md", include=["engine.py"], rounds=2,
+    )
+    if fault:
+        with pytest.raises(ValueError, match="mixed KL calibration|baseline changed"):
+            prepare_service(campaign["root"], args)
+        assert not campaign["root"].exists()
+    else:
+        prepared = prepare_service(campaign["root"], args)
+        assert prepared["stage_transitions"][0]["settings"] == formal
+
+
+def test_single_sample_comparison_rejects_kl_window_gate_before_dispatch(tmp_path):
+    plan = create_plan(tmp_path / "fixture")
+    plan["evaluation_settings"] = configuration(tmp_path, calibrate())
+    with pytest.raises(ComparisonError, match="window"):
+        validate_comparison_plan(plan)
+    plan["evaluation_settings"]["quality"] = settings()["quality"]
+    validate_comparison_plan(plan)
 
 
 @pytest.mark.parametrize("change", [
@@ -313,9 +558,7 @@ def test_real_task_execution_replays_review_and_respects_quality(campaign, adapt
     policy = mixed.Policy(
         ci_half_width_pct=4.0 if adaptive else None, max_pilots=8 if business else 16
     )
-    config = configuration(protocol, calibrate(policy=policy))
-    if business:
-        config["quality"] = settings()["quality"]
+    config = configuration(protocol, calibrate(policy=policy), business=business)
     (protocol / "sample.json").write_text(json.dumps(wave(0)))
     script = protocol / "protocol.py"
     with script.open("a") as f:
@@ -329,7 +572,11 @@ if phase in ("measure", "quality"):
         rows = data["requests"]
         for row in rows:
             row["request_id"] += f"-{i}"
-        if config["a"] == 70:
+            if config["a"] in (80, 70):
+                for step in row["sample"]:
+                    step.append([[4, -2.0 if config["a"] == 80 else -3.0]])
+                    step[1][-1][0] = 99
+        if config["a"] in (100, 70):
             rows[0]["sample"][0][0] = 1
         scenario = data["scenarios"]["mixed"]
         rate = 200 - config["a"]
@@ -349,17 +596,28 @@ if phase in ("measure", "quality"):
               dict(binding=request, repetition=i, requests=rows))
     elif not business:
         doc.update(dataset="text", scorer="mixed-top5-overlap/v1",
-                   samples=32, unit="%", quality=100)
+                   samples=32, unit="%", quality=80 if config["a"] in (80, 70) else 100)
     write(result_path, doc)
 """)
     start(campaign, config)
+    root = campaign["root"]
+    gate, _ = task_intake.campaign_gate(root / "intake.json")
+    description = gate["task_brief"]["quality_gate"]
+    if business:
+        assert "absolute threshold" in description
+    else:
+        assert "Top-5 overlap >= 96.5%" in description and "truncated KL" in description
+    baseline = json.loads((root / "state.json").read_text())["attempts"][0]
+    assert baseline["execution"]["mixed_review"]["kl"] is None
     first = submit(campaign, a=80)["latest_observation"]
     assert first["selected"] and not first["execution"]["mixed_review"]["review_required"]
+    assert first["execution"]["mixed_review"]["top5_alert"]
+    if not business:
+        assert first["execution"]["quality_score"] == 80 < config["quality"]["threshold"]
     if adaptive:
         ci = first["execution"]["mixed_review"]["median_ci"]
         assert ci["n"] == 7 and ci["converged"]
         assert first["execution"]["measurements"]["values"]["a"] == ci["median"]
-    root = campaign["root"]
     plan = json.loads((root / "plan.json").read_text())
     assert service_evidence.evaluation_reason(root, plan, first) is None
     if adaptive and not business:
@@ -368,13 +626,19 @@ if phase in ("measure", "quality"):
         assert metric["gain_passed"] and not metric["buckets"]["S"]["limits_passed"]
         assert not blocked["selected"] and blocked["assessment"]["verdict"] == "FAIL"
         assert service_evidence.evaluation_reason(root, plan, blocked) is None
-    drift = submit(campaign, a=70, expected=0 if business else 2)["latest_observation"]
-    assert drift["execution"]["mixed_review"]["prefix"]["alerts"] == ["1"]
-    if business:
-        assert drift["selected"] and drift["assessment"]["verdict"] == "PASS"
-        assert service_evidence.evaluation_reason(root, plan, drift) is None
+    if adaptive:
+        drift = submit(campaign, a=70, expected=0 if business else 2)["latest_observation"]
+        assert not drift["execution"]["mixed_review"]["kl"]["passed"]
+        if business:
+            assert drift["selected"] and drift["assessment"]["verdict"] == "PASS"
+            assert service_evidence.evaluation_reason(root, plan, drift) is None
+        else:
+            assert not drift["selected"] and drift["assessment"]["verdict"] == "INCONCLUSIVE"
     else:
-        assert not drift["selected"] and drift["assessment"]["verdict"] == "INCONCLUSIVE"
+        final = call(campaign, "final", "--reason", "Confirm the selected candidate")["final"]
+        assert final["assessment"]["verdict"] == "PASS"
+        assert final["execution"]["quality_score"] == 80
+        assert service_evidence.evaluation_reason(root, plan, final) is None
     record = next(r for r in collect_settlement(root)["records"]
                   if r["attempt_id"] == first["attempt_id"])
     assert not record["gaps"] and record["current_eligible"]
@@ -394,7 +658,7 @@ if phase in ("measure", "quality"):
             assert (directory / "requests.json").is_file()
     path = root / first["path"] / "execution/measure-001/requests.json"
     rows = json.loads(path.read_text())
-    rows["requests"][0]["sample"][0][0] = 1
+    rows["requests"][0]["sample"][0][2][0][1] = -3
     path.write_text(json.dumps(rows))
     assert (
         service_evidence.evaluation_reason(root, plan, first) == "unverifiable_evaluation_evidence"
@@ -403,8 +667,8 @@ if phase in ("measure", "quality"):
                    for r in collect_settlement(root)["records"])
 
 
-def test_optional_cross_boot_prefixes_keep_the_first_schedule_and_threshold():
-    initial = calibrate()
+def test_legacy_cross_boot_prefixes_keep_the_first_schedule_and_threshold():
+    initial = legacy_plan(calibrate())
     binding = PILOT
     docs = [wave(i) for i in range(3)]
     for d in docs:
@@ -476,13 +740,10 @@ def test_crossing_probability_for_repeated_looks():
 
 
 def test_replay_reconstructs_each_pilot_prefix_even_if_total_coverage_is_unchanged():
-    def pilot(i):
-        doc = wave(i)
-        if i == 2:
-            doc["requests"][0]["sample"][3][0] = 1
-        return doc
-
-    plan = calibrate(pilot)
+    plan = legacy_plan(calibrate())
+    plan["pilot_first_difference"]["1"][0] = 4
+    plan["stable_tokens"] -= len(plan["prefixes"]["1"]) - 3
+    plan["prefixes"]["1"] = [0, 0, 0]
     mixed.validate_plan(plan)
     assert plan["pilot_first_difference"]["1"] == [4, None, None, None, None]
     assert plan["prefixes"]["1"] == [0, 0, 0]
@@ -500,8 +761,11 @@ def test_frozen_pilot_cannot_be_replaced_and_legacy_replay_remains_available(tmp
     path.write_text(json.dumps(frozen))
     with pytest.raises(ValueError, match="baseline changed"):
         mixed_task.load(config, tmp_path)
+    frozen = legacy_plan(frozen)
     del frozen["pilot_binding"], frozen["pilot_first_difference"]
-    del config["sampling"]["mixed_review"]["pilot_binding"]
+    summary = config["sampling"]["mixed_review"]
+    del summary["pilot_binding"], summary["schema"], summary["kl_limits"]
+    summary["stable_tokens"] = frozen["stable_tokens"]
     path.write_text(json.dumps(frozen))
     legacy = mixed_task.load(config, tmp_path)
     assert mixed.review_window(legacy, [wave(i) for i in range(3)])["median"] == 100
@@ -513,7 +777,7 @@ def test_frozen_pilot_cannot_be_replaced_and_legacy_replay_remains_available(tmp
     {"revision": "other"}, {"conditions": {"model": "other"}}, {"effective_config": {"tp": 1}},
 ])
 def test_matching_boots_cannot_replace_the_original_pilot(change):
-    plan = mixed.calibrate(wave, workload_sha256=CORPUS)
+    plan = legacy_plan(mixed.calibrate(wave, workload_sha256=CORPUS))
     other = {**PILOT, **change}
     docs = [wave(i) for i in range(7)]
     for doc in docs:
@@ -533,7 +797,7 @@ def test_matching_boots_cannot_replace_the_original_pilot(change):
     ("revision", 1), ("service_id", " "),
 ])
 def test_missing_or_malformed_launch_evidence(field, value):
-    plan = calibrate()
+    plan = legacy_plan(calibrate())
     a, b = ({**PILOT, "service_id": s} for s in ("a", "b"))
     first = activation(a, [100] * 3)
     for binding in (a, b):
@@ -558,7 +822,8 @@ def test_explicit_empty_config_and_independent_activation_records():
     a = activation({**pilot, "service_id": "a"}, [100] * 3)
     b = activation({**pilot, "service_id": "b"}, [101] * 3)
     assert mixed.summarize_aa(plan, [a, b])["baseline_samples"] == [100, 101]
-    mixed.confirm_prefixes(plan, a[1], pilot_binding=pilot, workload_sha256=CORPUS)
+    with pytest.raises(ValueError, match="does not use prefix"):
+        mixed.confirm_prefixes(plan, a[1], pilot_binding=pilot, workload_sha256=CORPUS)
     with pytest.raises(ValueError, match="Unbound"):
         mixed.summarize_aa(plan, [a, (b[0], a[1], CORPUS)])
     with pytest.raises(ValueError, match="Unbound"):
@@ -597,8 +862,10 @@ def test_aa_preserves_nested_json_types_across_launches_and_waves(field):
     with pytest.raises(ValueError, match="incompatible"):
         review(plan, b[1])
     with pytest.raises(ValueError, match="pilot identity"):
-        mixed.confirm_prefixes(plan, a[1], pilot_binding={**changed, "service_id": "pilot"},
-                               workload_sha256=CORPUS)
+        mixed.confirm_prefixes(
+            legacy_plan(plan), a[1], pilot_binding={**changed, "service_id": "pilot"},
+            workload_sha256=CORPUS,
+        )
 
 
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), (1,), {1: "one"}])
@@ -646,10 +913,10 @@ def test_aa_rejects_unmatched_or_unfinished_windows():
 
 def test_each_boot_stops_independently_and_replay_requires_earliest_stop():
     plan = mixed.calibrate(wave, workload_sha256=CORPUS)
-    assert plan["schema"] == "mixed-baseline/v2"
+    assert plan["schema"] == "mixed-baseline/v3"
     assert plan["median_ci"]["n"] == 7 and plan["sampling"] == {"warmups": 1, "repetitions": 16}
     assert plan["policy"]["ci_half_width_pct"] == 4.0
-    assert plan["threshold"] == 0.965 and plan["stable_tokens"] == 928
+    assert plan["threshold"] == 0.965 and plan["kl_limits"] == {"mean": 0, "max": 0}
     calls = []
 
     def collect_one(i):
