@@ -313,6 +313,8 @@ def _interrupted_round(tmp_path, monkeypatch, total):
 
     def check_events(started, charged, selected):
         launches = starts.read_text(encoding="utf-8").splitlines()
+        counts = len(launches), len(reservations), len(charges), len(admissions)
+        assert counts == (len(started), len(started), len(charged), len(selected))
         assert submissions == started
         assert launches == started
         assert reservations == started
@@ -326,7 +328,6 @@ def _interrupted_round(tmp_path, monkeypatch, total):
         assert state["selected_rule"] == (admissions[0] if admissions else H0_RECEIPT)
         if selected:
             assert state["frozen_candidate"]["round_record"]["job_id"] == selected[0]
-        return len(launches), len(reservations), len(charges), len(admissions)
 
     inputs = dict(
         evidence_inputs=evidence,
@@ -429,36 +430,34 @@ def test_interrupted_call_budget_reservation_and_recovery_without_resend(tmp_pat
 
 def test_next_round_with_exact_budget_while_original_job_is_unknown(tmp_path, monkeypatch):
     restarted, inputs, lost, replies, check_events = _interrupted_round(tmp_path, monkeypatch, 12)
-    original = restarted.status()["budget"]
+    original = restarted.status()
     queries = []
     step = restarted.run_round(**inputs, provider_reconcile_fn=queries.append)
     assert queries == [lost]
-    started, charged, selected = [lost], [], []
     if step["outcome"] == "frozen_for_holdout":
-        new = step["round"]["job_id"]
-        assert new != lost
-        started.append(new)
-        charged.append(new)
-        gate = restarted.run_holdout_gate(
+        restarted.run_holdout_gate(
             evaluate_holdout_fn=lambda cand: _make_report("heldout", "improved"),
             gate_holdout_fn=evaluate_holdout_gate,
         )
-        if gate["decision"] == "accept_h1":
-            selected.append(new)
 
-    budget = restarted.status()["budget"]
-    assert budget["active_reservations"] == original["active_reservations"]
-    assert budget["uncertain_calls"] == original["uncertain_calls"]
-    counts = check_events(started, charged, selected)
-    print("original job unresolved", step["outcome"], "starts/reservations/charges/admissions",
-          counts)
+    pending = restarted.status()
+    first = original["rounds"][0]
+    receipt = Path(original["root"]) / first["delivery_receipt_path"]
+    assert json.loads(receipt.read_text(encoding="utf-8")) == first["delivery_receipt"]
+    assert pending["rounds"][0]["delivery_receipt"] == first["delivery_receipt"]
+    assert pending["budget"]["active_reservations"] == original["budget"]["active_reservations"]
+    assert pending["budget"]["uncertain_calls"] == original["budget"]["uncertain_calls"]
+    check_events([lost], [], [])
+    assert pending["current_round"] == original["current_round"]
+    assert pending["frozen_candidate"] is None
+    assert not pending["holdout_claimed"]
     recovered = restarted.reconcile_uncertain_calls(reconcile_fn=replies.get)
     assert recovered["state"]["budget"]["reserved_units"] == 0
     assert recovered["state"]["budget"]["uncertain_calls"] == []
-    check_events(started, [*charged, lost], selected)
+    check_events([lost], [lost], [])
     replay = restarted.reconcile_uncertain_calls(reconcile_fn=replies.get)
     assert replay == {"reconciled": [], "state": recovered["state"]}
-    check_events(started, [*charged, lost], selected)
+    check_events([lost], [lost], [])
 
 
 def test_out_of_range_inconclusive_rerun_failure_and_single_use_holdout(tmp_path):

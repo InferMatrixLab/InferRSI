@@ -824,6 +824,11 @@ def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
     save = adapter._save
     before = None
 
+    def advance_past_deadline(deadline):
+        clock = SimpleNamespace(time=lambda: deadline + 0.25, monotonic=time.monotonic)
+        monkeypatch.setattr(work_control, "time", clock)
+        monkeypatch.setattr(vats, "time", clock)
+
     def save_and_deliver(operation, binding, result):
         nonlocal before
         if binding.get("check") != "quality":
@@ -840,12 +845,10 @@ def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
             result = result | {"elapsed_ms": ticket["cap_ms"] + 1}
         result = save(operation, binding, result)
         before = doc, current, operation, child, result
+        assert time.time() < deadline
+        assert deadline + 0.25 < doc["deadline"]
         if delivery.startswith("late-"):
-            assert time.time() < deadline
-            assert deadline + 0.25 < doc["deadline"]
-            clock = SimpleNamespace(time=lambda: deadline + 0.25, monotonic=time.monotonic)
-            monkeypatch.setattr(work_control, "time", clock)
-            monkeypatch.setattr(vats, "time", clock)
+            advance_past_deadline(deadline)
         if delivery.endswith("recovery"):
             raise ConnectionError("lost quality response")
         return result
@@ -888,6 +891,7 @@ def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
         assert release["at"] < ticket["deadline"]
         assert evidence["quality"].attempt.attempt_id == operation
         assert record["selected"] == child
+        advance_past_deadline(ticket["deadline"])
     elif delivery == "overrun":
         assert after["blocked"] and evidence == tree.evidence(previous, child)
         assert record["selected"] == root.root_id
@@ -895,11 +899,6 @@ def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
         assert ticket["actual_ms"] <= (ticket["deadline"] - ticket["started_at"]) * 1000
         assert ticket["deadline"] < release["at"] < after["deadline"]
         assert record["selected"] == tree.accept(current).candidate_id
-        print(
-            delivery, "receipts", len(previous.receipts), "->", len(current.receipts),
-            "quality admitted", "quality" in evidence,
-            "child selected", record["selected"] == child,
-        )
 
     usage = dict(actual_ms=result["elapsed_ms"], cleanup_verified=True)
     assert control.settle("campaign", operation, result, **usage) == after
@@ -909,6 +908,11 @@ def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
     search.recover()
     assert search.read()[0] == after
     assert [call.args[1] for call in verify.call_args_list] == ["objective", "quality"]
+    assert verify.call_args.args[2] == operation
+    if delivery.startswith("late-"):
+        assert ("quality" in evidence, record["selected"] == child) == (False, False)
+        assert evidence == tree.evidence(previous, child)
+        assert record["selected"] == root.root_id
 
 
 def test_durable_accept_recovers_without_another_policy_decision(runtime, monkeypatch):
