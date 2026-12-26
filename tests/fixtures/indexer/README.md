@@ -18,3 +18,7 @@ either split above.
 The [scoped inference study](inference/scoped/README.md) records a separate
 paired comparison, including the failed candidate and both blind judgments.
 Its released splits are spent.
+
+The [explicit conflict study](inference/explicit/README.md) narrows the
+question to incidents with a named device and workload. Its separately
+sampled cases are also spent. Audit the saved observations offline.
