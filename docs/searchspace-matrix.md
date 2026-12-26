@@ -336,7 +336,7 @@ third authoritative matrix. Narrow offline checks do not promote skills.
 - vLLM-Ascend ACLGraph runtime (effective dispatch, caller-owned replay buffers, branch-specific ordering and capture-resource proposals)
 - TorchNPU device/host allocator lifecycles (separate memory domains/counters, stream-use versus ordering, feature gates and unresolved conflicts)
 
-**Skill count (historical `opus/meta-skill-bootstrap` snapshot):** 36 branch-added candidate skills + 5 inherited skills = 41 skill directories. All branch-added skills remain `status: candidate`; inherited skills retain their original metadata. None promoted. The current reviewed registry has 98 entries (`skill-index.json`, see #1890/#1910); this section preserves the original branch list.
+**Skill count (historical `opus/meta-skill-bootstrap` snapshot):** 36 branch-added candidate skills + 5 inherited skills = 41 skill directories. All branch-added skills remain `status: candidate`; inherited skills retain their original metadata. None promoted. The reviewed registry count is in `skill-index.json` (96 entries after #1519 R4 Phase B; 98 after #1890/#1910); this section preserves the original branch list.
 
 The five wave-8 additions are Dot bundle-mediated code/docs intelligence, not
 paper extraction or measured gains. Their source pins are independent; no
