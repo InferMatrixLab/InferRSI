@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -242,15 +244,15 @@ def test_tampered_redacted_and_heldout_evidence_refusals(tmp_path):
         )
 
 
-def test_interrupted_call_budget_reservation_and_recovery_without_resend(tmp_path):
-    """#460 §4.5: dropped response, restart recovery, no resend, and 10/6/5 budget reservation."""
+def _interrupted_round(tmp_path, monkeypatch, total):
+    from inferrsi.harness.manager.search import indexer_evolution
+
     cap_path, cap_sha = _write_verified_capture(tmp_path / "cap.json", "cap1", "dev evidence")
     evidence = [{"evidence_id": "cap1", "split": "development", "path": cap_path}]
 
-    # Amy's v2.1 reservation scenario: total=10, reserve=6, drop receipt, request 5 -> decline.
     config = validate_evolution_config({
         "max_rounds": 3,
-        "total_budget_units": 10.0,
+        "total_budget_units": total,
         "call_reservation_units": 6.0,
         "context_bytes": 65536,
     })
@@ -263,115 +265,199 @@ def test_interrupted_call_budget_reservation_and_recovery_without_resend(tmp_pat
         space_sha256=SPACE.digest(),
     )
 
-    class StandInProvider:
-        def __init__(self):
-            self.submit_calls = []
-            self.server_records = {}
+    plan = controller.frozen_plan()
+    starts = tmp_path / "worker-starts"
+    reservations, charges, admissions = [], [], []
+    active = set()
+    spent = 0
+    write = indexer_evolution.durable_write_json
 
-        def submit_drop_first(self, job_id, handoff, delivery_receipt):
-            self.submit_calls.append(job_id)
-            if len(self.submit_calls) == 1:
-                # Server actually received and completed it, but response dropped in transit.
-                self.server_records[job_id] = {
-                    "job_id": job_id,
-                    "session_id": "provider-sess-001",
-                    "state": "completed",
-                    "budget_units_used": 2.0,
-                    "usage": {"input_tokens": 300, "output_tokens": 120},
-                    "proposal": _proposal_for("cand-r1", 6.0, "cap1", cap_sha),
-                }
-                return None
-            return {
-                "job_id": job_id,
-                "session_id": f"provider-sess-{len(self.submit_calls):03d}",
-                "state": "completed",
-                "budget_units_used": 2.0,
-                "usage": {"input_tokens": 250, "output_tokens": 100},
-                "proposal": _proposal_for("cand-r2", 5.0, "cap1", cap_sha),
-            }
+    def observe_write(path, payload, *, exclusive=False):
+        nonlocal active, spent
+        write(path, payload, exclusive=exclusive)
+        if path == run_dir / "state.json":
+            budget = payload["budget"]
+            current = set(budget["active_reservations"])
+            reservations.extend(current - active)
+            active = current
+            if budget["spent_units"] > spent:
+                charges.append((budget["settled_job_ids"][-1], budget["spent_units"] - spent))
+            spent = budget["spent_units"]
+        elif path == run_dir / "selected_policy.json" and payload != H0_RECEIPT:
+            admissions.append(payload)
 
-        def lookup(self, job_id):
-            return self.server_records.get(job_id)
+    monkeypatch.setattr(indexer_evolution, "durable_write_json", observe_write)
+    submissions = []
+    replies = {}
 
-    provider = StandInProvider()
-    step1 = controller.run_round(
+    def submit(job_id, handoff, delivery_receipt):
+        submissions.append(job_id)
+        assert job_id in active
+        with starts.open("ab") as stream:
+            subprocess.run(
+                [sys.executable, "-c", "import sys; print(sys.argv[1])", job_id],
+                stdout=stream, check=True, timeout=10,
+            )
+        first = len(submissions) == 1
+        replies[job_id] = {
+            "job_id": job_id,
+            "session_id": f"provider-sess-{len(submissions):03d}",
+            "state": "completed",
+            "budget_units_used": 2.0,
+            "usage": {"input_tokens": 300, "output_tokens": 120},
+            "proposal": _proposal_for(
+                "cand-r1" if first else "cand-r2", 6.0 if first else 5.0, "cap1", cap_sha,
+            ),
+        }
+        return None if first else replies[job_id]
+
+    def check_events(started, charged, selected):
+        launches = starts.read_text(encoding="utf-8").splitlines()
+        counts = len(launches), len(reservations), len(charges), len(admissions)
+        assert counts == (len(started), len(started), len(charged), len(selected))
+        assert submissions == started
+        assert launches == started
+        assert reservations == started
+        assert charges == [(job, 2.0) for job in charged]
+        assert admissions == [_build_cand(replies[job]["proposal"]) for job in selected]
+        state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+        budget = state["budget"]
+        assert budget["settled_job_ids"] == charged
+        assert budget["spent_units"] == 2 * len(charged)
+        assert set(budget["active_reservations"]) == set(started) - set(charged)
+        assert state["selected_rule"] == (admissions[0] if admissions else H0_RECEIPT)
+        if selected:
+            assert state["frozen_candidate"]["round_record"]["job_id"] == selected[0]
+
+    inputs = dict(
         evidence_inputs=evidence,
         validate_proposal_fn=_validate_prop,
         build_candidate_fn=_build_cand,
         evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
         select_dev_fn=select_development_candidate,
         check_rerun_fn=check_rerun_agreement,
-        provider_submit_fn=provider.submit_drop_first,
+        provider_submit_fn=submit,
     )
+    step1 = controller.run_round(**inputs)
     assert step1["outcome"] == "interrupted_uncertain"
     assert step1["reason"] == "provider_response_lost"
+    assert "provider_error" not in step1["round"]
     lost_job_id = step1["job_id"]
-    assert len(provider.submit_calls) == 1
+    check_events([lost_job_id], [], [])
 
     # Simulate process restart: fresh controller instance on the same directory.
     restarted = IndexerEvolutionController(run_dir)
     st = restarted.status()
+    assert restarted.frozen_plan() == plan
+    assert st == step1["state"]
     assert st["status"] == "blocked"
     assert st["budget"]["reserved_units"] == pytest.approx(6.0)
-    assert st["budget"]["effective_remaining_units"] == pytest.approx(4.0)
+    assert st["budget"]["effective_remaining_units"] == pytest.approx(total - 6)
     assert st["budget"]["usage_tokens_known"] is False
-    assert st["budget"]["uncertain_calls"][0]["usage"] is None
+    uncertain, = st["budget"]["uncertain_calls"]
+    assert uncertain["job_id"] == lost_job_id and uncertain["usage"] is None
+    assert uncertain["status"] == "unreconciled"
     assert st["selected_rule"] == H0_RECEIPT
 
     # Underlying _agent_sessions job refuses a second dispatch (may_create=False).
     job_session_dir = Path(st["budget"]["active_reservations"][lost_job_id]["job_dir"])
     assert dispatch_agent_session(job_session_dir)["may_create"] is False
 
+    queries = []
+
+    def still_unknown(job_id):
+        queries.append(job_id)
+        with pytest.raises(BlockingIOError):
+            controller.run_round(**inputs)
+
+    for _ in range(2):
+        unknown = restarted.reconcile_uncertain_calls(reconcile_fn=still_unknown)
+        assert unknown["reconciled"] == []
+        assert unknown["state"] == st
+        check_events([lost_job_id], [], [])
+    assert queries == [lost_job_id, lost_job_id]
+    with pytest.raises(ValueError, match="does not match dispatched"):
+        restarted.reconcile_uncertain_calls(
+            reconcile_fn=lambda job: replies[job] | {"job_id": "unrelated"},
+        )
+    assert restarted.status() == st
+    check_events([lost_job_id], [], [])
+    return restarted, inputs, lost_job_id, replies, check_events
+
+
+def test_interrupted_call_budget_reservation_and_recovery_without_resend(tmp_path, monkeypatch):
+    """#460 §4.5: dropped response, restart recovery, no resend, and 10/6/5 budget reservation."""
+    restarted, inputs, lost, replies, check_events = _interrupted_round(tmp_path, monkeypatch, 10)
+
     # Requesting 5 units while 6 are reserved out of 10 (leaving 4) MUST be declined.
-    declined = restarted.run_round(
-        evidence_inputs=evidence,
-        validate_proposal_fn=_validate_prop,
-        build_candidate_fn=_build_cand,
-        evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
-        select_dev_fn=select_development_candidate,
-        check_rerun_fn=check_rerun_agreement,
-        provider_submit_fn=provider.submit_drop_first,
-        call_reservation_units=5.0,
-    )
+    declined = restarted.run_round(**inputs, call_reservation_units=5.0)
     assert declined["outcome"] == "declined"
     assert declined["reason"] == "budget_reservation_held"
-    assert len(provider.submit_calls) == 1  # ZERO resends!
+    check_events([lost], [], [])
 
-    # Unbounded call reservation is also refused.
-    unbounded = restarted.run_round(
-        evidence_inputs=evidence,
-        validate_proposal_fn=_validate_prop,
-        build_candidate_fn=_build_cand,
-        evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
-        select_dev_fn=select_development_candidate,
-        check_rerun_fn=check_rerun_agreement,
-        provider_submit_fn=provider.submit_drop_first,
-        call_reservation_units=math.inf,
-    )
+    unbounded = restarted.run_round(**inputs, call_reservation_units=math.inf)
     assert unbounded["outcome"] == "declined"
     assert unbounded["reason"] == "unbounded_call_reservation"
+    check_events([lost], [], [])
 
-    # Reconcile by original verifiable job_id without creating a second call!
-    rec = restarted.reconcile_uncertain_calls(reconcile_fn=provider.lookup)
-    assert len(provider.submit_calls) == 1
+    rec = restarted.reconcile_uncertain_calls(reconcile_fn=replies.get)
+    assert rec["reconciled"][0]["job_id"] == lost
     assert rec["reconciled"][0]["status"] == "reconciled"
     assert rec["state"]["budget"]["reserved_units"] == pytest.approx(0.0)
     assert rec["state"]["budget"]["spent_units"] == pytest.approx(2.0)
     assert rec["state"]["budget"]["effective_remaining_units"] == pytest.approx(8.0)
+    check_events([lost], [lost], [])
+    replay = restarted.reconcile_uncertain_calls(reconcile_fn=replies.get)
+    assert replay == {"reconciled": [], "state": rec["state"]}
+    check_events([lost], [lost], [])
 
     # Now 8.0 >= 5.0, so a 5-unit round succeeds cleanly.
-    step2 = restarted.run_round(
-        evidence_inputs=evidence,
-        validate_proposal_fn=_validate_prop,
-        build_candidate_fn=_build_cand,
-        evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
-        select_dev_fn=select_development_candidate,
-        check_rerun_fn=check_rerun_agreement,
-        provider_submit_fn=provider.submit_drop_first,
-        call_reservation_units=5.0,
-    )
+    step2 = restarted.run_round(**inputs, call_reservation_units=5.0)
     assert step2["outcome"] == "frozen_for_holdout"
-    assert len(provider.submit_calls) == 2
+    new = step2["round"]["job_id"]
+    assert new != lost
+    check_events([lost, new], [lost, new], [])
+    gate = dict(
+        evaluate_holdout_fn=lambda cand: _make_report("heldout", "improved"),
+        gate_holdout_fn=evaluate_holdout_gate,
+    )
+    assert restarted.run_holdout_gate(**gate)["decision"] == "accept_h1"
+    check_events([lost, new], [lost, new], [new])
+    with pytest.raises(ValueError, match="single-use"):
+        restarted.run_holdout_gate(**gate)
+    check_events([lost, new], [lost, new], [new])
+
+
+def test_next_round_with_exact_budget_while_original_job_is_unknown(tmp_path, monkeypatch):
+    restarted, inputs, lost, replies, check_events = _interrupted_round(tmp_path, monkeypatch, 12)
+    original = restarted.status()
+    queries = []
+    step = restarted.run_round(**inputs, provider_reconcile_fn=queries.append)
+    assert queries == [lost]
+    if step["outcome"] == "frozen_for_holdout":
+        restarted.run_holdout_gate(
+            evaluate_holdout_fn=lambda cand: _make_report("heldout", "improved"),
+            gate_holdout_fn=evaluate_holdout_gate,
+        )
+
+    pending = restarted.status()
+    first = original["rounds"][0]
+    receipt = Path(original["root"]) / first["delivery_receipt_path"]
+    assert json.loads(receipt.read_text(encoding="utf-8")) == first["delivery_receipt"]
+    assert pending["rounds"][0]["delivery_receipt"] == first["delivery_receipt"]
+    assert pending["budget"]["active_reservations"] == original["budget"]["active_reservations"]
+    assert pending["budget"]["uncertain_calls"] == original["budget"]["uncertain_calls"]
+    check_events([lost], [], [])
+    assert pending["current_round"] == original["current_round"]
+    assert pending["frozen_candidate"] is None
+    assert not pending["holdout_claimed"]
+    recovered = restarted.reconcile_uncertain_calls(reconcile_fn=replies.get)
+    assert recovered["state"]["budget"]["reserved_units"] == 0
+    assert recovered["state"]["budget"]["uncertain_calls"] == []
+    check_events([lost], [lost], [])
+    replay = restarted.reconcile_uncertain_calls(reconcile_fn=replies.get)
+    assert replay == {"reconciled": [], "state": recovered["state"]}
+    check_events([lost], [lost], [])
 
 
 def test_out_of_range_inconclusive_rerun_failure_and_single_use_holdout(tmp_path):
