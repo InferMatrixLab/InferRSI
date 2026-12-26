@@ -49,7 +49,7 @@
       "description": "Patterns for porting LLM/VLM model adapters to Ascend NPU: FP8 checkpoint handling, KV replication with TP, multimodal feature validation order, graph mode startup, and feature-status reporting. Source-grounded from vllm-ascend production experience. Use when adapting a new model checkpoint to run on Ascend via vllm-ascend or a similar framework.\n"
     },
     "files": {
-      "SKILL.md": "64d9c5ae031ae55674862765a17195b19e749d721fc5d3e7c7abefd3b35e1152",
+      "SKILL.md": "fa9b38699bacb1fd07ec0334f488a33a91a5e1ca6226ebd74238d73a0c04c8c6",
       "references/msmodelslim-deepseek-w4a8.md": "8cfae39536e0a012b2a53caa75c66fcc8caf0da835bfd274813de6981ab8425f",
       "references/source-notes.md": "500966fe5ddd3b52bb8405b406ba9c707b5e68c0ec8317f8b1ac8c109d38936b"
     }
