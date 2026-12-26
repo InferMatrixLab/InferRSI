@@ -129,6 +129,46 @@ def test_validate_evolution_config_accepts_valid_and_rejects_invalid():
             validate_evolution_config(cfg)
 
 
+@pytest.mark.parametrize("version", [True, 1.0, 0, 2, 3, None])
+def test_proposal_rejects_unknown_or_incompatible_parent_version(version):
+    parent = dict(PARENT, version=version)
+    with pytest.raises(ValueError, match="parent ranking"):
+        validate_proposal_envelope(
+            _valid_proposal(), parent_receipt=parent, delivery_receipt=DELIVERY,
+        )
+
+
+def test_incomplete_vectors_do_not_get_a_key():
+    partial = dict(PARENT["weights"], scenario_mismatch_weight=0.5)
+    with pytest.raises(ValueError, match="weight vector"):
+        canonical_weight_key(partial)
+
+
+@pytest.mark.parametrize("field", [
+    "repo_mismatch_weight", "architecture_mismatch_weight", "neutral_normalization_weight",
+])
+def test_structural_edits_require_v2_and_have_distinct_vector_keys(field):
+    proposal = _valid_proposal()
+    proposal["weight_overrides"] = {field: 0.5}
+    weights = dict(PARENT["weights"], repo_mismatch_weight=0.0, scenario_mismatch_weight=0.0,
+                   backend_mismatch_weight=1.0)
+    if field not in weights:
+        weights.update(architecture_mismatch_weight=0, neutral_normalization_weight=0)
+    parent = dict(PARENT, version=2, weights=weights)
+    with pytest.raises(ValueError, match="unsupported weight"):
+        validate_proposal_envelope(proposal, parent_receipt=PARENT, delivery_receipt=DELIVERY)
+    validated = validate_proposal_envelope(
+        proposal, parent_receipt=parent, delivery_receipt=DELIVERY,
+    )
+    updated = {**weights, **validated["weight_overrides"]}
+    assert updated[field] == 0.5
+    assert len({canonical_weight_key(w) for w in (PARENT["weights"], weights, updated)}) == 3
+    for invalid in (-0.1, 1.01, True, math.inf, 10**400):
+        proposal["weight_overrides"] = {field: invalid}
+        with pytest.raises(ValueError, match="weight"):
+            validate_proposal_envelope(proposal, parent_receipt=parent, delivery_receipt=DELIVERY)
+
+
 def test_validate_proposal_envelope_enforces_delivery_boundary_and_schema():
     validated = validate_proposal_envelope(
         _valid_proposal(), parent_receipt=PARENT, delivery_receipt=DELIVERY,

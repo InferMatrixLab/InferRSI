@@ -1,0 +1,16 @@
+{
+  "config_sha256": "8139854381567fa19acbba8429c26b8956e5b70b31cf0bc060e802ecd73e7765",
+  "id": "study-932-v2",
+  "version": 2,
+  "weights": {
+    "applicability": 2.0,
+    "backend_mismatch_weight": 1.0,
+    "body": 1.0,
+    "findings": 4.0,
+    "repo_mismatch_weight": 1.0,
+    "scenario_mismatch_weight": 1.0,
+    "summary": 4.0,
+    "tags": 4.0,
+    "title": 5.0
+  }
+}

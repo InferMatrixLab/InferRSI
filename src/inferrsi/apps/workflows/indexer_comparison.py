@@ -23,7 +23,6 @@ from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.atomic.ranking_policy import (
     DEFAULT_RANKING_POLICY,
     MANAGED_RANKING_POLICIES,
-    RANKING_VERSION,
     RankingPolicy,
     RankingSpace,
 )
@@ -147,10 +146,6 @@ def _space_from_document(document: Mapping) -> RankingSpace:
     allowed = {"version", "bounds", "base", "fixed", "space_sha256"}
     if not isinstance(document, Mapping) or document.keys() - allowed:
         raise ValueError("Ranking space document contains unknown fields")
-    if "version" in document and (
-        type(document["version"]) is not int or document["version"] != RANKING_VERSION
-    ):
-        raise ValueError(f"Unsupported ranking space version: {document['version']!r}")
     if "bounds" not in document:
         raise ValueError("Ranking space document requires bounds")
     base = (
@@ -158,6 +153,10 @@ def _space_from_document(document: Mapping) -> RankingSpace:
         if "base" in document
         else DEFAULT_RANKING_POLICY
     )
+    if "version" in document and (
+        type(document["version"]) is not int or document["version"] != base.version
+    ):
+        raise ValueError(f"Unsupported ranking space version: {document['version']!r} for base")
     space = RankingSpace(bounds=document["bounds"], base=base)
     if "fixed" in document:
         expected_fixed = space.document()["fixed"]
@@ -641,12 +640,17 @@ def compare_indexer_policies(
     }
 
     metadata = {
-        "scoring_version": RANKING_VERSION,
         "baseline_policy": base_meta,
         "candidate_policy": cand_meta,
         "corpora": corpora_meta,
         "context_bytes_override": context_bytes_override,
     }
+    if base_policy.version == cand_policy.version:
+        metadata["scoring_version"] = base_policy.version
+    else:
+        metadata["scoring_versions"] = {
+            "baseline": base_policy.version, "candidate": cand_policy.version,
+        }
     if atomic is not None:
         metadata["knowledge_generation"] = atomic.generation
     if suite_sha256 is not None:

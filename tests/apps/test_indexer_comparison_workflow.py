@@ -104,6 +104,54 @@ def test_cli_indexer_compare_runs_on_dev_fixture_and_replays_cleanly(tmp_path, c
         assert replayed["replayed"]["scoring_matches"] is True
 
 
+@pytest.mark.parametrize("scoped", [False, True])
+def test_compare_v1_with_v2_records_exact_versions_and_replays_both(tmp_path, scoped):
+    controls = {
+        "architecture_mismatch_weight": 1, "neutral_normalization_weight": 0,
+    } if scoped else {}
+    root = REPO_ROOT / "tests/fixtures/indexer/ranking-corpus"
+    space = RankingSpace(
+        bounds={"scenario_mismatch_weight": (0.0, 1.0, 0.5)},
+        base=RankingPolicy("v2-base", controls, version=2),
+    )
+    candidate = space.apply("v2-probe", {"scenario_mismatch_weight": 0.5})
+    suite = {
+        "schema_version": 1,
+        "cases": [{
+            "id": "probe", "split": "development", "query": "qxrankprobe",
+            "filters": {"kind": "case"}, "limit": 2, "context_bytes": 2048,
+            "relevant_ids": ["case.alternate"],
+        }],
+    }
+    report = compare_indexer_policies(
+        query_suite=suite, skill_root=root, baseline_name="default",
+        candidate_file=_write_json(tmp_path / "v2.json", candidate.receipt()),
+        space_file=_write_json(tmp_path / "space.json", space.document()),
+    )
+    assert "scoring_version" not in report["metadata"]
+    versions = {"baseline": 1, "candidate": 2}
+    assert report["metadata"]["scoring_versions"] == versions
+    corpus = load_corpus(root, kinds=("case",))
+    reader = KnowledgeReader(skill_root=root)
+    for arm, version in versions.items():
+        result = report["cases"][0][arm]
+        binding = result["replay_binding"]
+        assert binding["scoring_version"] == binding["ranking_policy"]["version"] == version
+        replayed = verify_replay(
+            binding,
+            {
+                "items": result["ranked_items"],
+                "delivered": result["delivered_refs"],
+                "omitted": result["omitted_refs"],
+            },
+            corpus,
+            pack=lambda hits, pol, budget: reader.pack_find_hits(
+                hits, cue="qxrankprobe", limit=2, context_bytes=budget, ranking_policy=pol,
+            ),
+        )
+        assert replayed["state"] == "reproduced"
+
+
 def test_context_bytes_override_changes_delivery_and_is_recorded(tmp_path):
     suite = {
         "schema_version": 1,
@@ -151,6 +199,27 @@ def test_context_bytes_override_changes_delivery_and_is_recorded(tmp_path):
     assert tiny["summary"]["baseline"]["complete_delivery_rate"] == 0.0
     assert tiny["metadata"]["context_bytes_override"] == 1
     assert tiny["cases"][0]["context_bytes"] == 1
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_cli_refuses_symlink_candidate_with_zero_writes(tmp_path, capsys, version):
+    valid = _write_json(tmp_path / "valid.json", RankingPolicy("ok", version=version).receipt())
+    symlink = tmp_path / "sym.json"
+    try:
+        symlink.symlink_to(valid)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("This Windows account cannot create symbolic links")
+        raise
+    target = tmp_path / "never_written.json"
+    with pytest.raises(SystemExit) as exc:
+        main([
+            "benchmarks", "indexer-compare", "--queries", str(DEV_FIXTURE),
+            "--candidate-file", str(symlink), "--installed-library", "--output", str(target),
+        ])
+    assert exc.value.code == 2
+    assert "regular JSON file" in capsys.readouterr().err
+    assert not target.exists()
 
 
 def test_cli_negative_cases_refuse_with_zero_writes(tmp_path, capsys):
@@ -242,8 +311,10 @@ def test_cli_negative_cases_refuse_with_zero_writes(tmp_path, capsys):
         tmp_path / "valid.json",
         RankingPolicy("p1-ok", {"applicability": 3.0}).receipt(),
     )
-    symlink_cand = tmp_path / "sym.json"
-    symlink_cand.symlink_to(valid_cand)
+    v2 = _write_json(tmp_path / "v2.json", RankingPolicy("p2-ok", version=2).receipt())
+    incomplete = _write_json(
+        tmp_path / "incomplete.json", {**DEFAULT_RANKING_POLICY.configuration(), "version": 2},
+    )
     oversized_cand = tmp_path / "oversized.json"
     oversized_cand.write_text('{"pad":"' + "a" * 70000 + '"}', encoding="utf-8")
     nested_cand = tmp_path / "nested.json"
@@ -280,8 +351,13 @@ def test_cli_negative_cases_refuse_with_zero_writes(tmp_path, capsys):
             "disallowed split",
         ),
         (
-            ["--queries", str(valid_suite), "--candidate-file", str(symlink_cand)],
-            "regular JSON file",
+            ["--queries", str(valid_suite), "--candidate-file", str(v2),
+             "--space-file", str(space_file)],
+            "version differs",
+        ),
+        (
+            ["--queries", str(valid_suite), "--candidate-file", str(incomplete)],
+            "every weight field",
         ),
         (
             ["--queries", str(valid_suite), "--candidate-file", str(oversized_cand)],

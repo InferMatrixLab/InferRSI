@@ -7,6 +7,7 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.harness.indexer import find as indexer_find
+from inferrsi.harness.records.service_io import require_frozen_ranking_configuration
 from inferrsi.knowledge import ranking_policy
 from tests.apps import test_optimization_session as benchmark
 from tests.apps import test_project_optimization as project_cli
@@ -17,6 +18,29 @@ from tests.fixtures import service_reuse as service
 from tests.fixtures.service_reuse import campaign as campaign
 
 CANDIDATE = ranking_policy.RankingPolicy("trial-applicability-4", {"applicability": 4, "body": 0.5})
+
+
+def test_frozen_configuration_validates_the_complete_versioned_vector():
+    v1 = CANDIDATE.configuration()
+    v2 = ranking_policy.RankingPolicy("trial", {}, version=2).configuration()
+    scoped = ranking_policy.RankingPolicy("scoped", {
+        "architecture_mismatch_weight": 1, "neutral_normalization_weight": 0,
+    }, version=2).configuration()
+    for valid in (v1, v2, scoped):
+        plan = {"ranking_policy": valid}
+        require_frozen_ranking_configuration(plan, plan)
+    with pytest.raises(ValueError, match="differs"):
+        require_frozen_ranking_configuration({"ranking_policy": v1}, {"ranking_policy": v2})
+    invalid = [dict(v1, version=2), dict(v2, version=1), dict(v1, version=True)]
+    for weight in (-0.1, 1.01, True, float("inf"), 10**400):
+        invalid.append(dict(v2, weights=dict(v2["weights"], backend_mismatch_weight=weight)))
+        invalid.append(dict(scoped, weights=dict(scoped["weights"],
+                                                  neutral_normalization_weight=weight)))
+    invalid.append(dict(v2, weights=dict(v2["weights"], architecture_mismatch_weight=1)))
+    for policy in invalid:
+        plan = {"ranking_policy": policy}
+        with pytest.raises(ValueError, match="incomplete"):
+            require_frozen_ranking_configuration(plan, plan)
 
 
 def read(path):
@@ -39,17 +63,24 @@ def start_benchmark(task, root, *options):
                  "--condition", "same CPU fixture", "--evaluation-args", "", *options])
 
 
+@pytest.mark.parametrize("candidate", [
+    CANDIDATE,
+    ranking_policy.RankingPolicy("trial-v2", {"repo_mismatch_weight": 0.75}, version=2),
+    ranking_policy.RankingPolicy("scoped", {
+        "architecture_mismatch_weight": 1, "neutral_normalization_weight": 0,
+    }, version=2),
+], ids=["v1", "v2", "scoped"])
 @pytest.mark.parametrize("lane", ["abba", "benchmark", "service_reuse"])
 def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
-    lane, request, tmp_path, capsys, monkeypatch,
+    candidate, lane, request, tmp_path, capsys, monkeypatch,
 ):
-    options = ("--ranking-policy-file", str(write_rule(tmp_path, CANDIDATE.receipt())))
+    options = ("--ranking-policy-file", str(write_rule(tmp_path, candidate.receipt())))
     command = ["session"]
     if lane == "abba":
         project = request.getfixturevalue("project")
         root = project[-1]
         project_cli.start(project, capsys, extra=options)
-        expected = CANDIDATE.receipt()
+        expected = candidate.receipt()
         operation = ["session", "round", "--session", str(root), "--candidate", str(project[0]),
                      "--hypothesis", "fixed candidate"]
     elif lane == "benchmark":
@@ -59,7 +90,7 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
         assert start_benchmark(task, root, *options) == 0
         capsys.readouterr()
         benchmark.diagnose(root, capsys)
-        expected = CANDIDATE.receipt()
+        expected = candidate.receipt()
         operation = [*command, "recover", "--session", str(root)]
     else:
         campaign = request.getfixturevalue("campaign")
@@ -67,7 +98,7 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
         campaign["start"] += list(options)
         service.call(campaign, "start")
         service.diagnose(campaign)
-        expected = CANDIDATE.configuration()
+        expected = candidate.configuration()
         operation = ["session", "baseline", "--session", str(root)]
         manifest = read(root / "campaign.json")
         assert manifest["ranking_policy"] == expected
@@ -123,7 +154,9 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
         assert files(root) == before
 
     original_plan = plan_path.read_bytes()
-    other = ranking_policy.RankingPolicy(CANDIDATE.policy_id, {"applicability": 5})
+    other = ranking_policy.RankingPolicy(
+        candidate.policy_id, {"applicability": 5}, version=candidate.version,
+    )
     tampered_plans = [
         {**plan, "ranking_policy": {**expected, "weights": other.configuration()["weights"]}},
         {**plan, "ranking_policy_source": "registry-free"},
@@ -133,7 +166,7 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
         # Ordinary mode requires config_sha256 and rejects digest tampering or stripping.
         tampered_plans.extend([
             {**plan, "ranking_policy": {**expected, "config_sha256": "0" * 64}},
-            {**plan, "ranking_policy": CANDIDATE.configuration()},
+            {**plan, "ranking_policy": candidate.configuration()},
         ])
     for tampered in tampered_plans:
         plan_path.write_text(json.dumps(tampered), encoding="utf-8")
@@ -150,7 +183,7 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
             ({**manifest, "ranking_policy": other.configuration()}, "ranking policy"),
             ({**manifest, "ranking_policy_source": "other"}, "ranking policy"),
             ({k: v for k, v in manifest.items() if k != "ranking_policy_source"}, "ranking policy"),
-            ({**manifest, "ranking_policy": CANDIDATE.receipt()}, "fingerprint"),
+            ({**manifest, "ranking_policy": candidate.receipt()}, "fingerprint"),
             ({**manifest, "digest": "0" * 64}, "fingerprint"),
         ):
             manifest_path.write_text(json.dumps(bad_manifest), encoding="utf-8")
@@ -159,7 +192,7 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
 
         # Adding a digest/fingerprint key to plan.json is rejected.
         for bad_plan, snippet in (
-            ({**plan, "ranking_policy": CANDIDATE.receipt()}, "ranking policy"),
+            ({**plan, "ranking_policy": candidate.receipt()}, "ranking policy"),
             ({**plan, "fingerprint": "abc"}, "fingerprint"),
         ):
             plan_path.write_text(json.dumps(bad_plan), encoding="utf-8")
@@ -168,10 +201,10 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
 
         # Adding config_sha256 to both plan and manifest is rejected by no_fingerprints.
         plan_path.write_text(
-            json.dumps({**plan, "ranking_policy": CANDIDATE.receipt()}), encoding="utf-8"
+            json.dumps({**plan, "ranking_policy": candidate.receipt()}), encoding="utf-8"
         )
         manifest_path.write_text(
-            json.dumps({**manifest, "ranking_policy": CANDIDATE.receipt()}), encoding="utf-8"
+            json.dumps({**manifest, "ranking_policy": candidate.receipt()}), encoding="utf-8"
         )
         refused_without_writes("fingerprint")
         plan_path.write_bytes(original_plan)
@@ -189,7 +222,7 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
         manifest_path.write_bytes(original_manifest)
 
     with monkeypatch.context() as runtime:
-        runtime.setattr(ranking_policy, "RANKING_VERSION", expected["version"] + 1)
+        runtime.setattr(ranking_policy, "SUPPORTED_RANKING_VERSIONS", (expected["version"] + 1,))
         refused_without_writes()
 
     # Positive resume/execution on the restored untampered session with registry emptied.
@@ -219,7 +252,8 @@ def test_candidate_rule_is_frozen_delivered_and_resumed_without_registry(
      "weight for body"),
     ({**CANDIDATE.receipt(), "weights": {**CANDIDATE.configuration()["weights"], "body": 2.0}},
      "digest does not match"),
-    ({**CANDIDATE.configuration(), "version": 2}, "version 2 differs"),
+    ({**CANDIDATE.configuration(), "version": 2}, "every weight field for version 2"),
+    ({**CANDIDATE.configuration(), "version": 3}, "version 3 differs"),
     ([CANDIDATE.configuration()], "JSON object"),
 ])
 def test_invalid_candidate_rule_is_rejected_before_any_session_write(
