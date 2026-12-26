@@ -528,9 +528,9 @@ def cold(campaign, tmp_path, monkeypatch, request):
     if operator in ("contended_on", "contended_off"):
         campaign["start"].extend(["--static-check-timeout-seconds", "6"])
         operator = "cpu_only" if operator == "contended_on" else "multistage"
-    advisory = operator in ("mindie", "cpu_only", "stale_stack", "deferred")
+    advisory = operator in ("mindie", "cpu_only", "stale_stack", "deferred", "legacy")
     if operator == "multistage" or advisory:
-        campaign["start"].extend(["--candidate-pre-check", "multistage"])
+        campaign["start"].append("--multistage")
         operator = "rmsnorm"
     if advisory:
         data["soc"] = "Ascend910_9362"
@@ -546,19 +546,32 @@ def cold(campaign, tmp_path, monkeypatch, request):
                          "model": "synthetic", "sku": "Ascend910_9362", "tp": 1},
             "reuse": 10, "preparation_seconds": 1.0, "noise": 0.01,
             "history": {"cold": [100, 101]},
-            "short_measurement": request.param in ("mindie", "stale_stack"),
+            "short_measurement": request.param in ("mindie", "stale_stack", "legacy"),
             "table": [{"phase": "decode", "ms": 1, "lengths": [1], "prefix": 0}],
             "hotspot": {"trace": data["trace"], "operator": operator,
                         "driver": data["driver"], "cann": data["cann"],
                         "sku": data["soc"], "occurrence": [0, 1, 0, operator],
                         "predicted_us": 5, "observed_us": 6},
         }
-        if request.param == "deferred":
+        if request.param in ("deferred", "legacy"):
+            table = policy["mindie_screening"]["table"]
             policy["mindie_screening"].update(
                 table=[], history={}, reuse=100, preparation_seconds=0,
                 deferred={"steps": [{"phase": "decode", "lengths": [1]}],
                           "python": sys.executable, "estimate_seconds": 0},
             )
+        if request.param == "legacy":
+            from inferrsi.harness.executor.serving import _mindie
+            from inferrsi.harness.manager import _state
+
+            initialize = _state._service_initialize
+
+            def legacy_plan(root, plan):
+                del plan["mindie_history_by_epoch"]
+                return initialize(root, plan)
+
+            monkeypatch.setattr(_state, "_service_initialize", legacy_plan)
+            monkeypatch.setattr(_mindie, "_prepare_missing", Mock(return_value={"table": table}))
     if operator == "repeated":
         policy["sampling"]["candidate"]["repetitions"] = 2
     assert policy["conditions"]["effective_config"]["operator"] == operator
@@ -754,9 +767,17 @@ def test_recover_interrupted_mindie_keeps_original_scan(cold, monkeypatch, capsy
     assert replay_screening_attempt_evidence(root, row["path"])["status"] == "verified"
 
 
-@pytest.mark.parametrize("cold", ["mindie", "cpu_only", "stale_stack"], indirect=True)
+@pytest.mark.parametrize("cold", ["mindie", "cpu_only", "stale_stack", "legacy"], indirect=True)
 def test_private_mindie_short_measurement(cold, request):
     from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+
+    mode = request.node.callspec.params["cold"]
+    if mode == "legacy":
+        history = cold["root"] / ".private/mindie/history.json"
+        group, = json.loads(history.read_bytes())["groups"]
+        assert set(group["scope"]) == {"stage_id", "protocol_id", "conditions"}
+        group.update(cold=[100], preparation_seconds=10)
+        history.write_text(json.dumps({"groups": [group]}))
 
     commit(cold["repo"], "candidate")
     result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Operator control")
@@ -766,6 +787,15 @@ def test_private_mindie_short_measurement(cold, request):
     assert "mindie_screening" not in json.dumps(row)
     private = cold["root"] / ".private/mindie" / row["attempt_id"]
     first = json.loads((private / "s1.json").read_bytes())
+    if mode == "legacy":
+        assert "reference_epoch" not in first
+        assert first["budget_seconds"] == 9.9
+        assert first["s1"]["step"] == group["prepared"]["table"][0]
+        retained, = json.loads(history.read_bytes())["groups"]
+        assert retained["scope"] == group["scope"] and retained["prepared"] == group["prepared"]
+        assert retained["attempts"] == [first["parent_id"], row["attempt_id"]]
+    else:
+        assert first["reference_epoch"] == row["reference_epoch"]
     assert first["s1"]["status"] == "completed"
     assert first["s1"]["advice"] == "unknown"
     assert first["startup"] == "cold"
@@ -774,9 +804,8 @@ def test_private_mindie_short_measurement(cold, request):
     assert (baseline / "reference.json").is_file()
     assert not (baseline / "s1.json").exists() and not (baseline / "s3.json").exists()
     third = json.loads((private / "s3.json").read_bytes())
-    mode = request.node.callspec.params["cold"]
     comparison, = account.costs(cold["root"])
-    if mode == "mindie":
+    if mode in ("mindie", "legacy"):
         assert third["samples_s"] == [1, 1, 1]
         assert third["parent_s"] == 2 and third["relative_change"] == -0.5
         assert third["advice"] == "improvement"
@@ -828,7 +857,7 @@ def test_cold_round(cold, fault, verdict):
     steps = [s["id"] for s in row["execution"]["steps"]]
     assert steps[0] == "precheck" and steps.count("precheck") == 1
     attempt = cold["root"] / row["path"]
-    if "multistage" in cold["start"]:
+    if "--multistage" in cold["start"]:
         if fault == "candidate":
             _check_classification(cold["root"], row)
         assert row["pre_check"]["candidate_pre_check"] == "multistage"

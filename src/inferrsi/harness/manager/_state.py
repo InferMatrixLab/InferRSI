@@ -88,6 +88,7 @@ def initialize(root: Path, plan: dict) -> dict:
             plan["evaluation_settings"]["multistage"] = True
         if service_io.is_service_record(plan):
             settings = plan["evaluation_settings"]
+            plan["mindie_history_by_epoch"] = True
             if (settings.get("verify_cold_operator") is True
                     and settings["protocol_id"] == "ascend-hotspot-cold-v2"):
                 config["s2"] = "cold_operator"
@@ -1458,7 +1459,13 @@ def _dispatch_downstream_after_precheck(root, plan, state, pending, assess, dead
             validate_frozen_files(root / "frozen", plan["frozen_files"])
         except (OSError, ValueError) as error:
             return _reject_frozen_attempt(root, plan, state, error)
-    dispatch = worker.dispatch(root, pending, deadline)
+    if service and pending.get("async_round"):
+        directory = service_io.safe_path(root, relative)
+        dispatch = worker._dispatch_state(directory, pending["attempt_id"], deadline)
+        if dispatch is None:
+            return async_round.submit(root, pending)
+    else:
+        dispatch = worker.dispatch(root, pending, deadline)
     if dispatch == worker.EXPIRED:
         return _stop_static_round(root, plan, state, pending)
     if dispatch == "running":
@@ -1993,22 +2000,23 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
 
                 _mindie.predict(root, plan, pending)
 
+        if not observed.get("async_round"):
+            scanner.close()
+        if dispatch_args is not None:
+            l1_worker.dispatch(root, *dispatch_args)
+        if dispatch_args is not None or pc["phase"] == "settled":
+            with _reacquire_session(root, lock_deadline):
+                plan, state = _control(root)
+                pending = state["pending"]
+                if not pending or pending["path"] != observed["path"]:
+                    return status(root)
+                result = _advance_l1_round(root, plan, state, pending, assess)
+                if result is not None:
+                    return result
     if wait_l0_deadline is not None:
         return _wait_for_l1_static_deadline(
             root, observed["path"], wait_l0_deadline, lock_deadline, assess
         )
-
-    if dispatch_args is not None:
-        l1_worker.dispatch(root, *dispatch_args)
-    if dispatch_args is not None or pc["phase"] == "settled":
-        with _reacquire_session(root, lock_deadline):
-            plan, state = _control(root)
-            pending = state["pending"]
-            if not pending or pending["path"] != observed["path"]:
-                return status(root)
-            result = _advance_l1_round(root, plan, state, pending, assess)
-            if result is not None:
-                return result
     return status(root)
 
 
@@ -2026,7 +2034,12 @@ def continue_static_round(root, view, assess=None, *, cancel=None):
     if cancel is not None and not cancel.strip():
         raise ValueError("Record a reason to cancel the static check")
     if has_l1:
-        return _continue_l1_round(root, view, assess, cancel=cancel)
+        result = _continue_l1_round(root, view, assess, cancel=cancel)
+        if result.get("status") == "submitted":
+            return async_round.wait_service_round(
+                root, attempt_id=result["attempt_id"], submission=result,
+            )
+        return result
     lock_deadline = time.monotonic() + view["remaining_seconds"]
     with ExitStack() as scanner:
         with _reacquire_session(root, lock_deadline):
@@ -2983,6 +2996,7 @@ def _service_status(root, plan, state):
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
         "allocated_rounds": len(state["rounds"]),
         "round_limit": plan["round_limit"],
+        **({"s4_policy": plan["s4_policy"]} if "s4_policy" in plan else {}),
         **stages.report(plan, state, remaining),
         "remaining_seconds": remaining,
         "remaining_search_seconds": max(0, remaining - plan["final_reserve_seconds"]),
@@ -3058,6 +3072,7 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
         **service_io.execution_plan_view(plan),
         **_service_guard_view(state),
         **stage,
+        **({"s4_policy": plan["s4_policy"]} if "s4_policy" in plan else {}),
         "planned_rounds": plan["round_limit"],
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
         "selected_candidate": state["best"],
@@ -3193,8 +3208,8 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         any(domain not in COMMAND_DOMAIN_CLEAR for domain in short_checks.values())
         or not _service_cleanup_confirmed(root, state, {**pending, "execution": execution})
     )
-    deferred = plan["evaluation_settings"].get("mindie_screening", {}).get("deferred")
-    if checks_pending or (deferred and _service_preparation_pending(root, pending)):
+    if checks_pending or (plan.get(static_round.LEVEL_KEY) == _screening.LEVEL
+                          and stages.preparation_pending(root, pending)):
         state["state"] = "blocked"
         atomic_write_json(root / "state.json", state)
         return _service_command_result(root, plan, state, execution)
@@ -3456,7 +3471,9 @@ def _service_execute(
         cleaned, valid = evaluator.service_reference_result(
             root, subdir, plan, job, result, operator=stages.operator_verifier(plan),
         )
-        if not valid or result["assessment"]["verdict"] != "PASS":
+        if (not valid or result["assessment"]["verdict"] != "PASS"
+                or (label == "baseline" and plan.get(static_round.LEVEL_KEY) == _screening.LEVEL
+                    and stages.preparation_pending(root, pending))):
             reason = result["assessment"]["reason"]
             return {
                 "assessment": evaluator.service_assessment(
@@ -3500,15 +3517,6 @@ def _service_cleanup_confirmed(root, state, attempt):
                 continue
         return True
     return False
-
-
-def _service_preparation_pending(root, attempt):
-    from ..executor.serving._attempt import COMMAND_DOMAIN_CLEAR, command_domain
-
-    if attempt.get("kind") != "baseline":
-        return False
-    domain = command_domain(root, f".private/mindie/{attempt['attempt_id']}", "simulation")
-    return domain is not None and domain not in COMMAND_DOMAIN_CLEAR
 
 
 def _service_short_check_domains(root, attempt, execution=None):
@@ -3570,7 +3578,7 @@ def _service_validate_cleanup(root, attempt, proof, *, stage="runtime"):
         if (not service_io.positive_number(accepted_at)
                 or not accepted_at < proof["observed_at"] <= time.time()):
             raise ValueError(f"Cleanup inspection must observe the {stage} worker after acceptance")
-    if _service_preparation_pending(root, attempt):
+    if stages.preparation_pending(root, attempt):
         raise ValueError("MindIE preparation process domain is live or its cleanup is unverified")
     if any(domain not in COMMAND_DOMAIN_CLEAR for domain in (
         _service_short_check_domains(root, attempt).values()
@@ -3764,7 +3772,11 @@ def service_command(root, request, *, ranking_policy_for=None):
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
         _, live_control = _control(root)
-        if live_pending := async_round.live_async_pending(root, live_control):
+        live_pending = async_round.live_async_pending(root, live_control)
+        if live_pending and not (
+            getattr(request, "cancel_static_check", None)
+            and (live_pending.get("pre_check") or {}).get("phase") in ("l0_waiting", "l1_running")
+        ):
             raise ValueError(
                 f"Pending async round {live_pending['attempt_id']} is still running; "
                 f"wait for settle before running {action}"
@@ -4006,10 +4018,8 @@ def service_command(root, request, *, ranking_policy_for=None):
             if async_mode:
                 if not plan.get("box_round"):
                     raise ValueError("--async requires a Box-enabled service_reuse round")
-                if static_round.enabled(plan):
-                    raise ValueError(
-                        "--async cannot be combined with candidate_static_check in Phase 1"
-                    )
+                if static_round.effective_level(plan) not in (None, _screening.LEVEL):
+                    raise ValueError("--async cannot be combined with L0/L1 candidate pre-checks")
             if continuation is None:
                 if initial is None or parent is None:
                     raise ValueError("Complete baseline and compatible reference refresh first")
@@ -4285,6 +4295,8 @@ def service_command(root, request, *, ranking_policy_for=None):
         state["pending"] = pending
         static_round.begin(root, plan, pending, _service_deadline(state) - reserve,
                            snapshot_id=snapshot_id)
+        if async_mode and static_round.has_check(pending):
+            async_round.reset_progress(root, pending)
         writer = (
             durable_write_json
             if (static_round.has_check(pending) or async_mode)
@@ -4295,31 +4307,17 @@ def service_command(root, request, *, ranking_policy_for=None):
             static_round.retain_record(root, pending)
         if transition or (continuation and "stage_id" in state):
             atomic_write_json(root / "summary.json", _service_summary(root, plan, state))
+        if static_round.has_check(pending):
+            return _service_status(root, plan, state)
         if async_mode:
-            async_round.reset_progress(root, pending)
             try:
-                async_round.spawn_async_worker(root, pending)
+                return async_round.submit(root, pending)
             except BaseException:
                 state["pending"] = None
                 if added_round_slot and state["rounds"]:
                     state["rounds"].pop()
                 diagnosis_trace.save_state(root, state, durable_write_json)
                 raise
-            return {
-                "session": str(root),
-                "status": "submitted",
-                "attempt_id": attempt_id,
-                "round_number": number,
-                "snapshot_committed": True,
-                "sealed_revision": commit,
-                "authoritative": False,
-                "verdict": None,
-                "progress_path": f"{relative}/{async_round.PROGRESS_FILE}",
-                "next_action": "wait_for_pending_round",
-                "exit_code": 0,
-            }
-        if static_round.has_check(pending):
-            return _service_status(root, plan, state)
         try:
             if admission:
                 result = {

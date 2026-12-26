@@ -129,26 +129,18 @@ registrations independently of rank, use the [L0 directory](#read-registered-ski
 Direct `--material` reads by source catalog ID do not apply here.
 
 Choose by the affected responsibility within `pytorch/pytorch`. The compiler
-dependency card and DCP procedure retain different source snapshots and
-completion contracts; their shared repository name does not make a tested stack.
+dependency card retains its own source snapshot and completion contract; the
+shared repository name does not make a tested stack.
 
 | Need | Existing entry | Retained evidence | Completion / applicability boundary |
 | --- | --- | --- | --- |
 | Inductor guards, capture shapes, replay addresses or live outputs | [Compiler dependency card](records/pytorch.cuda.compiler.cudagraph_shapes_and_lifetimes.json) | Technical documents at `f15b476814ebc5eade36fb40512e379ebf79dd60`, accessed 2026-10-15; upstream-reported, imported/unverified | Compile/recompile guards, graph recording/replay and output lifetime are independent constraints; this is CUDA/compiler guidance |
-| Training-visible save pauses, snapshot buffers and cleanup | [DCP async-save procedure](systems/frameworks/pytorch/dcp-async-save-performance/SKILL.md) and [source ledger](systems/frameworks/pytorch/dcp-async-save-performance/references/sources.md) | Implementation at `7d239835e773c91689eb298692097f4a3340491f`, inspected 2026-10-15; candidate / empirical validation `not_run` | Preserve caller capture, staging, upload, cached-buffer reuse and caller-owned cleanup boundaries; writer completion is separate from backend durability and distributed recovery |
-| Tutorial examples and API/version differences | [DCP documentation/implementation reconciliation](systems/frameworks/pytorch/dcp-async-save-performance/references/sources.md#documentation-matched-against-implementation) | Live async recipe retrieved 2026-10-15, with its own retained HTML hash and page metadata | The recipe's 2.4+ / 2.9+ labels do not identify the inspected main commit or establish a matching wheel; source notices and recipe attribution remain in the ledger |
 
-Known mutation and storage lifetimes are a shared diagnostic prerequisite,
-with different checks: the compiler card calls for retaining outputs across
-later calls and exercising input mutation; DCP locates the next mutation of checkpointed state
-and follows its [completion/lifetime contract](systems/frameworks/pytorch/dcp-async-save-performance/SKILL.md#completion-and-lifetime-contract).
-Neither owner's completion event establishes the other's safe reuse or eligibility.
-
-Keep timing boundaries separate too: compiler checks distinguish cold cost,
-recompilation, capture and steady-state replay; DCP measures
-[caller, staging, upload and step time](systems/frameworks/pytorch/dcp-async-save-performance/SKILL.md#evidence-to-request-in-a-separately-authorized-measurement),
-including first-use versus reused buffers. These are owner-specific checks,
-not a combined compiler/checkpoint calling protocol or compatibility result.
+The former DCP async-save procedure and its source ledger were retired in
+#1519 R4 Phase C. Known mutation and storage lifetimes remain a diagnostic
+prerequisite: the compiler card calls for retaining outputs across later calls
+and exercising input mutation. Compiler timing checks distinguish cold cost,
+recompilation, capture and steady-state replay.
 
 ## TensorRT-LLM source and responsibility routing
 

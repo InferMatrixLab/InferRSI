@@ -13,6 +13,7 @@ from importlib.metadata import requires
 from importlib.resources import as_file, files
 from importlib.util import find_spec
 from pathlib import Path
+from zipfile import ZipFile
 
 import inferrsi
 import inferrsi.harness
@@ -911,6 +912,78 @@ def check_legacy_knowledge(checkout):
     return inventory
 
 
+_HISTORICAL_LIBRARY_PREFIX = (
+    "e2f3be102c66c358803ed2186ed67bf627ebcbdf/"
+    "src/inferrsi/knowledge/data/skill_library/"
+)
+_RETIRED_DEV_SKILLS = (
+    ("dcp-async-save-performance", "systems/frameworks/pytorch/dcp-async-save-performance"),
+    ("checkpoint-recovery-consistency", "playbooks/planning/checkpoint-recovery-consistency"),
+    ("choose-parallel-training-plan", "playbooks/planning/choose-parallel-training-plan"),
+)
+
+
+def _reconstruct_historical_skill_library(
+    checkout_resources: str | None, target: Path,
+) -> Path | None:
+    """Rebuild the pre-Phase-C 96-skill corpus from current sources + pinned files.
+
+    Owner-approved criterion (issue #1519 comment 8087450411): the frozen development
+    suite labels stay unchanged; current-corpus checks are eligibility/smoke, and the
+    original eight-case scores replay against this reconstructed historical corpus.
+    """
+    if not checkout_resources:
+        return None
+    resources = Path(checkout_resources).resolve()
+    library = resources / "knowledge" / "data" / "skill_library"
+    archive_path = (
+        resources.parents[1]
+        / "tests"
+        / "fixtures"
+        / "atomic-reader"
+        / "pinned-library-test-sources.zip"
+    )
+    if not library.is_dir() or not archive_path.is_file():
+        return None
+    shutil.copytree(library, target)
+    with ZipFile(archive_path) as archive:
+        for _name, relative_dir in _RETIRED_DEV_SKILLS:
+            relative = f"{relative_dir}/SKILL.md"
+            destination = target / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(archive.read(_HISTORICAL_LIBRARY_PREFIX + relative))
+    index_path = target / "skill-index.json"
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    for name, relative_dir in _RETIRED_DEV_SKILLS:
+        index["skills"][name] = {"path": relative_dir, "backend": "common"}
+    index_path.write_text(
+        json.dumps(index, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+    )
+    return target
+
+
+def _historical_development_queries(source: Path, library: Path, target: Path) -> Path:
+    from inferrsi.knowledge.atomic.source_catalog import packaged_skill_id
+
+    index = json.loads((library / "skill-index.json").read_text(encoding="utf-8"))
+    mapping = {}
+    for name, entry in index["skills"].items():
+        packaged = packaged_skill_id(name, entry["backend"])
+        mapping[packaged] = "checkout:" + name
+        mapping["package:" + packaged] = "checkout:" + name
+        mapping[name] = "checkout:" + name
+    document = json.loads(source.read_text(encoding="utf-8"))
+    for case in document["cases"]:
+        mapped = []
+        for label in case["relevant_ids"]:
+            if label not in mapping:
+                raise AssertionError(f"Unmapped frozen development label: {label}")
+            mapped.append(mapping[label])
+        case["relevant_ids"] = mapped
+    target.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    return target
+
+
 def check_installed_indexer_compare(
     checkout_resources: str | None, expected_generation: str | None = None,
 ) -> None:
@@ -974,6 +1047,19 @@ def check_installed_indexer_compare(
         candidate_file.write_text(
             json.dumps(candidate_policy.receipt(), indent=2) + "\n", encoding="utf-8",
         )
+        historical_root = None
+        historical_queries = None
+        if using_frozen_dev and expected_generation is None:
+            historical_root = _reconstruct_historical_skill_library(
+                checkout_resources, compare_root / "historical-library",
+            )
+            assert historical_root is not None, (
+                "historical indexer replay requires the checkout skill library and "
+                "pinned historical fixture archive"
+            )
+            historical_queries = _historical_development_queries(
+                dev_fixture, historical_root, compare_root / "historical-dev.json",
+            )
         # Do not rely on INFERRSI_KNOWLEDGE_GENERATION: the formal wheel must resolve
         # its packaged release default automatically for both default and --installed-library.
         clean_env = {
@@ -997,6 +1083,23 @@ def check_installed_indexer_compare(
             reports.append(json.loads(run.stdout))
         default_report, installed_report = reports
         assert default_report == installed_report
+        historical_report = None
+        if historical_root is not None:
+            historical_run = subprocess.run(
+                [
+                    sys.executable, "-I", "-m", "inferrsi", "benchmarks", "indexer-compare",
+                    "--queries", str(historical_queries),
+                    "--baseline", "default",
+                    "--candidate-file", str(candidate_file),
+                    "--skill-root", str(historical_root),
+                ],
+                cwd=compare_root, env=clean_env, capture_output=True, text=True,
+                encoding="utf-8", check=False,
+            )
+            assert historical_run.returncode == 0, (
+                historical_run.returncode, historical_run.stderr,
+            )
+            historical_report = json.loads(historical_run.stdout)
         if expected_generation is not None:
             atomic_cli = AtomicKnowledgeCLI.installed(release_default=True)
             assert atomic_cli is not None and atomic_cli.generation == expected_generation
@@ -1017,25 +1120,43 @@ def check_installed_indexer_compare(
 
         if using_frozen_dev:
             assert default_report["summary"]["baseline"]["case_count"] == 8
-            assert default_report["summary"]["baseline"]["hit_at_1"] == 7 / 8
-            assert default_report["summary"]["baseline"]["hit_at_k"] == 1.0
-            assert default_report["summary"]["baseline"]["delivery_rate"] == 1.0
-            assert default_report["summary"]["candidate"]["hit_at_1"] == 1.0
-            assert default_report["summary"]["candidate"]["hit_at_k"] == 1.0
-            assert default_report["summary"]["candidate"]["delivery_rate"] == 1.0
+            current_cases = {case["id"]: case for case in default_report["cases"]}
+            assert set(current_cases) == {f"dev0{n}" for n in range(1, 9)}
+            # Current installed corpus: dev03 labels the retired checkpoint skill.
+            assert current_cases["dev03"]["baseline"]["hit_at_k"] is False
+            assert current_cases["dev03"]["candidate"]["hit_at_k"] is False
+            for case_id in ("dev01", "dev04", "dev05", "dev06", "dev07", "dev08"):
+                assert current_cases[case_id]["baseline"]["hit_at_1"] is True
+                assert current_cases[case_id]["candidate"]["hit_at_1"] is True
+            assert current_cases["dev02"]["baseline"]["hit_at_1"] is False
+            assert current_cases["dev02"]["candidate"]["hit_at_1"] is True
+            assert current_cases["dev02"]["baseline"]["rank_of_first_relevant"] == 3
+            assert current_cases["dev02"]["candidate"]["rank_of_first_relevant"] == 1
             assert default_report["conclusion"]["kind"] == "improved"
             assert default_report["case_changes"]["improved"] == ["dev02"]
             assert default_report["case_changes"]["regressed"] == []
-            dev02 = next(item for item in default_report["cases"] if item["id"] == "dev02")
-            assert dev02["baseline"]["rank_of_first_relevant"] == 3
-            assert dev02["candidate"]["rank_of_first_relevant"] == 1
-            assert dev02["delivery_difference"]["ranked"]["reordered"] is True
         else:
             case0 = default_report["cases"][0]
             assert case0["baseline"]["hit_at_1"] is True
             assert case0["baseline"]["delivered_relevant"] is True
             assert case0["candidate"]["hit_at_1"] is True
             assert case0["candidate"]["delivered_relevant"] is True
+        if historical_report is not None:
+            assert historical_report["summary"]["baseline"]["hit_at_1"] == 7 / 8
+            assert historical_report["summary"]["baseline"]["hit_at_k"] == 1.0
+            assert historical_report["summary"]["baseline"]["delivery_rate"] == 1.0
+            assert historical_report["summary"]["candidate"]["hit_at_1"] == 1.0
+            assert historical_report["summary"]["candidate"]["hit_at_k"] == 1.0
+            assert historical_report["summary"]["candidate"]["delivery_rate"] == 1.0
+            assert historical_report["conclusion"]["kind"] == "improved"
+            assert historical_report["case_changes"]["improved"] == ["dev02"]
+            assert historical_report["case_changes"]["regressed"] == []
+            historical_dev02 = next(
+                item for item in historical_report["cases"] if item["id"] == "dev02"
+            )
+            assert historical_dev02["baseline"]["rank_of_first_relevant"] == 3
+            assert historical_dev02["candidate"]["rank_of_first_relevant"] == 1
+            assert historical_dev02["delivery_difference"]["ranked"]["reordered"] is True
 
         for case in default_report["cases"]:
             for arm in ("baseline", "candidate"):

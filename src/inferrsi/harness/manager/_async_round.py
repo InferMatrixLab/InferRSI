@@ -104,7 +104,7 @@ def initial_progress_document(pending: dict) -> dict:
         "schema_version": PROGRESS_SCHEMA_VERSION,
         "attempt_id": pending["attempt_id"],
         "round_number": pending.get("round_number"),
-        "stage": "admitted",
+        "stage": "precheck" if pending.get("pre_check") else "admitted",
         "authoritative": False,
         "verdict": None,
         "quality": "not_performed",
@@ -322,7 +322,6 @@ def _probe_lock_held_readonly(path: Path) -> bool:
 
 
 def worker_state(root: Path, pending: dict | None) -> str | None:
-    """Read-only probe of .runtime-worker.lock state for a pending attempt."""
     if not isinstance(pending, dict):
         return None
     relative = pending.get("path")
@@ -343,13 +342,18 @@ def worker_state(root: Path, pending: dict | None) -> str | None:
         if _probe_lock_held_readonly(lock_path):
             return "running"
         return "recover"
+    if pending.get("async_round") and pending.get("pre_check"):
+        from . import _l1_worker, _static_round
+
+        for lock in (_static_round.SCAN_LOCK, _l1_worker.LOCK):
+            if _probe_lock_held_readonly(service_io.safe_path(directory, lock)):
+                return "running"
     if _probe_lock_held_readonly(lock_path):
         return "running"
     return _round_worker.EXPIRED if time.time() >= deadline else None
 
 
 def live_async_pending(root: Path, state: dict | None = None) -> dict | None:
-    """Return pending record iff an async worker currently holds .runtime-worker.lock."""
     if state is None:
         state_path = root / "state.json"
         if not state_path.is_file():
@@ -406,6 +410,24 @@ def spawn_async_worker(
     raise ValueError(f"Async round worker did not acknowledge attempt {attempt_id} before timeout")
 
 
+def submit(root: Path, pending: dict) -> dict:
+    reset_progress(root, pending)
+    spawn_async_worker(root, pending)
+    return {
+        "session": str(root),
+        "status": "submitted",
+        "attempt_id": pending["attempt_id"],
+        "round_number": pending["round_number"],
+        "snapshot_committed": True,
+        "sealed_revision": pending["revision"],
+        "authoritative": False,
+        "verdict": None,
+        "progress_path": f"{pending['path']}/{PROGRESS_FILE}",
+        "next_action": "wait_for_pending_round",
+        "exit_code": 0,
+    }
+
+
 def _matched_worker_running(root: Path, matched: dict) -> bool:
     """Return True iff the detached worker for a settled attempt still holds its lock."""
     relative = matched.get("path")
@@ -448,6 +470,7 @@ def wait_service_round(
     attempt_id: str | None = None,
     timeout: float | None = None,
     poll_interval: float = 0.05,
+    submission: dict | None = None,
 ) -> dict:
     """Read-only wait bound strictly to one attempt_id (never mutates state or holds lock)."""
     from ._state import _control, _service_load
@@ -522,6 +545,9 @@ def wait_service_round(
 
         progress = read_progress(root, pending["path"], target_id)
         running = worker_state(root, pending) == "running"
+        if (submission and running and progress
+                and progress["stage"] in ("measuring", "measured", "quality")):
+            return submission
         if (
             running
             and until == "measured"
@@ -609,6 +635,7 @@ def wait_service_round(
 
 def _run_detached_attempt(root: Path, directory: Path, relative: str) -> None:
     from .. import evaluator
+    from . import _static_round
     from ._state import (
         _control,
         _reacquire_session,
@@ -624,7 +651,8 @@ def _run_detached_attempt(root: Path, directory: Path, relative: str) -> None:
         return
     plan, state = _service_load(root, plan, control, read_only=True)
     pending = state.get("pending")
-    if pending is None or pending.get("path") != relative or not pending.get("async_round"):
+    if (not plan.get("box_round") or not pending or pending.get("kind") != "round"
+            or pending.get("path") != relative or not pending.get("async_round")):
         return
     attempt_id = pending["attempt_id"]
     if _round_worker.accepted(directory, attempt_id) or _round_worker._record(
@@ -632,6 +660,18 @@ def _run_detached_attempt(root: Path, directory: Path, relative: str) -> None:
     ):
         return
     _require_writable_service(plan)
+    level = _static_round.effective_level(plan)
+    if level or _static_round.has_check(pending):
+        check = pending.get(_static_round.PRE_CHECK, {})
+        if (level != "multistage" or check.get("candidate_pre_check") != level
+                or check.get("attempt_id") != attempt_id
+                or check.get("snapshot_id") != pending["snapshot_id"]
+                or check.get("phase") != "settled"
+                or check.get("verdict") not in ("PASS", "INCONCLUSIVE", "timeout")
+                or check.get("allow_downstream") is not True
+                or check.get("probe_cleanup_verified") is not True
+                or not pending.get("revision") or time.time() >= pending["evaluation_deadline"]):
+            return
 
     durable_write_json(
         directory / _round_worker.ACCEPTED,
@@ -652,6 +692,8 @@ def _run_detached_attempt(root: Path, directory: Path, relative: str) -> None:
         return _reacquire_session(root, time.monotonic() + max(30.0, deadline - time.time()))
 
     try:
+        if _static_round.has_check(pending):
+            _round_worker.verify_inputs(root, directory, plan, pending)
         admission = pending.get("admission_failure")
         if admission:
             emitter.fail_early(quality_state="skipped")

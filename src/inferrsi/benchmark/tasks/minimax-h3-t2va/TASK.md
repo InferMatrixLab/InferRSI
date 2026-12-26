@@ -9,6 +9,12 @@ the pinned engine revision.
 
 ## Measurement
 
+On Ascend, the task sets `HCCL_DETERMINISTIC=true` for every server, including
+quality repeats and independent retests. The reference records this setting in
+`serve_env` and the workload fingerprint. Regenerate older Ascend references;
+changing the reduction order can change both video and audio for the same seed.
+Replay existing sessions with their original frozen task.
+
 The evaluator times `POST /v1/videos/sync` through complete MP4 delivery.
 Use one warmup and three timed requests per scenario at 1344×768, seed 1101:
 

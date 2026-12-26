@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ...evaluator import _s4_matrix, mixed_task, s4
+from ...evaluator import _s4_matrix, _screening_evidence, mixed_task, s4
 from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
@@ -590,11 +590,14 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     from inferrsi import __version__
 
     settings = service_io.read(args.evaluation_config)
-    level = getattr(args, "candidate_pre_check", None)
+    level = _screening_evidence.level(
+        getattr(args, "candidate_static_check", False), getattr(args, "candidate_pre_check", None),
+        getattr(args, "multistage", False),
+    )
     validate_service_settings(
         settings, new_campaign=True, require_reference_guard=require_reference_guard,
     )
-    s4.mode(settings, level)
+    matrix = s4.mode(settings, level, new_campaign=True) == "matrix"
     source, protocol = args.repo.resolve(), args.protocol.resolve()
     if args.repo.is_symlink() or args.protocol.is_symlink():
         raise ValueError("Project and protocol roots cannot be symbolic")
@@ -603,8 +606,15 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     from ._stage_plan import stages
 
     transitions = stages(settings, protocol, args.rounds)
+    policies = {}
+    if matrix:
+        initial = settings["staged_evaluation"]["initial_stage_id"] if transitions else "initial"
+        policies[initial] = _s4_matrix.freeze_policy(settings)
     for row in transitions:
-        s4.mode(row["settings"], level)
+        if level == _screening_evidence.LEVEL:
+            _screening_evidence.validate_stage(settings, row["settings"])
+        if s4.mode(row["settings"], level, new_campaign=True) == "matrix":
+            policies[row["stage_id"]] = _s4_matrix.freeze_policy(row["settings"])
     if any("reference_guard" in row["settings"]
            and row["settings"]["reference_guard"] != settings.get("reference_guard")
            for row in transitions):
@@ -633,6 +643,7 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
         "runtime_version": __version__,
         **reviewed,
         "evaluation_settings": settings,
+        **({"s4_policy": policies} if policies else {}),
         **({"profiler": settings["profiler"]} if "profiler" in settings else {}),
         **({"stage_transitions": transitions, "stage_refresh_final_baseline": True}
            if transitions else {}),

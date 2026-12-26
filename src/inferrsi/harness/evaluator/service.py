@@ -43,9 +43,14 @@ def service_measurement_metric(obj, result, *, optimistic=False):
     return metric
 
 
-def aggregate_service_measurements(settings, documents, role, *, screening=False):
-    adaptive = not screening and mixed_task.adaptive(settings["sampling"])
-    if not adaptive and len(documents) != settings["sampling"][role]["repetitions"]:
+def aggregate_service_measurements(
+    settings, documents, role, *, screening=False, matrix_policy=None,
+):
+    sampling = settings["sampling"]
+    policy = matrix_policy
+    if not screening and mixed_task.adaptive(sampling):
+        policy = sampling["mixed_review"]["policy"]
+    if not policy and len(documents) != sampling[role]["repetitions"]:
         raise ValueError("Incomplete performance repetitions")
     samples = {obj["id"]: [] for obj in settings["objectives"]}
     for document in documents:
@@ -62,10 +67,8 @@ def aggregate_service_measurements(settings, documents, role, *, screening=False
         for obj in settings["objectives"]:
             result = document["scenarios"][obj["scenario"]]
             samples[obj["id"]].append(service_measurement_metric(obj, result))
-    if adaptive:
-        median_ci.verify(
-            samples[settings["ranking"][0]], settings["sampling"]["mixed_review"]["policy"]
-        )
+    if policy:
+        interval = median_ci.verify(samples[settings["ranking"][0]], policy)
     aggregates = {
         obj["id"]: (median if obj["aggregate"] == "median" else mean)(samples[obj["id"]])
         for obj in settings["objectives"]
@@ -90,10 +93,11 @@ def aggregate_service_measurements(settings, documents, role, *, screening=False
                     bucket_samples[k].append(value)
             reduce_bucket = reduce_group if matrix else median
             result["s4_e2e_ms"] = {k: reduce_bucket(v) for k, v in bucket_samples.items()}
-        # Task mode keeps the median of wave rates used by its stopping rule.
         if not matrix:
             return result
-        if primary["key"] == _s4_matrix.GEOMEAN_RATE:
+        if policy:
+            result["median_ci"] = interval
+        elif primary["key"] == _s4_matrix.GEOMEAN_RATE:
             rate = _s4_matrix.geomean_rate(result["s4_e2e_ms"])
             if not primary["domain"]["min"] <= rate <= primary["domain"]["max"]:
                 raise ValueError("Aggregate S4 rate outside metric domain")
@@ -172,10 +176,11 @@ def service_trial_gate(plan, attempt, measured, *, final_baseline=None):
     settings = plan["evaluation_settings"]
     parent = attempt.get("parent")
     initial = attempt.get("initial")
-    mixed_limits = "mixed_review" in settings.get("sampling", {}) and any(
-        "bucket_regression_pct" in obj for obj in settings["objectives"]
-    )
-    final = final_baseline["measurements"] if mixed_limits and final_baseline is not None else None
+    sampling = settings.get("sampling", {})
+    bucket_limits = (
+        "mixed_review" in sampling or _s4_matrix.frozen_policy(plan, attempt.get("stage_id"))
+    ) and any("bucket_regression_pct" in obj for obj in settings["objectives"])
+    final = final_baseline["measurements"] if bucket_limits and final_baseline is not None else None
     gate = {"passed": True, "metrics": {}}
     if parent is not None:
         if not plan.get("stage_parent_only") and initial is None:
@@ -186,7 +191,9 @@ def service_trial_gate(plan, attempt, measured, *, final_baseline=None):
         )
     elif attempt["role"] == "final" and (
         final is not None
-        or initial is not None and (mixed_limits or "reference_guard" in plan.get("comparison", {}))
+        or initial is not None and (
+            bucket_limits or "reference_guard" in plan.get("comparison", {})
+        )
     ):
         gate = assess_service_performance(
             settings, measured, None, initial["measurements"] if initial else None, final=final

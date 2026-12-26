@@ -5,6 +5,11 @@
 [请求配置](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/task.json)随会话冻结。
 8 步和 50 步的 HTTP 耗时中位数都不得超过各自的初始参考；音画校验通过后，取两个加速比中较小的一个。
 
+**升级时请重建 Ascend 参考。** 题包在基线、候选计时、质量验证和独立复测的服务进程中
+统一设置 `HCCL_DETERMINISTIC=true`，无需在宿主导出。即使种子相同，跨卡求和顺序也可能
+改变音画输出。新参考将该设置写入 `serve_env` 并计入工作负载指纹；旧会话仍用原冻结题包回放。
+CUDA 参考不受此项变更影响。
+
 ## 最短路径：Ascend A2 容器
 
 需要 ARM64 Linux、四张同机可调度的 Ascend 卡、驱动、Docker、canhazgpu 及宿主 socket、

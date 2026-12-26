@@ -1356,7 +1356,8 @@ def test_l1_untrusted_handoff_and_timely_hard_fail_downgrade_refusals(
     assert "verdict" not in refused_l1
 
 
-def _make_service_campaign(tmp_path: Path, capsys: pytest.CaptureFixture, name: str) -> dict:
+def _make_service_campaign(tmp_path: Path, capsys: pytest.CaptureFixture, name: str,
+                           *, multistage=False) -> dict:
     base = tmp_path / name
     repo, protocol, root = (base / part for part in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
@@ -1387,7 +1388,10 @@ def _make_service_campaign(tmp_path: Path, capsys: pytest.CaptureFixture, name: 
     instructions = base / "TASK.md"
     instructions.write_text("Synthetic service control; no model claims.", encoding="utf-8")
     configuration = base / "evaluation.json"
-    configuration.write_text(json.dumps(service_settings()), encoding="utf-8")
+    settings = service_settings()
+    if multistage:
+        settings["sampling"]["s4_mode"] = "task"
+    configuration.write_text(json.dumps(settings), encoding="utf-8")
     args = [
         "session", "start", "project",
         "--session", str(root),
@@ -1405,6 +1409,8 @@ def _make_service_campaign(tmp_path: Path, capsys: pytest.CaptureFixture, name: 
     ]
     if os.name == "nt":
         args.extend(["--python", sys._base_executable])
+    if multistage:
+        args.append("--multistage")
     return {"repo": repo, "root": root, "start": args, "config": configuration, "capsys": capsys}
 
 

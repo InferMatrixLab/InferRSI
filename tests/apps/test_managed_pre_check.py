@@ -158,7 +158,7 @@ def test_multistage_benchmark_precision_uses_frozen_logical_path(tmp_path, capsy
     policy = {"version": 1, "allow": [{"path": path, "setting": "quantization", "value": "awq"}]}
     (task / "s0-precision.json").write_text(json.dumps(policy))
     _start_benchmark_cli(task, root, capsys, [
-        "--candidate-pre-check", "multistage", "--candidate-target-path", path,
+        "--multistage", "--candidate-target-path", path,
     ])
     candidate = root / "work/candidate.py"
     for value, expected in [("awq", "PASS"), ("int4", "FAIL")]:
@@ -245,20 +245,26 @@ def test_level_selection_invalid_rejection_and_legacy_plan_compatibility(
 
     # CLI invalid value fails before session creation.
     bad_root = tmp_path / "bad-cli"
-    with pytest.raises(SystemExit) as exc:
-        main([
-            "benchmarks", "session", "start", task.name,
-            "--session", str(bad_root), "--rounds", "2", "--max-minutes", "5",
-            "--evaluation-timeout-seconds", "10", "--condition", "c",
-            "--evaluation-args", "", "--candidate-pre-check", "l2",
-        ])
-    assert exc.value.code == 2
-    assert not bad_root.exists()
+    for flags in (["--candidate-pre-check", "l2"], ["--candidate-pre-check=multistage"],
+                  ["--multistage", "--candidate-pre-check=l1"]):
+        with pytest.raises(SystemExit) as exc:
+            main([
+                "benchmarks", "session", "start", task.name,
+                "--session", str(bad_root), "--rounds", "2", "--max-minutes", "5",
+                "--evaluation-timeout-seconds", "10", "--condition", "c",
+                "--evaluation-args", "", *flags,
+            ])
+        assert exc.value.code == 2
+        assert not bad_root.exists()
 
     # Python invalid value and conflict fail before attempt/session creation.
     bad_py = tmp_path / "bad-py"
     for kwargs in (
         {"candidate_pre_check": "l2"},
+        {"candidate_pre_check": "multistage"},
+        {"multistage": 1},
+        {"multistage": True, "candidate_pre_check": "l0"},
+        {"multistage": True, "candidate_static_check": True},
         {"candidate_pre_check": "l1", "candidate_static_check": True},
         {"l1_probe_timeout_seconds": 30.0},
     ):

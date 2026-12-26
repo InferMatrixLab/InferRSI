@@ -5,7 +5,7 @@ import math
 import time
 from pathlib import Path
 
-from ..evaluator import _diagnostics, _screening
+from ..evaluator import _diagnostics, _screening, _screening_evidence
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _static_check as checker
 from ..executor import _git_worker, candidates
@@ -171,26 +171,18 @@ def committed_probe_plan(root: Path, pending: dict) -> dict | None:
     return admitted["l1_plan"]
 
 
-def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None):
-    if type(enabled) is not bool:
-        raise ValueError("Candidate static check must be explicitly enabled")
-    if pre_check is not None and (
-        type(pre_check) is not str or pre_check not in ("l0", "l1", _screening.LEVEL)
-    ):
-        raise ValueError("Candidate pre-check level must be 'l0', 'l1' or 'multistage'")
-    if enabled and pre_check is not None:
-        raise ValueError("Use either --candidate-pre-check or --candidate-static-check, not both")
-    level = pre_check if pre_check is not None else ("l0" if enabled else None)
+def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None, multistage=False):
+    level = _screening_evidence.level(enabled, pre_check, multistage)
     if timeout is not None and (level is None or not service_io.positive_number(timeout)):
         raise ValueError(
             "A positive static-check timeout requires --candidate-pre-check "
-            "or --candidate-static-check"
+            "or --candidate-static-check or --multistage"
         )
     if l1_timeout is not None and (
         level not in ("l1", _screening.LEVEL) or not service_io.positive_number(l1_timeout)
     ):
         raise ValueError(
-            "A positive L1 probe timeout requires --candidate-pre-check=l1 or multistage"
+            "A positive L1 probe timeout requires --candidate-pre-check=l1 or --multistage"
         )
     if level is None:
         return None

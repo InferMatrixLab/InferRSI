@@ -33,7 +33,7 @@ Replacing a retained directory does not replace the executed version; an unavail
 source commit makes execution INCONCLUSIVE. Older records without a source repository
 cannot establish that binding and must start a new campaign.
 With [candidate pre-checks](candidate-static-check.md) (`--candidate-pre-check=l0|l1`
-or legacy `--candidate-static-check`) enabled, a round can
+or legacy `--candidate-static-check`) or `--multistage` enabled, a round can
 submit uncommitted files. For a candidate continuing to runtime, Harness seals
 the retained files into a private Git revision for execution, profiling and final.
 
@@ -50,6 +50,7 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `sampling` | Positive `stage_timeout_seconds` and optional positive `profile_timeout_seconds`. Each of `baseline`, `candidate` and `final` declares positive integer `repetitions` and nonnegative integer `warmups`. Zero warmups require `warmup_reason` |
 | `sampling.mixed_review` | [Adaptive calibration and prefix review](#adaptive-mixed-baseline-for-s4-tasks) for a task-owned mixed client |
 | `sampling.s4` | [Request matrix](#s4-request-matrix) for multistage fixed-length greedy generation |
+| `sampling.s4_mode` | Multistage services default to `matrix`. Use `task` for a dedicated task client without a matrix |
 | `scenarios` | Objects declaring unique string `id`, `workload`, positive integer `requests`, and positive integer `required_successes` no greater than requests |
 | `objectives` | Objects described below; at least one participates in gain assessment |
 | `ranking` | Unique objective IDs in priority order |
@@ -216,9 +217,9 @@ topology support.
 ### Adaptive mixed baseline for S4 tasks
 
 For a task-owned mixed client, calibrate once before preparing intake. Use
-`--candidate-pre-check=multistage` and leave `sampling.s4` unset. The task
-retains its workload, service checks, quality command and cleanup. Tasks
-without `sampling.mixed_review` keep their existing behavior.
+`--multistage` and leave `sampling.s4` unset. The frozen `sampling.mixed_review`
+selects the task client and preserves its workload, service checks, quality
+command and cleanup.
 
 1. Launch the unchanged baseline. Run one unscored mixed wave on separate
    prompts. If the task supplies an accuracy test, run it once now and retain
@@ -396,19 +397,29 @@ on these prefixes gives no assurance about later tokens or semantic accuracy.
 
 ### S4 request matrix
 
-Start a service campaign with `--candidate-pre-check=multistage`. S0 and S2
+Start a service campaign with `session start project --multistage`. S0 and S2
 admit a candidate to S4 once. S4 supplies the formal measurements and quality
 decision for that attempt. The campaign records one observation, compares the
 candidate with its parent and initial reference, and applies the usual
 selection, retry, profiling and final verification policies.
 
-The frozen protocol determines how S4 measures the candidate. Existing tasks
-with their own workload and quality scripts use `execution.s4_mode="task"`.
-They keep their original workload and have no request-level stop signal.
-Declaring `sampling.s4` selects `execution.s4_mode="matrix"` and requires
-multistage screening. Ordinary service rounds and search-only batches cannot
-run this matrix. Baselines, reference refreshes and finals use the same
-measurement contract as the candidate and always run to completion.
+The default requires a reviewed `sampling.s4` matrix and a compatible trusted
+client. Start fails if the matrix is missing. For a dedicated workload set
+`sampling.s4_mode="task"` and omit `sampling.s4`. Mixed review and verified
+cold operator protocols already select their own task clients. Planned and
+appended stages must preserve the cold operator S2 verification requirement
+and its protocol ID. Ordinary service rounds and search-only
+batches cannot run this matrix. The baseline, refreshed references, candidate
+and independent final follow the same frozen policy.
+
+For a formal `service_reuse` Box round, `session round --async` seals the
+snapshot first. S0–S3 finish or skip under their usual rules before the
+command returns an S4 submission receipt. An earlier rejection returns the
+result directly. During the scan and device probes, `status` and `wait`
+report `precheck` while the attempt is active. On `submitted`, prepare a
+separate draft while S4 runs.
+Use `session wait --attempt ID --until settled` before submitting
+again. A `measured` hint cannot establish selection. L0/L1 rounds stay synchronous.
 
 The S4 `profile` selects the input workload. The deployment stays fixed across
 the matrix. Set client concurrency or arrival spacing once for the task.
@@ -419,8 +430,8 @@ original measurement commands in task mode.
 
 Prepare the matrix in a **new** service protocol. Use a single scenario with
 `requests` and `required_successes` both set to 32 for text or 18 for media.
-Keep the original warmups, repetition counts, deadlines and independent final
-evaluation. The trusted measurement client must support streaming token IDs and
+Keep warmups and calibration pilots separate from formal repetitions.
+The trusted measurement client must support streaming token IDs and
 actual execution evidence. The [local vLLM V1 client](../../trace/s4_vllm/README.md)
 uses streamed completions and engine counters for text. The CPU
 [client fixture](../../tests/fixtures/s4_client.py)
@@ -449,6 +460,8 @@ settings["objectives"] = [{
     "bucket_regression_pct": {"S": 5, "M": 5, "P": 5, "X": 5, "D": 5, "H1": 8, "H2": 8},
 }]
 settings["ranking"] = ["balanced"]
+for role in ("baseline", "candidate", "final"):
+    settings["sampling"][role]["repetitions"] = 16
 settings["commands"]["measure"] = [
     "{python}", "{protocol}/client.py", "{service_receipt}", "{result}"
 ]
@@ -495,6 +508,25 @@ and two-second video uses 4 or 8 square frames of side 336. Freeze
 
 #### Comparing complete matrices
 
+New matrices using the median `geomean_e2e_rate` with at least seven repetitions
+budgeted for **each** role use adaptive sampling. Each role's `repetitions` is its
+own cap. Every wave runs the complete workload and verifies the private precision
+sample. All requests contribute to performance. Stop at the first wave where
+the time-uniform 95% median interval meets `sampling.s4.ci_half_width_pct`
+(default 4%). At the cap, a nonconverged result has no performance score.
+A verified built-in precision violation still counts as `FAIL`. Otherwise the
+result is `INCONCLUSIVE`. Sampled violations alone cannot override a task-owned
+quality script. Replay verifies every wave and the final interval in both cases.
+The ranking metric is the median of the complete wave rates. Replay recomputes
+the first qualifying prefix and `measurements.median_ci` from the retained waves.
+
+Previously frozen matrices, other primary metrics and smaller budgets keep
+fixed counts. New plans, status and summaries expose `s4_policy` per matrix
+stage, including the reason for fixed sampling. A budget below seven for any
+role keeps all roles fixed. An explicit precision target requires a compatible metric and
+budget. Calibration uses independent service launches for noise estimation.
+Waves within one launch are a single estimate for this purpose.
+
 For each repetition, average end-to-end latency within each request kind.
 Reduce each kind across repetitions using the declared mean or median to
 obtain its latency in milliseconds, recorded in `measurements.s4_e2e_ms`.
@@ -502,10 +534,12 @@ Every kind has equal weight. For text, the twelve S requests and the two
 H2 requests each account for one seventh of the score as groups. For media,
 declare one cap each for `I`, `I+`, `U`, `U+`, `V` and `V+`.
 
-The ranked value is `1000 / geometric_mean(latencies_ms)`, in inverse seconds.
-Its ratio to a reference equals the geometric mean of the per-kind ratios
-`reference_ms / candidate_ms`. The ratio is independent of the number of
-requests per kind. Actual throughput and SLO goodput remain separate metrics.
+The rate is `1000 / geometric_mean(latencies_ms)`, in inverse seconds. Apply
+this formula within each adaptive wave or to reduced latencies for fixed counts.
+For fixed counts the speedup equals the geometric mean of the per-kind ratios
+`reference_ms / candidate_ms`. For adaptive sampling compare the two median
+wave rates directly. The per-kind latency limits apply in both cases.
+Actual throughput and SLO goodput remain separate metrics.
 Use the same rate and unit when preparing target calibration. An improvement
 of 3% requires at least 1.03 times the reference rate.
 
@@ -556,10 +590,11 @@ private. Never transmit the ledger, context or sample membership to the model.
 Matrix clients run from the retained protocol with a private context. Local
 candidate commands and their descendants, including Box service processes,
 require Linux Landlock ABI 2 or later on x86-64 or AArch64. The kernel and
-container must permit the Landlock calls. A failed isolation setup prevents
-execution. Keep the protocol under task-owner control. The file restriction
-protects the private measurement directory and does not sandbox an entire
-untrusted workload.
+container must permit the Landlock calls. A missing private directory binding,
+unavailable launcher or failed isolation check blocks dispatch and sampling
+without switching to task mode. Keep the protocol under task-owner control.
+The file restriction protects the private measurement directory. Running
+untrusted workloads may require additional isolation.
 
 #### Decisions and replay
 

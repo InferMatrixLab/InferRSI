@@ -1336,8 +1336,9 @@ def _verify_s4(root, plan, state, record, tasks):
     execution = record["execution"]
     assessment = execution["assessment"]
     if assessment["verdict"] == "INCONCLUSIVE" and record["assessment"] == assessment:
-        return
-    if assessment["verdict"] not in ("PASS", "FAIL"):
+        if not service_evidence.matrix_exhausted(plan, record):
+            return
+    elif assessment["verdict"] not in ("PASS", "FAIL"):
         raise ValueError("Missing S4 execution decision")
     if assessment["reason"] == "functional_check_rejected":
         if ("s4_mode" in execution or "s4_stop" in execution

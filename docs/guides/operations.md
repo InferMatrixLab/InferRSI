@@ -1152,8 +1152,8 @@ snapshot pinned at startup. The campaign Dashboard remains available through
   recovery and dashboard generation from the Harness control record.
 - **Check a candidate before evaluation.** Opt in with `--candidate-pre-check=l0|l1`
   (or legacy `--candidate-static-check`) when starting a managed project or
-  benchmark session. See
-  [candidate static checks](candidate-static-check.md) for outcomes and recovery.
+  benchmark session. Choose [multistage rounds](candidate-static-check.md#multistage-screening-for-new-sessions)
+  with `--multistage` at session start for integrated screening and formal evaluation.
 - **Optimize a packaged task.** Follow the [benchmark session workflow](../benchmarks/optimization-benchmarks.md)
   through rounds and independent final retest. By default the initiator prepares,
   dispatches and binds one [fresh native session](native-agent-sessions.md). The

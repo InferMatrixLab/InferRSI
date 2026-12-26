@@ -153,6 +153,7 @@ def test_serve_argv_merges_backend_defaults_and_flags(tmp_path, bench):
 
 def test_server_environment_preserves_pythonpath_and_short_ipc(tmp_path, monkeypatch, bench):
     monkeypatch.setenv("PYTHONPATH", "/opt/deps:/usr/lib/python")
+    monkeypatch.setenv("HCCL_DETERMINISTIC", "false")
     monkeypatch.delenv("MINDIE_SD_FA_TYPE", raising=False)
     monkeypatch.delenv("VLLM_RPC_BASE_PATH", raising=False)
     engine = tmp_path / "engine"
@@ -162,10 +163,11 @@ def test_server_environment_preserves_pythonpath_and_short_ipc(tmp_path, monkeyp
     assert env["PYTHONPATH"].split(os.pathsep) == [str(engine), "/opt/deps", "/usr/lib/python"]
     assert env["TMPDIR"] == str(ipc) and env["VLLM_RPC_BASE_PATH"] == str(ipc)
     assert env["MINDIE_SD_FA_TYPE"] == "ascend_laser_attention"
+    assert env["HCCL_DETERMINISTIC"] == "true"
     assert "HCCL_NPU_SOCKET_PORT_RANGE" not in env
 
-    monkeypatch.delenv("MINDIE_SD_FA_TYPE", raising=False)
     cuda_env = bench.server_environment(engine, tmp_path / "logs" / "server.log", "cuda", ipc)
+    assert cuda_env["HCCL_DETERMINISTIC"] == os.environ["HCCL_DETERMINISTIC"] == "false"
     assert "MINDIE_SD_FA_TYPE" not in cuda_env
 
 

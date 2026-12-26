@@ -105,14 +105,6 @@
       "path": "systems/platforms/host/cgroup-resource-controls",
       "backend": "common"
     },
-    "checkpoint-recovery-consistency": {
-      "path": "playbooks/planning/checkpoint-recovery-consistency",
-      "backend": "common"
-    },
-    "choose-parallel-training-plan": {
-      "path": "playbooks/planning/choose-parallel-training-plan",
-      "backend": "common"
-    },
     "cite-check-downstream-pr": {
       "path": "workflows/governance/cite-check-downstream-pr",
       "backend": "common"
@@ -144,10 +136,6 @@
     "cuda-vmm-pluggable-allocator": {
       "path": "systems/platforms/cuda/cuda-vmm-pluggable-allocator",
       "backend": "cuda"
-    },
-    "dcp-async-save-performance": {
-      "path": "systems/frameworks/pytorch/dcp-async-save-performance",
-      "backend": "common"
     },
     "dense-performance-evidence": {
       "path": "playbooks/measurement/dense-performance-evidence",
