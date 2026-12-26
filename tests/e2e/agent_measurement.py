@@ -9,8 +9,8 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections import Counter
 from contextlib import contextmanager, nullcontext
+from difflib import SequenceMatcher
 from importlib.machinery import PathFinder
 from pathlib import Path
 from threading import Event, Thread
@@ -97,19 +97,109 @@ def _check_vllm_imports(name, source, previous):
                 )
 
 
+def _scoped_lines(source):
+    """Label code rows by their enclosing blocks and record same-line statement boundaries."""
+    lines = source.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    rows = {row: line for row, line in enumerate(lines, 1)
+            if line.strip() and not line.lstrip().startswith("#")}
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        # Ruff can understand syntax newer than the driver's Python.
+        return rows, None
+    scopes = [()] * len(lines)
+    statements = {}
+    occurrences = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.stmt):
+            statements.setdefault(node.lineno, []).append(node.col_offset)
+        elif not isinstance(node, (ast.ExceptHandler, ast.match_case)):
+            continue
+        for field in ("body", "orelse", "finalbody"):
+            block = getattr(node, field, None)
+            if not block:
+                continue
+            start, end = block[0].lineno - 1, block[-1].end_lineno
+            key = (*scopes[start], type(node).__name__, getattr(node, "name", None), field)
+            occurrences[key] = occurrences.get(key, 0) + 1
+            scopes[start:end] = [(*key, occurrences[key])] * (end - start)
+    return {row: (scopes[row - 1], line) for row, line in rows.items()}, statements
+
+
+def _statement_index(line, column, starts):
+    # Ruff reports character columns, while AST offsets count UTF-8 bytes.
+    offset = len(line[:column].encode())
+    return sum(start <= offset for start in starts)
+
+
+def _retained_python_issues(previous, source, issues):
+    """Project each old diagnostic onto at most one corresponding candidate location."""
+    if not issues:
+        return set()
+    try:
+        before, old_statements = _scoped_lines(previous)
+        after, new_statements = _scoped_lines(source)
+    except (SyntaxError, UnicodeError):
+        return set()
+    if old_statements is None or new_statements is None:
+        if list(before.values()) != list(after.values()):
+            return set()
+        row_map = dict(zip(before, after, strict=True))
+        return {
+            (issue["code"], issue["message"], row_map[issue["location"]["row"]],
+             issue["location"]["column"])
+            for issue in issues if issue["location"]["row"] in row_map
+        }
+    old_rows, new_rows = list(before), list(after)
+    rows = {}
+    alignment = SequenceMatcher(None, list(before.values()), list(after.values()))
+    for tag, first, end, start, stop in alignment.get_opcodes():
+        if tag == "equal" or (tag == "replace" and end - first == stop - start):
+            rows.update(zip(old_rows[first:end], new_rows[start:stop], strict=True))
+
+    retained = set()
+    for issue in issues:
+        old_row = issue["location"]["row"]
+        if old_row not in rows:
+            continue
+        new_row = rows[old_row]
+        old_scope, old_line = before[old_row]
+        new_scope, new_line = after[new_row]
+        if old_scope != new_scope:
+            continue
+        column = issue["location"]["column"]
+        if old_line == new_line:
+            retained.add((issue["code"], issue["message"], new_row, column))
+            continue
+        start = column - 1
+        end = issue["end_location"]["column"] - 1
+        for left, right, size in SequenceMatcher(None, old_line, new_line).get_matching_blocks():
+            if left <= start and end <= left + size:
+                new_column = right + start - left
+                old_index = _statement_index(old_line, start, old_statements.get(old_row, ()))
+                new_index = _statement_index(new_line, new_column, new_statements.get(new_row, ()))
+                if old_index == new_index:
+                    retained.add((issue["code"], issue["message"], new_row, new_column + 1))
+                break
+    return retained
+
+
 def check_python_change(name, source, previous, deadline):
     """Lint edited bytes without importing code or imposing new rules on upstream files."""
     issues = _python_issues(name, source, deadline)
-    existing = Counter(
-        (issue["code"], issue["message"])
-        for issue in (_python_issues(name, previous, deadline) if issues and previous else [])
-    )
+    existing = set()
+    if previous and any(issue["code"] in ("F821", "F823") for issue in issues):
+        old = [issue for issue in _python_issues(name, previous, deadline)
+               if issue["code"] in ("F821", "F823")]
+        existing = _retained_python_issues(previous, source, old)
+        _remaining(deadline, "Python diagnostic matching", 0)
     details = []
     for issue in issues:
         code = issue["code"] or "syntax"
-        key = (code, issue["message"])
-        if code in ("F821", "F823") and existing[key]:
-            existing[key] -= 1
+        location = issue["location"]
+        key = (code, issue["message"], location["row"], location["column"])
+        if key in existing:
+            existing.remove(key)
             continue
         message = issue["message"] if code in ("F821", "F823") else "Invalid Python syntax"
         details.append(f"{name}:{issue['location']['row']} {code} {message[:160]}")
