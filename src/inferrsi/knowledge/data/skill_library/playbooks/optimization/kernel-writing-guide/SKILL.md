@@ -228,6 +228,51 @@ Accelerator row → Optimize cell
 Second-level targets: Kernel fusion, custom GEMM, attention variants, elementwise
 chains, reduction kernels.
 
+## Choose the next action from the caller
+
+Replay a representative request. Trace the call site through dispatch,
+registration and any graph capture to the device event. Record the selected
+implementation and why alternatives fell back. For a new operator, start
+with the intended caller and reference. For a performance change, require a
+measured critical-path contribution and permission to edit that layer.
+Stay with host diagnosis for queueing, scheduling or a host bottleneck.
+
+| Evidence from the target | Next action |
+| --- | --- |
+| Ascend C kernel dominates on the NPU | Invoke the installed [CANNBot](https://gitcode.com/cann/cannbot) `ops-perf-optimize` skill for the existing kernel. For new integration, match direct launch (`ops-direct-invoke`) or registry/ACLNN (`ops-registry-invoke`) to the caller and use the [package guide](#use-the-targets-ascend-integration-guide). |
+| `torch_npu` or vLLM-Ascend selects a fallback, inserts casts or copies, or breaks graph capture | Ask [MindIE-Agent](https://gitcode.com/Ascend/MindIE-Agent) to diagnose the binding, versions, layout and eager vs graph path. Use the first divergent dispatch or device event to choose a binding fix or kernel work. |
+| Triton is selected | Check the active compiler target and launch trace. For Triton-Ascend use the installed CANNBot `triton-op-generator` for a new implementation when supported. For Triton-CUDA use the CUDA row. |
+| CUDA C++ or Triton-CUDA runs on the GPU | Use the [CUDA architecture and operator guides](#starting-from-examples) matching the GPU and workload. Keep this work on the CUDA path. |
+
+Use a host skill only if the host advertises that capability and the task
+allows its use and data scope. Give it one bounded question or edit, the
+caller and target versions, device, failing shape/dtype/layout, reference,
+allowed files and remaining budget. Request a diagnosis or patch plus a
+replay command and expected trace change. Keep code, builds, remote access
+and profiling within separate permissions. If unavailable, record the gap
+and continue the authorized local checks. Do not install or enable tools.
+
+**For a knowledge gap only**, use an approved read-only channel through
+the current launcher. Retrieval grants confer no execution permission.
+
+- Managed task with a frozen external grant: `find "<operator, versions, symptom>" --session <dir> --backend ascend`.
+  Stay with the selected source. Never switch to standalone to bypass it.
+- Standalone with approved grants: `find "<operator, versions, symptom>" --backend ascend --platform <platform> --json`
+  can query CANNBot and default-enabled MindIE. For explicit MindIE navigation
+  use `find "<question>" --backend ascend --external-source mindie-agent --json`.
+
+Send only approved context. Keep local-only queries local with
+`--no-external`. Skip retrieval entirely when disabled. Follow the hit's
+returned read instructions, verify against the target checkout and retain
+the delivered reference. A timeout leaves the question open.
+
+**Check the actual caller before timing.** Replay the original entry point
+with the candidate enabled and disabled. Retain the registration or launch
+trace for each run, including graph replay where applicable. If the old
+kernel still runs for an eligible input, stop at dispatch even if the new
+kernel passes in isolation. Check an unsupported input still falls back
+correctly. Compare end-to-end under the original workload and quality gate.
+
 ## When to write a custom kernel
 
 For a performance change, verify the bottleneck before starting. For an
@@ -447,6 +492,30 @@ target build and caller replay with the same reference contract.
 Run `scripts/verify_kernel.py` (or equivalent) to check that the kernel output
 matches the reference across a range of shapes and dtypes before any performance
 measurement. Do not benchmark an unverified kernel.
+
+Use the project's equivalent test when available. For a local L0 check,
+`skills resource kernel-writing-guide scripts/verify_kernel.py` returns the
+installed script path in an unsealed library. Review the script and case
+before running them. The case is trusted Python code defining the three
+functions above. Use the approved tolerances and device, for example:
+
+```sh
+python verify_kernel.py my_case.py --device npu --atol 1e-3 --rtol 1e-3
+```
+
+One case covers a nonempty list of independent finite tensor inputs and one
+finite tensor output. The checker clones inputs per function, synchronizes the
+requested device and checks mutation, shape, dtype, device and closeness.
+Use a dedicated replay for state, aliasing, multi-output or non-finite
+semantics. A CPU run checks only CPU behavior. Exit 0 means parity (`PASS`),
+1 means `FAIL`, 2 means `UNAVAILABLE` for missing device or dependencies.
+
+On CUDA with Triton, resolve `scripts/triton_tail.py` the same way and run
+it beside the checker. It covers 255, 256 and 257 elements. Expect exit 0
+normally, 1 with `--break-tail` and 1 with `--bypass` (correct direct result,
+no candidate call). The example observes only its own wrapper. Production
+dispatch, quality and performance still require the original caller and
+the approved evaluation.
 
 Common verification failures:
 - Shape boundary errors (off-by-one in mask)

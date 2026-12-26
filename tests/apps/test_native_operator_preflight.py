@@ -234,3 +234,25 @@ def test_native_entry_requires_a_confirmed_checkout(checkout, monkeypatch, capsy
     assert "instructions" not in result
     assert "read-only preparation" in result["next_action"]
     find.assert_not_called()
+
+
+def test_plain_task_routes_to_readable_guide_and_scripts(capsys, monkeypatch):
+    monkeypatch.delenv("INFERRSI_KNOWLEDGE_GENERATION", raising=False)
+
+    def read(*args):
+        assert main(list(args)) == 0
+        return json.loads(capsys.readouterr().out)
+
+    task = read("read", "--task", "task-performance")["instructions"]
+    for term in ("kernel-writing-guide", "CUDA", "Triton", "--native", "knowledge-off"):
+        assert term in task
+    for backend in ("cuda", "ascend"):
+        hits = read("find", "kernel-writing-guide Triton", "--kinds", "skill",
+                    "--backend", backend, "--no-external", "--json")
+        hit = next(item for item in hits["items"] if item["id"] == "kernel-writing-guide")
+        guide = read(*hit["read_args"])["content"]
+        for term in ("ops-perf-optimize", "torch_npu", "MindIE-Agent", "Triton-CUDA"):
+            assert term in guide
+    for script in ("verify_kernel.py", "triton_tail.py"):
+        resolved = read("skills", "resource", "kernel-writing-guide", f"scripts/{script}")
+        assert Path(resolved["path"]).samefile(_LIBRARY / _GUIDE / "scripts" / script)

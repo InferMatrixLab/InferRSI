@@ -136,8 +136,10 @@ get the brief approved before changing or building project code.
 
 ### Hand off an existing performance task to native development
 
-Use this handoff when replayable evidence identifies an Ascend device operator
-on the critical path and the approved brief permits native edits.
+For an approved edit to a measured operator bottleneck, follow the
+`task-performance` route to `kernel-writing-guide`. Use the executed caller
+to choose the Ascend or CUDA path, including for Triton. Only apply the
+native steps below to CANN or vLLM-Ascend integration.
 
 1. When retrieval is enabled, run
    `find "kernel-writing-guide <backend, recorded target version, SoC, operator>" --backend ascend --no-external --json`
