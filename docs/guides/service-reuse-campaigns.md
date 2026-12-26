@@ -399,13 +399,15 @@ This includes a tie such as six of twelve waves. Raw
 probability mass anomalies are reported separately. This set comparison
 does not estimate total variation.
 
-For baseline, candidate and final measurements, either a Top-5 alert or a
-different chosen token in any retained request triggers KL review over the
-whole window. Even identical Top-5 sets can hide a change in the most likely
-token. Each wave's `diverged` list identifies the affected requests. Include
-the first differing step because the input histories still match there.
-Ignore subsequent steps for that request. A complete window with neither
-trigger passes consistency immediately and records `kl: null`.
+For baseline, candidate and final measurements, a Top-5 alert triggers KL
+review over the whole window. So does any change in the chosen token, a
+changed or missing raw log probability for any of the five baseline IDs, or
+excess probability mass. Even identical Top-5 sets and greedy choices can
+hide a distribution shift. Each wave reports the requests with different
+choices in `diverged` and whether all aligned scores match in `logprobs_match`.
+Include the first differing choice because the input histories still match
+at that step. Ignore subsequent steps for that request. Only a complete
+window with no trigger passes consistency immediately and records `kl: null`.
 
 At each compared step, use the full-vocabulary raw log probabilities for
 the same five baseline IDs on both sides. For each distribution, group
@@ -421,7 +423,9 @@ Average steps within each request, requests within each wave and waves within
 the window. Also take the largest single-step KL in the window. Both statistics
 must be at or below their frozen limits. By default, `mixed.calibrate` uses the
 largest wave mean and largest step KL observed against pilot 1 across the
-later pilots. Identical pilots give zero limits. Include expected
+later pilots. This includes pilots before performance stabilizes. Noisy pilots
+can lower the overlap threshold and raise the automatic KL limits. Check
+the pilot evidence before freezing. Identical pilots give zero limits. Include expected
 batch variation in the pilots or supply task-approved `kl_limits` with finite
 `mean` and `max` values in nats before calibration. For preapproved bounds, pass
 `kl_limits={"mean": mean_limit, "max": peak_limit}` to `mixed.calibrate`.

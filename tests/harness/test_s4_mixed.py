@@ -170,15 +170,46 @@ def test_first_divergence_counts_once_and_each_request_has_equal_weight():
     assert result["kl"]["missing"] == 3 and result["review_required"]
 
 
-def test_top5_pass_without_token_divergence_skips_kl_review(monkeypatch):
+def test_top5_pass_without_token_or_probability_change_skips_kl_review(monkeypatch):
     monkeypatch.setattr(mixed, "review_prefixes", lambda *_: pytest.fail("unexpected prefix"))
     plan = calibrate()
     docs = [wave(i) for i in range(3)]
-    lower_overlap(docs[0], supplement=False)
+    lower_overlap(docs[0])
     monkeypatch.setattr(mixed, "_truncated_kl", lambda *_: pytest.fail("unexpected KL"))
     report = review(plan, docs)
     assert not report["top5_alert"] and not report["review_required"]
     assert report["kl"] is None and "prefix" not in report
+
+
+@pytest.mark.parametrize("change", ["distribution", "missing", "excess"])
+def test_same_choice_does_not_bypass_probability_review(tmp_path, change):
+    def sample(i):
+        doc = wave(i)
+        doc["requests"][0]["sample"][0][1][0][1] = -1.5
+        return doc
+
+    plan = calibrate(sample)
+    config = configuration(tmp_path, plan)
+    docs = [sample(i) for i in range(3)]
+    step = docs[1]["requests"][0]["sample"][0]
+    if change == "distribution":
+        for pair in step[1]:
+            pair[1] -= 4
+    elif change == "missing":
+        step[1][-1][0] = 99
+    else:
+        step.append([[i, -2.0] for i in range(5, 8)])
+    report = review(plan, docs)
+    assert mixed_task.score(report) == 100 and not report["top5_alert"]
+    assert all(not c["diverged"] for c in report["comparisons"])
+    assert report["comparisons"][1]["logprobs_match"] == (change == "excess")
+    assert report["review_required"]
+    if change == "distribution":
+        assert report["kl"]["max"] > plan["kl_limits"]["max"]
+    else:
+        assert report["kl"]["missing"] == 1
+    with pytest.raises(ValueError, match="needs accuracy review"):
+        service.service_quality_passed(config, 100, mixed_review=report)
 
 
 @pytest.mark.parametrize("anchor,repeat,near_tie", [
@@ -357,7 +388,7 @@ def test_frozen_mixed_rule_preserves_legacy_parallel_review(tmp_path, adaptive):
         doc["requests"][0]["sample"][2][0] = 1
     report = mixed.review_window(frozen, docs)
     assert not report["top5_alert"] and report["prefix"]["alerts"] == ["1"]
-    assert "diverged" not in report["comparisons"][0]
+    assert report["comparisons"][0].keys() == {"overlap", "by_request", "compared"}
     assert report["review_required"]
     for doc in docs:
         doc["requests"][0]["sample"][2][0] = 0
@@ -641,6 +672,7 @@ if phase in ("measure", "quality"):
     else:
         assert "Top-5 overlap >= 96.5%" in description and "truncated KL" in description
         assert "chosen tokens match the baseline" in description
+        assert "all five baseline logprobs match" in description
     baseline = json.loads((root / "state.json").read_text())["attempts"][0]
     assert baseline["execution"]["mixed_review"]["kl"]["passed"]
     first = submit(campaign, a=80)["latest_observation"]

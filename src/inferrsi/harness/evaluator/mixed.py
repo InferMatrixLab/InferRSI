@@ -230,17 +230,22 @@ def _compare(reference, wave, *, track_divergence=False):
     if wave.keys() != reference.keys():
         raise ValueError("Mixed request selection changed")
     scores, lengths, diverged = {}, {}, []
+    logprobs_match = True
     for key, base in reference.items():
         hits = []
         for left, right in zip(base, wave[key], strict=True):
             hits.append(len(set(left[1]).intersection(right[1])) / 5)
+            if track_divergence and logprobs_match:
+                # A dropped baseline ID needs its observed score even if the choice agrees.
+                observed = right[1] | right[2]
+                logprobs_match = all(observed.get(i) == x for i, x in left[1].items())
             if left[0] != right[0]:
                 diverged.append(key)
                 break
         scores[key], lengths[key] = mean(hits), len(hits)
     result = {"overlap": mean(scores.values()), "by_request": scores, "compared": lengths}
     if track_divergence:
-        result["diverged"] = diverged
+        result.update(diverged=diverged, logprobs_match=logprobs_match)
     return result
 
 
@@ -588,9 +593,10 @@ def review_window(plan, waves):
         "mass_excess_steps": excess,
     }
     if kl:
-        # The greedy choice can change even when all five IDs still match.
+        # Identical Top-5 sets can hide a different choice or shifted probability mass.
+        changed = any(c["diverged"] or not c["logprobs_match"] for c in comparisons)
         result = None
-        if alert or any(c["diverged"] for c in comparisons):
+        if alert or changed or any(excess):
             result = _review_kl(reference, samples, comparisons, plan["kl_limits"])
         report.update(kl=result, review_required=result is not None and not result["passed"])
     else:
