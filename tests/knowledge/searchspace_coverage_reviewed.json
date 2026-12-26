@@ -1817,6 +1817,27 @@
       "state": "supplementary",
       "coordinates": []
     },
+    "vllm-musa": {
+      "state": "covered",
+      "coordinates": [
+        [
+          "Accelerator",
+          "Configure"
+        ],
+        [
+          "Accelerator",
+          "Diagnose"
+        ],
+        [
+          "Accelerator",
+          "Observe"
+        ],
+        [
+          "Accelerator",
+          "Verify"
+        ]
+      ]
+    },
     "weight-loading-optimization": {
       "state": "covered",
       "coordinates": [

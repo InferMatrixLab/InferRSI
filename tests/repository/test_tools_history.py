@@ -86,8 +86,12 @@ FRAGMENTS = {
 # Frozen manifests, review receipts, evidence and compatibility fixtures.
 # Git object IDs keep these checks independent of checkout line endings.
 FROZEN = {
+    # This PR adds a repository pack, which grows REPO_TYPES in the data leaf and
+    # therefore relocks technical_leaf.file_sha256. The manifest records that
+    # relock (registry_revision), so its own blob moves with it; the pin is
+    # refreshed here rather than dropped, and every other frozen path is untouched.
     "docs/legacy-knowledge-manifest.json":
-        "d4a8434301aec65483280663d517b99c2d549b03",
+        "0f9be310664bc039f538b8057e691bfb3fdd0e7a",
     "docs/reviews/issue91-vllm-rlt-intake.md":
         "38519c6e5865ee83c5fa870f4fa3b21dfaaa16df",
     "docs/reviews/pr437-s01-reproduction/README.md":

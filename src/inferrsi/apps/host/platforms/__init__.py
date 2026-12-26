@@ -20,6 +20,33 @@ from .ascend import validate_confinement_plan as validate_ascend_confinement_pla
 from .cuda import inspect_devices as inspect_cuda
 from .cuda import qualify_devices as qualify_cuda
 from .mlx import inspect_devices as inspect_mlx
+from .musa import inspect_devices as inspect_musa
+from .musa import qualify_devices as qualify_musa
+
+
+def logical_binding(declared, mask) -> bool:
+    """True when the inherited visibility mask pins logical index L to `declared[L]`.
+
+    Accelerator runtimes map their visibility variable positionally: entry L is
+    the card the workload reaches as device ``L``. A set mask binds only when it
+    lists exactly the declared ids in order; an *empty* mask binds nothing,
+    because the workload sees no device. An *unset* mask is the runtime's
+    implicit identity view -- every card is reachable under its own index -- so
+    any integer selection names the card whose index it carries. That branch
+    proves identity, not order: ``[1, 0]`` is bound as the pair of cards 1 and
+    0, and nothing here derives a logical index from position. Callers use this
+    to decide whether a recorded card identity can be compared across runs,
+    never to guess.
+    """
+    requested = [str(item).strip() for item in declared]
+    if not requested:
+        return False
+    if mask is None:
+        return all(item.isdigit() for item in requested)
+    if not isinstance(mask, str):
+        return False
+    entries = [item.strip() for item in mask.split(",") if item.strip()]
+    return bool(entries) and entries == requested
 
 
 def tool_facts(probe: dict) -> dict:
@@ -101,7 +128,7 @@ def inspect_cpu(**kwargs):
     }
 
 
-def inspect_rocm(*, command, device_ids=(), device_model=None, **kwargs):
+def inspect_rocm(*, command, device_ids=(), device_model=None, python=None, **kwargs):
     return parsed_tool_facts(
         command(["rocminfo"]),
         device_ids=device_ids,
@@ -118,6 +145,7 @@ PLATFORM_PROBES = {
     "cuda": inspect_cuda,
     "rocm": inspect_rocm,
     "ascend": inspect_ascend,
+    "musa": inspect_musa,
     "mlx": inspect_mlx,
 }
 
@@ -125,12 +153,14 @@ PLATFORM_PROBES = {
 PLATFORM_QUALIFIERS = {
     "cuda": qualify_cuda,
     "ascend": qualify_ascend,
+    "musa": qualify_musa,
 }
 
 # Official per-backend reservation environment variables (no legacy aliases).
 PLATFORM_RESERVATION_ENV = {
     "cuda": "CUDA_VISIBLE_DEVICES",
     "ascend": "ASCEND_RT_VISIBLE_DEVICES",
+    "musa": "MUSA_VISIBLE_DEVICES",
 }
 
 
@@ -161,13 +191,14 @@ def get_platform_confinement_view(backend: str) -> ConfinementViewProvider:
     return PLATFORM_CONFINEMENT_VIEWS[backend]
 
 
-def inspect_device(backend, *, device_ids, device_model, command):
+def inspect_device(backend, *, device_ids, device_model, command, python=None):
     if backend not in PLATFORM_PROBES:
         raise ValueError(f"Unknown backend: {backend}")
     return PLATFORM_PROBES[backend](
         device_ids=device_ids,
         device_model=device_model,
         command=command,
+        python=python,
     )
 
 
@@ -191,10 +222,12 @@ __all__ = [
     "inspect_cuda",
     "inspect_device",
     "inspect_mlx",
+    "inspect_musa",
     "inspect_rocm",
     "parsed_tool_facts",
     "qualify_ascend",
     "qualify_cuda",
+    "qualify_musa",
     "tool_facts",
     "validate_ascend_confinement_plan",
 ]

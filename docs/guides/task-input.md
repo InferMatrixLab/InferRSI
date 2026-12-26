@@ -78,13 +78,13 @@ used when both the file and the flag omit an optional field.
 | `optimization.candidate_repository` | path | `--candidate-repo` | — | — |
 | `optimization.model` | string | `--model` | yes | — |
 | `optimization.model_revision` | quoted string | `--model-revision` | — | — |
-| `optimization.framework` | `vllm`, `vllm_omni`, `afd_plugin`, `vllm_rlt`, `strata`, `sglang`, `sglang_omni` | `--repo-type` | yes | — |
+| `optimization.framework` | `vllm`, `vllm_musa`, `vllm_omni`, `afd_plugin`, `vllm_rlt`, `strata`, `sglang`, `sglang_omni` | `--repo-type` | yes | — |
 | `optimization.workload` | string | `--workload-id` | yes | — |
 | `optimization.scenario` | string | `--scenario` | — | `external_benchmark` |
 | `optimization.mode` | `config`, `code`, `semantic` | `--mode` | — | `config` |
 | `optimization.objective` | string | — | yes | — |
 | `optimization.plane` | `harness`, `model`, `infra` | — | yes | — |
-| `environment.backend` | `cpu`, `cuda`, `rocm`, `ascend`, `mlx` | `--backend` | yes | — |
+| `environment.backend` | `cpu`, `cuda`, `rocm`, `ascend`, `musa`, `mlx` | `--backend` | yes | — |
 | `environment.device_ids` | list of quoted, unique IDs | `--device-ids` (comma-separated) | — | none |
 | `environment.device_model` | string | `--device-model` | — | — |
 | `environment.python` | prepared Python; a path or a command name | `--python` | — | — |
