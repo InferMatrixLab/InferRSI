@@ -6,6 +6,9 @@ preceded the one-shot comparison. **Both splits are public and spent.** Use a fr
 sample for any further evaluation. This study did not open the original repository
 holdout or change the runtime default.
 
+**Sampling correction.** One of the 96 held-out cases shares a public source
+with the pilot. See the [source audit](#source-audit) for both comparisons.
+
 ## Question and decision
 
 On the post-Phase-A inventory, does v2 reduce the number of queries returning
@@ -22,7 +25,7 @@ promotion or closure.
 ## Sampling and labels
 
 One isolated Codex agent screened 918 public incident reports in recency
-order, skipping known development sources and checking for repeated questions.
+order, checking an incomplete development-source list and repeated questions.
 It rewrote 120 runtime symptoms in English. These are proxies for real inference
 sessions. We have no private transcripts, human gold labels, or hardware results.
 The quota sample favors explicit platform information. It cannot estimate a
@@ -79,6 +82,35 @@ first-positive ranks improved, six worsened and 65 stayed unchanged. Ascend
 text and CUDA image lost Hit@1 and MRR@5. CUDA image also gained a forbidden
 hit. On development, Ascend text lost one top-five hit and CUDA text lost MRR.
 No change here measures task completion or performance on a device.
+
+## Source audit
+
+The original exclusions missed the 12 additional cases in [review.json](../review.json).
+Comparing the 360 sampled queries with 507 public inputs (8 development, 24
+pilot, 12 additional and 463 expanded) found no repeated text after NFKC
+normalization, case folding and removal of non-alphanumeric characters.
+Matching repository and issue number across the 499 public reports and 463
+linked pull requests found three shared sources, all in the held-out splits.
+The two studies themselves share no source.
+
+- V9 and `i2fcde8ff7f9d` use [Omni #11013](https://github.com/vllm-project/vllm-omni/issues/11013).
+- I8 and `i60085e45f39a` use [Omni #10238](https://github.com/vllm-project/vllm-omni/issues/10238).
+- I9 and `ie01bc784df26` use [Omni #9707](https://github.com/vllm-project/vllm-omni/issues/9707).
+
+Each shared case has an agreed positive, no agreed forbidden item and the
+same top five in both arms. The table recounts saved observations after
+excluding these sources. Arrows go from v1 to the respective candidate.
+Forbidden counts apply equally to hits and deliveries. Hit and MRR columns
+use only the paired rows.
+
+| Study | All / paired | Forbidden (all) | Forbidden (paired) | Hit@1 | Hit@5 | MRR@5 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Scoped | 95 / 77 | 2 → 3 | 0 → 1 | 24 → 24 | 53 → 53 | 0.4517 → 0.4470 |
+| [Explicit](../explicit/README.md) | 238 / 205 | 3 → 3 | 2 → 2 | 74 → 73 | 156 → 156 | 0.5138 → 0.5108 |
+
+Both comparisons still regress. This post-hoc check cannot restore
+independence from development. The original results and frozen inputs
+remain unchanged. No queries were reranked.
 
 ## Audit without reranking
 

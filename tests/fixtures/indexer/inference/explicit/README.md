@@ -5,6 +5,12 @@ The [first comparison](../scoped/README.md) regressed. This narrower sample
 does not replace it. Both are released and spent. Keep the repository's
 original holdout sealed.
 
+**Sampling correction.** Two of the 240 cases share public sources with
+the additional pilot cases I8 and I9. The [source audit](../scoped/README.md#source-audit)
+recounts both comparisons from saved observations. Excluding these two cases
+leaves forbidden hits and deliveries at 3 → 3 of 238 and paired Hit@1 at
+74 → 73 of 205. The original comparisons remain spent.
+
 ## What was fixed before retrieval?
 
 The [pre-ranking lock](https://github.com/InferMatrixLab/InferRSI/issues/932#issuecomment-8091987341)
@@ -32,7 +38,7 @@ and both label sets even when the aggregate looks favorable.
 ## Where did the cases and judgments come from?
 
 A separate Codex sampler screened 2,048 distinct public sources. It excluded
-reports screened earlier and checked prior source and query fingerprints.
+reports screened earlier and checked an incomplete list of prior fingerprints.
 Each of four strata contributed 60 cases. Public runtime incidents from
 2024-01-01 through 2026-12-25 were paraphrased in English with a device,
 framework, operation and symptom. These are proxies for real sessions.

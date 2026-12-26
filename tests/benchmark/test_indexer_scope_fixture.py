@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 import pytest
 
@@ -29,9 +31,38 @@ def _agreed(row, field):
     return set(row["one"][field]) & set(row["two"][field])
 
 
+def _source_key(url):
+    """GitHub issues and pull requests use one number space per repository."""
+    parsed = urlsplit(url)
+    assert parsed.hostname == "github.com"
+    owner, repo, kind, number = parsed.path.strip("/").casefold().split("/")
+    assert owner and repo and kind in {"issues", "pull"} and number.isdecimal()
+    return owner, repo, int(number)
+
+
+def _query_key(text):
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+def _public_history():
+    pilot = _read(ROOT / "cases.json")
+    extra = _read(ROOT / "review.json")["additional_cases"]
+    expanded = list(map(json.loads, (ROOT / "expanded" / "cases.jsonl").read_bytes().splitlines()))
+    development = _read(ROOT.parent / "development.json")["cases"]
+    assert (len(pilot), len(extra), len(expanded), len(development)) == (24, 12, 463, 8)
+    public = pilot + extra + expanded
+    sources = {_source_key(r["url"]): r["id"] for r in public}
+    sources.update({_source_key(r["pr"]): r["id"] for r in expanded})
+    assert len(sources) == len(public) + len(expanded)
+    queries = {_query_key(r["query"] or r["relevance"]) for r in public + development}
+    assert len(queries) == len(public) + len(development) and "" not in queries
+    return sources, queries
+
+
 def test_studies_are_disjoint():
-    unique = set()
+    _, unique = _public_history()
     rows = _rows("scoped") + _rows("explicit")
+    assert len({_source_key(row["source"]) for row in rows}) == len(rows)
     for key in ("id", "source", "source_sha256"):
         assert len({row[key].casefold() for row in rows}) == len(rows)
     for study in ("scoped", "explicit"):
@@ -43,7 +74,7 @@ def test_studies_are_disjoint():
                     questions[case["id"]] = case["query"]
         for row in _rows(study):
             text = questions.get(row["id"]) or row["unscored_query"]
-            query = " ".join(text.casefold().split())
+            query = _query_key(text)
             assert query and query not in unique
             unique.add(query)
     first, second = (_read(ROOT / study / "manifest.json") for study in ("scoped", "explicit"))
@@ -205,15 +236,21 @@ def test_released_observations_reproduce_paired_result(study, split, expected):
         sent = [r.get("delivered", r["ranked"]) for r in results]
         complete = [r.get("complete", s) for r, s in zip(results, sent, strict=True)]
         assert tuple(sum(map(len, group)) for group in (ranked, sent, complete)) == totals
+    filename = "development.json" if split == "development" else "released.json"
+    document = _read(folder / filename)
+    assert len(document["cases"]) == manifest["splits"][split]["paired"]
+    _assert_summary(rows, manifest, document, split, expected)
+
+
+def _assert_summary(rows, manifest, document, split, expected):
     before, hits_before = _observations(rows, "v1", manifest)
     after, hits_after = _observations(rows, "v2", manifest)
     assert (hits_before, hits_after) == tuple(arm.forbidden for arm in expected)
-    assert len(before) == len(after) == manifest["splits"][split]["paired"]
+    assert len(before) == len(after) == len(document["cases"])
     if not before:
         assert all(arm.mrr is None for arm in expected)
         return
-    filename = "development.json" if split == "development" else "released.json"
-    suite = validate_query_suite(_read(folder / filename), allowed_splits=[split])
+    suite = validate_query_suite(document, allowed_splits=[split])
     summary = compare_arms(suite, before, after)["summary"]
     for key, arm in zip(("baseline", "candidate"), expected, strict=True):
         _, (forbidden, sent), (first, top_five), mrr, (delivered, complete) = arm
@@ -225,3 +262,47 @@ def test_released_observations_reproduce_paired_result(study, split, expected):
         assert metrics["delivery_rate"] == delivered / len(before)
         assert metrics["complete_delivery_rate"] == complete / len(before)
         assert abs(metrics["mrr_at_k"] - mrr) < 1e-12
+
+
+@pytest.mark.parametrize(
+    "study,overlaps,remaining,paired,expected",
+    [
+        (
+            "scoped",
+            {"i2fcde8ff7f9d": "V9"},
+            95,
+            77,
+            (
+                Counts((2, 2), (0, 0), (24, 53), 2087 / 4620, (53, 53)),
+                Counts((3, 3), (1, 1), (24, 53), 59 / 132, (53, 53)),
+            ),
+        ),
+        (
+            "explicit",
+            {"i60085e45f39a": "I8", "ie01bc784df26": "I9"},
+            238,
+            205,
+            (
+                Counts((3, 3), (2, 2), (74, 156), 316 / 615, (156, 156)),
+                Counts((3, 3), (2, 2), (73, 156), 6283 / 12300, (156, 156)),
+            ),
+        ),
+    ],
+)
+def test_sensitivity_to_shared_pilot_sources(study, overlaps, remaining, paired, expected):
+    """Recount saved observations only. Neither sample can be used as a new holdout."""
+    sources, _ = _public_history()
+    rows = _rows(study)
+    shared = {r["id"]: sources[key] for r in rows if (key := _source_key(r["source"])) in sources}
+    assert shared == overlaps
+    for row in rows:
+        if row["id"] in shared:
+            assert row["split"] == "heldout" and _agreed(row, "relevant_ids")
+            assert not _agreed(row, "forbidden_ids")
+            assert row["v1"]["ranked"] == row["v2"]["ranked"]
+    retained = [r for r in rows if r["split"] == "heldout" and r["id"] not in shared]
+    suite = _read(ROOT / study / "released.json")
+    suite["cases"] = [c for c in suite["cases"] if c["id"] not in shared]
+    assert (len(retained), len(suite["cases"])) == (remaining, paired)
+    manifest = _read(ROOT / study / "manifest.json")
+    _assert_summary(retained, manifest, suite, "heldout", expected)
