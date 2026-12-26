@@ -336,8 +336,10 @@ def inspect_snapshot(
         )
     except SnapshotChanged:
         return {"status": "input_changed"}
-    report = run_gatekeeper(repo, "refs/heads/baseline", None, {}, 12, True,
-                            candidate_ref="refs/heads/candidate", workload_id=workload_id)
+    report = run_gatekeeper(
+        repo, "refs/heads/baseline", None, {}, 12, True,
+        candidate_ref="refs/heads/candidate", workload_id=workload_id, cache_dir=cache_dir,
+    )
     source_diagnostic = _extract_syntax_diagnostic(repo, report, candidate_files)
     if handoff:
         lookup_integers = _extract_lookup_integers(repo, report)
