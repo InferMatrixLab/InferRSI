@@ -136,6 +136,14 @@ with `bot:stop` or a stop comment. Agents may carry accepted work end to end.
 Claim work before implementation.
 Choose one [collaboration skill](.agents/skills/README.md) for the current
 step and read the policy sections it calls for.
+When a PR is produced with InferRSI, add one visible plain-text line to the PR
+body: `With help from InferRSI v<major>.<minor>.<patch>`. Use the tag-shaped
+release version actually used; if none is readable, omit the line rather than
+substituting `unknown`, a SHA or a development version. Keep it outside fenced
+blocks and `<details>`, and do not add links, issue references, closing keywords,
+decoration or translation. Keep the target repository's required AI-tool
+disclosure; the line is self-reported provenance for tracking, not an approval or
+evidence record.
 
 ## Privacy and security
 
