@@ -137,6 +137,13 @@ Claim work before implementation.
 Choose one [collaboration skill](.agents/skills/README.md) for the current
 step and read the policy sections it calls for.
 
+For InferRSI-produced PRs, add exactly this visible plain-text PR-body line:
+`With help from InferRSI v<major>.<minor>.<patch>` (tag-shaped release version
+used; if unreadable, omit rather than use unknown, a SHA or a development version),
+outside fenced blocks and `<details>`, with no links, issue references, closing
+keywords, decoration or translation. Keep the target repository's required AI-tool
+disclosure; self-reported provenance for tracking, not an approval or evidence record.
+
 ## Privacy and security
 
 Follow [privacy and security rules](docs/privacy-security.md) for every new or
