@@ -1,0 +1,232 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1176 884" width="1176" height="884" role="img" aria-labelledby="title desc">
+<title id="title">Qwen3-32B synthetic serving latency on four Ascend 910B1 devices</title>
+<desc id="desc">Separate TTFT, TPOT and end-to-end charts show each candidate and its own control. The table below the chart gives all values. Lower is better. Targets remain unmet.</desc>
+<rect width="1176" height="884" fill="#F6F9FA"/>
+<g font-family="Arial, sans-serif">
+<text x="26" y="34" fill="#006A71" font-size="14" font-weight="700" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">QWEN3-32B    /    4 × ASCEND 910B1    /    BF16</text>
+<text x="26" y="73" fill="#132B40" font-size="30" font-weight="700" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">Paired serving latency</text>
+<circle cx="741" cy="63" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<text x="755" y="68" fill="#647389" font-size="15" font-weight="400" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">Paired control</text>
+<circle cx="915" cy="63" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="928" y="68" fill="#132B40" font-size="15" font-weight="700" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">Candidate</text>
+<text x="1146" y="68" fill="#132B40" font-size="17" font-weight="700" text-anchor="end" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">ms  ↓</text>
+<g data-metric="ttft">
+<rect x="24" y="98" width="1128" height="219" rx="9" fill="white" stroke="#DBE3E9"/>
+<text x="46" y="142" fill="#132B40" font-size="22" font-weight="700" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">TTFT</text>
+<text x="46" y="166" fill="#647389" font-size="14" font-weight="400" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">Time to first token</text>
+<line x1="205" y1="254" x2="1129" y2="254" stroke="#DBE3E9" stroke-width="1"/>
+<line x1="205" y1="215.06" x2="1129" y2="215.06" stroke="#DBE3E9" stroke-width="1"/>
+<line x1="205" y1="174.94" x2="1129" y2="174.94" stroke="#DBE3E9" stroke-width="1"/>
+<g data-control="control-1" data-candidate="candidate-1">
+<line x1="230" y1="144.95" x2="286" y2="158.91" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="230" cy="144.95" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="286" cy="158.91" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="240" y="132.95" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">1,940.7</text>
+<text x="276" y="183.91" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">1,692.2</text>
+<text x="258" y="297" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">packprior</text>
+</g>
+<g data-control="control-2" data-candidate="candidate-2">
+<line x1="346" y1="159.41" x2="402" y2="206.39" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="346" cy="159.41" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="402" cy="206.39" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="356" y="147.41" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">1,683.4</text>
+<text x="392" y="231.39" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">847.3</text>
+<text x="374" y="297" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">causal</text>
+</g>
+<g data-control="control-3" data-candidate="candidate-3">
+<line x1="462" y1="206.01" x2="518" y2="206.43" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="462" cy="206.01" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="518" cy="206.43" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="472" y="194.01" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">854.1</text>
+<text x="508" y="231.43" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">846.6</text>
+<text x="490" y="297" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">swift</text>
+</g>
+<g data-control="control-4" data-candidate="candidate-4">
+<line x1="578" y1="206.89" x2="634" y2="219.6" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="578" cy="206.89" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="634" cy="219.6" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="588" y="194.89" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">838.4</text>
+<text x="624" y="244.6" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">612.3</text>
+<text x="606" y="297" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">bands</text>
+</g>
+<g data-control="control-5" data-candidate="candidate-5">
+<line x1="694" y1="219.85" x2="750" y2="221.45" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="694" cy="219.85" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="750" cy="221.45" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="704" y="207.85" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">607.8</text>
+<text x="740" y="246.45" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">579.2</text>
+<text x="722" y="297" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">joint</text>
+</g>
+<g data-control="control-6" data-candidate="candidate-6">
+<line x1="810" y1="221.34" x2="866" y2="222.62" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="810" cy="221.34" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="866" cy="222.62" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="820" y="209.34" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">581.2</text>
+<text x="856" y="247.62" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">558.4</text>
+<text x="838" y="297" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">light</text>
+</g>
+<g data-control="control-7" data-candidate="candidate-7">
+<line x1="926" y1="221.49" x2="982" y2="223.63" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="926" cy="221.49" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="982" cy="223.63" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="936" y="209.49" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">578.5</text>
+<text x="972" y="248.63" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">540.5</text>
+<text x="954" y="297" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">blend</text>
+</g>
+<g data-control="control-8" data-candidate="candidate-8">
+<line x1="1042" y1="223.37" x2="1098" y2="223.57" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="1042" cy="223.37" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="1098" cy="223.57" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="1052" y="211.37" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">545.2</text>
+<text x="1088" y="248.57" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">541.6</text>
+<text x="1070" y="297" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">edge</text>
+</g>
+</g>
+<g data-metric="tpot">
+<rect x="24" y="329" width="1128" height="219" rx="9" fill="white" stroke="#DBE3E9"/>
+<text x="46" y="373" fill="#132B40" font-size="22" font-weight="700" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">TPOT</text>
+<text x="46" y="397" fill="#647389" font-size="14" font-weight="400" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">Time per output token</text>
+<line x1="205" y1="485" x2="1129" y2="485" stroke="#DBE3E9" stroke-width="1"/>
+<line x1="205" y1="446.06" x2="1129" y2="446.06" stroke="#DBE3E9" stroke-width="1"/>
+<line x1="205" y1="405.94" x2="1129" y2="405.94" stroke="#DBE3E9" stroke-width="1"/>
+<g data-control="control-1" data-candidate="candidate-1">
+<line x1="230" y1="373.75" x2="286" y2="376.29" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="230" cy="373.75" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="286" cy="376.29" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="240" y="361.75" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">113.1</text>
+<text x="276" y="401.29" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">110.5</text>
+<text x="258" y="528" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">packprior</text>
+</g>
+<g data-control="control-2" data-candidate="candidate-2">
+<line x1="346" y1="375.4" x2="402" y2="403.65" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="346" cy="375.4" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="402" cy="403.65" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="356" y="363.4" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">111.5</text>
+<text x="392" y="428.65" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">82.7</text>
+<text x="374" y="528" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">causal</text>
+</g>
+<g data-control="control-3" data-candidate="candidate-3">
+<line x1="462" y1="403.24" x2="518" y2="424.22" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="462" cy="403.24" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="518" cy="424.22" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="472" y="391.24" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">83.2</text>
+<text x="508" y="449.22" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">61.8</text>
+<text x="490" y="528" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">swift</text>
+</g>
+<g data-control="control-4" data-candidate="candidate-4">
+<line x1="578" y1="424.46" x2="634" y2="432.19" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="578" cy="424.46" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="634" cy="432.19" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="588" y="412.46" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">61.6</text>
+<text x="624" y="457.19" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">53.7</text>
+<text x="606" y="528" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">bands</text>
+</g>
+<g data-control="control-5" data-candidate="candidate-5">
+<line x1="694" y1="431.97" x2="750" y2="434.72" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="694" cy="431.97" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="750" cy="434.72" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="704" y="419.97" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">53.9</text>
+<text x="740" y="459.72" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">51.1</text>
+<text x="722" y="528" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">joint</text>
+</g>
+<g data-control="control-6" data-candidate="candidate-6">
+<line x1="810" y1="434.86" x2="866" y2="435.81" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="810" cy="434.86" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="866" cy="435.81" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="820" y="422.86" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">51.0</text>
+<text x="856" y="460.81" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">50.0</text>
+<text x="838" y="528" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">light</text>
+</g>
+<g data-control="control-7" data-candidate="candidate-7">
+<line x1="926" y1="434.8" x2="982" y2="437.59" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="926" cy="434.8" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="982" cy="437.59" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="936" y="422.8" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">51.0</text>
+<text x="972" y="462.59" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">48.2</text>
+<text x="954" y="528" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">blend</text>
+</g>
+<g data-control="control-8" data-candidate="candidate-8">
+<line x1="1042" y1="437.93" x2="1098" y2="441.33" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="1042" cy="437.93" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="1098" cy="441.33" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="1052" y="425.93" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">47.9</text>
+<text x="1088" y="466.33" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">44.4</text>
+<text x="1070" y="528" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">edge</text>
+</g>
+</g>
+<g data-metric="e2e">
+<rect x="24" y="560" width="1128" height="219" rx="9" fill="white" stroke="#DBE3E9"/>
+<text x="46" y="604" fill="#132B40" font-size="22" font-weight="700" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">E2E</text>
+<text x="46" y="628" fill="#647389" font-size="14" font-weight="400" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">End-to-end latency</text>
+<line x1="205" y1="716" x2="1129" y2="716" stroke="#DBE3E9" stroke-width="1"/>
+<line x1="205" y1="677.06" x2="1129" y2="677.06" stroke="#DBE3E9" stroke-width="1"/>
+<line x1="205" y1="636.94" x2="1129" y2="636.94" stroke="#DBE3E9" stroke-width="1"/>
+<g data-control="control-1" data-candidate="candidate-1">
+<line x1="230" y1="603.47" x2="286" y2="606.8" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="230" cy="603.47" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="286" cy="606.8" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="240" y="591.47" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">31,469</text>
+<text x="276" y="631.8" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">30,539</text>
+<text x="258" y="759" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">packprior</text>
+</g>
+<g data-control="control-2" data-candidate="candidate-2">
+<line x1="346" y1="605.96" x2="402" y2="635.76" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="346" cy="605.96" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="402" cy="635.76" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="356" y="593.96" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">30,773</text>
+<text x="392" y="660.76" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">22,440</text>
+<text x="374" y="759" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">causal</text>
+</g>
+<g data-control="control-3" data-candidate="candidate-3">
+<line x1="462" y1="635.35" x2="518" y2="655.29" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="462" cy="635.35" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="518" cy="655.29" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="472" y="623.35" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">22,555</text>
+<text x="508" y="680.29" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">16,979</text>
+<text x="490" y="759" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">swift</text>
+</g>
+<g data-control="control-4" data-candidate="candidate-4">
+<line x1="578" y1="655.55" x2="634" y2="663.72" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="578" cy="655.55" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="634" cy="663.72" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="588" y="643.55" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">16,906</text>
+<text x="624" y="688.72" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">14,621</text>
+<text x="606" y="759" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">bands</text>
+</g>
+<g data-control="control-5" data-candidate="candidate-5">
+<line x1="694" y1="663.51" x2="750" y2="666.21" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="694" cy="663.51" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="750" cy="666.21" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="704" y="651.51" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">14,679</text>
+<text x="740" y="691.21" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">13,926</text>
+<text x="722" y="759" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">joint</text>
+</g>
+<g data-control="control-6" data-candidate="candidate-6">
+<line x1="810" y1="666.34" x2="866" y2="667.32" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="810" cy="666.34" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="866" cy="667.32" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="820" y="654.34" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">13,887</text>
+<text x="856" y="692.32" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">13,614</text>
+<text x="838" y="759" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">light</text>
+</g>
+<g data-control="control-7" data-candidate="candidate-7">
+<line x1="926" y1="666.29" x2="982" y2="669.07" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="926" cy="666.29" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="982" cy="669.07" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="936" y="654.29" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">13,902</text>
+<text x="972" y="694.07" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">13,124</text>
+<text x="954" y="759" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">blend</text>
+</g>
+<g data-control="control-8" data-candidate="candidate-8">
+<line x1="1042" y1="669.4" x2="1098" y2="672.62" stroke="#006A71" stroke-width="2.6"/>
+<circle cx="1042" cy="669.4" r="5" fill="white" stroke="#647389" stroke-width="2"/>
+<circle cx="1098" cy="672.62" r="5" fill="#006A71" stroke="#006A71" stroke-width="2"/>
+<text x="1052" y="657.4" fill="#647389" font-size="13" font-weight="400" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">13,032</text>
+<text x="1088" y="697.62" fill="#006A71" font-size="15" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">12,131</text>
+<text x="1070" y="759" fill="#132B40" font-size="13" font-weight="700" text-anchor="middle" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">edge</text>
+</g>
+</g>
+<text x="28" y="819" fill="#132B40" font-size="16" font-weight="400" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">Each point is the median of three replay means. Each replay contains 253 synthetic requests.</text>
+<text x="28" y="848" fill="#647389" font-size="14" font-weight="400" text-anchor="start" paint-order="stroke" stroke="white" stroke-width="3" stroke-linejoin="round">Each segment uses its own control. Both light and blend were compared with joint. Latency targets remain unmet.</text>
+</g>
+</svg>
