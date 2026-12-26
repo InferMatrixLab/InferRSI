@@ -6,7 +6,6 @@ import math
 import os
 import shlex
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -20,9 +19,12 @@ from agent_measurement import (
     private_log_values,
     redact_log_line,
     run_agent,
+    run_measurement,
     save_redacted_log,
     stream_measurement_logs,
 )
+from hunyuan_accuracy import check_hunyuan
+from hunyuan_inputs import check_inputs
 from omni_accuracy import check_turbo
 from optimization_artifacts import metric_prefix, optimization_metrics, record_metrics
 
@@ -87,19 +89,11 @@ def _run_profile(command, cwd, environment, deadline):
     if remaining <= 0:
         raise subprocess.TimeoutExpired(command, 0)
     command = [*command, "--timeout-seconds", str(remaining)]
-    with subprocess.Popen(
-        command, cwd=cwd, env=environment, start_new_session=True,
-    ) as process:
-        try:
-            code = process.wait(timeout=max(0, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(process.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            raise
-    if code:
-        raise subprocess.CalledProcessError(code, command)
+    env = environment.copy()
+    if sys.platform == "linux":
+        env["INFERRSI_PROFILE_SESSION"] = "1"
+    result = run_measurement(command, cwd=cwd, env=env, timeout=deadline - time.monotonic())
+    result.check_returncode()
 
 
 def _verified_task(config_path, token):
@@ -272,7 +266,7 @@ def _final_accuracy(config, report, campaign, environment, work, artifact, deadl
     if not config.get("final_accuracy"):
         return None
     case = config["final_accuracy"]
-    if case != "turbo-t2i":
+    if case not in ("turbo-t2i", "hunyuan-dit-it2i"):
         raise ValueError(f"Unknown image accuracy case: {case}")
     selected = report["selected_candidate"]
     final = report["final"]
@@ -285,6 +279,12 @@ def _final_accuracy(config, report, campaign, environment, work, artifact, deadl
     with stage("accuracy"):
         model = environment["INFERRSI_E2E_MODEL_SNAPSHOT"]
         remaining = deadline - time.monotonic()
+        if case == "hunyuan-dit-it2i":
+            with stream_measurement_logs(work, ["pytest.log"], private_log_values()):
+                return check_hunyuan(
+                    snapshot, model, work, artifact, remaining,
+                    suite=campaign / "frozen/protocol/upstream-omni",
+                )
         return check_turbo(snapshot, model, work, artifact, remaining)
 
 
@@ -425,7 +425,11 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         concurrency=omni_config.get("concurrency"),
         deploy_updates=omni_config.get("deploy_updates"),
         expected_params=omni_config.get("expected_params"),
+        image_accuracy=config.get("final_accuracy") == "hunyuan-dit-it2i",
     )
+
+    if config.get("final_accuracy") == "hunyuan-dit-it2i":
+        check_inputs(staged / "upstream-omni")
 
     campaign = tmp_path / "campaign"
     export = tmp_path / "delivery"

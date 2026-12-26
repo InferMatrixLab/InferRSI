@@ -12,6 +12,8 @@ from subprocess import CalledProcessError, CompletedProcess
 
 import agent_measurement
 import benchmark_profile
+import hunyuan_accuracy
+import omni_accuracy
 import optimization_artifacts
 import pytest
 import test_agent_optimization as omni
@@ -88,7 +90,7 @@ def test_turbo_accuracy_leaves_output_creation_to_upstream(tmp_path, monkeypatch
 
     if stale:
         write_report()
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(omni_accuracy, "run_measurement", run)
     result = omni.check_turbo(tmp_path, "model", work, artifact, 60, suite=suite)
     assert result == ("INCONCLUSIVE" if stale else "PASS")
     assert json.loads(artifact.read_bytes())["verdict"] == result
@@ -134,7 +136,7 @@ def test_failed_accuracy_preserves_only_current_redacted_server_log(tmp_path, mo
             }))
         return CompletedProcess(argv, 1)
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(omni_accuracy, "run_measurement", run)
     verdict = omni.check_turbo(tmp_path, "model", tmp_path / "work", artifact, 60, suite=suite)
     result = json.loads(artifact.read_bytes())
     assert verdict == result["verdict"] == ("FAIL" if failure == "quality" else "INCONCLUSIVE")
@@ -1361,3 +1363,152 @@ def test_nightly_rejects_unchanged_source_in_frozen_scope(tmp_path, monkeypatch,
 
     engine.write_text("version = 2", encoding="utf-8")
     assert not agent_measurement._unchanged_candidate(tmp_path / "campaign", tmp_path)
+
+
+@pytest.mark.parametrize(("outcome", "verdict"), [
+    ("pass", "PASS"), ("below_threshold", "FAIL"), ("skipped", "INCONCLUSIVE"),
+    ("wrong_source", "INCONCLUSIVE"), ("missing_score", "INCONCLUSIVE"),
+    ("wrong_reference", "INCONCLUSIVE"), ("timeout", "INCONCLUSIVE"),
+    ("false_pass", "INCONCLUSIVE"), ("false_failure", "INCONCLUSIVE"),
+    ("missing_log", "INCONCLUSIVE"), ("log_error", "INCONCLUSIVE"),
+    ("high_ssim", "INCONCLUSIVE"), ("low_ssim", "INCONCLUSIVE"),
+    ("high_threshold", "INCONCLUSIVE"), ("low_threshold", "INCONCLUSIVE"),
+    ("huge_ssim", "INCONCLUSIVE"), ("huge_threshold", "INCONCLUSIVE"),
+    ("huge_psnr", "INCONCLUSIVE"), ("lower_bound", "PASS"),
+])
+def test_hunyuan_final_accuracy(tmp_path, monkeypatch, outcome, verdict):
+    config = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    campaign = tmp_path / "campaign"
+    frozen = campaign / "frozen/protocol/upstream-omni"
+    (frozen / "tests").mkdir(parents=True)
+    (frozen / "benchmarks/accuracy").mkdir(parents=True)
+    (frozen / "benchmarks/accuracy/common.py").touch()
+    (frozen / "pyproject.toml").touch()
+    snapshot = campaign / "selected"
+    (snapshot / "vllm_omni").mkdir(parents=True)
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+    monkeypatch.setenv("YIBU_API_KEY", "private-test-value")
+
+    def run(argv, *, cwd, env, stdout, **kwargs):
+        test = "test_hunyuan_image3_dit_tp4_it2i_online"
+        assert "tests/e2e/accuracy/test_hunyuan_image3.py::" + test in argv
+        assert "hunyuan_inputs" in argv and (cwd / "hunyuan_inputs.py").is_file()
+        assert "YIBU_API_KEY" not in env and env["HUNYUAN_IMAGE3_MODEL"] == "weights"
+        assert (cwd / "benchmarks/accuracy/common.py").is_file()
+        assert env["INFERRSI_OMNI_SOURCE"] == str(snapshot.resolve())
+        stdout.write(b"private-test-value: accuracy\n")
+        if outcome in ("timeout", "missing_log", "log_error"):
+            raise subprocess.TimeoutExpired(argv, 1)
+        junit = Path(argv[argv.index("--junitxml") + 1])
+        tag = {"skipped": "<skipped/>", "below_threshold": "<failure/>"}.get(outcome, "")
+        if outcome == "false_failure":
+            tag = "<failure/>"
+        junit.write_text(f'<testsuite><testcase name="{test}[server]">{tag}</testcase></testsuite>')
+        results = Path(env["ACC_BENCH_RESULT_DIR"])
+        source = "baseline" if outcome == "wrong_source" else str(snapshot.resolve())
+        (results / "service-source-1.json").write_text(json.dumps({"snapshot": source}))
+        receipt = {
+            "model_id": config["model"]["repo_id"], "dataset": "image_similarity",
+            "label": "dit_tp4_it2i_online", "device_profile": "default",
+            "quantization": "disabled", "reference": "hunyuan_image3_dit_distill_it2i_ref_npu.png",
+            "ssim": 0.1 if outcome in ("below_threshold", "false_pass") else 1.0, "psnr": "inf",
+            "baseline": {"default": {"ssim": 0.95, "psnr": 29.0}},
+        }
+        invalid = {"high": 1.5, "low": -1.5, "huge": 10**400}
+        kind, _, field = outcome.partition("_")
+        if kind in invalid:
+            if field == "threshold":
+                receipt["baseline"]["default"]["ssim"] = invalid[kind]
+            else:
+                receipt[field] = invalid[kind]
+        if outcome == "lower_bound":
+            receipt["ssim"] = receipt["baseline"]["default"]["ssim"] = -1
+        if outcome == "wrong_reference":
+            receipt["reference"] = "other.png"
+        if outcome == "missing_score":
+            del receipt["ssim"]
+        (results / "result_acc_fixture.json").write_text(json.dumps(receipt))
+        return CompletedProcess(argv, int(outcome in ("below_threshold", "false_failure")))
+
+    def save_log(*args):
+        if outcome == "log_error":
+            raise OSError("log unavailable")
+        return False
+
+    if outcome in ("missing_log", "log_error"):
+        monkeypatch.setattr(omni_accuracy, "save_redacted_log", save_log)
+    monkeypatch.setattr(hunyuan_accuracy, "run_measurement", run)
+    artifact = tmp_path / "accuracy.json"
+    report = {
+        "selected_candidate": {"kind": "candidate", "verified": True, "path": snapshot.name},
+        "final": {"binding": {"verified": True}},
+        "acceptance": {"verdict": "FAIL"},
+    }
+    actual = omni._final_accuracy(
+        config, report, campaign, {"INFERRSI_E2E_MODEL_SNAPSHOT": "weights"},
+        tmp_path / "work", artifact, time.monotonic() + 60, nullcontext,
+    )
+    saved = json.loads(artifact.read_bytes())
+    assert actual == saved["verdict"] == verdict
+    if verdict == "PASS":
+        expected = -1 if outcome == "lower_bound" else 1.0
+        assert saved["metrics"] == {"ssim": expected, "psnr": "inf"}
+    elif outcome in ("false_pass", "false_failure"):
+        assert saved["error"] == "InconsistentAccuracyResult"
+    elif outcome in ("missing_log", "log_error"):
+        assert saved["error"] == "TimeoutExpired"
+        assert saved["server_log_error"] == ("OSError" if outcome == "log_error" else "unavailable")
+    elif outcome.startswith(("high_", "low_", "huge_")):
+        assert "metrics" not in saved and "thresholds" not in saved
+    else:
+        assert "private-test-value" not in (tmp_path / saved["server_log"]).read_text()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux NPU job process groups")
+@pytest.mark.parametrize("timeout", [False, True])
+def test_measurement_reaps_workers_after_runner_exit(tmp_path, timeout):
+    from inferrsi.harness.executor import process_group_empty
+
+    marker = tmp_path / "group"
+    script = """
+import os, subprocess, sys, time
+from pathlib import Path
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+Path("group").write_text(str(os.getpgrp()))
+if sys.argv[1] == "True":
+    time.sleep(30)
+sys.exit(1)
+"""
+    command = [sys.executable, "-c", script, str(timeout)]
+    if timeout:
+        with pytest.raises(subprocess.TimeoutExpired):
+            agent_measurement.run_measurement(command, timeout=2, cwd=tmp_path)
+    else:
+        result = agent_measurement.run_measurement(command, timeout=10, cwd=tmp_path)
+        assert result.returncode == 1
+    group = int(marker.read_text())
+    assert group != os.getpgrp()
+    assert process_group_empty(group) is True
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux NPU job session inspection")
+def test_profile_guard_allows_cli_parent_and_blocks_live_worker(tmp_path):
+    runner = """
+import subprocess, sys
+from inferrsi.benchmark.omni_http.trial import _check_profile_cleanup
+_check_profile_cleanup()
+with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as child:
+    try:
+        _check_profile_cleanup()
+    except RuntimeError as error:
+        assert "1 live processes" in str(error)
+    else:
+        raise AssertionError("unexpected retry with a live worker")
+    finally:
+        child.kill()
+_check_profile_cleanup()
+"""
+    cli = "import subprocess,sys; subprocess.check_call([sys.executable, '-c', sys.argv[1]])"
+    env = {**os.environ, "PYTHONPATH": str(omni.REPOSITORY / "src")}
+    omni._run_profile([sys.executable, "-c", cli, runner], tmp_path, env, time.monotonic() + 15)

@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 import math
+import os
 import re
 import subprocess
 import time
@@ -237,6 +238,33 @@ def run_trial(snapshot, result, protocol, *, reference=None, campaign=None, dead
     result.write_text(json.dumps(document), encoding="utf-8")
 
 
+def _check_profile_cleanup():
+    """Only inspect the dedicated Linux profiling session created by the E2E driver."""
+    if os.environ.get("INFERRSI_PROFILE_SESSION") != "1":
+        return
+    # The benchmark CLI launches this runner as its direct child.
+    leader = os.getsid(0)
+    if leader not in (os.getpid(), os.getppid()):
+        raise RuntimeError("Cannot verify profiling session ownership")
+    live = 0
+    try:
+        for entry in Path("/proc").iterdir():
+            if not entry.name.isdigit() or int(entry.name) in (leader, os.getpid()):
+                continue
+            try:
+                if os.getsid(int(entry.name)) != leader:
+                    continue
+                fields = (entry / "stat").read_bytes().rsplit(b")", 1)[1].split()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            if fields[0] != b"Z":
+                live += 1
+    except (IndexError, OSError) as error:
+        raise RuntimeError("Cannot verify profiling worker cleanup") from error
+    if live:
+        raise RuntimeError(f"Profiling cleanup incomplete: {live} live processes remain")
+
+
 def profile_snapshot(snapshot, directory, protocol, deadline):
     from .omni_profile import KernelTimingError, kernel_summary, read_kernels
 
@@ -248,12 +276,17 @@ def profile_snapshot(snapshot, directory, protocol, deadline):
     scenarios = {}
     for attempt in range(2):
         output = directory if not attempt else directory / "retry"
+        replay = profile
+        if profile.get("retry_without_record_shapes") is True:
+            replay = {**profile, "record_shapes": attempt == 0}
+            print(f"[omni-profile] attempt={attempt + 1} record_shapes={replay['record_shapes']} "
+                  f"requests={profile['requests']}", flush=True)
         failed = []
         for name in pending:
             if deadline is not None and time.monotonic() >= deadline:
                 raise TimeoutError("Profiling deadline expired before the next scenario")
             try:
-                run_upstream(snapshot, output, frozen, profile=profile,
+                run_upstream(snapshot, output, frozen, profile=replay,
                              deadline=deadline, profile_case=name)
                 scenarios[name] = read_kernels(output / name, profile, deadline)
             except (
@@ -269,6 +302,8 @@ def profile_snapshot(snapshot, directory, protocol, deadline):
                     reason += f": {exc}"
                 print(f"Profile attempt {attempt + 1} failed for {name}: {reason}", flush=True)
                 failed.append(name)
+            finally:
+                _check_profile_cleanup()
         if not failed:
             return kernel_summary(scenarios)
         pending = failed

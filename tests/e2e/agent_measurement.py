@@ -5,6 +5,7 @@ import ast
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,29 @@ from importlib.machinery import PathFinder
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
+
+
+def run_measurement(command, *, timeout, **options):
+    """Own the Linux job's process group, including children left by a failed runner."""
+    from inferrsi.harness.executor import process_group_empty
+
+    if timeout <= 0:
+        raise subprocess.TimeoutExpired(command, timeout)
+    if os.name != "posix":
+        return subprocess.run(command, timeout=timeout, check=False, **options)
+    deadline = time.monotonic() + timeout
+    process = subprocess.Popen(command, start_new_session=True, **options)
+    try:
+        code = process.wait(timeout=max(0, deadline - time.monotonic()))
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=5)
+        if process_group_empty(process.pid) is not True:
+            raise OSError("Measurement process group cleanup unconfirmed")
+    return subprocess.CompletedProcess(command, code)
 
 
 def candidate_feedback(diagnostic):
@@ -293,7 +317,12 @@ def stream_measurement_logs(campaign, patterns, private_values, *, profile_error
                             warning = "profiler.py:" in text and (
                                 "[ERROR]" in text or "[WARNING]" in text
                             )
-                            if profile_errors and (retry or warning or "[omni-profile]" in text):
+                            worker_error = any(marker in text for marker in (
+                                "Segfault encountered", "aclshmemi_call_barrier",
+                                "Diffusion worker exit codes", "Diffusion worker(s) died",
+                            ))
+                            if profile_errors and (retry or warning or worker_error
+                                                   or "[omni-profile]" in text):
                                 with profile_errors.open("a", encoding="utf-8") as errors:
                                     errors.write(f"{label} {clean}")
                             offsets[log] = stream.tell()

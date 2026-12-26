@@ -47,12 +47,15 @@ if "vllm_omni.entrypoints.cli.main" in args and "serve" in args:
 
 
 def freeze_runner(project, destination, names, model_id, *, serve_args=None, concurrency=None,
-                  deploy_updates=None, expected_params=None):
+                  deploy_updates=None, expected_params=None, image_accuracy=False):
     if not names or len(set(names)) != len(names) or any(
         not re.fullmatch(r"[A-Za-z0-9_]+", name) for name in names
     ):
         raise ValueError("Specify unique upstream pytest test_name values")
     paths = ["tests", "vllm_omni", "pyproject.toml"]
+    if image_accuracy:
+        paths += ["benchmarks/__init__.py", "benchmarks/accuracy/__init__.py",
+                  "benchmarks/accuracy/common.py"]
     changes = subprocess.check_output(
         ["git", "status", "--porcelain", "--", *paths], cwd=project,
     )
@@ -121,7 +124,7 @@ class UpstreamReportError(ValueError):
 def _profiler_args(profile, traces):
     def config(directory):
         return {"profiler": "torch", "torch_profiler_dir": str(directory),
-                "torch_profiler_record_shapes": True}
+                "torch_profiler_record_shapes": profile.get("record_shapes", True)}
 
     if "stages" not in profile:
         return ["--profiler-config", json.dumps(config(traces))]
@@ -142,6 +145,15 @@ def _profiler_args(profile, traces):
     return ["--stage-overrides", json.dumps(overrides)]
 
 
+def stage_upstream_runner(snapshot, frozen, runner):
+    """Stage frozen tests and bind the server to the selected engine."""
+    shutil.copytree(frozen / "tests", runner / "tests")
+    shutil.copyfile(frozen / "pyproject.toml", runner / "pyproject.toml")
+    (runner / "vllm_omni").symlink_to(snapshot / "vllm_omni", target_is_directory=True)
+    (runner / "sitecustomize.py").write_text(SOURCE_CHECK, encoding="utf-8")
+    shutil.copyfile(Path(__file__).with_name("omni_server_logs.py"), runner / "omni_server_logs.py")
+
+
 def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
                  profile_case=None):
     cases = json.loads((frozen / "cases.json").read_text(encoding="utf-8"))
@@ -155,11 +167,7 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
     runner = output / "upstream-runner"
     if profile_case is not None:
         runner = runner / profile_case
-    shutil.copytree(frozen / "tests", runner / "tests")
-    shutil.copyfile(frozen / "pyproject.toml", runner / "pyproject.toml")
-    (runner / "vllm_omni").symlink_to(snapshot / "vllm_omni", target_is_directory=True)
-    (runner / "sitecustomize.py").write_text(SOURCE_CHECK, encoding="utf-8")
-    shutil.copyfile(Path(__file__).with_name("omni_server_logs.py"), runner / "omni_server_logs.py")
+    stage_upstream_runner(snapshot, frozen, runner)
     bin_dir = runner / "bin"
     bin_dir.mkdir()
     shim = bin_dir / "vllm"
@@ -201,6 +209,8 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
                     params["benchmark_env"].update(SEED_TTS_WER_EVAL="0", SEED_TTS_SIM_EVAL="0")
             shutil.copyfile(Path(__file__).with_name("omni_profile.py"), runner / "omni_profile.py")
             profile_args = ["-p", "omni_profile"]
+            if profile.get("warmup_before_profile"):
+                profile_args.append("--inferrsi-warmup-before-profile")
             stages = profile.get("stages", ())
             profile_args.extend(f"--inferrsi-profile-stage={stage}" for stage in stages)
         config = directory / "case.json"
@@ -215,7 +225,13 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
             "INFERRSI_OMNI_SOURCE": str(snapshot.resolve()),
             "INFERRSI_OMNI_RECEIPTS": str(directory),
         }
-        if stages:
+        offline = profile is not None and "offline_workers" in profile
+        if offline:
+            workers = profile["offline_workers"]
+            if stages or type(workers) is not int or workers < 1:
+                raise ValueError("offline_workers requires a positive count and a single engine")
+            profile_args.append("--inferrsi-offline-profile")
+        if stages or offline:
             # Without a trace callback torch_npu retains raw captures only when
             # ASCEND_WORK_PATH is set. Never share it across attempts.
             traces.mkdir()

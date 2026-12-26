@@ -158,17 +158,23 @@ def test_profile_retry_log_redacts_and_preserves_diagnostics(tmp_path):
         server_log=archive,
     ):
         first.write_text("[omni-profile] stage-2 worker-1 [ERROR] CANN fault private-marker\n")
+        first.with_name("server.log").write_text(
+            "Segfault encountered private-marker\nDiffusion worker exit codes: [(17, -11)]\n"
+        )
         retry.write_text("Failed to start service: private-marker")
         retry.with_name("server.log").write_text("worker replay private-marker")
     text = output.read_text()
     assert "stage-2 worker-1 [ERROR] CANN fault [redacted]" in text
     assert "Failed to start service" in text and "private-marker" not in text
+    assert "Segfault encountered [redacted]" in text
+    assert "Diffusion worker exit codes: [(17, -11)]" in text
     assert "worker replay [redacted]" in archive.read_text()
     assert "Failed to start service" not in archive.read_text()
 
 
 @pytest.mark.parametrize("failure", [
     "missing", "partial", "persistent", "exit", "invalid", "timeout", "expired", "always_exit",
+    "dirty",
 ])
 def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure):
     frozen = tmp_path / "upstream-omni"
@@ -186,7 +192,7 @@ def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure
         traces = output / profile_case / "traces"
         traces.mkdir(parents=True)
         if profile_case == "edit" and (calls.count("edit") == 1 or failure == "always_exit"):
-            if failure in ("exit", "always_exit"):
+            if failure in ("exit", "always_exit", "dirty"):
                 raise subprocess.CalledProcessError(1, ["pytest"])
             if failure == "invalid":
                 raise upstream_omni.UpstreamReportError("No upstream server source receipt")
@@ -204,6 +210,16 @@ def test_profile_retries_only_incomplete_scenario(tmp_path, monkeypatch, failure
         (traces / "kernel_details.csv").write_text(f"Name,Duration(us)\nMatMul,{duration}\n")
 
     monkeypatch.setattr(trial, "run_upstream", replay)
+    if failure == "dirty":
+        def cleanup():
+            if "edit" in calls:
+                raise RuntimeError("Profiling cleanup incomplete")
+
+        monkeypatch.setattr(trial, "_check_profile_cleanup", cleanup)
+        with pytest.raises(RuntimeError, match="cleanup incomplete"):
+            trial.profile_snapshot(tmp_path, tmp_path, tmp_path, 123)
+        assert calls == ["t2i", "edit"]
+        return
     if failure == "expired":
         with pytest.raises(TimeoutError, match="deadline expired"):
             trial.profile_snapshot(tmp_path, tmp_path, tmp_path, 123)
@@ -243,6 +259,7 @@ def test_profile_runner_retries_only_collection_failures(tmp_path, monkeypatch, 
         case = Path(env["INFERRSI_OMNI_RECEIPTS"])
         args = json.loads((case / "case.json").read_bytes())[0]["server_params"]["extra_cli_args"]
         assert args[0] == "--profiler-config" and "--stage-overrides" not in args
+        assert json.loads(args[1])["torch_profiler_record_shapes"] is True
         calls.append(case.name)
         first = len(calls) == 1
         if first and failure == "programming":
@@ -685,3 +702,142 @@ def test_diagnostic_profile_brackets_upstream_benchmark(monkeypatch, stop_fails)
     assert events == ["start_profile", "benchmark", "stop_profile"]
     finalizers[0]()
     assert module.run_benchmark is measure
+
+
+def test_hunyuan_profile_retry_disables_only_shape_recording(tmp_path, monkeypatch, capsys):
+    task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    frozen = tmp_path / "upstream-omni"
+    (frozen / "tests").mkdir(parents=True)
+    (frozen / "pyproject.toml").touch()
+    (name,) = task["omni_bench"]["upstream_cases"]
+    case = {"test_name": name, "server_params": {},
+            "benchmark_params": [{"num_prompts": [16], "max_concurrency": [1]}]}
+    (frozen / "cases.json").write_text(json.dumps([case]))
+    config = tmp_path / "diagnostic-profiling.json"
+    config.write_text(json.dumps(task["profiling"]))
+    monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture")
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+    attempts = []
+
+    def fail_capture(command, *, env, **kwargs):
+        directory = Path(env["INFERRSI_OMNI_RECEIPTS"])
+        (replay,) = json.loads((directory / "case.json").read_bytes())
+        args = replay["server_params"]["extra_cli_args"]
+        settings = json.loads(args[args.index("--profiler-config") + 1])
+        attempts.append(settings["torch_profiler_record_shapes"])
+        assert "--inferrsi-warmup-before-profile" in command
+        assert "--inferrsi-offline-profile" in command
+        assert replay["benchmark_params"][0]["num_prompts"] == [2]
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(upstream_omni.subprocess, "run", fail_capture)
+    with pytest.raises(ValueError, match="after retry"):
+        trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
+    assert attempts == [True, False]
+    assert json.loads(config.read_bytes()) == task["profiling"]
+    log = capsys.readouterr().out
+    assert "attempt=1 record_shapes=True requests=2" in log
+    assert "attempt=2 record_shapes=False requests=2" in log
+
+
+def test_hunyuan_freezes_c1_and_accuracy_helpers(tmp_path):
+    task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    benchmark = task["omni_bench"]
+    params = dict(benchmark["expected_params"], num_prompts=[16, 32], max_concurrency=[1, 4])
+    source = tmp_path / "source"
+    cases = source / upstream_omni.CONFIGS
+    cases.mkdir(parents=True)
+    helper = Path("benchmarks/accuracy/common.py")
+    (source / helper).parent.mkdir(parents=True)
+    (source / helper).write_text("frozen")
+    (cases / "test_hunyuan_image3_dit_sp4.json").write_text(json.dumps([{
+        "test_name": benchmark["upstream_cases"][0],
+        "server_params": {"model": task["model"]["repo_id"]},
+        "benchmark_params": [params],
+    }]))
+    for args in (["init", "-q"], ["add", "."], [
+        "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-qm", "fixture",
+    ]):
+        subprocess.run(["git", *args], cwd=source, check=True)
+
+    def freeze(destination, expected):
+        upstream_omni.freeze_runner(
+            source, destination, benchmark["upstream_cases"], task["model"]["repo_id"],
+            concurrency=benchmark["concurrency"], expected_params=expected, image_accuracy=True,
+        )
+
+    frozen = tmp_path / "protocol"
+    freeze(frozen, benchmark["expected_params"])
+    case, = json.loads((frozen / "cases.json").read_bytes())
+    assert case["benchmark_params"] == [{**benchmark["expected_params"], "max_concurrency": [1]}]
+    assert (frozen / helper).read_text() == "frozen"
+    with pytest.raises(ValueError, match="num_warmups"):
+        freeze(tmp_path / "drift", {**benchmark["expected_params"], "num_warmups": 0})
+
+
+@pytest.mark.parametrize("completed", [0, 1])
+def test_hunyuan_warms_up_before_profile(tmp_path, monkeypatch, completed):
+    task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    reports = tmp_path / "reports"
+    monkeypatch.setenv("BENCHMARK_DIR", str(reports))
+    events = []
+
+    def control(request, *, timeout):
+        events.append(request.full_url.rsplit("/", 1)[-1])
+        start = events[-1] == "start_profile"
+        expected = {"profiler_kwargs": {"on_trace_ready": None}} if start else {}
+        assert json.loads(request.data) == expected
+        return nullcontext(SimpleNamespace(status=200))
+
+    def measure(*, args, num_prompt, num_warmups):
+        assert args[-1] == str(num_prompt) and num_warmups == 0
+        events.append((num_prompt, Path(os.environ["BENCHMARK_DIR"])))
+        return {"completed": completed if num_prompt == 1 else num_prompt}
+
+    options = {"--inferrsi-profile-stage": [], "--inferrsi-offline-profile": True,
+               "--inferrsi-warmup-before-profile": task["profiling"]["warmup_before_profile"]}
+    monkeypatch.setattr(omni_profile, "urlopen", control)
+    module = SimpleNamespace(run_benchmark=measure)
+    item = SimpleNamespace(module=module, addfinalizer=lambda fn: None,
+                           config=SimpleNamespace(getoption=options.__getitem__))
+    omni_profile.pytest_runtest_call(item)
+    args = ["--host", "localhost", "--port", "8091", "--num-prompts", "2"]
+    expected = [(1, tmp_path / "profile-warmup")]
+    if completed:
+        assert module.run_benchmark(args=args, num_prompt=2, num_warmups=0) == {"completed": 2}
+        expected.extend(["start_profile", (2, reports), "stop_profile"])
+    else:
+        with pytest.raises(RuntimeError, match="warmup request failed"):
+            module.run_benchmark(args=args, num_prompt=2, num_warmups=0)
+    assert events == expected
+    assert os.environ["BENCHMARK_DIR"] == str(reports)
+    assert args[-1] == "2"
+
+
+@pytest.mark.parametrize("count", [3, 4, 5])
+def test_hunyuan_offline_worker_timings(tmp_path, monkeypatch, count):
+    task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    profile = task["profiling"]
+    assert profile["offline_workers"] == task["device"]["count"] == 4
+    (tmp_path / "pytest.log").write_text(
+        "The profiling data cannot be parsed during the daemon process"
+    )
+    raw = tmp_path / "traces/profiling_data"
+    for index in range(count):
+        (raw / f"host_{index}_100_ascend_pt").mkdir(parents=True)
+
+    def analyse(command, *, cwd, **kwargs):
+        assert "analyse(" in command[-2] and command[-1] == str(cwd)
+        output = cwd / "ASCEND_PROFILER_OUTPUT"
+        output.mkdir()
+        (output / "kernel_details.csv").write_text("Name,Duration(us)\nMatMul,3\n")
+
+    monkeypatch.setattr(omni_profile.subprocess, "run", analyse)
+    if count != 4:
+        with pytest.raises(omni_profile.KernelTimingError, match="expected 4 workers"):
+            omni_profile.read_kernels(tmp_path, profile, None)
+        return
+    durations, calls = omni_profile.read_kernels(tmp_path, profile, None)
+    assert durations == {"MatMul": 12} and calls == {"MatMul": 4}

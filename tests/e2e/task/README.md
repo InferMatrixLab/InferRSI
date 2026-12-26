@@ -97,6 +97,9 @@ a report is incomplete or the kernel timings are unusable, only the affected
 scenario gets one replay within the original deadline. A second failure
 stops the run. The profile log includes profiler warnings and errors plus
 redacted pytest output from the retry. Timed measurements never use this retry.
+On Linux the driver isolates profiling and final image checks in process groups.
+A live process left in the profiling session or an unverified cleanup stops
+further attempts. The profile log retains worker exits and SHMEM crash markers.
 
 The project driver uses the Harness deadline from session start. Baseline
 measurement, agent work and all profile attempts share the search window.
@@ -355,6 +358,46 @@ Include the outcome, highest-leverage variable, mechanism, and users served.
 The experiment freezes these answers and gives them to the agent. The publisher
 includes them in the draft PR. Review the launch digest when the intent changes.
 
+## HunyuanImage 3.0 Distil on four Ascend 910B2 devices
+
+On a Buildkite run with `NIGHTLY=1`, `hunyuan-image-3-agent-a2` runs the
+[HunyuanImage task](hunyuan-image-3-agent.json) on `910B2_4` using the shared
+Omni image. The queue must reserve four devices on one host. The task reuses
+the [upstream INT8 DiT SP4 case](https://github.com/vllm-project/vllm-omni/blob/main/tests/dfx/perf/tests/test_hunyuan_image3_dit_sp4.json)
+at C1 with two warmups and 16 random text-to-image requests, 1024×1024
+resolution and eight steps. The A3 suffix identifies the upstream case.
+Each run measures its own baseline on the allocated 910B2 devices.
+The independent retest requires at least 5% lower mean HTTP E2E latency
+and no throughput regression. Each diagnostic replay warms up one request before starting the profiler,
+then captures two requests. The warmup report is kept outside the measured reports.
+The first capture records tensor shapes. If collection fails, the existing retry
+disables shape recording to help diagnose crashes during SHMEM communication.
+Both attempts log the setting and require the same four workers and kernel timings.
+After the server exits, the runner parses the four workers' raw Ascend traces
+one at a time. Each worker must provide positive kernel timings.
+
+After a verified candidate completes the retest, even if it misses the
+performance target, the driver runs
+[`test_hunyuan_image3_dit_tp4_it2i_online`](https://github.com/vllm-project/vllm-omni/blob/main/tests/e2e/accuracy/test_hunyuan_image3.py)
+from the frozen upstream checkout against that candidate. It compares a
+1280×720 BF16 TP4 edit with the upstream NPU reference using SSIM and PSNR.
+This checks a separate image editing path. It does not establish pixel
+equivalence for the timed INT8 generation workload. The Omni image build caches the two
+[upstream IT2I inputs](https://github.com/Tencent-Hunyuan/HunyuanImage-3.0/tree/main/assets/demo_instruct_imgs)
+in `/opt/inferrsi/hunyuan-inputs`. It tries GitHub Raw and then the GitHub Contents API,
+validating SHA-256 before storing either file. The HunyuanImage job checks the
+frozen `it2i.jsonl` URLs and cached bytes before measurement. The accuracy test
+reads only these local inputs. If upstream changes them, review the URLs and
+digests in `hunyuan_inputs.py` and rebuild the image.
+The accuracy artifact records the scores, device profile, thresholds
+and verdict. A mismatch between the metrics, pytest exit code and JUnit
+result is inconclusive. Missing or unreadable failure logs are recorded
+separately and do not change the quality verdict.
+
+The step inherits the shared Omni agent sandbox and credentials. It follows
+the group condition for all build sources. The separate Publish PR step runs
+only when `INFERRSI_E2E_PR_FORK` is set to a nonempty value.
+
 ## Ascend A2 test container
 
 Build the [E2E Dockerfile](../Dockerfile) from the repository root. The image
@@ -425,8 +468,8 @@ same host cache path.
 | Variable | Value |
 | --- | --- |
 | `INFERRSI_E2E_IMAGE_REPOSITORY` | Writable registry repository without a tag, such as `registry.example.com/inference/inferrsi-a2-e2e`. |
-| `ASCEND_BASE_IMAGE` | Optional approved base image override. The Buildkite build defaults to `quay.io/atlas-ci/vllm-ascend:v0.35.0`. |
-| `INFERRSI_E2E_OMNI_COMMIT` | Optional full 40-character vLLM-Omni commit SHA. If unset, the build resolves the latest upstream `main`. For a pinned commit the build also fetches upstream main's commit history for authorization. |
+| `ASCEND_BASE_IMAGE` | Optional approved base image override. The Buildkite build defaults to `quay.io/atlas-ci/vllm-ascend:v0.36.0rc0`. |
+| `INFERRSI_E2E_OMNI_COMMIT` | Optional full 40-character vLLM-Omni commit SHA. If unset, the build resolves the latest upstream `main` on every run. The same BuildKit builder can reuse Git objects from the previous shallow checkout. A missing or invalid cache triggers a fresh fetch. An older cached revision cannot replace the resolved commit. For a pinned commit the build also fetches upstream main's commit history for authorization. |
 | `INFERRSI_CODEX_BASE_URL`, `INFERRSI_CODEX_MODEL` | API base URL and model ID for a custom Responses API provider. Set both to select the provider at runtime. |
 | `HF_TOKEN` | Buildkite Secret for Hugging Face model downloads when the shared cache misses. |
 | `YIBU_API_KEY` | Buildkite Secret used by the Codex agent's Yibu provider. |
