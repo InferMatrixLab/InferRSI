@@ -28,14 +28,19 @@ wait command when available.
   Save the measured bottleneck with `session diagnose` when needed.
 - If the measurements support a hypothesis, test it directly. If uncertain
   about operator support or previous outcomes, inspect permitted material.
-  Keep all mandatory knowledge steps. In an eligible session, run
+  Keep all mandatory knowledge steps. For sessions with knowledge enabled
+  and no service reuse, check the active launcher. With
+  `INFERRSI_AGENT_GUIDANCE=1` (or `inferrsi-autonomous`) and
+  `plugin capabilities --json` advertising `knowledge.directory`, run
   `knowledge directory --session DIR` once. Search the returned text files
   with your usual tools. For each file that influenced a candidate, pass
   `--cite ID/FILE` to the same command with the directory ID and relative
-  path. Pass the returned `reference.path` to `session round --knowledge-ref`.
-  Reopen the directory after a diagnosis change. Skip the directory when
-  knowledge is disabled or the session uses a service, including one scoped
-  to a single attempt.
+  path. Check for `delivered_context` and pass its `reference.path` to
+  `session round --knowledge-ref`. Reopen after a diagnosis change.
+  If the directory is unavailable, follow pinned Find and Read in
+  [knowledge-search.md](knowledge-search.md) where retrieval is allowed.
+  Skip the directory when knowledge is disabled or a service is in use,
+  including one scoped to a single attempt.
 - If a kernel got faster but the full request did not, check for conversion
   costs or a different critical path. Use evidence to decide whether to
   revise the idea, change direction or stop. A quality failure needs

@@ -337,7 +337,11 @@ the Find query. The read-only preflight verifies the checkout root and requested
 revision, searches installed Knowledge locally and returns the pinned
 implementation and verification guide. It exits nonzero when the checkout or
 guide cannot be verified and returns `next_action` for read-only preparation.
-Continue when `native_preflight.status` is `guide_ready` for the requested
+An installed sealed generation returns `guide_ready`. An editable install or
+wheel without a generation returns `source_guide_ready` with
+`knowledge_source=unsealed_library`. Its `guide_revision` pins the whole skill
+bundle independently of `checkout_commit`. A failed generation check stops
+the command. Continue only when one of these ready states covers the requested
 revision, the guide applies and the requested work is authorized. If the
 checkout or revision cannot be confirmed, report the request and the observed
 checkout and wait for the matching checkout or a confirmed target change.

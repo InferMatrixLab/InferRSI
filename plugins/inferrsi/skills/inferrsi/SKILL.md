@@ -66,7 +66,8 @@ current turn ends after local inspection or reading the implementation guide.
 2. Wait for the command to exit. Read the returned `instructions` and
    `native_preflight.guide`. Check the target versions, caller contract and
    authorized checks using the Task preflight. Keep source files unchanged
-   until `native_preflight.status` is `guide_ready` for the requested revision
+   until `native_preflight.status` is `guide_ready` (sealed generation) or
+   `source_guide_ready` (unsealed library) for the requested revision
    and the guide applies to the checkout. Stay in read-only preparation while
    the command runs. On a checkout or revision failure, report the requested
    target and the observed checkout. Ask for the matching checkout or an

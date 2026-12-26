@@ -72,7 +72,10 @@ applies throughout.
 For an ordinary local development turn, the native options of `read --task
 task-performance` verify the confirmed checkout root and revision before the
 Find and Read steps. Pass the root with `--target-checkout` and read
-`native_preflight.guide` after it returns `guide_ready`.
+`native_preflight.guide` after it returns `guide_ready` (sealed generation) or
+`source_guide_ready` (unsealed library). For the latter, retain the guide's
+`guide_revision` separately from the target's `checkout_commit`. Never switch
+libraries to bypass a failed generation check.
 Use the standalone steps for a scoped session where retrieval is allowed and
 for a read-only performance handoff. For the latter, use the recorded target
 release even if the matching checkout is unavailable locally.

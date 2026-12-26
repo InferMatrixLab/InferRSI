@@ -5,13 +5,16 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from copy import copy
 from pathlib import Path
 
 from ...knowledge.atomic.knowledge_find import find
+from ...knowledge.atomic.knowledge_operations import KnowledgeReader
 from .arguments import _read_parser
 from .atomic_knowledge import AtomicKnowledgeCLI
 
 _GUIDE_REF = "checkout:kernel-writing-guide"
+READY_STATUSES = frozenset({"guide_ready", "source_guide_ready"})
 _GIT_CHECKOUT_OVERRIDES = {
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_NAMESPACE",
     "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -35,7 +38,7 @@ def _git(cwd: Path, *args: str) -> str:
 
 def native_operator_preflight(
     knowledge: AtomicKnowledgeCLI | None, *, target: str, revision: str, context: str,
-    target_checkout: Path | None = None,
+    target_checkout: Path | None = None, skill_root: Path | None = None,
 ) -> dict:
     """Return a read-only preflight result, including the pinned guide when delivered."""
     result = {"target": target, "target_revision": revision}
@@ -70,21 +73,26 @@ def native_operator_preflight(
         return {**result, "status": "target_version_unavailable"}
     if commit != head:
         return {**result, "status": "checkout_revision_mismatch", "target_commit": commit}
-    if knowledge is None:
-        return {**result, "status": "installed_knowledge_unavailable"}
-
     query = f"kernel-writing-guide {target} {revision} {context}".strip()
+    result["find_query"] = query
+    resource = (
+        "playbooks/optimization/kernel-writing-guide/references/"
+        f"{target}-custom-operator-development.md"
+    )
+    if knowledge is not None:
+        return {**result, **_sealed_guide(knowledge, query, resource)}
+    if skill_root is None:
+        return {**result, "status": "installed_knowledge_unavailable"}
+    return {**result, **_library_guide(skill_root, query, resource)}
+
+
+def _sealed_guide(knowledge: AtomicKnowledgeCLI, query: str, resource: str) -> dict:
     matches = find(
         query, knowledge.corpus(("skill",), backend="ascend"), limit=5,
         backend="ascend", registry=None, render=knowledge.find_view,
     )
-    result.update(knowledge_generation=knowledge.generation, find_query=query)
-    hit = next(
-        (item for item in matches["items"]
-         if item.get("kind") == "skill" and item.get("id") == "kernel-writing-guide"),
-        {},
-    )
-    read_args = hit.get("read_args", [])
+    result = {"knowledge_generation": knowledge.generation}
+    read_args = _guide_read_args(matches)
     if not (
         len(read_args) == 6
         and read_args[:3] == ["read", _GUIDE_REF, "--revision"]
@@ -93,19 +101,49 @@ def native_operator_preflight(
     ):
         return {**result, "status": "pinned_guide_unavailable"}
 
-    parser = _read_parser()
-    base_guide = knowledge.read(parser.parse_args(read_args))
+    selection = _read_parser().parse_args(read_args)
+    base_guide = knowledge.read(selection)
     result["read_args"] = read_args
     if base_guide["status"] != "delivered":
         return {**result, "status": "pinned_guide_unavailable", "read_status": base_guide["status"]}
-    resource = (
-        "playbooks/optimization/kernel-writing-guide/references/"
-        f"{target}-custom-operator-development.md"
-    )
-    guide = knowledge.read(parser.parse_args([*read_args[:5], "L3", "--resource", resource]))
+    attachment = copy(selection)
+    attachment.layer = "L3"
+    attachment.resource = resource
+    guide = knowledge.read(attachment)
     delivered = guide["status"] == "delivered" and guide.get("content")
     return {
         **result,
         "status": "guide_ready" if delivered else "guide_resource_unavailable",
         "guide": guide,
+    }
+
+
+def _guide_read_args(matches: dict) -> list[str]:
+    return next((
+        item.get("read_args", []) for item in matches["items"]
+        if item.get("kind") == "skill" and item.get("id") == "kernel-writing-guide"
+    ), [])
+
+
+def _library_guide(root: Path, query: str, resource: str) -> dict:
+    """Only for an unsealed installation (editable or wheel) selected by _skill_library."""
+    result = {"knowledge_source": "unsealed_library", "status": "pinned_guide_unavailable"}
+    try:
+        reader = KnowledgeReader(skill_root=root)
+        matches = reader.find(query, kinds=("skill",), backend="ascend", registry=None)
+        args = _guide_read_args(matches)
+        if args[:2] != ["read", _GUIDE_REF] or "--revision" not in args:
+            return result
+        pin = _read_parser().parse_args(args).revision
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", pin or ""):
+            return result
+        result.update(read_args=args, guide_revision=pin)
+        content = reader.resource(_GUIDE_REF, resource, revision=pin).decode("utf-8")
+    except (OSError, ValueError):
+        return result
+    if not content.strip():
+        return {**result, "status": "guide_resource_unavailable"}
+    return {
+        **result, "status": "source_guide_ready",
+        "guide": {"ref": _GUIDE_REF, "revision": pin, "resource": resource, "content": content},
     }
