@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,7 +14,7 @@ try:
 except ModuleNotFoundError:
     import tomli as tomllib
 
-from inferrsi.knowledge.atomic.atom_parts import atom_material, complete_original
+from inferrsi.knowledge.atomic.atom_parts import atom_material, atom_source_span, complete_original
 from inferrsi.knowledge.atomic.generation import (
     RELEASE_INTAKE_PIN,
     SEAL,
@@ -20,9 +22,74 @@ from inferrsi.knowledge.atomic.generation import (
     filesystem_root,
     inventory,
 )
-from tools.knowledge.lifecycle_inputs import GRANT, KNOWLEDGE, RECORDS, Incomplete, Tree, parse_json
+from tools.knowledge.lifecycle_inputs import (
+    GRANT,
+    KNOWLEDGE,
+    RECORDS,
+    Incomplete,
+    Tree,
+    _ancestor,
+    parse_json,
+)
 from tools.knowledge.lifecycle_records import Records
 from tools.release.stage_release_knowledge import descriptor_withheld, rebuild_generation
+
+REGISTRY = "src/inferrsi/knowledge/data/skill_library/skill-index.json"
+_FULL_OID = re.compile(r"[0-9a-f]{40}")
+
+
+def validate_registry_marker(tree: Tree) -> dict | None:
+    """Validate the released registry marker against the current skill index blob."""
+    atoms = KNOWLEDGE + "atoms/"
+    paths = sorted(
+        path for path in tree.files
+        if path.startswith(atoms) and path.endswith(".json")
+        and "/" not in path.removeprefix(atoms)
+    )
+    if not paths:
+        return None
+    markers = []
+    atom_bytes = tree.read(paths)
+    for path in paths:
+        descriptor = parse_json(atom_bytes[path])
+        if descriptor.get("register_skills") is True:
+            markers.append((path, descriptor))
+    if len(markers) != 1:
+        raise ValueError(f"expected exactly one register_skills marker, found {len(markers)}")
+    marker_path, descriptor = markers[0]
+    metadata = descriptor["metadata"]
+    if metadata.get("entrypoint") != "skill-index.json":
+        raise ValueError("registry marker entrypoint must be skill-index.json")
+    if descriptor.get("content") != {"skill-index.json": {"source_span": True}}:
+        raise ValueError("registry marker must bind the complete source span")
+    source, path, start, end = atom_source_span(metadata)
+    commit = source.get("commit")
+    if not isinstance(commit, str) or not _FULL_OID.fullmatch(commit):
+        raise ValueError("registry marker requires a full Git commit")
+    if not _ancestor(commit, tree.revision):
+        raise ValueError("registry marker source commit is not an ancestor of the checked tree")
+    if path != REGISTRY:
+        raise ValueError("registry marker must pin skill-index.json")
+    source_tree = Tree.load(commit)
+    raw = source_tree.read([REGISTRY])[REGISTRY]
+    digest = hashlib.sha256(raw).hexdigest()
+    if source.get("sha256") != digest:
+        raise ValueError("registry marker source digest differs from the pinned blob")
+    span = metadata["atom"]["source_span"]
+    if [start, end] != [0, len(raw)] or span.get("sha256") != digest:
+        raise ValueError("registry marker span does not cover the complete pinned blob")
+    registry = parse_json(raw)
+    if (not isinstance(registry, dict) or registry.get("schema_version") != 1
+            or not isinstance(registry.get("skills"), dict)):
+        raise ValueError("registry marker content is not a valid skill registry")
+    if tree.read([REGISTRY])[REGISTRY] != raw:
+        raise ValueError("registry marker source differs from current skill-index.json")
+    return {
+        "path": marker_path,
+        "source_commit": commit,
+        "sha256": digest,
+        "entries": len(registry["skills"]),
+    }
 
 
 def descriptors(tree: Tree) -> dict[str, dict]:
