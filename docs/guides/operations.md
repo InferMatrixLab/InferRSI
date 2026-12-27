@@ -201,14 +201,17 @@ git worktree add --detach "$tree" "$rev" &&
   uv pip install --python "$py" -e "$tree"
 ```
 
-Save `rev`, `tree`, `py`, dependency versions and the absolute session path in
-existing run notes. Keep the worktree clean and do not repoint this environment
-at another tree. A successful `session status` is not proof that the Skill
-files match. When only the knowledge differs, the wrong CLI can reject a
-previously pinned read yet return new hits from the other tree.
+Run `uv pip freeze --python "$py"` and save the output with `rev`, `tree`,
+`py` and the absolute session path in private run notes. Keep the worktree
+clean and do not repoint this environment at another tree. A successful
+`session status` is not proof that the Skill files match. When only the
+knowledge differs, the wrong CLI can reject a previously pinned read yet
+return new hits from the other tree.
 
-Before starting or resuming, restore the saved values (do not recompute `rev`
-from today's HEAD) and check the actual import:
+Before starting and before **each** resume, use the values saved for that
+session (not today's HEAD). Compare the dependency list again and check the
+actual import. Neither the import nor the task read verifies dependencies or
+external grants:
 
 ```sh
 (
