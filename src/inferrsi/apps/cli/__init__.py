@@ -503,8 +503,6 @@ def _registered_delivery(root, reference):
 
 def _refresh_trace(args, action, start, *, reference=None):
     # The CLI reply stays on stdout. Only committed session operations publish.
-    if os.environ.get("INFERRSI_AUTO_TRACE") == "0":
-        return
     try:
         end = perf_counter_ns()
         if action in {"find", "read", "indexer-ticket"} and not _registered_delivery(
@@ -523,9 +521,20 @@ def _refresh_trace(args, action, start, *, reference=None):
 
 def _publish_trace(session, action, start, end):
     try:
+        from ..workflows import command_timing
+
+        command_timing.record(Path(session).resolve(), action, start, end)
+    except Exception:
+        with suppress(OSError, ValueError):
+            print("InferRSI: command timing not recorded. Session outcome preserved.",
+                  file=sys.stderr)
+        return
+    if os.environ.get("INFERRSI_AUTO_TRACE") == "0":
+        return
+    try:
         from ..views.trace_review import refresh
 
-        refresh(session, action, start, end)
+        refresh(session, action)
     except Exception:
         with suppress(OSError, ValueError):
             print("InferRSI: local trace unavailable. Session outcome preserved.", file=sys.stderr)

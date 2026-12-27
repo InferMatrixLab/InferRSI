@@ -629,6 +629,8 @@
     ],
     "consumers": [
       "src/inferrsi/apps/views/trace_review.py",
+      "src/inferrsi/apps/workflows/command_timing.py",
+      "tests/apps/test_command_timing.py",
       "tests/apps/test_session_trace_artifacts.py",
       "docs/guides/skill-evaluation/local-skill-evaluation.md",
       "trace/qwen_image_b300/qwen21_turbo_b300.py",

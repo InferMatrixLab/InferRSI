@@ -36,6 +36,7 @@ prints the path again at finalization. No server, upload or manual export is nee
 
 | Local file | Purpose |
 |---|---|
+| `command-timing.json` | Private Apps receipt of completed CLI intervals, retained independently of the view |
 | `trace/dashboard.html` | Self-contained Search Path with a separate command-level Task Profile tab |
 | `trace/trace.json` | Private review snapshot of the committed session, including candidate decisions, knowledge links and gaps |
 | `trace/feedback.json` | Counts only, with no session name, prompts, skill IDs, machine paths, code, scores or raw logs |
@@ -57,10 +58,25 @@ successful mutation rebuilds the view. The files are derived, never signing inpu
 Set `INFERRSI_AUTO_TRACE=0` in the CLI environment to disable refresh. Doing so
 does not remove earlier snapshots or disable the normal session evidence.
 
-Command spans measure up to 256 observed actions on one host with a monotonic
-clock. Gaps are unknown. After a timing reset, only the retained window is shown.
-No component or request duration is inferred from a saved receipt. Use explicit
-profiles below for finer measurements. **Search Path is independent of timing.**
+Apps commits the timing receipt before rendering. With refresh off, no
+`trace/` directory is needed. Open the session with
+`inferrsi dashboard --input <SESSION> --output <OUTPUT_HTML>` to see the
+retained intervals. Viewing a session adds no observations. If timing cannot
+be saved, the CLI warns on stderr and keeps the previous receipt. If rendering
+fails, the new timing is still available for manual review.
+
+Task Profile shows the newest 256 observed commands and marks truncation.
+Use the selector to inspect earlier independent clock windows. Intervals
+share a timeline only when the clock is continuous. On Linux this requires
+the same boot and time namespace across processes. Otherwise, continuity
+is limited to the recording process. Unobserved time stays unknown. Command
+timings cannot establish search cost, component latency or request latency.
+
+For sessions without a receipt, Apps can still read validated legacy
+`trace.json` history. The next recorded command imports those intervals
+once, in their saved order. Each has an unknown clock and appears separately.
+A damaged or foreign receipt makes timing unavailable even when an old view
+exists. **Search Path is independent of timing.**
 
 ## Follow a search path
 

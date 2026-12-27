@@ -1084,6 +1084,9 @@ def test_knowledge_and_dashboard_never_enter_legacy_fingerprint_readers(campaign
 
     snapshot = dashboard_snapshot(campaign["root"])
     service_io.no_fingerprints(snapshot)
+    timing = service_io.read(campaign["root"] / "command-timing.json")
+    assert timing["segments"][-1]["history"]["operations"][-1]["action"] == "round"
+    assert snapshot["case_review"]["cases"][0]["profile"]["source"] == "measured"
     page = render_dashboard(snapshot)
     assert "Evaluation with a per-attempt service instance" in page and "Objective values" in page
     # A refresh replaces the page this writer produced earlier.
