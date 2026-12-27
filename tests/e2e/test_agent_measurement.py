@@ -1105,7 +1105,7 @@ def test_final_retest_provenance_retains_original_initiator(tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(os.name != "posix", reason="The relay requires POSIX file flags")
-@pytest.mark.parametrize("action", ["idle", "profile", "final", "early_timeout"])
+@pytest.mark.parametrize("action", ["idle", "profile", "final", "early_final", "early_timeout"])
 def test_search_deadline_protects_retest_budget(tmp_path, monkeypatch, action):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
@@ -1118,7 +1118,8 @@ def test_search_deadline_protects_retest_budget(tmp_path, monkeypatch, action):
 
     def start(*args, **kwargs):
         if action != "idle":
-            request = {"action": "final" if action == "final" else "profile", "reason": "ready"}
+            request = {"action": "final" if action.endswith("final") else "profile",
+                       "reason": "ready"}
             (mailbox / "one.request.json").write_text(json.dumps(request))
         return agent
 
@@ -1151,14 +1152,14 @@ def test_search_deadline_protects_retest_budget(tmp_path, monkeypatch, action):
         "state": "completed" if calls else "active", "blocked_action": None,
         "remaining_seconds": 130 - now, "remaining_search_seconds": 110 - now,
         "can_finalize": True, "no_candidate_selected": False, "round_limit": 4,
-        "allocated_rounds": 1, "best": {"score": 1.05 if action == "final" else 1.01},
+        "allocated_rounds": 4 if action == "final" else 2, "best": {"score": 1.06},
     })
     monkeypatch.setattr(manager, "read_session_records", lambda _: (
         {}, {"attempts": [{"kind": "final", "attempt_id": "verified"}]}, {},
     ))
     args = (["agent"], prompt, tmp_path / "agent.log", tmp_path, {}, {}, 30,
             ["inferrsi"], tmp_path / "campaign")
-    options = dict(profile=profile, search_deadline=110, minimum_score=1.05)
+    options = dict(profile=profile, search_deadline=110)
     if action == "early_timeout":
         with pytest.raises(subprocess.TimeoutExpired):
             agent_measurement.run_agent(*args, **options)
@@ -1166,6 +1167,10 @@ def test_search_deadline_protects_retest_budget(tmp_path, monkeypatch, action):
         return
     summary, initiators = agent_measurement.run_agent(*args, **options)
     assert summary is None
+    if action == "early_final":
+        response = json.loads((mailbox / "one.response.json").read_bytes())
+        assert response["returncode"] == 2
+        assert "search time budget" in response["stderr"]
     assert calls == [30 if action == "final" else 20]
     assert initiators == {"verified": "agent" if action == "final" else "pytest_fallback"}
     agent.kill.assert_called_once()
@@ -1177,15 +1182,25 @@ def test_run_agent_binds_pytest_fallback_to_final_attempt(
 ):
     prompt = tmp_path / "prompt.txt"
     prompt.write_text("Optimize the project", encoding="utf-8")
-    monkeypatch.setattr(agent_measurement, "_run_agent_turn", lambda *args: 0)
+    turns = []
+
+    def turn(*args):
+        turns.append(prompt.read_text(encoding="utf-8"))
+        return 0
+
+    monkeypatch.setattr(agent_measurement, "_run_agent_turn", turn)
     monkeypatch.setattr(agent_measurement, "_session_status", lambda *args: {
         "state": "active", "blocked_action": None, "remaining_seconds": 60,
         "can_finalize": True, "no_candidate_selected": False,
-        "round_limit": 4, "allocated_rounds": 1,
+        "round_limit": 4, "allocated_rounds": 2 * len(turns), "completed_rounds": 2 * len(turns),
+        "remaining_search_seconds": 30, "best": {"kind": "candidate", "score": 1.06},
+        "next_action": "round", "latest_observation": {}, "summary": {},
     })
     calls = []
 
     def finalize(command, **kwargs):
+        assert len(turns) == 2
+        assert "Round slots remaining: 2" in turns[1]
         calls.append(command)
         return CompletedProcess(command, exit_code, "warning: non-JSON output\n", "diagnostic\n")
 

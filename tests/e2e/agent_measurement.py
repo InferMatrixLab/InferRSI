@@ -337,16 +337,16 @@ def _measurement_args(request, project):
     raise ValueError("Invalid measurement action or missing declaration")
 
 
-def _ready_for_retest(status, minimum_score):
+def _ready_for_retest(status, *, search_deadline):
     if status["no_candidate_selected"]:
         return False
-    return (minimum_score is None or status["best"]["score"] >= minimum_score
-            or status["allocated_rounds"] >= status["round_limit"]
-            or status["remaining_search_seconds"] <= 0)
+    return (status["allocated_rounds"] >= status["round_limit"]
+            or status["remaining_search_seconds"] <= 0
+            or time.monotonic() >= search_deadline)
 
 
 def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, cli, campaign,
-              *, profile=None, minimum_score=None, summarize_turn=None, private_values=(),
+              *, profile=None, summarize_turn=None, private_values=(),
               stage=nullcontext, search_deadline=None):
     mailbox = campaign.parent / "agent-measurement"
     mailbox.mkdir(mode=0o700, exist_ok=True)
@@ -368,7 +368,7 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             returncode = _run_agent_turn(
                 command, prompt, output, project, environment, sandbox_env,
                 deadline, search_deadline, timeout, cli, campaign, mailbox, final_initiators,
-                history, profile, profile_evidence, minimum_score, stage,
+                history, profile, profile_evidence, stage,
             )
             status = _session_status(cli, campaign, project, environment, deadline, timeout)
             if status["state"] == "completed":
@@ -402,7 +402,9 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             if status["remaining_seconds"] <= 0:
                 stop_reason = "session time budget exhausted"
                 break
-            if status["can_finalize"] and _ready_for_retest(status, minimum_score):
+            if status["can_finalize"] and _ready_for_retest(
+                status, search_deadline=search_deadline,
+            ):
                 with stage("final"):
                     completed = subprocess.run(
                         [*cli, "session", "final", "--directory", str(campaign),
@@ -632,7 +634,7 @@ def _profile_for_round(campaign, cache, profile, deadline):
 def _run_agent_turn(
     command, prompt, output, project, environment, sandbox_env, deadline, search_deadline, timeout,
     cli, campaign, mailbox, final_initiators, history, profile=None, profile_evidence=None,
-    minimum_score=None, stage=nullcontext,
+    stage=nullcontext,
 ):
     if time.monotonic() >= search_deadline:
         return 0
@@ -700,12 +702,12 @@ def _run_agent_turn(
                             result = {"returncode": 2, "stdout": "", "stderr": error}
                         elif action == "final" and not _ready_for_retest(
                             _session_status(cli, campaign, project, environment, deadline, timeout),
-                            minimum_score,
+                            search_deadline=search_deadline,
                         ):
                             result = {
                                 "returncode": 2, "stdout": "",
-                                "stderr": "No selected candidate has reached the target. "
-                                          "Continue searching while budget permits.",
+                                "stderr": "Final retest requires a selected candidate and "
+                                          "an exhausted round or search time budget.",
                             }
                         else:
                             if action in ("round", "resume") and profile is not None:

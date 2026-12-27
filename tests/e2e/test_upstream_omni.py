@@ -501,9 +501,9 @@ def test_search_score_and_final_gate(latency, throughput, score, passed):
     assert gate["passed"] is passed
     status = {"no_candidate_selected": score == 1, "best": {"score": score},
               "allocated_rounds": 1, "round_limit": 4, "remaining_search_seconds": 10}
-    assert _ready_for_retest(status, 1.05) is passed
+    assert not _ready_for_retest(status, search_deadline=float("inf"))
     status["allocated_rounds"] = 4
-    assert _ready_for_retest(status, 1.05) is (score > 1)
+    assert _ready_for_retest(status, search_deadline=float("inf")) is (score > 1)
 
 
 def test_project_rejects_missing_job_identity(monkeypatch, tmp_path):

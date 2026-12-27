@@ -390,7 +390,8 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         f"Run {options['--scope']}. {objective}. "
         f"Final retest requires {requirement} in {primary_metric} "
         "in every scenario. Smaller gains can be retained during search. Keep improving "
-        "the retained version until the target is reached or the search budget runs out. "
+        "the retained version through all available rounds, even after meeting the "
+        "final acceptance threshold. Stop earlier if the search time runs out. "
         f"No comparison may regress by more than {tolerance:g}%.\n{task_prompt.strip()}"
     )
     profiling = config.get("profiling")
@@ -560,7 +561,7 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
         "Use the committed local baseline to diagnose the bottleneck. Record the diagnosis with "
         "session diagnose before submitting a candidate. Edit within the frozen source scope. "
         "Use recorded feedback to iterate within the approved budget. "
-        "Request independent final retesting. Keep the frozen "
+        "After search, independently retest the best retained candidate. Keep the frozen "
         "protocol, request inputs and gates intact. Report evidence even if the goal is missed.\n"
     )
     if contributor_intent:
@@ -617,7 +618,6 @@ def _run_project(tmp_path, config_path, config, job, metrics_prefix, metrics, st
                 environment, agent_environment, min(timeout, deadline - time.monotonic()),
                 cli, campaign, stage=stage, search_deadline=search_deadline,
                 profile=profile_retained if profiling is not None else None,
-                minimum_score=1 + minimum_gain / 100,
                 summarize_turn=_turn_summary if using_codex else None,
                 private_values=private_log_values(),
             )

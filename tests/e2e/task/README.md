@@ -91,7 +91,10 @@ strictly improve the retained score. The score is one plus the smallest
 positive fractional primary gain when all scenarios improve within the
 guardrails, and one otherwise. The frozen `protocol.target_value` applies
 the configured floor to the independent final retest against the original
-baseline. Diagnostic profiles are collected separately before each edit.
+baseline. Qwen-Image, MiniCPM-o and HunyuanImage keep searching after a
+candidate reaches that floor. The agent and pytest fallback both wait until
+the round limit or search deadline before retesting the best retained candidate.
+Diagnostic profiles are collected separately before each edit.
 The project driver collects diagnostic traces one scenario at a time. If pytest fails,
 a report is incomplete or the kernel timings are unusable, only the affected
 scenario gets one replay within the original deadline. A second failure
