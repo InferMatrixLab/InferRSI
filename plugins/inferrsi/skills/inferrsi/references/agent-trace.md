@@ -1,7 +1,6 @@
 # Organize and trace an optimization
 
-Use this companion only when the host explicitly sets
-both `INFERRSI_AGENT_GUIDANCE=1` and `INFERRSI_AGENT_TRACE=1` for this task.
+Use this companion for the autonomous entry (`INFERRSI_AUTONOMOUS=1`).
 With guidance alone use [optimization components](optimization-components.md).
 Keep the same launcher and managed session throughout. In the examples `S`
 is the session directory. Discover components with `plugin capabilities --json`.
@@ -15,6 +14,60 @@ Use [the component guide](optimization-components.md) for the available
 operations and evidence requirements. You choose the search strategy.
 Preserve the approved scope, frozen requirements, budget, device restrictions,
 quality gates, citations and independent final measurement.
+
+## Performance feedback
+
+Compare the most recent qualified measurements in
+`agent_guidance.performance_analysis` with the current observation. Check
+which costs changed, what remains unexplained and how far the end-to-end
+metric is from the goal. A difference of medians cannot identify a stage.
+Which inexpensive check would change the next choice? Consider testing an
+independent hypothesis with delivered data while the device is busy.
+Use an available profiler in a separate permitted window if attribution is
+missing. You may keep investigating a useful local change even if the
+end-to-end result did not improve.
+
+For a synchronous Qwen Image NPU round, hosts advertising `session.feedback`
+can run `session wait --session "$S" --until feedback --attempt ID` once
+beside the original handle, using the attempt from `evaluation_start`.
+Wake the owner on the first of provisional feedback or the original result.
+If both arrive, use the result. If the host already delivers the event,
+use its normal wait tool. Do not start a second observer.
+
+At that wake-up, check `before_wait.evaluation_window.remaining_seconds`.
+An unknown or short window can justify waiting. Would a concrete check
+or private draft help even if quality fails? Is it independent enough
+to give a host-authorized helper while you work on something else?
+Consider setup and review time. Choose locally, delegate within the
+offered scope, or wait. Trace the decision and any later use of the output.
+Treat `phase: provisional` as a lead for analysis or private drafts only.
+Quality is pending. Keep the submitted files frozen, wait for the original
+receipt and recheck the parent before adoption. If no snapshot arrives,
+continue normally. Do not poll or access in-flight measurement files.
+
+## Candidate estimates
+
+Read `performance_analysis.target_budget` before attributing a change.
+If `residual_only_sufficient` is false, even reducing the entire difference
+between HTTP and engine medians to zero would leave a gap. Check the engine
+critical path. If the two contributions moved in opposite directions, look
+for an offsetting cost. These observations alone cannot locate a bottleneck.
+Use a profile if authorized and useful, or identify what to measure next.
+The previous comparable observation may be from a different parent.
+
+For a concrete hypothesis with an exposed saving and a new serial cost,
+use `candidate.impact` when advertised. For example, an estimated 240 ms
+removed and 60 ms added would save 180 ms on the referenced observation.
+
+```sh
+inferrsi session status --session "$S" --attempt "$ID" --candidate-impact-ms 240 60
+```
+
+Use the current attempt ID from the guidance. Check the base round, candidate
+hash and phase. An estimate against an in-flight candidate is conditional
+on quality. Avoid counting overlapping work twice or extrapolating a kernel
+speedup to the entire request. Leave unknown estimates absent. A partial
+gain may still be useful. Only a measured receipt can establish a result.
 
 ## Knowledge as a library
 
@@ -48,8 +101,7 @@ target and this run's evidence. Never retrieve by proxy.
 
 ## Benchmark research
 
-Use a single execution agent by default. Only include `--research-subagents`
-on `session start benchmark` when the user explicitly authorizes research,
+The session discovers research at start only when the user authorizes it,
 the task permits it, and the host can isolate helpers. Record this condition
 and the model and budget in the fresh assignment. The host supplies
 `INFERRSI_AGENT_TASK_DELEGATION=1` and `INFERRSI_AGENT_ISOLATED=1` on each
@@ -86,8 +138,8 @@ A research grant never permits edits. For ordinary file benchmarks the user
 can separately authorize helpers to implement isolated candidates. The task
 must allow it. The host must provide the two delegation attestations above
 and `INFERRSI_AGENT_DRAFT_ISOLATED=1` for each owner invocation. Never set
-these declarations yourself. Freeze `--candidate-subagents` at benchmark
-start and check `agent_guidance.before_wait.candidate_draft` after diagnosis.
+these declarations yourself. The grant freezes at benchmark start. Check
+`agent_guidance.before_wait.candidate_draft` after diagnosis.
 
 Consider an independent implementation if the current evaluation leaves
 time for a useful change plus owner review. Prefer a change that would still

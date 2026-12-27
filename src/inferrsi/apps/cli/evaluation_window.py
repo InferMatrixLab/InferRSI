@@ -65,7 +65,7 @@ def _durations(state: dict):
                 and not execution.get("quality_skipped")
                 and service_io.positive_number(seconds)
                 and seconds == record.get("elapsed_seconds")):
-            yield seconds
+            yield record, seconds
 
 
 def _trace_time(timestamp: float) -> datetime:
@@ -90,15 +90,47 @@ def _elapsed(events: list[dict], attempt: str, pending: dict) -> float | None:
     return None
 
 
-def estimate(state: dict, events: list[dict], attempt: str | None) -> dict:
+def _feedback_delays(records, events, pending):
+    """Pair a single preview with the original round response on this clock."""
+    clock = agent_trace.clock_id()
+    for record, _ in records:
+        attempt = round_id(record)
+        matching = [e for e in events if e.get("attempt_id") == attempt]
+        starts = [e for e in matching if e["type"] == "evaluation_start"]
+        hints = [e for e in matching if e["type"] == "guidance"]
+        early = [e for e in hints if e["action"] != "candidate_impact"
+                 and "await_quality_before_adoption" in e["suggestions"]]
+        ends = [e for e in hints if e["action"] == "round"]
+        if (len(starts) != 1 or len(early) != 1 or len(ends) != 1
+                or any(e["clock_id"] != clock for e in starts + early + ends)
+                or not service_io.positive_number(record.get("started_at"))):
+            continue
+        start, preview, end = (recorded_time(e["time"]) for e in (starts[0], early[0], ends[0]))
+        if (_trace_time(record["started_at"]) <= start <= preview < end
+                and end <= _trace_time(pending["started_at"])):
+            yield (end - preview).total_seconds()
+
+
+def estimate(state: dict, events: list[dict], attempt: str | None, *, preview=False) -> dict:
     """Use recent comparable evaluator runtimes, never model latency or session budget."""
     samples = list(islice(_durations(state), 5))
-    typical = median(samples) if samples else None
+    typical = median(seconds for _, seconds in samples) if samples else None
     elapsed = _elapsed(events, attempt, state["pending"]) if attempt else None
     result = {"sample_count": len(samples), "typical_seconds": typical,
               "elapsed_seconds": elapsed, "remaining_seconds": None}
     if len(samples) == 1:
         result["caution"] = "One sample only."
+    if preview and elapsed is not None:
+        delays = list(_feedback_delays(samples, events, state["pending"]))
+        if delays:
+            result.update(remaining_source="feedback_to_round_return",
+                          remaining_seconds=median(delays), remaining_sample_count=len(delays),
+                          remaining_range_seconds=[min(delays), max(delays)])
+            if len(delays) == 1:
+                result["caution"] = "One sample only."
+            return result
+        if typical is not None:
+            result["remaining_source"] = "runtime_minus_elapsed"
     if typical is not None and elapsed is not None:
         if elapsed < typical:
             result["remaining_seconds"] = typical - elapsed
@@ -115,10 +147,12 @@ def add_estimate(root: Path, plan: dict, receipt: dict, hint: dict) -> None:
     events = []
     attempt = None
     pending = state.get("pending")
+    preview = (hint.get("performance_analysis") or {}).get("phase") == "provisional"
     if hint.get("progress"):
         attempt = hint["attempt_id"]
         number = (receipt.get("pending") or receipt).get("round_number")
-        if (not pending or not pending.get("async_round") or pending.get("kind") != "round"
+        if (not pending or not (pending.get("async_round") or preview)
+                or pending.get("kind") != "round"
                 or pending.get("round_number") != number or round_id(pending) != attempt):
             return
         events, invalid = agent_trace.read_events(root)
@@ -132,7 +166,7 @@ def add_estimate(root: Path, plan: dict, receipt: dict, hint: dict) -> None:
                 or any(receipt[k] != state.get(k) for k in
                        ("stage_id", "reference_epoch", "conditions") if k in receipt)):
             return
-    window = estimate(state, events, attempt)
+    window = estimate(state, events, attempt, preview=preview)
     hint["before_wait"]["evaluation_window"] = window
     hint["sources"].append("state.json")
     if window["elapsed_seconds"] is not None:

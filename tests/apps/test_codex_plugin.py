@@ -347,7 +347,7 @@ def test_autonomous_launcher_scopes_mode_to_the_command(distribution, tmp_path, 
     monkeypatch.setenv("INFERRSI_AGENT_TRACE", "0")
     components = invoke(distribution, tmp_path, *args, skill="inferrsi-autonomous")
     ref = json.loads(components.stdout)["skill_reference"]
-    assert ref == "references/optimization-components.md"
+    assert ref == "references/agent-trace.md"
     assert json.loads(invoke(distribution, tmp_path, *args).stdout)["protocol_minor"] == 0
 
 

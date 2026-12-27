@@ -65,6 +65,36 @@ def _prepare(root, name):
     return Path(result["workspace"]) / "candidate.py"
 
 
+@pytest.mark.parametrize(("research", "draft"), [(False, False), (True, False), (True, True)])
+def test_autonomous_entry_freezes_available_scopes(start, monkeypatch, research, draft):
+    monkeypatch.setenv("INFERRSI_AUTONOMOUS", "1")
+    monkeypatch.delenv("INFERRSI_AGENT_TRACE")
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE")
+    monkeypatch.setenv("INFERRSI_AGENT_TASK_DELEGATION", str(int(research)))
+    monkeypatch.setenv("INFERRSI_AGENT_DRAFT_ISOLATED", str(int(draft)))
+    root = start()
+    plan = json.loads((root / "plan.json").read_bytes())
+    assert plan.get("research_subagents", False) is research
+    assert plan.get("candidate_subagents", False) is draft
+    assert (root / "agent_trace.jsonl").is_file()
+    monkeypatch.setenv("INFERRSI_AGENT_TASK_DELEGATION", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_DRAFT_ISOLATED", "1")
+    if draft:
+        assert _prepare(root, "one").is_file()
+    else:
+        with pytest.raises(ValueError, match="does not permit"):
+            _prepare(root, "one")
+
+
+def test_no_mode_does_not_expand_host_authority(start, monkeypatch):
+    for key in ("INFERRSI_AUTONOMOUS", "INFERRSI_AGENT_TRACE", "INFERRSI_AGENT_GUIDANCE"):
+        monkeypatch.delenv(key, raising=False)
+    root = start()
+    plan = json.loads((root / "plan.json").read_bytes())
+    assert "research_subagents" not in plan and "candidate_subagents" not in plan
+    assert not (root / "agent_trace.jsonl").exists()
+
+
 def _accept(root, name, review):
     return manager.candidate_draft(root, "accept", name, reason="reviewed",
                                    review_sha256=review["review_sha256"])

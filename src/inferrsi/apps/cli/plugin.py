@@ -14,7 +14,9 @@ TRACE_REFERENCE = "references/agent-trace.md"
 
 def components_enabled() -> bool:
     """Only the invoking host selects the optional CLI view."""
-    return os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
+    from ...harness.records import agent_trace
+
+    return agent_trace.autonomous() or os.getenv("INFERRSI_AGENT_GUIDANCE") == "1"
 
 
 def validate_capabilities(document: dict) -> None:
@@ -192,6 +194,17 @@ def capabilities(bundle_identity: dict | None = None) -> dict:
 
         traced = agent_trace.enabled()
         actions = _CLI_ACTIONS + _TRACE_ACTIONS if traced else _CLI_ACTIONS
+        if agent_trace.autonomous():
+            actions += (("Session", "session.feedback", "session wait", "observe",
+                         "Wake on performance feedback or completion; retain the round handle",
+                         "synchronous_qwen_image_npu_round",
+                         "--session DIR --attempt ID --until feedback [--timeout SECONDS]",
+                         "Attempt-bound status with optional provisional guidance"),
+                        ("Analyzer", "candidate.impact", "session status", "observe",
+                         "Compare a hypothetical net saving with the observed latency gap",
+                         "comparable_qwen_image_npu_feedback",
+                         "--session DIR --attempt ID --candidate-impact-ms SAVING COST",
+                         "Optional owner estimate, without measurement or selection"),)
         if traced and os.getenv("INFERRSI_AGENT_DRAFT_ISOLATED") == "1":
             from ...harness.manager import draft_host_available
 

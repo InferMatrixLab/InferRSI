@@ -27,10 +27,10 @@ For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-
 
 ## Intent map
 
-For autonomous orchestration set both `INFERRSI_AGENT_GUIDANCE=1` and
-`INFERRSI_AGENT_TRACE=1` on each invocation for that task. With guidance
-alone the [component view](plugins/runtime-protocol.md#optimization-components)
-retains its original status-only hints and never enables automatic recording.
+For autonomous orchestration use the `inferrsi-autonomous` entry or set
+`INFERRSI_AUTONOMOUS=1` per invocation. The ordinary entry is unchanged.
+Legacy guidance-only hosts keep the [component view](plugins/runtime-protocol.md#optimization-components)
+with status-only hints and no automatic recording.
 
 Use
 [`trace decision`, `trace span-start`, `trace span-end` and `trace artifact`](../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)
