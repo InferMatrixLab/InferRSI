@@ -54,6 +54,43 @@ def test_one_sample_independent_inputs_and_tolerance(torch):
     assert all(x.stride() == inputs[0].stride() for x in observed)
 
 
+@pytest.mark.parametrize("expected, wrong, atol", [
+    (16777216, 16777217, 1e-6),
+    (True, False, 1),
+    (1, True, 0),  # Equal values with different dtypes.
+])
+def test_discrete_outputs_must_match_exactly(torch, expected, wrong, atol):
+    from verify_kernel import verify_kernel
+
+    def check(value):
+        return verify_kernel(
+            lambda x: torch.tensor([value]), lambda x: torch.tensor([expected]),
+            lambda: [torch.ones(1)], device="cpu", atol=atol, rtol=0,
+        )["status"]
+
+    assert check(expected) == "PASS"
+    assert check(wrong) == "FAIL"
+
+
+@pytest.mark.parametrize("flag", ["is_conj", "is_neg"])
+def test_clone_must_preserve_view_flags_before_evaluation(torch, flag):
+    from verify_kernel import verify_kernel
+
+    x = torch.tensor([1 + 2j]).conj() if flag == "is_conj" else torch._neg_view(torch.ones(1))
+    assert getattr(x, flag)() and not getattr(x.clone(), flag)()
+    calls = []
+
+    def record(arg):
+        calls.append(arg)
+        return arg
+
+    result = verify_kernel(record, record, lambda: [x], **CPU)
+    assert result["status"] == "FAIL"
+    assert flag in result["detail"]
+    assert not calls
+    assert verify_kernel(record, record, lambda: [x.clone()], **CPU)["status"] == "PASS"
+
+
 def test_strided_slice_cannot_hide_incorrect_contiguous_read(torch):
     from verify_kernel import verify_kernel
 

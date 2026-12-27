@@ -504,8 +504,11 @@ python verify_kernel.py my_case.py --device npu --atol 1e-3 --rtol 1e-3
 ```
 
 One case covers a nonempty list of independent finite tensor inputs and one
-finite tensor output. The checker clones inputs per function, synchronizes the
-requested device and checks mutation, shape, dtype, device and closeness.
+finite tensor output. The checker clones inputs independently for each function
+and rejects copies that change strides, storage offset, `is_conj` or `is_neg`.
+It synchronizes the requested device and checks mutation, shape, dtype and
+device. Integer and boolean outputs must match exactly. Only floating-point
+and complex outputs use the supplied tolerances.
 Use a dedicated replay for state, aliasing, multi-output or non-finite
 semantics. A CPU run checks only CPU behavior. Exit 0 means parity (`PASS`),
 1 means `FAIL`, 2 means `UNAVAILABLE` for missing device or dependencies.

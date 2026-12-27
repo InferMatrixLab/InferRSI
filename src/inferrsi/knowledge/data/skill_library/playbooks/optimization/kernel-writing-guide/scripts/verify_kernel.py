@@ -11,6 +11,8 @@ def _evaluate(torch, fn, inputs, target, accelerator, label):
     for i, (x, arg) in enumerate(zip(inputs, args)):
         if arg.stride() != x.stride() or arg.storage_offset() != x.storage_offset():
             raise ValueError(f"clone changed input {i} layout (stride or storage offset)")
+        if arg.is_conj() != x.is_conj() or arg.is_neg() != x.is_neg():
+            raise ValueError(f"clone changed input {i} view flags (is_conj or is_neg)")
     versions = [x._version for x in args]
     out = fn(*args)
     if accelerator is not None:
@@ -57,6 +59,9 @@ def verify_kernel(kernel_fn, reference_fn, get_inputs, *, device, atol, rtol):
             expected = _evaluate(torch, reference_fn, inputs, target, accelerator, "reference")
             actual = _evaluate(torch, kernel_fn, inputs, target, accelerator, "kernel")
             case.update(shape=list(actual.shape), dtype=str(actual.dtype))
+            if not (actual.is_floating_point() or actual.is_complex()):
+                # Nonzero tolerances can round distinct integers to the same float.
+                atol = rtol = 0
             torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
     except ImportError as exc:
         return {**case, "status": "UNAVAILABLE", "detail": str(exc)}
