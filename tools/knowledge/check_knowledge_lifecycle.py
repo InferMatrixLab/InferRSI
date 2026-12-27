@@ -13,7 +13,12 @@ from inferrsi.knowledge.atomic.record_contract import _utc
 from tools.knowledge.lifecycle_capacity import BASELINE, capacity, measure
 from tools.knowledge.lifecycle_inputs import Incomplete, ParentMismatch, Tree, parse_json, revisions
 from tools.knowledge.lifecycle_records import Records
-from tools.knowledge.lifecycle_release import Release, reconcile, validate_registry_marker
+from tools.knowledge.lifecycle_release import (
+    Release,
+    reconcile,
+    validate_orphan_retention,
+    validate_registry_marker,
+)
 from tools.knowledge.lifecycle_retirement import Snapshot, changes, preview
 from tools.knowledge.lifecycle_submission import proposal
 
@@ -78,6 +83,7 @@ def _audit(args, report: dict) -> None:
     report["proposal"] = proposal_report
     tree = Tree.load(pins.get("candidate", pins["head"]))
     registry_marker = validate_registry_marker(tree)
+    orphan_retention = validate_orphan_retention(tree, registry_marker)
     events = _events(args.events, tree.revision) if args.events else set()
     authored = Records.load(tree)
     report["authored"] = authored.inventory(as_of, changed_urls=events)
@@ -100,6 +106,7 @@ def _audit(args, report: dict) -> None:
     report.update(
         unmatched_events=len(events - referenced),
         registry_marker=registry_marker,
+        orphan_retention=orphan_retention,
         generation=release.generation, previous_generation=prior.generation if prior else None,
         catalog=release.catalog, legacy=release.legacy,
         pinned=release.records.inventory(as_of, changed_urls=events),

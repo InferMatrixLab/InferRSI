@@ -79,6 +79,7 @@ seven days. Incomplete comparisons fail and require investigation. Findings do n
 | [knowledge/lifecycle_inputs.py](knowledge/lifecycle_inputs.py) | support | Read immutable lifecycle inputs and inventory | — |
 | [knowledge/lifecycle_records.py](knowledge/lifecycle_records.py) | support | Assess authored and pinned Record items | — |
 | [knowledge/lifecycle_release.py](knowledge/lifecycle_release.py) | support | Verify and reconcile the installed generation | — |
+| [knowledge/orphan_retention.json](knowledge/orphan_retention.json) | input | List retained unreachable atoms with reason and consumers | — |
 | [knowledge/lifecycle_submission.py](knowledge/lifecycle_submission.py) | support | Check proposal scope and evidence exceptions | — |
 | [knowledge/lifecycle_capacity.py](knowledge/lifecycle_capacity.py) | support | Compare tracked and installed sizes with the baseline | — |
 | [knowledge/lifecycle_retirement.py](knowledge/lifecycle_retirement.py) | support | Trace consumers and preview grant withdrawal | — |

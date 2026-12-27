@@ -1,0 +1,203 @@
+{
+  "schema_version": 1,
+  "retained": [
+    {
+      "ref": "checkout:performance-ceiling-analysis.acceptance-criteria",
+      "reason": "v0.3.4 Playbook replay resolves this resource atom dynamically from its released navigation target",
+      "consumers": [
+        "tests/knowledge/test_atomic_playbook_resources.py"
+      ]
+    },
+    {
+      "ref": "package:engine-directory.sglang.architecture-and-memory",
+      "reason": "v0.3.4 SGLang engine replay stages the package resource listed by its release fixture",
+      "consumers": [
+        "tests/knowledge/test_atomic_sglang_engine.py",
+        "tests/fixtures/atomic-reader/sglang-engine-v0.3.4.json"
+      ]
+    },
+    {
+      "ref": "package:engine-directory.sglang.license",
+      "reason": "v0.3.4 SGLang engine replay stages the package license listed by its release fixture",
+      "consumers": [
+        "tests/knowledge/test_atomic_sglang_engine.py",
+        "tests/fixtures/atomic-reader/sglang-engine-v0.3.4.json"
+      ]
+    },
+    {
+      "ref": "package:engine-directory.sglang.native-candidates",
+      "reason": "v0.3.4 SGLang engine replay stages the package resource listed by its release fixture",
+      "consumers": [
+        "tests/knowledge/test_atomic_sglang_engine.py",
+        "tests/fixtures/atomic-reader/sglang-engine-v0.3.4.json"
+      ]
+    },
+    {
+      "ref": "package:engine-directory.sglang.parallelism-and-extension",
+      "reason": "v0.3.4 SGLang engine replay stages the package resource listed by its release fixture",
+      "consumers": [
+        "tests/knowledge/test_atomic_sglang_engine.py",
+        "tests/fixtures/atomic-reader/sglang-engine-v0.3.4.json"
+      ]
+    },
+    {
+      "ref": "package:engine-directory.sglang.repo-provenance",
+      "reason": "v0.3.4 SGLang engine replay stages the package resource listed by its release fixture",
+      "consumers": [
+        "tests/knowledge/test_atomic_sglang_engine.py",
+        "tests/fixtures/atomic-reader/sglang-engine-v0.3.4.json"
+      ]
+    },
+    {
+      "ref": "package:engine-directory.sglang.repo-routing-metadata",
+      "reason": "v0.3.4 SGLang engine replay stages the package resource listed by its release fixture",
+      "consumers": [
+        "tests/knowledge/test_atomic_sglang_engine.py",
+        "tests/fixtures/atomic-reader/sglang-engine-v0.3.4.json"
+      ]
+    },
+    {
+      "ref": "package:engine-directory.sglang.source-map",
+      "reason": "v0.3.4 SGLang engine replay stages the package resource listed by its release fixture",
+      "consumers": [
+        "tests/knowledge/test_atomic_sglang_engine.py",
+        "tests/fixtures/atomic-reader/sglang-engine-v0.3.4.json"
+      ]
+    },
+    {
+      "ref": "package:engine-directory.sglang.tuning-and-validation",
+      "reason": "v0.3.4 SGLang engine replay stages the package resource listed by its release fixture",
+      "consumers": [
+        "tests/knowledge/test_atomic_sglang_engine.py",
+        "tests/fixtures/atomic-reader/sglang-engine-v0.3.4.json"
+      ]
+    },
+    {
+      "ref": "package:engine-directory.vllm.repo-provenance-guide.original",
+      "reason": "v0.3.4 vLLM base provenance replay verifies the original package guide and its withheld status",
+      "consumers": [
+        "tests/knowledge/test_atomic_vllm_base_provenance.py"
+      ]
+    },
+    {
+      "ref": "package:inference-engine-research.cross-repository-mechanisms",
+      "reason": "v0.3.4 research Workflow replay installs each shared resource as an independent original",
+      "consumers": [
+        "tests/knowledge/test_atomic_workflow_research.py"
+      ]
+    },
+    {
+      "ref": "package:inference-engine-research.import",
+      "reason": "v0.3.4 research Workflow replay installs each shared resource as an independent original",
+      "consumers": [
+        "tests/knowledge/test_atomic_workflow_research.py"
+      ]
+    },
+    {
+      "ref": "package:inference-engine-research.model-aware-preparation",
+      "reason": "v0.3.4 research Workflow replay installs each shared resource as an independent original",
+      "consumers": [
+        "tests/knowledge/test_atomic_workflow_research.py"
+      ]
+    },
+    {
+      "ref": "package:inference-engine-research.overview",
+      "reason": "v0.3.4 research Workflow replay installs each shared resource as an independent original",
+      "consumers": [
+        "tests/knowledge/test_atomic_workflow_research.py"
+      ]
+    },
+    {
+      "ref": "package:inference-engine-research.repository-source-scope",
+      "reason": "v0.3.4 research Workflow replay installs each shared resource as an independent original",
+      "consumers": [
+        "tests/knowledge/test_atomic_workflow_research.py"
+      ]
+    },
+    {
+      "ref": "package:inference-engine-research.source-manifest",
+      "reason": "v0.3.4 research Workflow replay installs each shared resource as an independent original",
+      "consumers": [
+        "tests/knowledge/test_atomic_workflow_research.py"
+      ]
+    },
+    {
+      "ref": "package:skill-library.7ad48dfd.index",
+      "reason": "Historical registry replay verifies the prior 92-skill index remains pinned",
+      "consumers": [
+        "tests/knowledge/test_atomic_blackwell.py",
+        "tests/knowledge/test_atomic_moe.py"
+      ]
+    },
+    {
+      "ref": "package:skill-library.v0-3-4.index",
+      "reason": "v0.3.4 package-library replay installs the released registry original",
+      "consumers": [
+        "tests/knowledge/test_atomic_package_root_originals.py"
+      ]
+    },
+    {
+      "ref": "package:skill-library.v0-3-4.inference-task-router",
+      "reason": "v0.3.4 package-task replay installs released task originals",
+      "consumers": [
+        "tests/knowledge/test_atomic_package_task_originals.py"
+      ]
+    },
+    {
+      "ref": "package:skill-library.v0-3-4.readme",
+      "reason": "v0.3.4 package-library replay installs the released guide original",
+      "consumers": [
+        "tests/knowledge/test_atomic_package_root_originals.py"
+      ]
+    },
+    {
+      "ref": "package:skill-library.v0-3-4.task-accuracy",
+      "reason": "v0.3.4 package-task replay installs released task originals",
+      "consumers": [
+        "tests/knowledge/test_atomic_package_task_originals.py"
+      ]
+    },
+    {
+      "ref": "package:skill-library.v0-3-4.task-day-0",
+      "reason": "v0.3.4 package-task replay installs released task originals",
+      "consumers": [
+        "tests/knowledge/test_atomic_package_task_originals.py"
+      ]
+    },
+    {
+      "ref": "package:skill-library.v0-3-4.task-debug",
+      "reason": "v0.3.4 package-task replay installs released task originals",
+      "consumers": [
+        "tests/knowledge/test_atomic_package_task_originals.py"
+      ]
+    },
+    {
+      "ref": "package:skill-library.v0-3-4.task-derived-engine",
+      "reason": "v0.3.4 package-task replay installs released task originals",
+      "consumers": [
+        "tests/knowledge/test_atomic_package_task_originals.py"
+      ]
+    },
+    {
+      "ref": "package:skill-library.v0-3-4.task-independent-engine",
+      "reason": "v0.3.4 package-task replay installs released task originals",
+      "consumers": [
+        "tests/knowledge/test_atomic_package_task_originals.py"
+      ]
+    },
+    {
+      "ref": "package:skill-library.v0-3-4.task-performance",
+      "reason": "v0.3.4 package-task replay installs released task originals",
+      "consumers": [
+        "tests/knowledge/test_atomic_package_task_originals.py"
+      ]
+    },
+    {
+      "ref": "package:skill-library.v0-3-4.task-version-alignment",
+      "reason": "v0.3.4 package-task replay installs released task originals",
+      "consumers": [
+        "tests/knowledge/test_atomic_package_task_originals.py"
+      ]
+    }
+  ]
+}
