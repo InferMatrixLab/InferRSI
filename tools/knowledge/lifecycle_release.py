@@ -35,6 +35,7 @@ from tools.knowledge.lifecycle_records import Records
 from tools.release.stage_release_knowledge import descriptor_withheld, rebuild_generation
 
 REGISTRY = "src/inferrsi/knowledge/data/skill_library/skill-index.json"
+ORPHAN_RETENTION = "tools/knowledge/orphan_retention.json"
 _FULL_OID = re.compile(r"[0-9a-f]{40}")
 
 
@@ -116,6 +117,79 @@ def descriptors(tree: Tree) -> dict[str, dict]:
                     "withheld": withheld, "revision": None,
                 }
     return result
+
+
+def validate_orphan_retention(tree: Tree, marker: dict | None) -> dict | None:
+    """Require every atom unreachable from composition nodes to be listed with its consumer."""
+    described = descriptors(tree)
+    atoms = {ref for ref, row in described.items() if row["kind"] == "atom"}
+    if not atoms:
+        return None
+    if ORPHAN_RETENTION not in tree.files:
+        raise ValueError("missing orphan retention manifest")
+    manifest = parse_json(tree.read([ORPHAN_RETENTION])[ORPHAN_RETENTION])
+    if (not isinstance(manifest, dict)
+            or set(manifest) != {"schema_version", "retained"}
+            or type(manifest["schema_version"]) is not int
+            or manifest["schema_version"] != 1
+            or not isinstance(manifest["retained"], list)):
+        raise ValueError("invalid orphan retention manifest")
+    retained = {}
+    for entry in manifest["retained"]:
+        if (not isinstance(entry, dict)
+                or set(entry) != {"ref", "reason", "consumers"}
+                or not isinstance(entry["ref"], str)
+                or not isinstance(entry["reason"], str) or not entry["reason"].strip()
+                or not isinstance(entry["consumers"], list) or not entry["consumers"]
+                or not all(isinstance(path, str) and path for path in entry["consumers"])):
+            raise ValueError("invalid orphan retention entry")
+        ref = entry["ref"]
+        if ref in retained:
+            raise ValueError(f"duplicate orphan retention entry: {ref}")
+        if ref not in atoms:
+            raise ValueError(f"stale orphan retention entry: {ref}")
+        missing = [path for path in entry["consumers"] if path not in tree.files]
+        if missing:
+            raise ValueError(f"orphan retention consumer is missing: {missing[0]}")
+        retained[ref] = entry
+    reachable = set()
+    paths = sorted({
+        row["path"] for row in described.values() if row["kind"] == "composition"
+    })
+    composition_bytes = tree.read(paths)
+    for path in paths:
+        nodes = parse_json(composition_bytes[path])["metadata"]["composition"]["nodes"]
+        if not isinstance(nodes, dict):
+            raise ValueError(f"invalid composition nodes: {path}")
+        for node in nodes.values():
+            ref = node.get("ref") if isinstance(node, dict) else None
+            row = described.get(ref)
+            if not isinstance(ref, str) or row is None:
+                raise ValueError(f"unknown composition node reference: {ref}")
+            if row["kind"] == "atom":
+                reachable.add(ref)
+            elif row["kind"] == "part":
+                reachable.add(row["parent"])
+    if marker is not None:
+        marker_refs = [
+            ref for ref, row in described.items()
+            if row["kind"] == "atom" and row["path"] == marker["path"]
+        ]
+        if len(marker_refs) != 1:
+            raise ValueError("registry marker descriptor is missing")
+        reachable.add(marker_refs[0])
+    orphans = atoms - reachable
+    unlisted = sorted(orphans - retained.keys())
+    if unlisted:
+        raise ValueError("unlisted orphan atoms: " + ", ".join(unlisted))
+    stale = sorted(retained.keys() - orphans)
+    if stale:
+        raise ValueError("stale orphan retention entries: " + ", ".join(stale))
+    return {
+        "atoms": len(atoms),
+        "reachable": len(atoms & reachable),
+        "retained": len(orphans),
+    }
 
 
 def _grant(tree: Tree) -> dict:
