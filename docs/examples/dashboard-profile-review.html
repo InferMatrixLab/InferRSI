@@ -1234,12 +1234,14 @@ const shortName = {
   Edit: '编辑',
 };
 let basis = 'stage',
+  clockIndex = 0,
   wi = 0,
   scope = 'all',
   reqPhase = 'all',
   arm = 'all',
   reqOrder = 'time';
-const pf = () => currentCase().profile,
+const commandTiming = () => currentCase().extensions?.command_timing,
+  pf = () => commandTiming()?.previous?.[clockIndex] ?? currentCase().profile,
   win = () => pf().windows[wi],
   dur = (s) => s.end_ms - s.start_ms;
 const inside = (s) => !wi || s.round === win().round;
@@ -1263,12 +1265,28 @@ const tone = (s) =>
 const filterBtn = (k, i, curr, text) =>
   `<button type="button" class="${i === curr ? 'on' : ''}" aria-pressed="${i === curr}" data-${k}="${i}">${esc(text)}</button>`;
 const pRow = (v, l) => `<div class="pair"><span>${esc(l)}</span><b>${esc(v)}</b></div>`;
+function commandClocks() {
+  const timing = commandTiming();
+  if (!timing?.previous?.length) return '';
+  const options = Array.from({length: timing.previous.length + 1}, (_, i) =>
+    `<option value="${i}" ${clockIndex === i ? 'selected' : ''}>计时段 ${i + 1}</option>`
+  );
+  const note = timing.truncated ? '仅保留最近 256 次命令。' : '';
+  return `<label>独立计时 <select id="commandClock">${options.join('')}</select></label>
+    <small>${note}各段独立计时，段间耗时未知。</small>`;
+}
+view.addEventListener('change', (event) => {
+  if (event.target.id !== 'commandClock') return;
+  clockIndex = Number(event.target.value);
+  wi = 0;
+  profile();
+});
 function hprofile(title) {
   const p = pf(),
     sim = p.source === 'simulated';
   return `<div class="line headline"><div><div class="ptitle"><h1>${title}</h1>${badge(sim ? '模拟时序 · 非实测' : '实测时序', sim ? 'gold' : 'teal')}</div>
  <div class="intro">${esc(p.label)} · ${p.spans.length} 个区间 · ${sim ? '仅演示计时方式，不作为性能证据' : '实测调用耗时 · 不代表设备推理性能'}</div></div>
- <div class="pselect"><button id="perfetto">导出 Chrome Trace ↓</button></div></div>`;
+ <div class="pselect">${commandClocks()}<button id="perfetto">导出 Chrome Trace ↓</button></div></div>`;
 }
 function pMetrics(items) {
   return (
@@ -1697,6 +1715,7 @@ function choose(i, desired) {
   subject = i;
   const t = currentCase();
   mode = t.attempts.length || !t.controls.length ? 'attempts' : 'controls';
+  clockIndex = commandTiming()?.previous?.length ?? 0;
   focus = wi = spPage = 0;
   scope = reqPhase = arm = 'all';
   spFocus = spGraph = null;
@@ -1707,7 +1726,8 @@ function choose(i, desired) {
     '  ·  ' +
     (t.search_path ? '有搜索记录' : '无搜索记录') +
     '  ·  ' +
-    (t.profile ? '有计时' : '无计时');
+    (t.profile ? '有计时' : commandTiming()?.state === 'invalid' ? '计时记录无效' : '无计时') +
+    (commandTiming()?.unverified_legacy ? ` · ${commandTiming().unverified_legacy} 条旧计时归属未核实，未计入本会话` : '');
   const available = {
     search: !!t.search_path,
     activity: !!t.extensions?.agent_trace,
