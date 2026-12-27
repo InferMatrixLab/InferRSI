@@ -113,7 +113,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/frameworks/pytorch/pytorch/references/notices.md",
         "sha256": "c7b57d1226e749a396db4598510bf60afe1fefa1a3517fc4d90a0143ac783f20"
       },

@@ -13,7 +13,12 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom, stage_v034_skill_registry
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+    stage_v034_skill_registry,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -53,15 +58,15 @@ def installed(tmp_path_factory):
     task.write_bytes(canonical(spec))
     for ref in (VIDEO, WEIGHTS):
         composition = ATOMS.parent / "compositions" / (ref.removeprefix("checkout:") + ".json")
-        shutil.copyfile(composition, author / "compositions" / composition.name)
-        spec = json.loads(composition.read_bytes())
+        spec = stage_historical_composition(composition, author)
         bindings = spec["directory_resources"]
         assert bindings.keys() == RELEASE[ref]["required_resources"].keys()
         nodes = spec["metadata"]["composition"]["nodes"]
         for logical, node in bindings.items():
             descriptor = ATOMS / (nodes[node]["ref"].removeprefix("checkout:") + ".json")
-            raw = stage_library_atom(descriptor, author, release)
+            raw = stage_historical_atom(descriptor, author, release)
             assert digest(raw) == RELEASE[ref]["required_resources"][logical]
+        revise_composition_nodes(author, release, spec, composition)
     target = root / "installed"
     generation = build_generation(
         author, target, permits=allow, source_roots={RELEASE_COMMIT: release}

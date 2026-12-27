@@ -113,7 +113,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/frameworks/pytorch/pytorch/sub-skills/compiler-and-export/scripts/export_contract.py",
         "sha256": "24457ab73ca4cf7fb33de6e2a735d1de3ed2fec36f76cb57f1f1e05136c0c509"
       },

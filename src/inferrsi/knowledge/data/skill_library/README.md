@@ -244,6 +244,10 @@ Edit the canonical owner directory. Keep the library in English, preserve source
 notices, negative results, candidate states and unknown-license declarations.
 For registered skills, update `skill-index.json` when paths or backends change
 and regenerate abstracts with `tools/knowledge/build_skill_index.py`.
+Use the registered backend for filtering. MLX and Metal skills originally
+published under `inferrsi.common.skills.*` retain those IDs for existing
+references. To replay a pinned revision, keep the original wheel or retained
+generation. A current record can have the same ID and a different revision.
 
 For engine knowledge, update the procedure and catalog abstract together and
 retain source revisions and licenses in the

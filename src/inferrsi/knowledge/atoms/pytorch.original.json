@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/frameworks/pytorch/pytorch/SKILL.md",
-        "sha256": "cd04f507c7e3ea6212d47c1a68cc517fcd98205de355f412bb0b64acba39084d"
+        "sha256": "d35bc01ee833477b8ad04986a0dba047b000c14cddff95fa4bb0978ee7613ae2"
       },
       {
         "type": "git",
@@ -212,9 +212,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/systems/frameworks/pytorch/pytorch/SKILL.md",
         "byte_range": [
           0,
-          10482
+          10353
         ],
-        "sha256": "cd04f507c7e3ea6212d47c1a68cc517fcd98205de355f412bb0b64acba39084d"
+        "sha256": "d35bc01ee833477b8ad04986a0dba047b000c14cddff95fa4bb0978ee7613ae2"
       }
     }
   },
@@ -238,18 +238,18 @@
       "layer": "L1",
       "byte_range": [
         0,
-        6001
+        5951
       ],
-      "sha256": "e24c58d0384ac962480b3936f4c1c8cdbb5506700c6128392877ca5b1ebca808"
+      "sha256": "f988ac2a57f421d2de0cb4abbe70b4263f9af9649f2d97caa84f68882ec3fc30"
     },
     "procedure": {
       "skill_section": "procedure",
       "layer": "L2",
       "byte_range": [
-        6001,
-        10482
+        5951,
+        10353
       ],
-      "sha256": "d34ca9589e2668f81059ce666b4010d87267eb368d7db51119c3c19c441f3733"
+      "sha256": "ff60e87439cdb17ea6f30e0e235ed2592d470644c905cfc111285cc92fcae5ca"
     }
   }
 }

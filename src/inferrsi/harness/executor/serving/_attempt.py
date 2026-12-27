@@ -643,12 +643,11 @@ def _execute_stages(
                 quality_ok = False
             else:
                 score = evaluator.service_quality_score(settings, quality)
-                if "mixed_review" in sampling:
-                    mixed_task.check(settings, record["mixed_review"], score)
                 quality_ok = evaluator.service_quality_passed(
                     settings,
                     score,
                     ((initial or parent)["quality_score"] if initial or parent else score),
+                    mixed_review=record.get("mixed_review"),
                 )
             decision = evaluator.service_quality_decision(role, gate, quality_ok)
             if progress is not None:
