@@ -623,7 +623,7 @@
       "description": "Decision guide for writing custom inference kernels: when to write one, which framework to choose (Triton, CuTe DSL, CUDA C++, AscendC/TileIR), universal correctness rules that apply regardless of framework, and the verify-before-benchmark workflow. Use before starting any kernel implementation to avoid common correctness and performance pitfalls.\n"
     },
     "files": {
-      "SKILL.md": "269d7d213944c12f50ac2cadc84fe64db45c2014a2e7c35c599bb75d41f42a1f",
+      "SKILL.md": "3f0085381ae5370f981a92dd0a1103905d575f43c78b19ee03b0b4cb52a77b4e",
       "cases/causal-conv1d-dispatch-state.md": "2eb67dd522021bb2234616d7f660e6ba99acb43676f48cb23141bc69bf3e0029",
       "cases/hf-qwen35-gdn-binding.md": "b3a55af3f45f01c48e1cb18c8b029e5949a494c3e51dc444a5cccbad9acbba0a",
       "cases/sglang-gdn-source-contract.json": "5237ac437eb76e910bb1d08bfcc364b87dea1b947de5e67eebce511ea1ef1d23",
@@ -643,7 +643,7 @@
       "references/vllm-ascend-custom-operator-development.md": "fd2d189f37b4e6c887a525b2e74b9f8e761748f5b5b963722019d5f59db674f0",
       "references/vllm-gdn-causal-conv-contract.md": "eec09a6e95983c46b67d5f066d34419c17819899f5d8e3c65f2f163f2ada0fde",
       "scripts/triton_tail.py": "0475301380b074022736bb88b0dea3933d76749690786a83615de8f3915a2499",
-      "scripts/verify_kernel.py": "98ad57bb44bfe7b0f718bcbd52074830265e7a62b0fb15e222d6af20f81af915"
+      "scripts/verify_kernel.py": "b0adeb4dde79ef7244773d7a16e67b4690cccacf5b40935021975da0f9b61815"
     }
   },
   "kv-offload-storage-tiers": {
