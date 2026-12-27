@@ -741,6 +741,38 @@ def test_hunyuan_profile_retry_disables_only_shape_recording(tmp_path, monkeypat
     assert "attempt=2 record_shapes=False requests=2" in log
 
 
+def test_freeze_runner_preserves_shared_baselines_at_c64(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    config = source / upstream_omni.CONFIGS / "example.json"
+    config.parent.mkdir(parents=True)
+    params = {
+        "max_concurrency": [1, 64], "num_prompts": [8, 1088],
+        "baseline": {"perf": {"latency": [10, 20.5]}, "quality": {"sim": 0.8, "errors": 0}},
+    }
+    config.write_text(json.dumps([{
+        "test_name": "example", "server_params": {"model": "model"}, "benchmark_params": [params],
+    }]))
+    tracked = os.fsencode(config.relative_to(source))
+    monkeypatch.setattr(
+        subprocess, "check_output", lambda args, **kw: tracked if "ls-files" in args else b"",
+    )
+    frozen = tmp_path / "protocol"
+    upstream_omni.freeze_runner(source, frozen, ["example"], "model", concurrency=64)
+    case, = json.loads((frozen / "cases.json").read_bytes())
+    assert case["benchmark_params"] == [{
+        "max_concurrency": [64], "num_prompts": [1088],
+        "baseline": {"perf": {"latency": [20.5]}, "quality": {"sim": 0.8, "errors": 0}},
+    }]
+
+
+@pytest.mark.parametrize("value", [
+    True, None, "1", {}, float("inf"), [1], [1, False], [1, float("nan")],
+])
+def test_invalid_baseline_identifies_case_and_metric(value):
+    with pytest.raises(ValueError, match=r"example baseline perf\.latency"):
+        upstream_omni._select_baseline({"perf": {"latency": value}}, 1, 2, "example")
+
+
 def test_hunyuan_freezes_c1_and_accuracy_helpers(tmp_path):
     task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
     benchmark = task["omni_bench"]

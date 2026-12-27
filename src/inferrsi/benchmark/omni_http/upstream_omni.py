@@ -1,6 +1,7 @@
 """Freeze and invoke the performance runner shipped by vLLM-Omni."""
 
 import json
+import math
 import os
 import re
 import shutil
@@ -44,6 +45,24 @@ if "vllm_omni.entrypoints.cli.main" in args and "serve" in args:
         json.dumps({"snapshot": str(root), "module": source.relative_to(root).as_posix()})
     )
 '''
+
+
+def _select_baseline(baseline, index, count, case_name):
+    """Slice per-concurrency arrays and preserve shared numeric scalars."""
+    if not isinstance(baseline, dict):
+        raise ValueError(f"Invalid baseline in {case_name}")
+    for group, metrics in baseline.items():
+        if not isinstance(metrics, dict):
+            raise ValueError(f"Invalid baseline group {group} in {case_name}")
+        for name, value in metrics.items():
+            field = f"{case_name} baseline {group}.{name}"
+            if isinstance(value, list):
+                if len(value) != count:
+                    raise ValueError(f"{field} must have {count} entries")
+                value = value[index]
+                metrics[name] = [value]
+            if type(value) is not int and not (type(value) is float and math.isfinite(value)):
+                raise ValueError(f"{field} must be numeric and finite")
 
 
 def freeze_runner(project, destination, names, model_id, *, serve_args=None, concurrency=None,
@@ -101,11 +120,10 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
             if len(selected) != 1:
                 raise ValueError(f"Expected one enabled C{concurrency} in {case['test_name']}")
             params, index = selected[0]
+            _select_baseline(params.get("baseline", {}), index, len(params["max_concurrency"]),
+                             case["test_name"])
             params["max_concurrency"] = [concurrency]
             params["num_prompts"] = [params["num_prompts"][index]]
-            for metrics in params.get("baseline", {}).values():
-                for name, values in metrics.items():
-                    metrics[name] = [values[index]]
             case["benchmark_params"] = [params]
         if expected_params:
             for params in case["benchmark_params"]:
