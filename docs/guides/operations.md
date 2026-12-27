@@ -228,6 +228,10 @@ if not pathlib.Path(inferrsi.__file__).samefile(pathlib.Path(sys.argv[1]) / "src
 
 Stop on failure. Use that same `"$py" -I -m inferrsi` for start, status,
 Find and the returned `read_args`, even from the target project's directory.
+Pass the saved **absolute** path to Find itself (`--session "$session_dir"`).
+The returned arguments preserve the supplied path: a relative path can point
+at a different session when replayed from another directory.
+
 Keep the target checkout, model and external knowledge permissions separate:
 the InferRSI commit does not pin them. Do not override managed sources with
 standalone directory flags.
