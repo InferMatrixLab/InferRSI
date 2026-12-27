@@ -83,6 +83,7 @@ seven days. Incomplete comparisons fail and require investigation. Findings do n
 | [knowledge/lifecycle_submission.py](knowledge/lifecycle_submission.py) | support | Check proposal scope and evidence exceptions | — |
 | [knowledge/lifecycle_capacity.py](knowledge/lifecycle_capacity.py) | support | Compare tracked and installed sizes with the baseline | — |
 | [knowledge/lifecycle_retirement.py](knowledge/lifecycle_retirement.py) | support | Trace consumers and preview grant withdrawal | — |
+| [knowledge/plan_pins.py](knowledge/plan_pins.py) | file | Plan and apply mechanical atom re-pins for changed local sources | — |
 | [knowledge/check_skill_layout_migration.py](knowledge/check_skill_layout_migration.py) | file | Compare two on-disk skill layouts | `check_skill_layout_migration.py` |
 | [knowledge/check_vllm_ascend_source_anchors.py](knowledge/check_vllm_ascend_source_anchors.py) | file | Match source claims against local Git objects | `check_vllm_ascend_source_anchors.py` |
 | [knowledge/compare_find_layouts.py](knowledge/compare_find_layouts.py) | file | Compare Find results and timing on pinned worktrees | `compare_find_layouts.py` |
