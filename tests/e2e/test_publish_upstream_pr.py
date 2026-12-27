@@ -22,8 +22,20 @@ def test_hunyuan_publication_uses_the_four_card_omni_experiment():
     experiment = steps[key]
     publish = steps[key + "-publish"]
     assert experiment["agents"]["queue"] == "910B2_4"
-    assert experiment["depends_on"] == steps["qwen-image-agent-a2"]["depends_on"]
-    assert experiment["plugins"] == steps["qwen-image-agent-a2"]["plugins"]
+    shared = "build-qwen-image-agent-a2"
+    build = steps[experiment["depends_on"]]
+    assert build["agents"]["queue"] == "cpu"
+    assert build["depends_on"] == shared
+    assert build["command"] == "bash .buildkite/build_image.sh --hunyuan"
+    assert build["env"]["INFERRSI_E2E_IMAGE_SUFFIX"] == "-hunyuan"
+
+    def image(step):
+        return next(config["image"] for plugin in step["plugins"]
+                    for name, config in plugin.items() if name.startswith("docker#"))
+
+    for other in ("qwen-image-agent-a2", "minicpmo-4-5-agent-a2"):
+        assert steps[other]["depends_on"] == shared
+        assert image(experiment) == image(steps[other]) + "-hunyuan"
     assert experiment["secrets"] == steps["qwen-image-agent-a2"]["secrets"]
     for step in (steps[experiment["depends_on"]], experiment):
         assert "INFERRSI_E2E_CI_POLICY_JSON" not in step.get("secrets", {})

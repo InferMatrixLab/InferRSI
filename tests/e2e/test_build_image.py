@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Buildkite CPU jobs use Bash")
-@pytest.mark.parametrize("suffix", ["", "-rsi-test", "-qwen4-ttft"])
+@pytest.mark.parametrize("suffix", ["", "-rsi-test", "-qwen4-ttft", "-hunyuan"])
 def test_image_cache_is_separate_from_job_inputs(tmp_path, suffix):
     commands = tmp_path / "commands"
     for tool in ("docker", "buildkite-agent"):
@@ -35,7 +35,7 @@ def test_image_cache_is_separate_from_job_inputs(tmp_path, suffix):
     lines = commands.read_text(encoding="utf-8").splitlines()
     builds = [line for line in lines if line.startswith("build ")]
     cache = f"{repository}:build-cache-arm64{suffix}"
-    caches = [f"{cache}-base", cache] if suffix else [cache]
+    caches = [f"{cache}-base", cache] if suffix in ("-rsi-test", "-qwen4-ttft") else [cache]
     assert len(builds) == len(caches)
     for build, tag in zip(builds, caches):
         assert f"--cache-from type=registry,ref={tag} " in build
@@ -44,7 +44,12 @@ def test_image_cache_is_separate_from_job_inputs(tmp_path, suffix):
         assert "--secret " in build and "packages.example.com" not in build
     image = f"{repository}:example-build{suffix}"
     assert f"--tag {image} " in builds[-1] and f"push {image}" in lines
-    if suffix:
+    if suffix == "-hunyuan":
+        assert f"--build-arg OMNI_IMAGE={repository}:example-build " in builds[0]
+        assert "--file tests/e2e/hunyuan/Dockerfile " in builds[0]
+        assert "hunyuan_inputs.py" not in (ROOT / "tests/e2e/Dockerfile").read_text()
+        assert "hunyuan_inputs.py" in (ROOT / "tests/e2e/hunyuan/Dockerfile").read_text()
+    elif suffix:
         local = builds[0].split("--tag ")[1].split()[0]
         assert "example-build" in local and f"IMAGE={local} " in builds[1]
         assert f"image rm --no-prune {local}" in lines

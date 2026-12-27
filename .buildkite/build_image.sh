@@ -26,6 +26,14 @@ build_cached() {
 }
 
 case ${1:-} in
+    --hunyuan)
+        suffix=${INFERRSI_E2E_IMAGE_SUFFIX:-}
+        [[ $suffix == -hunyuan ]] || exit 2
+        build_cached "$image$suffix" "$cache_image$suffix" --pull \
+            --build-arg "OMNI_IMAGE=$image" --file tests/e2e/hunyuan/Dockerfile tests/e2e
+        docker push "$image$suffix"
+        exit 0
+        ;;
     --qwen4-ttft|--rsi-test)
         suffix=${INFERRSI_E2E_IMAGE_SUFFIX:?Set a separate image suffix for RSI Test}
         [[ $suffix =~ ^-[a-z0-9][a-z0-9._-]{0,90}$ ]] || exit 2

@@ -22,9 +22,15 @@ def _verify(name, data):
     return data
 
 
-def prefetch():
+def prefetch(download_cache=None):
     CACHE.mkdir(parents=True, exist_ok=True)
     for name, raw in zip(DIGESTS, URLS):
+        cached = download_cache / name if download_cache is not None else None
+        if cached is not None and cached.is_file():
+            data = cached.read_bytes()
+            if hashlib.sha256(data).hexdigest() == DIGESTS[name]:
+                (CACHE / name).write_bytes(data)
+                continue
         api = f"https://api.github.com/repos/{REPO}/contents/{ASSETS}/{name}?ref=main"
         for url in (raw, api):
             try:
@@ -39,6 +45,8 @@ def prefetch():
                     raise RuntimeError(f"Cannot fetch verified input: {name}") from error
                 print(f"Retrying {name} via the GitHub Contents API", flush=True)
                 continue
+            if cached is not None:
+                cached.write_bytes(data)
             (CACHE / name).write_bytes(data)
             break
 
@@ -74,4 +82,4 @@ def pytest_collection_modifyitems(config, items):
 
 
 if __name__ == "__main__":
-    prefetch()
+    prefetch(Path("/var/cache/hunyuan-inputs"))

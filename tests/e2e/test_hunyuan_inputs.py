@@ -37,6 +37,26 @@ def test_build_falls_back_to_verified_api_bytes(cache, monkeypatch):
     assert inputs._inputs(inputs.URLS) == [name.encode() for name in inputs.DIGESTS]
 
 
+def test_build_reuses_only_verified_inputs(cache, monkeypatch):
+    downloads = cache / "downloads"
+    downloads.mkdir()
+    first, second = inputs.DIGESTS
+    (downloads / first).write_bytes(first.encode())
+    (downloads / second).write_bytes(b"corrupt")
+    requests = []
+
+    def fetch(command):
+        requests.append(command[-1])
+        return second.encode()
+
+    monkeypatch.setattr(subprocess, "check_output", fetch)
+    inputs.prefetch(downloads)
+    assert requests == [inputs.URLS[1]]
+    assert inputs._inputs(inputs.URLS) == [first.encode(), second.encode()]
+    monkeypatch.setattr(subprocess, "check_output", lambda command: pytest.fail("network"))
+    inputs.prefetch(downloads)
+
+
 def test_build_rejects_corrupt_downloads(cache, monkeypatch):
     monkeypatch.setattr(subprocess, "check_output", lambda command: b"error page")
     with pytest.raises(RuntimeError, match="verified"):

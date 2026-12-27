@@ -385,9 +385,14 @@ performance target, the driver runs
 from the frozen upstream checkout against that candidate. It compares a
 1280×720 BF16 TP4 edit with the upstream NPU reference using SSIM and PSNR.
 This checks a separate image editing path. It does not establish pixel
-equivalence for the timed INT8 generation workload. The Omni image build caches the two
+equivalence for the timed INT8 generation workload. A separate CPU step builds the HunyuanImage
+image from this build's shared Omni image. Qwen and MiniCPM use the shared
+image directly, so a failed input download only blocks HunyuanImage.
+The derived image stores the two
 [upstream IT2I inputs](https://github.com/Tencent-Hunyuan/HunyuanImage-3.0/tree/main/assets/demo_instruct_imgs)
-in `/opt/inferrsi/hunyuan-inputs`. It tries GitHub Raw and then the GitHub Contents API,
+in `/opt/inferrsi/hunyuan-inputs`. The builder rechecks its local BuildKit
+cache across Omni revisions. For missing or invalid files it tries GitHub Raw
+and then the GitHub Contents API,
 validating SHA-256 before storing either file. The HunyuanImage job checks the
 frozen `it2i.jsonl` URLs and cached bytes before measurement. The accuracy test
 reads only these local inputs. If upstream changes them, review the URLs and
