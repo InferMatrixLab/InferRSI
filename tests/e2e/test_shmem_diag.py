@@ -2,11 +2,13 @@
 
 import json
 import runpy
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import shmem_diag as probe
+import shmem_worker as hooks
 
 
 def test_shmem_pipeline_is_opt_in():
@@ -26,73 +28,150 @@ def test_shmem_pipeline_is_opt_in():
         pipeline({"HUNYUAN_SHMEM_DIAG": "true"})
 
 
-def test_probe_brackets_async_work():
-    events = []
-    workspace = SimpleNamespace(_check_stream=lambda: None, _fence=lambda: events.append("fence"),
-                                close=lambda: events.append("close"))
-    profiler = SimpleNamespace(start=lambda: events.append("start"),
-                               step=lambda: events.append("save"),
-                               stop=lambda: events.append("stop"))
-    probe.run_probe(workspace, profiler, lambda: events.append("sync"), lambda _: None,
-                    lambda label, shift: events.append(label))
-    assert events == [
-        "fence", "sync", "warmup", "sync", "start", *(["fence"] * 32), "sync",
-        "round0", "round1", "round2", "round3", "sync", "save", "stop",
-        "fence", "sync", "close",
+@pytest.mark.parametrize("mode", ["off", "http", "sync", "worker"])
+def test_real_worker_controls(tmp_path, mode, monkeypatch):
+    calls = []
+    marker = tmp_path / "ready"
+    config = dict(output=str(tmp_path), mode=mode, marker=str(marker), requests=2)
+    monkeypatch.setattr(hooks, "settings", lambda: config)
+    npu = SimpleNamespace(current_device=lambda: 0, synchronize=lambda: calls.append("sync"),
+                          current_stream=lambda: SimpleNamespace(stream_id=1))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(npu=npu))
+
+    class Workspace:
+        rank = 0
+        stream = npu.current_stream()
+        capacity_bytes = 100
+
+        def _fence(self):
+            calls.append("fence")
+
+    class Worker:
+        rank = 0
+        workspace = Workspace()
+
+        def profile(self, start, **kwargs):
+            calls.append("start" if start else "stop")
+
+        def execute_model(self):
+            self.workspace._fence()
+
+        execute_model_batch = execute_model
+
+    hooks.install(Worker)
+    hooks.instrument_fence(Workspace)
+    worker = Worker()
+    worker.execute_model()
+    if mode in ("http", "sync"):
+        worker.profile(is_start=True)
+    else:
+        marker.touch()
+    worker.execute_model()
+    worker.execute_model_batch()
+    if mode in ("http", "sync"):
+        worker.profile(is_start=False)
+    sync = ["sync"] if mode == "sync" else []
+    if mode == "off":
+        assert calls == ["fence"] * 3
+    else:
+        assert calls == ["fence", *sync, "start", *sync, "fence", "fence", *sync, "stop", *sync]
+    log = tmp_path / f"{mode}-rank0.jsonl"
+    events = [json.loads(line) for line in log.read_text().splitlines()]
+    assert [e["phase"] for e in events if e["event"] == "fence"] == [
+        "warmup", "request0", "request1",
     ]
 
 
-def test_trace_needs_timed_events_for_each_requested_activity(tmp_path):
-    path = tmp_path / "trace.json"
-    cpu = {"ph": "X", "name": "aten::copy_", "dur": 1}
-    device = {"ph": "M", "name": "process_name", "pid": 3, "args": {"name": "Ascend Hardware"}}
-    kernel = {"ph": "X", "pid": 3, "dur": "1.2"}
-    path.write_text(json.dumps({"traceEvents": [cpu, device, kernel]}))
-    assert probe.trace_counts(path, ("CPU", "NPU")) == {"CPU": 1, "NPU": 1}
-    path.write_text(json.dumps([cpu, device, dict(kernel, dur=0)]))
-    with pytest.raises(ValueError, match="Missing timed events"):
-        probe.trace_counts(path, ("CPU", "NPU"))
-    assert probe.trace_counts(path, ("CPU",))["CPU"] == 1
-    path.write_text(json.dumps([device, kernel]))
-    assert probe.trace_counts(path, ("NPU",))["NPU"] == 1
-    with pytest.raises(ValueError, match="Missing timed events"):
-        probe.trace_counts(path, ("CPU",))
+def test_local_warmup_is_separate(tmp_path, monkeypatch):
+    marker = tmp_path / "marker"
+    monkeypatch.setattr(hooks, "settings", lambda: {"marker": str(marker)})
+    monkeypatch.setenv("BENCHMARK_DIR", str(tmp_path / "reports"))
+    calls = []
+
+    def bench(*, args, num_prompt, num_warmups):
+        calls.append((args[-1], num_prompt, marker.exists()))
+        return {"completed": num_prompt}
+
+    module = SimpleNamespace(run_benchmark=bench)
+    finish = []
+    hooks.pytest_runtest_call(SimpleNamespace(module=module, addfinalizer=finish.append))
+    module.run_benchmark(args=["--num-prompts", "2"], num_prompt=2, num_warmups=0)
+    assert calls == [("1", 1, False), ("2", 2, True)]
+    finish[0]()
+    assert module.run_benchmark is bench
 
 
-def test_check_exchange_detects_bad_forward_even_if_reverse_matches():
-    torch = SimpleNamespace(equal=lambda a, b: a is b)
+def test_summary_rejects_missing_rank_or_kernel_evidence(tmp_path):
+    events = [{"event": name} for name in ("warmup.done", "start.done", "request0.done",
+                                           "request1.done", "stop.done")]
+    events.insert(2, {"event": "fence", "phase": "request0"})
+    for rank in range(4):
+        (tmp_path / f"http-rank{rank}.jsonl").write_text("\n".join(map(json.dumps, events)))
+    result = tmp_path / "result.json"
+    result.write_text(json.dumps({"completed": 2}))
+    assert not probe.summarize("http", tmp_path, tmp_path, 0, 2)["ok"]
+    result.write_text(json.dumps({"completed": 2, "kernels": 1}))
+    assert probe.summarize("http", tmp_path, tmp_path, 0, 2)["ok"]
+    (tmp_path / "http-rank1.jsonl").write_text('{"event":"request0.enter"}\n{')
+    logs = tmp_path / "case"
+    logs.mkdir()
+    (logs / "server.log").write_text("Segfault aclshmemi_call_barrier_on_stream_kernel")
+    summary = probe.summarize("http", tmp_path, tmp_path, 1, 2)
+    assert not summary["ok"] and summary["ranks"][1]["last"] == "request0.enter"
+    assert "Segfault" in summary["signals"]
 
-    def tensors():
-        return [SimpleNamespace(dtype="bf16") for _ in range(3)]
 
-    forward, reverse = tensors(), tensors()
-    for t in forward + reverse:
-        t.cpu = lambda t=t: t
-    pair = (forward, reverse)
-    rotated = (forward[1:] + forward[:1], reverse[1:] + reverse[:1])
-    probe.check_exchange(torch, [pair, rotated], reverse, forward)
-    with pytest.raises(ValueError, match="Exchange 1 forward Q"):
-        probe.check_exchange(torch, [pair, pair], reverse, forward)
-    with pytest.raises(ValueError, match="forward Q"):
-        probe.check_exchange(torch, [(reverse, reverse)], reverse, forward)
-    with pytest.raises(ValueError, match="reverse Q"):
-        probe.check_exchange(torch, [(forward, forward)], reverse, forward)
+@pytest.mark.skipif(sys.platform == "win32", reason="Upstream runner needs POSIX symlinks")
+@pytest.mark.parametrize("mode", ["off", "worker"])
+def test_local_replay_uses_real_runner(tmp_path, monkeypatch, mode):
+    from inferrsi.benchmark.omni_http import omni_profile, upstream_omni
 
+    frozen = tmp_path / "frozen"
+    for path in ("worker/diffusion_worker.py", "distributed/ulysses_symmetric_memory_npu.py"):
+        file = frozen / "vllm_omni/diffusion" / path
+        file.parent.mkdir(parents=True)
+        file.touch()
+    case = {"test_name": "test_fixture", "server_params": {},
+            "benchmark_params": [{"num_prompts": [16], "num_warmups": 2,
+                                  "max_concurrency": [1], "baseline": {}}]}
+    (frozen / "cases.json").write_text(json.dumps([case]))
+    (frozen / "pyproject.toml").touch()
+    runner = frozen / upstream_omni.RUNNER
+    runner.parent.mkdir(parents=True)
+    runner.with_name("conftest.py").write_text(
+        'def pytest_addoption(parser):\n'
+        '    parser.addoption("--test-config-file")\n'
+        '    parser.addoption("--run-level")\n'
+    )
+    runner.write_text("""
+import json
+import os
+from pathlib import Path
 
-@pytest.mark.parametrize("failed", ["off", "combined", None])
-def test_probe_summary(tmp_path, monkeypatch, failed):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(probe.subprocess, "check_output", lambda *a, **kw: "fixture")
+def run_benchmark(*, args, num_prompt, num_warmups):
+    assert num_warmups == 0
+    out = Path(os.environ["BENCHMARK_DIR"])
+    result = dict(completed=num_prompt, num_prompts=num_prompt, failed=0, max_concurrency=1)
+    (out / "result_1.json").write_text(json.dumps(result))
+    return result
 
-    def launch(mode, output):
-        for rank in range(4):
-            event = "probe0.enter" if mode == failed and rank == 2 else "complete"
-            (output / f"{mode}-rank{rank}.jsonl").write_text(json.dumps({"event": event}))
-        return int(mode == failed)
-
-    monkeypatch.setattr(probe, "launch", launch)
-    assert probe.main() == int(failed is not None)
-    summary = json.loads(Path("buildkite-artifacts/shmem-diag/summary.json").read_bytes())
-    assert list(summary["modes"]) == (["off"] if failed == "off" else list(probe.MODES))
-    if failed:
-        assert summary["modes"][failed]["last"]["2"] == "probe0.enter"
+def test_replay():
+    root = Path(os.environ["INFERRSI_OMNI_RECEIPTS"])
+    (root / "service-source-1.json").touch()
+    case, = json.loads((root / "case.json").read_bytes())
+    params, = case["benchmark_params"]
+    assert "baseline" not in params
+    count, = params["num_prompts"]
+    run_benchmark(args=["--num-prompts", str(count)], num_prompt=count,
+                  num_warmups=params["num_warmups"])
+""")
+    monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture")
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    monkeypatch.setenv("PYTEST_PLUGINS", "")
+    monkeypatch.setenv("ASCEND_WORK_PATH", "")
+    monkeypatch.setattr(omni_profile, "read_kernels", lambda *a: ({}, {"kernel": 3}))
+    probe.run(mode, tmp_path, tmp_path)
+    assert (frozen / "measuring").exists()
+    result = json.loads((tmp_path / "result.json").read_bytes())
+    assert result["completed"] == 2
+    assert result.get("kernels") == (3 if mode == "worker" else None)

@@ -106,9 +106,9 @@ def pipeline_for(environment):
         build = next(step for group in steps for step in group.get("steps", [])
                      if step.get("key") == "build-qwen-image-agent-a2")
         job = {
-            "key": "hunyuan-shmem-diag", "label": "SHMEM profiler diagnostic (4 NPUs)",
+            "key": "hunyuan-shmem-diag", "label": "Hunyuan full model SHMEM diagnostic (4 NPUs)",
             "depends_on": build["key"], "mirror_hardwares": "910B2_4",
-            "timeout_in_minutes": 25, "command": "python3 tests/e2e/shmem_diag.py",
+            "timeout_in_minutes": 90, "command": "python3 tests/e2e/shmem_diag.py",
             "pass_env": ["PYTORCH_NPU_ALLOC_CONF=expandable_segments:True"],
             "artifact_paths": ["buildkite-artifacts/shmem-diag/*"],
         }
