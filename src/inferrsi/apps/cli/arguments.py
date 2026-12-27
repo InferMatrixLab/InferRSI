@@ -318,10 +318,14 @@ def _optimization_start(start, *, project):
     analysis.add_argument("--analysis-policy-file", type=Path,
                           help="Freeze a candidate Analyzer ranking configuration (JSON id, "
                                "version, weights) for this session")
+    from ..integrations.cannbot import CHANNEL_NAME
     from ..integrations.cannbot.project import PLATFORMS
 
-    start.add_argument("--external-source", choices=("cannbot", "mindie-agent"),
-                       help="Freeze one approved external knowledge source for the session")
+    start.add_argument(
+        "--external-source", choices=(CHANNEL_NAME, "mindie-agent"),
+        type=lambda name: CHANNEL_NAME if name == "cannbot" else name,
+        help="Freeze one approved source for the session (cannbot aliases cannbot-knowledge)",
+    )
     start.add_argument("--cannbot-platform", choices=PLATFORMS,
                        help="Opt into CANNBot retrieval on the declared Ascend platform")
     start.add_argument("--evaluation-prefix", default="", help="Quoted allocator argv prefix")

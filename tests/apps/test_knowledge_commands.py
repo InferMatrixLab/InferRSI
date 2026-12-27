@@ -88,6 +88,9 @@ def test_public_help_and_compatibility(monkeypatch):
         text = command_parser(root, "knowledge").format_help()
         assert ("{find,read,directory}" if enabled else "{find,read}") in text
         assert ("directory" in text) == enabled
+        with pytest.raises(SystemExit) as exit_info:
+            root.parse_args(["knowledge", "directory", "--help"])
+        assert exit_info.value.code == (0 if enabled else 2)
         assert "navigation" not in text and "knowledge show" not in text
         assert "catalog-select" not in root.format_help()
         for name in ("collect", "context", "resource"):

@@ -348,6 +348,10 @@ def test_autonomous_launcher_scopes_mode_to_the_command(distribution, tmp_path, 
     components = invoke(distribution, tmp_path, *args, skill="inferrsi-autonomous")
     ref = json.loads(components.stdout)["skill_reference"]
     assert ref == "references/optimization-components.md"
+    guide = (distribution / "skills/inferrsi" / ref).read_text(encoding="utf-8")
+    for term in ("INFERRSI_AGENT_GUIDANCE=1", "knowledge.directory", "--cite ID/FILE",
+                 "delivered_context", "reference.path", "knowledge-search.md"):
+        assert term in guide
     assert json.loads(invoke(distribution, tmp_path, *args).stdout)["protocol_minor"] == 0
 
 
