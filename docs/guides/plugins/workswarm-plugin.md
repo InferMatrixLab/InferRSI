@@ -26,6 +26,7 @@ exactly one native package root:
 ```text
 inferrsi/
   manifest.json
+  assets/infermatrix-icon.png
   tools/runtime_info_tool.py
   tools/knowledge_tool.py
   skills/inferrsi/SKILL.md
@@ -39,7 +40,9 @@ inferrsi/
   README.md
 ```
 
-The native manifest declares `package_type: plugin`, `id: inferrsi`, two
+The plugin listing avatar uses the same InferMatrix symbol packaged for the
+Codex plugin. The native manifest declares `package_type: plugin`,
+`id: inferrsi`, `avatar: assets/infermatrix-icon.png`, two
 skills with `mode: all`, the `inferrsi_find` and `inferrsi_read` tools for
 standalone knowledge, and the read-only `inferrsi_runtime_info` locator. Use
 the archive built for your host. Both builders copy the same canonical runtime,

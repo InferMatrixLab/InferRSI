@@ -11,6 +11,7 @@
   },
   "category": "Engineering",
   "source": "local",
+  "avatar": "assets/infermatrix-icon.png",
   "default_init_input": {
     "en": "Use InferRSI to research an inference bottleneck in this project and cite the relevant knowledge.",
     "zh": "使用 InferRSI 分析当前项目的推理瓶颈，检索相关知识并列出依据。"

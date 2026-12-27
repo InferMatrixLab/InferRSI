@@ -432,18 +432,19 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
         names = _standalone_entries(archive)
         plugin = "inferrsi"
         metadata_file = "plugin.json" if host == "codex" else "manifest.json"
-        allowed = {metadata_file, "skills", "runtime", "LICENSE", "README.md"}
-        allowed.add("assets" if host == "codex" else "tools")
+        allowed = {metadata_file, "skills", "runtime", "LICENSE", "README.md", "assets"}
+        if host == "workswarm":
+            allowed.add("tools")
         if any(len(PurePosixPath(name).parts) > 1
                and PurePosixPath(name).parts[1] not in allowed for name in names):
             raise ValueError("Plugin ZIP includes a marketplace or unrelated wrapper")
         metadata = json.loads(archive.read(f"{plugin}/{metadata_file}"))
         manifest = json.loads(archive.read(f"{plugin}/runtime/manifest.json"))
+        files = {name for name in names if not name.endswith("/")}
         if host == "codex":
             if metadata.get("$schema") != "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json":
                 raise ValueError("Plugin manifest must use the portable plugin schema")
             interface = metadata.get("extensions", {}).get("com.openai", {}).get("interface", {})
-            files = {name for name in names if not name.endswith("/")}
             for field in ("logo", "composerIcon"):
                 icon = interface.get(field)
                 if not isinstance(icon, str) or f"{plugin}/{icon.removeprefix('./')}" not in files:
@@ -476,6 +477,9 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
                 classes = {node.name for node in module.body if isinstance(node, ast.ClassDef)}
                 if not expected_classes <= classes:
                     raise ValueError(f"WorkSwarm tool module {file} lacks a declared tool class")
+            avatar = metadata.get("avatar")
+            if not isinstance(avatar, str) or f"{plugin}/{avatar.removeprefix('./')}" not in files:
+                raise ValueError("WorkSwarm avatar must reference a file in the plugin ZIP")
             identity = metadata["id"]
         _check_feedback(archive.read, names, host)
         archive.getinfo(f"{plugin}/README.md")
