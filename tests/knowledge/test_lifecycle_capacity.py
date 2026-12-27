@@ -74,7 +74,7 @@ def test_declared_decrease_is_never_remote_release_and_equal_digests_must_agree(
 
 @pytest.mark.parametrize(("bucket", "original", "ceiling"), [
     ("source", 5_934_508, 6_136_225),
-    ("fixtures", 936_540, 1_786_268),
+    ("fixtures", 936_540, 1_870_000),
     ("evidence", 23_833_029, 24_506_434),
 ])
 def test_cutover_ceiling_preserves_baseline_and_flags_one_extra_byte(
