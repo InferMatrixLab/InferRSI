@@ -72,6 +72,21 @@ def test_discrete_outputs_must_match_exactly(torch, expected, wrong, atol):
     assert check(wrong) == "FAIL"
 
 
+@pytest.mark.parametrize("replacement", [16777217, 16777216.0])
+def test_discrete_input_mutation_without_version_bump_fails(torch, replacement):
+    from verify_kernel import verify_kernel
+
+    x = torch.tensor([16777216])
+
+    def mutate(arg):
+        arg.data = torch.tensor([replacement])
+        return x.clone()
+
+    result = verify_kernel(mutate, torch.clone, lambda: [x], **CPU)
+    assert result["status"] == "FAIL"
+    assert "modified an input" in result["detail"]
+
+
 @pytest.mark.parametrize("flag", ["is_conj", "is_neg"])
 def test_clone_must_preserve_view_flags_before_evaluation(torch, flag):
     from verify_kernel import verify_kernel

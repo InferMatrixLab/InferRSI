@@ -6,6 +6,14 @@ import math
 import runpy
 
 
+def _matches_exactly(torch, a, b):
+    # torch.equal alone accepts equal values of different dtypes.
+    return (
+        a.device == b.device and a.dtype == b.dtype and a.shape == b.shape
+        and a.layout == b.layout and torch.equal(a, b)
+    )
+
+
 def _evaluate(torch, fn, inputs, target, accelerator, label):
     args = [x.clone() for x in inputs]
     for i, (x, arg) in enumerate(zip(inputs, args)):
@@ -18,7 +26,7 @@ def _evaluate(torch, fn, inputs, target, accelerator, label):
     if accelerator is not None:
         accelerator.synchronize(target)
     for original, arg, version in zip(inputs, args, versions):
-        if arg._version != version or not torch.equal(original, arg):
+        if arg._version != version or not _matches_exactly(torch, original, arg):
             raise ValueError(f"{label} modified an input")
     if not isinstance(out, torch.Tensor):
         raise ValueError(f"{label} must return one tensor")
@@ -59,10 +67,10 @@ def verify_kernel(kernel_fn, reference_fn, get_inputs, *, device, atol, rtol):
             expected = _evaluate(torch, reference_fn, inputs, target, accelerator, "reference")
             actual = _evaluate(torch, kernel_fn, inputs, target, accelerator, "kernel")
             case.update(shape=list(actual.shape), dtype=str(actual.dtype))
-            if not (actual.is_floating_point() or actual.is_complex()):
-                # Nonzero tolerances can round distinct integers to the same float.
-                atol = rtol = 0
-            torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
+            if actual.is_floating_point() or actual.is_complex():
+                torch.testing.assert_close(actual, expected, atol=atol, rtol=rtol)
+            elif not _matches_exactly(torch, actual, expected):
+                raise ValueError("integer or boolean output does not match the reference exactly")
     except ImportError as exc:
         return {**case, "status": "UNAVAILABLE", "detail": str(exc)}
     except Exception as exc:
