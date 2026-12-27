@@ -55,7 +55,7 @@ def test_plain_library_reads_pinned_native_resource(checkout, capsys, monkeypatc
     preflight = result["native_preflight"]
     assert result["instructions"]
     assert preflight["status"] == "source_guide_ready"
-    assert preflight["knowledge_source"] == "unsealed_library"
+    assert preflight["knowledge_source"] == "source_checkout"
     assert "knowledge_generation" not in preflight
     assert preflight["checkout_commit"] == head
     assert preflight["target_revision"] == (tag or head)

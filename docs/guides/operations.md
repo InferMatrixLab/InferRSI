@@ -338,8 +338,10 @@ revision, searches installed Knowledge locally and returns the pinned
 implementation and verification guide. It exits nonzero when the checkout or
 guide cannot be verified and returns `next_action` for read-only preparation.
 An installed sealed generation returns `guide_ready`. An editable install or
-wheel without a generation returns `source_guide_ready` with
-`knowledge_source=unsealed_library`. Its `guide_revision` pins the whole skill
+wheel without a generation returns `source_guide_ready`. The selected skill root
+sets `knowledge_source` to `source_checkout` for the canonical source tree or
+`packaged_data` for bundled data, independently of the target checkout. Both
+use the same reader and omit `knowledge_generation`. `guide_revision` pins the whole skill
 bundle independently of `checkout_commit`. A failed generation check stops
 the command. Continue only when one of these ready states covers the requested
 revision, the guide applies and the requested work is authorized. If the

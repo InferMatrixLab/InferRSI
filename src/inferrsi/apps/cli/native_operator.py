@@ -8,6 +8,7 @@ import subprocess
 from copy import copy
 from pathlib import Path
 
+from ...knowledge.atomic._skill_owners import checkout_project
 from ...knowledge.atomic.knowledge_find import find
 from ...knowledge.atomic.knowledge_operations import KnowledgeReader
 from .arguments import _read_parser
@@ -127,7 +128,8 @@ def _guide_read_args(matches: dict) -> list[str]:
 
 def _library_guide(root: Path, query: str, resource: str) -> dict:
     """Only for an unsealed installation (editable or wheel) selected by _skill_library."""
-    result = {"knowledge_source": "unsealed_library", "status": "pinned_guide_unavailable"}
+    source = "source_checkout" if checkout_project(root) is not None else "packaged_data"
+    result = {"knowledge_source": source, "status": "pinned_guide_unavailable"}
     try:
         reader = KnowledgeReader(skill_root=root)
         matches = reader.find(query, kinds=("skill",), backend="ascend", registry=None)
