@@ -128,8 +128,9 @@ def test_moe_grant_contains_exact_pinned_composition(installed_moe):
     grant = json.loads((repo / ".github/release-knowledge/grant.json").read_text(encoding="utf-8"))
     registry = release_skill_index(ATOMS)
     assert grant["pins"][REF] == installed.catalog[REF]["revision"]
-    assert registry == INDEX_ATOM
-    registry_ref = f"package:{registry.stem}"
-    assert grant["pins"][registry_ref] == installed.catalog[registry_ref]["revision"]
+    # A later release can move registration while retaining the original for pinned reads.
+    for descriptor in (INDEX_ATOM, registry):
+        ref = f"package:{descriptor.stem}"
+        assert grant["pins"][ref] == installed.catalog[ref]["revision"]
     assert "checkout:reason-blackwell-kernels" in grant["pins"]
     assert "package:skill-library.7ad48dfd.index" in grant["pins"]

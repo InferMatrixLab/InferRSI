@@ -13,6 +13,7 @@ from inferrsi.knowledge.knowledge_find import load_corpus
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.skill_catalog import get_skill, skill_metadata, skill_records
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
+from tests.knowledge.pinned_library_fixtures import release_skill_index, stage_library_atom
 from tests.knowledge.skill_inventory import freeze_skills, skill_owners
 from tools.knowledge import build_skill_index as index_builder
 from tools.knowledge.build_skill_index import (
@@ -29,6 +30,18 @@ PUBLISHED_COMMON_MLX = {
     "audit-h3-metal-fasth3-semantics", "audit-h3-runtime-residency",
     "generation-cache-lifecycle", "lazy-evaluation-stream-lifetimes", "lithos-metal",
 }
+
+
+def test_pinned_release_registry_scopes_apple_skills(tmp_path):
+    # Release staging uses a verified Git original, independently of the development index.
+    registry = release_skill_index(PROJECT / "src/inferrsi/knowledge/atoms")
+    author = tmp_path / "author"
+    (author / "atoms").mkdir(parents=True)
+    raw = stage_library_atom(registry, author, tmp_path / "sources")
+    skills = json.loads(raw)["skills"]
+    assert {skills[name]["backend"] for name in PUBLISHED_COMMON_MLX} == {"mlx"}
+    for name in ("kernel-writing-guide", "model-sol-analysis"):
+        assert skills[name]["backend"] == "common"
 
 
 @pytest.mark.parametrize("backend", ["cuda", "ascend", "mlx", None])
