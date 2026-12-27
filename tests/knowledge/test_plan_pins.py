@@ -7,8 +7,10 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
+from inferrsi.knowledge.atomic.atom_parts import atom_material
 from inferrsi.knowledge.atomic.build import _authored_inputs
 from inferrsi.knowledge.atomic.json import member_spans
+from inferrsi.knowledge.atomic.skill_directory import skill_spans
 from tests.knowledge.test_lifecycle_inputs import commit, git, put
 from tests.knowledge.test_lifecycle_inputs import repo as repo
 from tools.knowledge.lifecycle_release import ORPHAN_RETENTION
@@ -17,8 +19,20 @@ from tools.knowledge.plan_pins import FROZEN_PINS, REPOSITORY, plan
 ATOMS = "src/inferrsi/knowledge/atoms/"
 COMPOSITIONS = "src/inferrsi/knowledge/compositions/"
 SOURCE = "src/inferrsi/knowledge/data/skill_library/sample/data.json"
+SKILL_SOURCE = "src/inferrsi/knowledge/data/skill_library/sample-skill/SKILL.md"
+EXTRA_SOURCE = (
+    "src/inferrsi/knowledge/data/skill_library/sample-skill/references/extra.md"
+)
 OLD = b'{"a": 1, "b": 2}\n'
 NEW = b'{"a": 1, "extra": 0, "b": 3}\n'
+SKILL_OLD = (
+    b"---\nname: sample-skill\ndescription: Sample directory skill.\nmetadata:\n"
+    b"  inferrsi: |\n    {\"status\": \"candidate\"}\n---\n# Sample skill\n\n"
+    b"Read the extra file.\n"
+)
+SKILL_NEW = SKILL_OLD.replace(b"Read the extra file.", b"Read the updated extra file.")
+EXTRA_OLD = b"old reference\n"
+EXTRA_NEW = b"new reference\n"
 
 
 def digest(raw):
@@ -131,6 +145,223 @@ def setup_repo():
     put(SOURCE, NEW)
     head = commit(base)
     return origin, base, head
+
+
+def file_atom_descriptor(atom_id, source_path, raw, commit_sha, *, parts=None):
+    return {
+        "authority": "checkout",
+        "metadata": {
+            "id": atom_id, "kind": "knowledge", "entrypoint": "body.md",
+            "state": "candidate", "applicability": {}, "limitations": [],
+            "sources": [{
+                "type": "git", "repo": REPOSITORY, "commit": commit_sha,
+                "path": source_path, "sha256": digest(raw),
+            }],
+            "attribution": "Synthetic planner fixture",
+            "atom": {
+                "layer": "L3", "when": {}, "license": "Apache-2.0",
+                "permissions": {"read": True, "retain": True, "redistribute": True},
+                "source_span": {
+                    "source_index": 0, "path": source_path,
+                    "byte_range": [0, len(raw)], "sha256": digest(raw),
+                },
+            },
+        },
+        "content": {"body.md": {"source_span": True}},
+        **({"parts": parts} if parts else {}),
+    }
+
+
+def atom_revisions(descriptors, files, commit_sha):
+    with TemporaryDirectory() as temporary:
+        base = Path(temporary)
+        atoms = base / "atoms"
+        atoms.mkdir()
+        root = base / "root"
+        for descriptor in descriptors:
+            name = descriptor["metadata"]["id"] + ".json"
+            (atoms / name).write_bytes(json.dumps(descriptor).encode())
+        for path, raw in files.items():
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+        revisions = {}
+        material = {}
+        for _stem, pin, bundle, _register, _recipe in _authored_inputs(
+            atoms, "atom", material, {commit_sha: root}
+        ):
+            revisions[pin.ref] = pin.revision
+            material[pin] = atom_material(bundle, bundle.view())
+        return revisions
+
+
+def directory_composition_descriptor(commit_sha, raw, revisions):
+    nodes = {
+        "navigation": {
+            "ref": "checkout:sample-skill.original.navigation",
+            "revision": revisions["checkout:sample-skill.original.navigation"],
+        },
+        "decision": {
+            "ref": "checkout:sample-skill.original.decision",
+            "revision": revisions["checkout:sample-skill.original.decision"],
+        },
+        "procedure": {
+            "ref": "checkout:sample-skill.original.procedure",
+            "revision": revisions["checkout:sample-skill.original.procedure"],
+            "requires": ["decision"],
+        },
+        "original": {
+            "ref": "checkout:sample-skill.original",
+            "revision": revisions["checkout:sample-skill.original"],
+        },
+        "references-extra": {
+            "ref": "checkout:sample-skill.extra",
+            "revision": revisions["checkout:sample-skill.extra"],
+        },
+    }
+    return {
+        "authority": "checkout",
+        "metadata": {
+            "id": "sample-skill", "kind": "skill",
+            "entrypoint": "sample-skill/SKILL.md", "state": "candidate",
+            "applicability": {}, "limitations": [], "attribution": "fixture",
+            "sources": [{
+                "type": "git", "repo": REPOSITORY, "commit": commit_sha,
+                "path": SKILL_SOURCE, "sha256": digest(raw),
+            }],
+            "required_resources": sorted([
+                "sample-skill/SKILL.md",
+                "sample-skill/references/extra.md",
+            ]),
+            "composition": {
+                "when": {}, "license": "Apache-2.0",
+                "permissions": {"read": True, "retain": True, "redistribute": True},
+                "nodes": nodes,
+                "routes": {
+                    "navigation": {"layer": "L0", "required": ["navigation"]},
+                    "decision": {"layer": "L1", "required": ["decision"]},
+                    "procedure": {"layer": "L2", "required": ["decision", "procedure"]},
+                    "originals": {
+                        "layer": "L3", "required": ["original", "references-extra"],
+                    },
+                },
+            },
+        },
+        "directory_resources": {
+            "sample-skill/SKILL.md": "original",
+            "sample-skill/references/extra.md": "references-extra",
+        },
+    }
+
+
+def setup_directory_repo():
+    put(SKILL_SOURCE, SKILL_OLD)
+    put(EXTRA_SOURCE, EXTRA_OLD)
+    origin = commit()
+    spans = skill_spans(SKILL_OLD)
+    parts = {
+        name: {
+            "skill_section": name, "layer": layer,
+            "byte_range": [start, end],
+            "sha256": digest(SKILL_OLD[start:end]),
+        }
+        for name, (layer, start, end) in spans.items()
+    }
+    original = file_atom_descriptor(
+        "sample-skill.original", SKILL_SOURCE, SKILL_OLD, origin, parts=parts
+    )
+    extra = file_atom_descriptor(
+        "sample-skill.extra", EXTRA_SOURCE, EXTRA_OLD, origin
+    )
+    revisions = atom_revisions(
+        [original, extra], {SKILL_SOURCE: SKILL_OLD, EXTRA_SOURCE: EXTRA_OLD}, origin
+    )
+    put(ATOMS + "sample-skill.original.json", original)
+    put(ATOMS + "sample-skill.extra.json", extra)
+    put(COMPOSITIONS + "sample-skill.json",
+        directory_composition_descriptor(origin, SKILL_OLD, revisions))
+    base = commit(origin)
+    return origin, base
+
+
+@pytest.mark.parametrize("history", ["single", "split", "guide-only"])
+def test_directory_skill_uses_one_common_source_snapshot(repo, history):
+    origin, base = setup_directory_repo()
+    if history == "single":
+        put(SKILL_SOURCE, SKILL_NEW)
+        put(EXTRA_SOURCE, EXTRA_NEW)
+        head = commit(base)
+    elif history == "split":
+        put(SKILL_SOURCE, SKILL_NEW)
+        first = commit(base)
+        put(EXTRA_SOURCE, EXTRA_NEW)
+        head = commit(first)
+    else:
+        put(SKILL_SOURCE, SKILL_NEW)
+        head = commit(base)
+    report = plan(head)
+    assert report["status"] == "planned" and report["blocked"] == []
+    changes = {row["ref"]: row for row in report["atom_changes"]}
+    assert set(changes) == {
+        "checkout:sample-skill.original", "checkout:sample-skill.extra",
+    }
+    for change in changes.values():
+        assert change["source"]["commit"]["after"] == head
+    comp, = report["composition_changes"]
+    assert comp["ref"] == "checkout:sample-skill"
+    assert comp["sources"]["0"]["commit"]["after"] == head
+    assert {"original", "references-extra", "navigation", "decision", "procedure"} <= set(
+        comp["nodes"]
+    )
+    git("update-ref", "HEAD", head)
+    assert plan(head, apply=True)["applied"] is True
+    applied = commit(head)
+    assert plan(applied)["status"] == "empty"
+
+
+def test_directory_group_with_frozen_member_is_blocked(repo):
+    origin, base = setup_directory_repo()
+    put(FROZEN_PINS, {
+        "schema_version": 1,
+        "frozen": [{
+            "ref": "checkout:sample-skill.extra", "reason": "frozen directory member",
+        }],
+    })
+    frozen_commit = commit(base)
+    put(SKILL_SOURCE, SKILL_NEW)
+    head = commit(frozen_commit)
+    report = plan(head)
+    assert report["status"] == "blocked"
+    reasons = {row["reason"] for row in report["blocked"]}
+    assert "directory_group_mixed_frozen" in reasons
+
+
+def test_frozen_atom_with_retired_source_path_does_not_block_rolling_plan(repo):
+    retired = "src/inferrsi/knowledge/data/skill_library/retired/old.md"
+    put(retired, EXTRA_OLD)
+    put(SOURCE, OLD)
+    origin = commit()
+    frozen_atom = file_atom_descriptor(
+        "sample-frozen", retired, EXTRA_OLD, origin
+    )
+    put(ATOMS + "sample-frozen.json", frozen_atom)
+    put(ATOMS + "sample.json", atom_descriptor(origin, OLD))
+    put(COMPOSITIONS + "sample-use.json", composition_descriptor(origin, OLD))
+    put(FROZEN_PINS, {
+        "schema_version": 1,
+        "frozen": [{"ref": "checkout:sample-frozen", "reason": "retired historical pin"}],
+    })
+    base = commit(origin)
+    Path(retired).unlink()
+    put(SOURCE, NEW)
+    head = commit(base)
+    report = plan(head)
+    assert report["status"] == "planned" and report["blocked"] == []
+    assert [row["ref"] for row in report["atom_changes"]] == ["package:sample"]
+    frozen_bytes = Path(ATOMS + "sample-frozen.json").read_bytes()
+    git("update-ref", "HEAD", head)
+    assert plan(head, apply=True)["applied"] is True
+    assert Path(ATOMS + "sample-frozen.json").read_bytes() == frozen_bytes
 
 
 def test_plan_repins_full_origin_parts_and_composition_pins(repo):

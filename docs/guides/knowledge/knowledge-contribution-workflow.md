@@ -342,7 +342,9 @@ plus generated parts located by their declared section or JSON pointers.
 Historical pins stay frozen when recorded in
 `tools/knowledge/orphan_retention.json`, `tools/knowledge/frozen_pins.json`, or
 bound as aliases of a `legacy_package_resources` composition; only the active
-registry marker and current pins roll forward. Excerpts without a locator and parts
+registry marker and current pins roll forward. Rolling members of a directory
+Skill composition share one common source commit and refresh unchanged sibling
+pins together; mixed frozen groups are blocked. Excerpts without a locator and parts
 whose locator disappeared are reported under `blocked` with candidate byte
 ranges for manual review. The planner never edits `grant.json` or licenses; re-seal the
 grant separately through the existing release builder after committing the

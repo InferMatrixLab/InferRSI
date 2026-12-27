@@ -371,8 +371,33 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
     tree = Tree.load(head)
     atom_docs, composition_docs = _load_documents(tree)
     frozen = _frozen_refs(tree)
+    blocked = []
+    atom_by_ref = {_ref(document): (path, document)
+                   for path, (_raw, document) in atom_docs.items()}
+    directory_groups = []
+    for comp_path, (_raw, comp_document) in composition_docs.items():
+        bindings = comp_document.get("directory_resources")
+        if not isinstance(bindings, dict) or "legacy_package_resources" in comp_document:
+            continue
+        nodes = comp_document.get("metadata", {}).get("composition", {}).get("nodes", {})
+        members, invalid = [], None
+        for node_name in bindings.values():
+            node = nodes.get(node_name) if isinstance(nodes, dict) else None
+            ref = node.get("ref") if isinstance(node, dict) else None
+            if not isinstance(ref, str) or ref not in atom_by_ref:
+                invalid = str(node_name)
+                break
+            if ref not in members:
+                members.append(ref)
+        if invalid is not None:
+            blocked.append({
+                "path": comp_path, "ref": _ref(comp_document),
+                "reason": "directory_group_missing_member", "detail": invalid,
+            })
+        elif members:
+            directory_groups.append((comp_path, _ref(comp_document), members))
     cache: dict[str, Tree] = {}
-    updates, blocked, atom_changes = {}, [], []
+    updates, atom_changes = {}, []
     local = []
     for path, (_raw, document) in atom_docs.items():
         if _is_frozen(document, frozen):
@@ -392,11 +417,49 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
         local.append((path, document, source, span, source_path))
     if local:
         current_bodies = tree.read(sorted({item[4] for item in local}))
+        changed_refs = {
+            _ref(document) for _path, document, source, _span, source_path in local
+            if _sha256(current_bodies[source_path]) != source.get("sha256")
+        }
+        forced_commits = {}
+        for comp_path, comp_ref, members in directory_groups:
+            if not any(ref in changed_refs for ref in members):
+                continue
+            frozen_members = sorted(
+                ref for ref in members if _is_frozen(atom_by_ref[ref][1], frozen)
+            )
+            if frozen_members:
+                blocked.append({
+                    "path": comp_path, "ref": comp_ref,
+                    "reason": "directory_group_mixed_frozen",
+                    "detail": ", ".join(frozen_members),
+                })
+                continue
+            incomplete = []
+            for ref in members:
+                _atom_path, document = atom_by_ref[ref]
+                metadata = document["metadata"]
+                span = metadata["atom"]["source_span"]
+                source = metadata["sources"][span["source_index"]]
+                source_path = span["path"]
+                if (source.get("repo") != REPOSITORY or source.get("path") != source_path
+                        or source_path not in current_bodies):
+                    incomplete.append(ref)
+            if incomplete:
+                blocked.append({
+                    "path": comp_path, "ref": comp_ref,
+                    "reason": "directory_group_incomplete", "detail": ", ".join(incomplete),
+                })
+                continue
+            for ref in members:
+                forced_commits[ref] = tree.revision
         pending = []
         for path, document, source, span, source_path in local:
             new_body = current_bodies[source_path]
-            if _sha256(new_body) != source.get("sha256"):
-                pending.append((path, document, source, span, source_path, new_body))
+            ref = _ref(document)
+            if _sha256(new_body) == source.get("sha256") and ref not in forced_commits:
+                continue
+            pending.append((path, document, source, span, source_path, new_body))
         old_paths: dict[str, set[str]] = defaultdict(set)
         for _path, _document, source, _span, source_path, _new in pending:
             old_paths[source["commit"]].add(source_path)
@@ -422,8 +485,9 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
                 except (Incomplete, ValueError):
                     candidate = head
                 latest_commits[source_path] = candidate
+            new_commit = forced_commits.get(_ref(document), latest_commits[source_path])
             update, problem = _plan_atom(
-                tree, path, document, new_body, old_body, latest_commits[source_path]
+                tree, path, document, new_body, old_body, new_commit
             )
             if problem is not None:
                 blocked.append(problem)
