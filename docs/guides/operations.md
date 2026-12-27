@@ -179,6 +179,76 @@ Discovery and status hints are read-only. Opening a session knowledge directory
 or citing a file records a delivery under the existing session lock.
 The default plugin and session commands keep their original output.
 
+### Use current source for development and a fixed checkout for an experiment
+
+For day-to-day work, update a clean development checkout and use its editable
+install. Changes to existing Skill files are visible without reinstalling the
+CLI. Sync the environment when dependencies or build settings change. Offline
+wheel users need neither Git nor a new update step.
+
+For a reproducible run, keep **both** the checkout and its Python environment.
+Changing directories does not retarget an editable install. From an InferRSI
+checkout, choose a trusted commit and two unused absolute paths outside it
+(POSIX example with `uv`, Python 3.12 and Git 2.45+):
+
+```sh
+rev=$(git rev-parse --verify 'HEAD^{commit}')
+tree="$HOME/inferrsi-run-a"
+env_dir="$HOME/inferrsi-env-a"
+py="$env_dir/bin/python"
+git worktree add --detach "$tree" "$rev" &&
+  uv venv --python 3.12 "$env_dir" &&
+  uv pip install --python "$py" -e "$tree"
+```
+
+Run `uv pip freeze --python "$py"` and save the output with `rev`, `tree`,
+`py` and the absolute session path in private run notes. Keep the worktree
+clean and do not repoint this environment at another tree. A successful
+`session status` is not proof that the Skill files match. When only the
+knowledge differs, the wrong CLI can reject a previously pinned read yet
+return new hits from the other tree.
+
+Before starting and before **each** resume, use the values saved for that
+session (not today's HEAD). Compare the dependency list again and check the
+actual import. Neither the import nor the task read verifies dependencies or
+external grants:
+
+```sh
+(
+  set -eu
+  test "$(git -C "$tree" rev-parse HEAD)" = "$rev"
+  changes=$(git -C "$tree" status --porcelain)
+  test -z "$changes"
+  "$py" -I -c 'import inferrsi, pathlib, sys
+if not pathlib.Path(inferrsi.__file__).samefile(pathlib.Path(sys.argv[1]) / "src/inferrsi/__init__.py"):
+    sys.exit("Wrong InferRSI environment")' "$tree"
+  "$py" -I -m inferrsi read --task task-performance
+)
+```
+
+Stop on failure. Use that same `"$py" -I -m inferrsi` for start, status,
+Find and the returned `read_args`, even from the target project's directory.
+Pass the saved **absolute** path to Find itself (`--session "$session_dir"`).
+The returned arguments preserve the supplied path: a relative path can point
+at a different session when replayed from another directory.
+
+Keep the target checkout, model and external knowledge permissions separate:
+the InferRSI commit does not pin them. Do not override managed sources with
+standalone directory flags.
+
+To check isolation, start a second run with a different commit, worktree,
+environment and session. From the second directory, use the first interpreter
+to read a previous hit and repeat the search after diagnosis. Compare the
+revision and delivered bytes with the first run, not just the Skill name.
+Swapping only the interpreter must fail the import check above. This is an
+operator check, not a new runtime guard. If the environment or a pinned
+revision is unavailable, stop rather than switching to a different CLI.
+
+An editable install alone does not enable delegated Find. Delegation requires
+a sealed generation and `--no-external`; verify the generation for the ticket,
+worker and commit. For strict SSH delivery check the plugin manifest and the
+remote Find/Read results, not just the local Git commit.
+
 ### Discover MLX hardware — doctor --backend mlx
 
 - **Inputs:** a prepared Git checkout and its existing repo type, target Python,
