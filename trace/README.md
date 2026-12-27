@@ -72,9 +72,11 @@ the same boot and time namespace across processes. Otherwise, continuity
 is limited to the recording process. Unobserved time stays unknown. Command
 timings cannot establish search cost, component latency or request latency.
 
-For sessions without a receipt, Apps can still read validated legacy
-`trace.json` history. The next recorded command imports those intervals
-once, in their saved order. Each has an unknown clock and appears separately.
+A legacy `trace.json` can match the campaign name without proving which
+session produced it. On the first write, Apps keeps valid legacy intervals
+in a separate `unverified_legacy` section of the private receipt, in their
+original order. They count toward the retention limit and expire first.
+Views report how many were withheld and exclude them from measured timing.
 A damaged or foreign receipt makes timing unavailable even when an old view
 exists. **Search Path is independent of timing.**
 

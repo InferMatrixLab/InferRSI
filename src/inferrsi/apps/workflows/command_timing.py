@@ -62,57 +62,57 @@ def _session(root):
 
 
 def _legacy(root, campaign):
-    """Old views have exact readings, but no proof that two commands share a clock."""
+    """Legacy display names cannot prove session ownership or clock continuity."""
     previous = _read(root, "trace/trace.json", 32 * 1024 * 1024)
     if previous is None:
-        return []
+        return None
     version = previous.get("schema_version")
     if (previous.get("generator") != TRACE_PRODUCER or previous.get("campaign_id") != campaign
             or type(version) is not int or version not in (1, 2) or "timing_source" in previous):
         raise ValueError("Unrecognized legacy timing source")
     history = previous.get("history")
     if history is None:
-        return []
+        return None
     task_profile.validate_history(history)
-    return [{"source": f"trace_v{version}", "clock": None,
-             "history": {"operations": [row], "gap": history["gap"] if i == 0
-                         else "clock_discontinuity"}}
-            for i, row in enumerate(history["operations"])]
+    return {"source": f"trace_v{version}", "history": history}
 
 
 def _load(root, binding):
     receipt = _read(root, FILENAME, 256 * 1024)
     if receipt is None:
         return None
-    if (receipt.keys() != {"schema_version", "kind", "session", "segments"}
-            or receipt["kind"] != _KIND or type(receipt["schema_version"]) is not int
+    fields = {"schema_version", "kind", "session", "segments", "unverified_legacy"}
+    if (receipt.keys() != fields or receipt["kind"] != _KIND
+            or type(receipt["schema_version"]) is not int
             or receipt["schema_version"] != 1 or receipt["session"] != binding
             or not isinstance(receipt["segments"], list)
             or not receipt["segments"]):
         raise ValueError("Invalid or foreign command timing receipt")
     count = 0
-    for segment in receipt["segments"]:
-        if not isinstance(segment, dict) or segment.keys() != {"source", "clock", "history"}:
-            raise ValueError("Invalid command interval")
-        history = segment["history"]
-        task_profile.validate_history(history)
-        count += len(history["operations"])
-        if segment["source"] == "cli":
-            if not re.fullmatch(r"(linux|process):[0-9a-f]{32}:[0-9]+", segment["clock"]):
-                raise ValueError("Invalid command clock")
-        elif (segment["source"] not in ("trace_v1", "trace_v2") or segment["clock"] is not None
-              or len(history["operations"]) != 1):
+    legacy = receipt["unverified_legacy"]
+    if legacy is not None:
+        if (not isinstance(legacy, dict) or legacy.keys() != {"source", "history"}
+                or legacy["source"] not in ("trace_v1", "trace_v2")):
             raise ValueError("Invalid legacy interval")
+        task_profile.validate_history(legacy["history"])
+        count = len(legacy["history"]["operations"])
+    for segment in receipt["segments"]:
+        if (not isinstance(segment, dict) or segment.keys() != {"clock", "history"}
+                or not isinstance(segment["clock"], str)
+                or not re.fullmatch(r"(linux|process):[0-9a-f]{32}:[0-9]+", segment["clock"])):
+            raise ValueError("Invalid command clock")
+        task_profile.validate_history(segment["history"])
+        count += len(segment["history"]["operations"])
     if count > task_profile.MAX_OPERATIONS:
         raise ValueError("Excess command history")
-    return receipt["segments"]
+    return receipt["segments"], legacy
 
 
 def read(root):
     """Read a single snapshot without migrating a view or repairing a damaged receipt."""
     binding = _session(root)
-    segments = _load(root, binding)
-    return _legacy(root, binding["campaign_id"]) if segments is None else segments
+    saved = _load(root, binding)
+    return ([], _legacy(root, binding["campaign_id"])) if saved is None else saved
 
 
 def record(root, action, start_ns, end_ns):
@@ -124,14 +124,17 @@ def record(root, action, start_ns, end_ns):
     if status != "file_absent" and marker != b"0":
         raise ValueError("Unsafe command timing lock")
     with file_lock(lock):
-        segments = _load(root, binding)
+        saved = _load(root, binding)
         gap = None
-        if segments is None:
+        if saved is None:
+            segments = []
             try:
-                segments = _legacy(root, binding["campaign_id"])
+                legacy = _legacy(root, binding["campaign_id"])
             except (OSError, ValueError, TypeError, RecursionError):
                 # A broken view must not prevent the first independent measurement.
-                segments, gap = [], "invalid_history"
+                legacy, gap = None, "invalid_history"
+        else:
+            segments, legacy = saved
         last = segments[-1] if segments else None
         history = last["history"] if last and last["clock"] == clock else None
         updated = task_profile.append_history(
@@ -142,13 +145,21 @@ def record(root, action, start_ns, end_ns):
             last["history"] = updated
         else:
             updated["gap"] = "clock_discontinuity" if segments else gap
-            segments.append({"source": "cli", "clock": clock, "history": updated})
-        if sum(len(s["history"]["operations"]) for s in segments) > task_profile.MAX_OPERATIONS:
+            segments.append({"clock": clock, "history": updated})
+        # Drop older unverified history first. At most one new interval was added.
+        count = sum(len(s["history"]["operations"]) for s in segments)
+        if legacy and count + len(legacy["history"]["operations"]) > task_profile.MAX_OPERATIONS:
+            legacy["history"]["operations"].pop(0)
+            legacy["history"]["gap"] = "history_limit"
+            if not legacy["history"]["operations"]:
+                legacy = None
+        elif count > task_profile.MAX_OPERATIONS:
             first = segments[0]["history"]["operations"]
             first.pop(0)
             if not first:
                 segments.pop(0)
             segments[0]["history"]["gap"] = "history_limit"
-        receipt = {"schema_version": 1, "kind": _KIND, "session": binding, "segments": segments}
+        receipt = {"schema_version": 1, "kind": _KIND, "session": binding,
+                   "segments": segments, "unverified_legacy": legacy}
         with staged(root / FILENAME, ".timing-", "w", encoding="utf-8") as stream:
             json.dump(receipt, stream, allow_nan=False)

@@ -135,20 +135,20 @@ def _owned(path):
     return doc
 
 
-def managed_case(root, path, *, segments=None):
+def managed_case(root, path, *, timing=None):
     """Use identical case projection for automatic, native and checkout reviews."""
     details = {}
     profile = None
     try:
-        if segments is None:
-            segments = command_timing.read(root)
+        segments, legacy = command_timing.read(root) if timing is None else timing
         if segments:
             profiles = [task_profile.retained_commands(s["history"]) for s in segments]
             profile = profiles.pop()
             details = {
-                "previous": profiles, "sources": [s["source"] for s in segments],
-                "truncated": segments[0]["history"]["gap"] == "history_limit",
+                "previous": profiles, "truncated": segments[0]["history"]["gap"] == "history_limit",
             }
+        if legacy:
+            details["unverified_legacy"] = len(legacy["history"]["operations"])
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         details = {"state": "invalid"}
     case = case_trace.from_search(path, profile=profile, feedback=counters(path))
@@ -192,8 +192,11 @@ def _publish(root):
         path = managed_path(root)
         if previous and previous.get("campaign_id") != path["campaign_id"]:
             raise ValueError("Trace belongs to a different session")
-        segments = command_timing.read(root)
-        case = managed_case(root, path, segments=segments)
+        timing = command_timing.read(root)
+        segments, _ = timing
+        if not segments:
+            raise ValueError("Missing committed command timing")
+        case = managed_case(root, path, timing=timing)
         counts = case["feedback"]
         data = case_trace.review([case], generator=PRODUCER, campaign_id=path["campaign_id"],
                                  history=segments[-1]["history"],

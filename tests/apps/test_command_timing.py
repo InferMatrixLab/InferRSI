@@ -32,7 +32,7 @@ def _native(root):
 
 
 def _operations(root):
-    return [row for segment in timing.read(root)
+    return [row for segment in timing.read(root)[0]
             for row in segment["history"]["operations"]]
 
 
@@ -106,13 +106,15 @@ def test_legacy_history_migrates_once_without_assuming_a_shared_clock(root, vers
     legacy["history"]["operations"][0]["end_ns"] = 12
     trace.write_text(json.dumps(legacy))
     timing.record(root, "final", 60, 70)
-    assert [row["end_ns"] for row in _operations(root)] == [11, 23, 50, 70]
+    assert [row["end_ns"] for row in _operations(root)] == [50, 70]
+    _, unverified = timing.read(root)
+    assert unverified["source"] == f"trace_v{version}"
+    assert unverified["history"]["gap"] == "history_limit"
+    assert [row["end_ns"] for row in unverified["history"]["operations"]] == [11, 23]
     assert "private-sentinel" not in file.read_text()
     case = _native(root)
     metadata = case["extensions"]["command_timing"]
-    assert metadata["sources"] == [f"trace_v{version}", f"trace_v{version}", "cli"]
-    assert metadata["truncated"] is True
-    assert [p["duration_ms"] for p in metadata["previous"]] == [0.000001, 0.000006]
+    assert metadata == {"unverified_legacy": 2, "previous": [], "truncated": False}
     assert case["profile"]["duration_ms"] == 0.00003
     assert _session_case(root) == case
 
@@ -173,7 +175,7 @@ def test_limit_retains_newest_operations_across_independent_clocks(root, monkeyp
     monkeypatch.setattr(timing, "_clock_domain", lambda: "linux:" + "b" * 32 + ":1")
     for i in range(MAX_OPERATIONS + 1):
         timing.record(root, "round", i, i + 1)
-    segment, = timing.read(root)
+    segment, = timing.read(root)[0]
     assert segment["history"]["gap"] == "history_limit"
     assert _native(root)["extensions"]["command_timing"]["truncated"]
     assert [row["start_ns"] for row in _operations(root)] == list(range(1, MAX_OPERATIONS + 1))
@@ -245,7 +247,7 @@ def test_bad_old_view_cannot_supply_history_or_prevent_new_capture(root, change)
     view.write_text(json.dumps(old))
     assert _native(root)["profile"] is None
     timing.record(root, "diagnose", 4, 6)
-    segment, = timing.read(root)
+    segment, = timing.read(root)[0]
     assert segment["history"] == {
         "operations": [{"action": "diagnose", "start_ns": 4, "end_ns": 6}],
         "gap": "invalid_history",
@@ -278,3 +280,53 @@ def test_final_view_lock_retry_does_not_record_a_second_interval(root, monkeypat
     assert attempts == [root, root]
     assert [row["action"] for row in _operations(root)] == ["start", "final"]
     _review(root)
+
+
+def test_same_name_legacy_view_never_supplies_measured_session_timing(
+    root, tmp_path, task, capsys, monkeypatch,
+):
+    other = tmp_path / "other" / root.name
+    other.parent.mkdir()
+    _cli(capsys, start_args(task, other))
+    (other / timing.FILENAME).unlink()
+    monkeypatch.delenv("INFERRSI_AUTO_TRACE")
+    trace_review.refresh(root, "start")
+    original = json.loads((root / "trace/trace.json").read_bytes())
+    original.pop("timing_source")
+    (other / "trace").mkdir()
+    (other / "trace/.owner").write_text(trace_review.PRODUCER)
+    (other / "trace/trace.json").write_text(json.dumps(original))
+
+    for case in (_native(other), _session_case(other)):
+        assert case["profile"] is None and case["coverage"]["profile"] == "unavailable"
+        assert case["extensions"]["command_timing"]["unverified_legacy"] == 1
+    assert not (other / timing.FILENAME).exists()
+
+    _cli(capsys, diagnosis_args(other, "session"))
+    _review(other)
+    receipt = json.loads((other / timing.FILENAME).read_bytes())
+    assert receipt["unverified_legacy"]["history"] == original["history"]
+    review = json.loads((other / "trace/trace.json").read_bytes())
+    assert [op["action"] for op in review["history"]["operations"]] == ["diagnose"]
+    case, = review["cases"]
+    assert [s["component"] for s in case["profile"]["spans"]] == ["diagnose"]
+    details = case["extensions"]["command_timing"]
+    assert details["unverified_legacy"] == 1 and not details["previous"]
+    assert str(original["history"]["operations"][0]["start_ns"]) not in json.dumps(review)
+
+
+def test_unverified_history_expires_before_current_measurements(root):
+    (root / timing.FILENAME).unlink()
+    rows = [{"action": "round", "start_ns": i, "end_ns": i + 1} for i in range(MAX_OPERATIONS)]
+    view = root / "trace/trace.json"
+    view.parent.mkdir()
+    view.write_text(json.dumps({
+        "generator": trace_review.PRODUCER, "campaign_id": root.name, "schema_version": 2,
+        "history": {"operations": rows, "gap": None},
+    }))
+    timing.record(root, "diagnose", 0, 10)
+    segments, legacy = timing.read(root)
+    assert legacy["history"] == {"operations": rows[1:], "gap": "history_limit"}
+    assert segments[0]["history"] == {
+        "operations": [{"action": "diagnose", "start_ns": 0, "end_ns": 10}], "gap": None,
+    }

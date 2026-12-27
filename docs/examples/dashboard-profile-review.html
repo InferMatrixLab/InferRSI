@@ -1267,12 +1267,11 @@ const filterBtn = (k, i, curr, text) =>
 const pRow = (v, l) => `<div class="pair"><span>${esc(l)}</span><b>${esc(v)}</b></div>`;
 function commandClocks() {
   const timing = commandTiming();
-  if (!timing?.sources) return '';
-  const options = timing.sources.map((source, i) =>
-    `<option value="${i}" ${clockIndex === i ? 'selected' : ''}>计时段 ${i + 1} · ${source === 'cli' ? 'CLI' : '旧记录，时钟未知'}</option>`
+  if (!timing?.previous?.length) return '';
+  const options = Array.from({length: timing.previous.length + 1}, (_, i) =>
+    `<option value="${i}" ${clockIndex === i ? 'selected' : ''}>计时段 ${i + 1}</option>`
   );
   const note = timing.truncated ? '仅保留最近 256 次命令。' : '';
-  if (options.length === 1 && timing.sources[0] === 'cli') return '';
   return `<label>独立计时 <select id="commandClock">${options.join('')}</select></label>
     <small>${note}各段独立计时，段间耗时未知。</small>`;
 }
@@ -1727,7 +1726,8 @@ function choose(i, desired) {
     '  ·  ' +
     (t.search_path ? '有搜索记录' : '无搜索记录') +
     '  ·  ' +
-    (t.profile ? '有计时' : commandTiming()?.state === 'invalid' ? '计时记录无效' : '无计时');
+    (t.profile ? '有计时' : commandTiming()?.state === 'invalid' ? '计时记录无效' : '无计时') +
+    (commandTiming()?.unverified_legacy ? ` · ${commandTiming().unverified_legacy} 条旧计时归属未核实，未计入本会话` : '');
   const available = {
     search: !!t.search_path,
     activity: !!t.extensions?.agent_trace,
