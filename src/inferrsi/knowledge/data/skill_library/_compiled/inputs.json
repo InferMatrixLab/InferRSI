@@ -643,7 +643,7 @@
       "references/vllm-ascend-custom-operator-development.md": "fd2d189f37b4e6c887a525b2e74b9f8e761748f5b5b963722019d5f59db674f0",
       "references/vllm-gdn-causal-conv-contract.md": "eec09a6e95983c46b67d5f066d34419c17819899f5d8e3c65f2f163f2ada0fde",
       "scripts/triton_tail.py": "0475301380b074022736bb88b0dea3933d76749690786a83615de8f3915a2499",
-      "scripts/verify_kernel.py": "d6c5f09d9345a0e5cecca01c2b3386a87d5f418d582b53099a2e0743e71ea622"
+      "scripts/verify_kernel.py": "7058a6a181a79b667e6dc62f2d801d77abd5a53ddc7267a4c7b9dbd3360cba7d"
     }
   },
   "kv-offload-storage-tiers": {
