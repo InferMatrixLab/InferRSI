@@ -400,6 +400,8 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
     updates, atom_changes = {}, []
     local = []
     for path, (_raw, document) in atom_docs.items():
+        if _is_frozen(document, frozen):
+            continue
         metadata = document["metadata"]
         span = metadata["atom"]["source_span"]
         source = metadata["sources"][span["source_index"]]
@@ -453,8 +455,6 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
                 forced_commits[ref] = tree.revision
         pending = []
         for path, document, source, span, source_path in local:
-            if _is_frozen(document, frozen):
-                continue
             new_body = current_bodies[source_path]
             ref = _ref(document)
             if _sha256(new_body) == source.get("sha256") and ref not in forced_commits:

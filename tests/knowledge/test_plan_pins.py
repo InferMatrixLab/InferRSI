@@ -336,6 +336,34 @@ def test_directory_group_with_frozen_member_is_blocked(repo):
     assert "directory_group_mixed_frozen" in reasons
 
 
+def test_frozen_atom_with_retired_source_path_does_not_block_rolling_plan(repo):
+    retired = "src/inferrsi/knowledge/data/skill_library/retired/old.md"
+    put(retired, EXTRA_OLD)
+    put(SOURCE, OLD)
+    origin = commit()
+    frozen_atom = file_atom_descriptor(
+        "sample-frozen", retired, EXTRA_OLD, origin
+    )
+    put(ATOMS + "sample-frozen.json", frozen_atom)
+    put(ATOMS + "sample.json", atom_descriptor(origin, OLD))
+    put(COMPOSITIONS + "sample-use.json", composition_descriptor(origin, OLD))
+    put(FROZEN_PINS, {
+        "schema_version": 1,
+        "frozen": [{"ref": "checkout:sample-frozen", "reason": "retired historical pin"}],
+    })
+    base = commit(origin)
+    Path(retired).unlink()
+    put(SOURCE, NEW)
+    head = commit(base)
+    report = plan(head)
+    assert report["status"] == "planned" and report["blocked"] == []
+    assert [row["ref"] for row in report["atom_changes"]] == ["package:sample"]
+    frozen_bytes = Path(ATOMS + "sample-frozen.json").read_bytes()
+    git("update-ref", "HEAD", head)
+    assert plan(head, apply=True)["applied"] is True
+    assert Path(ATOMS + "sample-frozen.json").read_bytes() == frozen_bytes
+
+
 def test_plan_repins_full_origin_parts_and_composition_pins(repo):
     origin, base, head = setup_repo()
     report = plan(head)
