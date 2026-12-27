@@ -8,6 +8,9 @@ import runpy
 
 def _evaluate(torch, fn, inputs, target, accelerator, label):
     args = [x.clone() for x in inputs]
+    for i, (x, arg) in enumerate(zip(inputs, args)):
+        if arg.stride() != x.stride() or arg.storage_offset() != x.storage_offset():
+            raise ValueError(f"clone changed input {i} layout (stride or storage offset)")
     versions = [x._version for x in args]
     out = fn(*args)
     if accelerator is not None:

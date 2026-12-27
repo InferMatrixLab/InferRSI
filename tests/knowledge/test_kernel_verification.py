@@ -40,7 +40,7 @@ def test_one_sample_independent_inputs_and_tolerance(torch):
     observed = []
 
     def sample():
-        inputs.append(torch.arange(5, dtype=torch.float))
+        inputs.append(torch.arange(6.).reshape(2, 3).t())
         return inputs
 
     def record(x):
@@ -51,6 +51,33 @@ def test_one_sample_independent_inputs_and_tolerance(torch):
     assert result["status"] == "PASS"
     assert len(inputs) == 1 and len(observed) == 2
     assert len({x.data_ptr() for x in [*inputs, *observed]}) == 3
+    assert all(x.stride() == inputs[0].stride() for x in observed)
+
+
+def test_strided_slice_cannot_hide_incorrect_contiguous_read(torch):
+    from verify_kernel import verify_kernel
+
+    x = torch.arange(8.)[::2]
+
+    def wrong_stride(arg):
+        return arg.as_strided(arg.shape, (1,)).clone()
+
+    assert x.clone().tolist() == [0, 2, 4, 6]
+    assert wrong_stride(x).tolist() == [0, 1, 2, 3]
+    result = verify_kernel(wrong_stride, torch.clone, lambda: [x], **CPU)
+    assert result["status"] == "FAIL"
+    assert "layout" in result["detail"]
+
+
+def test_changed_storage_offset_fails_before_evaluation(torch):
+    from verify_kernel import verify_kernel
+
+    def unexpected(x):
+        pytest.fail("must not evaluate a copy with a different storage offset")
+
+    result = verify_kernel(unexpected, unexpected, lambda: [torch.arange(8.)[1:]], **CPU)
+    assert result["status"] == "FAIL"
+    assert "layout" in result["detail"]
 
 
 @pytest.mark.parametrize("bad", [
