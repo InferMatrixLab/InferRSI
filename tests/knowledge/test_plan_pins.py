@@ -23,6 +23,7 @@ SKILL_SOURCE = "src/inferrsi/knowledge/data/skill_library/sample-skill/SKILL.md"
 EXTRA_SOURCE = (
     "src/inferrsi/knowledge/data/skill_library/sample-skill/references/extra.md"
 )
+SECOND_SOURCE = "src/inferrsi/knowledge/data/skill_library/second-skill/SKILL.md"
 OLD = b'{"a": 1, "b": 2}\n'
 NEW = b'{"a": 1, "extra": 0, "b": 3}\n'
 SKILL_OLD = (
@@ -33,6 +34,10 @@ SKILL_OLD = (
 SKILL_NEW = SKILL_OLD.replace(b"Read the extra file.", b"Read the updated extra file.")
 EXTRA_OLD = b"old reference\n"
 EXTRA_NEW = b"new reference\n"
+SECOND_OLD = SKILL_OLD.replace(b"name: sample-skill", b"name: second-skill").replace(
+    b'{"status": "candidate"}',
+    b'{"status": "candidate", "references": ["../sample-skill/SKILL.md"]}',
+)
 
 
 def digest(raw):
@@ -258,17 +263,9 @@ def setup_directory_repo():
     put(SKILL_SOURCE, SKILL_OLD)
     put(EXTRA_SOURCE, EXTRA_OLD)
     origin = commit()
-    spans = skill_spans(SKILL_OLD)
-    parts = {
-        name: {
-            "skill_section": name, "layer": layer,
-            "byte_range": [start, end],
-            "sha256": digest(SKILL_OLD[start:end]),
-        }
-        for name, (layer, start, end) in spans.items()
-    }
     original = file_atom_descriptor(
-        "sample-skill.original", SKILL_SOURCE, SKILL_OLD, origin, parts=parts
+        "sample-skill.original", SKILL_SOURCE, SKILL_OLD, origin,
+        parts=skill_parts(SKILL_OLD),
     )
     extra = file_atom_descriptor(
         "sample-skill.extra", EXTRA_SOURCE, EXTRA_OLD, origin
@@ -280,6 +277,114 @@ def setup_directory_repo():
     put(ATOMS + "sample-skill.extra.json", extra)
     put(COMPOSITIONS + "sample-skill.json",
         directory_composition_descriptor(origin, SKILL_OLD, revisions))
+    base = commit(origin)
+    return origin, base
+
+
+def skill_parts(raw):
+    return {
+        name: {
+            "skill_section": name, "layer": layer,
+            "byte_range": [start, end],
+            "sha256": digest(raw[start:end]),
+        }
+        for name, (layer, start, end) in skill_spans(raw).items()
+    }
+
+
+def second_directory_composition_descriptor(commit_sha, raw, revisions):
+    prefix = "checkout:second-skill.original"
+    nodes = {
+        "navigation": {
+            "ref": f"{prefix}.navigation",
+            "revision": revisions[f"{prefix}.navigation"],
+        },
+        "decision": {
+            "ref": f"{prefix}.decision",
+            "revision": revisions[f"{prefix}.decision"],
+        },
+        "procedure": {
+            "ref": f"{prefix}.procedure",
+            "revision": revisions[f"{prefix}.procedure"],
+            "requires": ["decision"],
+        },
+        "original": {
+            "ref": prefix, "revision": revisions[prefix],
+        },
+        "shared-guide": {
+            "ref": "checkout:sample-skill.original",
+            "revision": revisions["checkout:sample-skill.original"],
+        },
+    }
+    return {
+        "authority": "checkout",
+        "metadata": {
+            "id": "second-skill", "kind": "skill",
+            "entrypoint": "second-skill/SKILL.md", "state": "candidate",
+            "applicability": {}, "limitations": [], "attribution": "fixture",
+            "sources": [{
+                "type": "git", "repo": REPOSITORY, "commit": commit_sha,
+                "path": SECOND_SOURCE, "sha256": digest(raw),
+            }],
+            "required_resources": sorted([
+                "sample-skill/SKILL.md", "second-skill/SKILL.md",
+            ]),
+            "composition": {
+                "when": {}, "license": "Apache-2.0",
+                "permissions": {"read": True, "retain": True, "redistribute": True},
+                "nodes": nodes,
+                "routes": {
+                    "navigation": {"layer": "L0", "required": ["navigation"]},
+                    "decision": {"layer": "L1", "required": ["decision"]},
+                    "procedure": {
+                        "layer": "L2",
+                        "required": ["decision", "procedure", "shared-guide"],
+                    },
+                    "originals": {
+                        "layer": "L3", "required": ["original", "shared-guide"],
+                    },
+                },
+            },
+        },
+        "directory_resources": {
+            "second-skill/SKILL.md": "original",
+            "sample-skill/SKILL.md": "shared-guide",
+        },
+    }
+
+
+def setup_shared_directory_repo():
+    put(SKILL_SOURCE, SKILL_OLD)
+    put(EXTRA_SOURCE, EXTRA_OLD)
+    put(SECOND_SOURCE, SECOND_OLD)
+    origin = commit()
+    original = file_atom_descriptor(
+        "sample-skill.original", SKILL_SOURCE, SKILL_OLD, origin,
+        parts=skill_parts(SKILL_OLD),
+    )
+    extra = file_atom_descriptor(
+        "sample-skill.extra", EXTRA_SOURCE, EXTRA_OLD, origin
+    )
+    second = file_atom_descriptor(
+        "second-skill.original", SECOND_SOURCE, SECOND_OLD, origin,
+        parts=skill_parts(SECOND_OLD),
+    )
+    revisions = atom_revisions(
+        [original, extra, second],
+        {
+            SKILL_SOURCE: SKILL_OLD,
+            EXTRA_SOURCE: EXTRA_OLD,
+            SECOND_SOURCE: SECOND_OLD,
+        },
+        origin,
+    )
+    put(ATOMS + "sample-skill.original.json", original)
+    put(ATOMS + "sample-skill.extra.json", extra)
+    put(ATOMS + "second-skill.original.json", second)
+    put(COMPOSITIONS + "sample-skill.json",
+        directory_composition_descriptor(origin, SKILL_OLD, revisions))
+    put(COMPOSITIONS + "second-skill.json",
+        second_directory_composition_descriptor(origin, SECOND_OLD, revisions))
     base = commit(origin)
     return origin, base
 
@@ -317,6 +422,80 @@ def test_directory_skill_uses_one_common_source_snapshot(repo, history):
     assert plan(head, apply=True)["applied"] is True
     applied = commit(head)
     assert plan(applied)["status"] == "empty"
+
+
+def test_directory_shared_member_forces_second_group_to_head(repo):
+    origin, base = setup_shared_directory_repo()
+    put(EXTRA_SOURCE, EXTRA_NEW)
+    head = commit(base)
+    report = plan(head)
+    assert report["status"] == "planned" and report["blocked"] == []
+    changes = {row["ref"]: row for row in report["atom_changes"]}
+    assert set(changes) == {
+        "checkout:sample-skill.original",
+        "checkout:sample-skill.extra",
+        "checkout:second-skill.original",
+    }
+    for change in changes.values():
+        assert change["source"]["commit"]["after"] == head
+    comps = {row["ref"]: row for row in report["composition_changes"]}
+    assert set(comps) == {"checkout:sample-skill", "checkout:second-skill"}
+    for comp in comps.values():
+        assert comp["sources"]["0"]["commit"]["after"] == head
+    git("update-ref", "HEAD", head)
+    assert plan(head, apply=True)["applied"] is True
+    applied = commit(head)
+    assert plan(applied)["status"] == "empty"
+
+
+@pytest.mark.parametrize("atom_id", ["aaa-independent", "zzz-independent"])
+def test_directory_entry_source_wins_over_shared_path_atom(repo, atom_id):
+    origin, base = setup_directory_repo()
+    independent = file_atom_descriptor(atom_id, SKILL_SOURCE, SKILL_OLD, origin)
+    put(ATOMS + atom_id + ".json", independent)
+    base = commit(base)
+    put(SKILL_SOURCE, SKILL_NEW)
+    guide = commit(base)
+    put("README.md", b"unrelated\n")
+    head = commit(guide)
+    report = plan(head)
+    assert report["status"] == "planned" and report["blocked"] == []
+    changes = {row["ref"]: row for row in report["atom_changes"]}
+    assert set(changes) == {
+        f"checkout:{atom_id}",
+        "checkout:sample-skill.original",
+        "checkout:sample-skill.extra",
+    }
+    assert changes[f"checkout:{atom_id}"]["source"]["commit"]["after"] == guide
+    assert changes["checkout:sample-skill.original"]["source"]["commit"]["after"] == head
+    assert changes["checkout:sample-skill.extra"]["source"]["commit"]["after"] == head
+    comp, = report["composition_changes"]
+    assert comp["sources"]["0"]["commit"]["after"] == head
+    git("update-ref", "HEAD", head)
+    assert plan(head, apply=True)["applied"] is True
+    applied = commit(head)
+    assert plan(applied)["status"] == "empty"
+
+
+def test_propagated_directory_group_with_frozen_member_is_blocked(repo):
+    origin, base = setup_shared_directory_repo()
+    put(FROZEN_PINS, {
+        "schema_version": 1,
+        "frozen": [{
+            "ref": "checkout:second-skill.original",
+            "reason": "frozen shared directory member",
+        }],
+    })
+    frozen_commit = commit(base)
+    put(EXTRA_SOURCE, EXTRA_NEW)
+    head = commit(frozen_commit)
+    report = plan(head)
+    assert report["status"] == "blocked"
+    assert {
+        (row["path"], row["reason"]) for row in report["blocked"]
+    } >= {(
+        COMPOSITIONS + "second-skill.json", "directory_group_mixed_frozen",
+    )}
 
 
 def test_directory_group_with_frozen_member_is_blocked(repo):

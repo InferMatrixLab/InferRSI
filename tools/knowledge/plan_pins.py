@@ -421,10 +421,21 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
             _ref(document) for _path, document, source, _span, source_path in local
             if _sha256(current_bodies[source_path]) != source.get("sha256")
         }
+        ref_to_groups = defaultdict(list)
+        for index, (_comp_path, _comp_ref, members) in enumerate(directory_groups):
+            for ref in members:
+                ref_to_groups[ref].append(index)
+        queue = [
+            index for index, (_path, _comp_ref, members) in enumerate(directory_groups)
+            if any(ref in changed_refs for ref in members)
+        ]
+        queued = set(queue)
         forced_commits = {}
-        for comp_path, comp_ref, members in directory_groups:
-            if not any(ref in changed_refs for ref in members):
-                continue
+        position = 0
+        while position < len(queue):
+            index = queue[position]
+            position += 1
+            comp_path, comp_ref, members = directory_groups[index]
             frozen_members = sorted(
                 ref for ref in members if _is_frozen(atom_by_ref[ref][1], frozen)
             )
@@ -453,6 +464,10 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
                 continue
             for ref in members:
                 forced_commits[ref] = tree.revision
+                for other in ref_to_groups[ref]:
+                    if other not in queued:
+                        queued.add(other)
+                        queue.append(other)
         pending = []
         for path, document, source, span, source_path in local:
             new_body = current_bodies[source_path]
@@ -507,17 +522,16 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
             "atom_changes": [], "composition_changes": [], "blocked": [],
             "grant_modified": False,
         }
-    source_updates = {
-        update["document"]["metadata"]["atom"]["source_span"]["path"]: (
-            update["document"]["metadata"]["sources"][
-                update["document"]["metadata"]["atom"]["source_span"]["source_index"]
-            ]["commit"],
-            update["document"]["metadata"]["sources"][
-                update["document"]["metadata"]["atom"]["source_span"]["source_index"]
-            ]["sha256"],
-        )
-        for update in updates.values()
-    }
+    updated_ref_sources = {}
+    path_updates: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    for update in updates.values():
+        metadata = update["document"]["metadata"]
+        span = metadata["atom"]["source_span"]
+        source = metadata["sources"][span["source_index"]]
+        path = span["path"]
+        value = (source["commit"], source["sha256"])
+        updated_ref_sources[update["change"]["ref"]] = (path, *value)
+        path_updates[path].add(value)
     work_atoms = {path: update["document"] for path, update in updates.items()}
     all_atoms = {path: document for path, (_raw, document) in atom_docs.items()}
     all_atoms.update(work_atoms)
@@ -526,19 +540,47 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
     for path, (_raw, document) in composition_docs.items():
         updated = copy.deepcopy(document)
         node_changes, source_changes = {}, {}
-        # Update declared local source pins that match changed atom source paths.
+        # Update declared local source pins from the bound atom, not from path collisions.
         if "legacy_package_resources" not in document:
-            for index, source in enumerate(updated["metadata"].get("sources", [])):
+            metadata = updated["metadata"]
+            bindings = updated.get("directory_resources")
+            entry = metadata.get("entrypoint")
+            nodes = metadata.get("composition", {}).get("nodes", {})
+            entry_node = bindings.get(entry) if isinstance(bindings, dict) else None
+            for index, source in enumerate(metadata.get("sources", [])):
                 path_source = source.get("path")
-                if (source.get("repo") == REPOSITORY and path_source in source_updates):
-                    new_commit, new_sha = source_updates[path_source]
-                    if source.get("commit") != new_commit or source.get("sha256") != new_sha:
-                        source_changes[str(index)] = {
-                            "commit": {"before": source.get("commit"), "after": new_commit},
-                            "sha256": {"before": source.get("sha256"), "after": new_sha},
-                        }
-                        source["commit"] = new_commit
-                        source["sha256"] = new_sha
+                if source.get("repo") != REPOSITORY or not isinstance(path_source, str):
+                    continue
+                new_pin = None
+                if (isinstance(bindings, dict) and isinstance(entry, str)
+                        and path_source.endswith(entry)):
+                    node = nodes.get(entry_node) if isinstance(nodes, dict) else None
+                    ref = node.get("ref") if isinstance(node, dict) else None
+                    entry_update = updated_ref_sources.get(ref)
+                    if entry_update is not None and entry_update[0] == path_source:
+                        new_pin = (entry_update[1], entry_update[2])
+                else:
+                    linked = {
+                        (update[1], update[2])
+                        for node in (nodes.values() if isinstance(nodes, dict) else ())
+                        if isinstance(node, dict)
+                        for update in [updated_ref_sources.get(node.get("ref"))]
+                        if update is not None and update[0] == path_source
+                    }
+                    if len(linked) == 1:
+                        new_pin = next(iter(linked))
+                    elif not linked and len(path_updates.get(path_source, ())) == 1:
+                        new_pin = next(iter(path_updates[path_source]))
+                if new_pin is None:
+                    continue
+                new_commit, new_sha = new_pin
+                if source.get("commit") != new_commit or source.get("sha256") != new_sha:
+                    source_changes[str(index)] = {
+                        "commit": {"before": source.get("commit"), "after": new_commit},
+                        "sha256": {"before": source.get("sha256"), "after": new_sha},
+                    }
+                    source["commit"] = new_commit
+                    source["sha256"] = new_sha
         work_comps[path] = updated
         comp_meta[path] = {
             "ref": _ref(document), "node_changes": node_changes,
@@ -621,7 +663,7 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
     applied = False
     if apply:
         _write_checkout(
-            writes, tree, checkout or Path.cwd(), source_paths=sorted(source_updates),
+            writes, tree, checkout or Path.cwd(), source_paths=sorted(path_updates),
         )
         applied = True
     return {
