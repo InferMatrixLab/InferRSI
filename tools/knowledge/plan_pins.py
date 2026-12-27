@@ -6,23 +6,26 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkstemp
 
-from inferrsi.knowledge.atomic.atom_parts import atom_material
+from inferrsi.knowledge.atomic.atom_parts import atom_material, complete_original
 from inferrsi.knowledge.atomic.build import _authored_inputs
 from inferrsi.knowledge.atomic.composition import AtomPin
 from inferrsi.knowledge.atomic.json import member_spans
 from inferrsi.knowledge.atomic.skill_directory import skill_spans
 from tools.knowledge.git_read import GIT_READ
 from tools.knowledge.lifecycle_inputs import KNOWLEDGE, Incomplete, Tree, parse_json
+from tools.knowledge.lifecycle_release import ORPHAN_RETENTION
 
 REPOSITORY = "https://github.com/InferMatrixLab/InferRSI"
 _FULL_OID = re.compile(r"[0-9a-f]{40}")
+_HISTORICAL_ID = re.compile(r"\.[0-9a-f]{7,40}\.")
 _MAX_CANDIDATES = 10
 
 
@@ -36,6 +39,13 @@ def _encode(document: dict) -> bytes:
 
 def _git(*args: str) -> bytes:
     result = subprocess.run([*GIT_READ, *args], capture_output=True)
+    if result.returncode:
+        raise Incomplete(f"git {args[0]} failed (exit {result.returncode})")
+    return result.stdout
+
+
+def _git_at(cwd: Path, *args: str) -> bytes:
+    result = subprocess.run([*GIT_READ, *args], cwd=cwd, capture_output=True)
     if result.returncode:
         raise Incomplete(f"git {args[0]} failed (exit {result.returncode})")
     return result.stdout
@@ -60,6 +70,45 @@ def _load_documents(
 
 def _ref(document: dict) -> str:
     return document.get("authority", "package") + ":" + document["metadata"]["id"]
+
+
+def _frozen_refs(tree: Tree) -> set[str]:
+    if ORPHAN_RETENTION not in tree.files:
+        return set()
+    manifest = parse_json(tree.read([ORPHAN_RETENTION])[ORPHAN_RETENTION])
+    entries = manifest.get("retained") if isinstance(manifest, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("invalid orphan retention manifest")
+    return {
+        entry["ref"] for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("ref"), str)
+    }
+
+
+def _is_frozen(document: dict, frozen: set[str]) -> bool:
+    if document.get("register_skills") is True:
+        return False
+    return _ref(document) in frozen or bool(
+        _HISTORICAL_ID.search(document["metadata"]["id"])
+    )
+
+
+def _part_problem(
+    path: str, document: dict, name: str, old_body: bytes, new_body: bytes, detail: str,
+) -> dict:
+    original = document.get("parts", {}).get(name, {})
+    span = original.get("byte_range") if isinstance(original, dict) else None
+    old_slice = b""
+    if (isinstance(span, list) and len(span) == 2
+            and all(type(value) is int for value in span)
+            and 0 <= span[0] <= span[1] <= len(old_body)):
+        old_slice = old_body[span[0]:span[1]]
+    found, truncated = _candidates(old_slice, new_body)
+    return {
+        "path": path, "ref": _ref(document), "reason": "part_relocation_failed",
+        "part": name, "candidates": found, "candidates_truncated": truncated,
+        "detail": detail,
+    }
 
 
 def _candidates(old_body: bytes, new_body: bytes) -> tuple[list[list[int]], bool]:
@@ -100,11 +149,13 @@ def _plan_atom(
     start, end = span["byte_range"]
     if not (0 <= start <= end <= len(old_body)):
         return None, {"path": path, "ref": _ref(document), "reason": "pinned_span_out_of_range"}
-    complete = (
-        start == 0 and end == len(old_body)
-        and span.get("sha256") == source.get("sha256")
-    )
-    if not complete:
+    origin = {
+        "layer": atom.get("layer"), "source": source, "source_path": source_path,
+        "source_byte_range": [start, end], "sha256": span.get("sha256"),
+    }
+    if not complete_original(old_body, origin):
+        if atom.get("layer") != "L3":
+            return None, {"path": path, "ref": _ref(document), "reason": "non_l3_original"}
         found, truncated = _candidates(old_body[start:end], new_body)
         return None, {
             "path": path,
@@ -125,9 +176,15 @@ def _plan_atom(
     if parts:
         is_skill = PurePosixPath(source_path).name == "SKILL.md"
         try:
-            if is_skill:
-                members = skill_spans(new_body)
-                for name, part in parts.items():
+            members = skill_spans(new_body) if is_skill else member_spans(new_body)
+        except (ValueError, UnicodeDecodeError) as exc:
+            first = next(iter(parts))
+            return None, _part_problem(
+                path, document, first, old_body, new_body, str(exc)
+            )
+        for name, part in parts.items():
+            try:
+                if is_skill:
                     section = part.get("skill_section")
                     if not isinstance(section, str) or section not in members:
                         raise ValueError(f"missing Skill section {section!r} for part {name}")
@@ -135,11 +192,7 @@ def _plan_atom(
                     if (part.get("layer") != layer
                             or not 0 <= part_start < part_end <= len(new_body)):
                         raise ValueError(f"invalid Skill section span for part {name}")
-                    part["byte_range"] = [part_start, part_end]
-                    part["sha256"] = _sha256(new_body[part_start:part_end])
-            else:
-                members = member_spans(new_body)
-                for name, part in parts.items():
+                else:
                     pointers = part.get("pointers")
                     if (not isinstance(pointers, list) or not pointers
                             or any(pointer not in members for pointer in pointers)):
@@ -150,11 +203,12 @@ def _plan_atom(
                                for offset, item in enumerate(selected)):
                         raise ValueError(f"Non-consecutive JSON pointers for part {name}")
                     part_start, part_end = first.start, selected[-1].end
-                    part["byte_range"] = [part_start, part_end]
-                    part["sha256"] = _sha256(new_body[part_start:part_end])
-        except (ValueError, UnicodeDecodeError) as exc:
-            return None, {"path": path, "ref": _ref(document), "reason": "part_relocation_failed",
-                          "detail": str(exc)}
+                part["byte_range"] = [part_start, part_end]
+                part["sha256"] = _sha256(new_body[part_start:part_end])
+            except (ValueError, UnicodeDecodeError) as exc:
+                return None, _part_problem(
+                    path, document, name, old_body, new_body, str(exc)
+                )
     raw = _encode(updated)
     change = {
         "path": path,
@@ -243,7 +297,7 @@ def _materialize_roots(
 
 
 def _write_checkout(changes: list[dict], tree: Tree, checkout: Path) -> None:
-    current = _git("rev-parse", "HEAD").decode().strip()
+    current = _git_at(checkout, "rev-parse", "HEAD").decode().strip()
     if current != tree.revision:
         raise ValueError("checkout HEAD differs from the planned head")
     originals = tree.read([change["path"] for change in changes])
@@ -251,11 +305,20 @@ def _write_checkout(changes: list[dict], tree: Tree, checkout: Path) -> None:
         path = checkout / change["path"]
         if not path.is_file() or path.read_bytes() != originals[change["path"]]:
             raise ValueError(f"checkout differs from the planned tree: {change['path']}")
-    for change in changes:
-        path = checkout / change["path"]
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.write_bytes(change["raw"])
-        temporary.replace(path)
+    staged = []
+    try:
+        for change in changes:
+            path = checkout / change["path"]
+            descriptor, name = mkstemp(prefix=f".{path.name}.", dir=path.parent)
+            temporary = Path(name)
+            staged.append((temporary, path))
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(change["raw"])
+        for temporary, path in staged:
+            os.replace(temporary, path)
+    finally:
+        for temporary, _path in staged:
+            temporary.unlink(missing_ok=True)
 
 
 def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dict:
@@ -263,10 +326,13 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
         raise ValueError("expected a full commit ID")
     tree = Tree.load(head)
     atom_docs, composition_docs = _load_documents(tree)
+    frozen = _frozen_refs(tree)
     cache: dict[str, Tree] = {}
     updates, blocked, atom_changes = {}, [], []
     local = []
     for path, (_raw, document) in atom_docs.items():
+        if _is_frozen(document, frozen):
+            continue
         metadata = document["metadata"]
         span = metadata["atom"]["source_span"]
         source = metadata["sources"][span["source_index"]]

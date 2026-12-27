@@ -337,11 +337,13 @@ link decisions to the owning change. Keep generated reports out of Git.
 
 After a source edit lands, run
 `PYTHONPATH=src python -m tools.knowledge.plan_pins --head <full-commit>` to
-list pending atom and composition pin changes. The planner updates only complete
-original atoms whose source blob changed, plus generated parts located by their
-declared section or JSON pointers. Excerpts without a locator and parts whose
-locator disappeared are reported under `blocked` with candidate byte ranges for
-manual review. The planner never edits `grant.json` or licenses; re-seal the
+list pending atom and composition pin changes. The planner updates only complete L3 original atoms whose source blob changed,
+plus generated parts located by their declared section or JSON pointers.
+Historical commit-suffixed atoms and entries in
+`tools/knowledge/orphan_retention.json` stay frozen; only the active registry
+marker and current pins roll forward. Excerpts without a locator and parts
+whose locator disappeared are reported under `blocked` with candidate byte
+ranges for manual review. The planner never edits `grant.json` or licenses; re-seal the
 grant separately through the existing release builder after committing the
 mechanical descriptor changes. `--apply` writes only when the checkout matches
 the planned head and every target file matches its planned blob. Re-running

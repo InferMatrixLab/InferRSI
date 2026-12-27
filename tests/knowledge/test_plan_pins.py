@@ -4,9 +4,12 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from inferrsi.knowledge.atomic.json import member_spans
 from tests.knowledge.test_lifecycle_inputs import commit, git, put
 from tests.knowledge.test_lifecycle_inputs import repo as repo
+from tools.knowledge.lifecycle_release import ORPHAN_RETENTION
 from tools.knowledge.plan_pins import REPOSITORY, plan
 
 ATOMS = "src/inferrsi/knowledge/atoms/"
@@ -20,11 +23,11 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def atom_descriptor(commit_sha, raw, *, start=0, end=None):
+def atom_descriptor(commit_sha, raw, *, start=0, end=None, atom_id="sample", layer="L3"):
     end = len(raw) if end is None else end
     span_digest = digest(raw[start:end])
     metadata = {
-        "id": "sample", "kind": "knowledge", "entrypoint": "body.md",
+        "id": atom_id, "kind": "knowledge", "entrypoint": "body.md",
         "state": "candidate", "applicability": {}, "limitations": [],
         "sources": [{
             "type": "git", "repo": REPOSITORY, "commit": commit_sha,
@@ -32,7 +35,7 @@ def atom_descriptor(commit_sha, raw, *, start=0, end=None):
         }],
         "attribution": "Synthetic planner fixture",
         "atom": {
-            "layer": "L3", "when": {}, "license": "Apache-2.0",
+            "layer": layer, "when": {}, "license": "Apache-2.0",
             "permissions": {"read": True, "retain": True, "redistribute": True},
             "source_span": {
                 "source_index": 0, "path": SOURCE, "byte_range": [start, end],
@@ -148,6 +151,107 @@ def test_missing_part_pointer_blocks_apply(repo):
     report = plan(head)
     assert report["status"] == "blocked"
     assert report["blocked"][0]["reason"] == "part_relocation_failed"
+    assert report["blocked"][0]["part"] == "second"
+    assert report["blocked"][0]["candidates"] == []
     original = Path(ATOMS + "sample.json").read_bytes()
     assert plan(head, apply=True)["status"] == "blocked"
     assert Path(ATOMS + "sample.json").read_bytes() == original
+
+
+def test_moved_part_pointer_reports_candidate_ranges(repo):
+    put(SOURCE, OLD)
+    origin = commit()
+    put(ATOMS + "sample.json", atom_descriptor(origin, OLD))
+    base = commit(origin)
+    moved = b'{"a": 1, "nested": {"b": 2}}\n'
+    put(SOURCE, moved)
+    head = commit(base)
+    report = plan(head)
+    blocked, = report["blocked"]
+    assert report["status"] == "blocked"
+    assert blocked["part"] == "second" and blocked["candidates_truncated"] is False
+    span = member_spans(OLD)["/b"]
+    fragment = OLD[span.start:span.end]
+    position = moved.find(fragment)
+    assert position >= 0
+    assert blocked["candidates"] == [[position, position + len(fragment)]]
+    original = Path(ATOMS + "sample.json").read_bytes()
+    assert plan(head, apply=True)["status"] == "blocked"
+    assert Path(ATOMS + "sample.json").read_bytes() == original
+
+
+@pytest.mark.parametrize("layer", ["L0", "L1", "L2"])
+def test_non_l3_full_source_is_blocked_without_writes(repo, layer):
+    put(SOURCE, OLD)
+    origin = commit()
+    put(ATOMS + "sample.json", atom_descriptor(origin, OLD, layer=layer))
+    base = commit(origin)
+    put(SOURCE, NEW)
+    head = commit(base)
+    report = plan(head)
+    assert report["status"] == "blocked"
+    assert report["blocked"][0]["reason"] == "non_l3_original"
+    original = Path(ATOMS + "sample.json").read_bytes()
+    assert plan(head, apply=True)["status"] == "blocked"
+    assert Path(ATOMS + "sample.json").read_bytes() == original
+
+
+def test_historical_and_manifest_frozen_pins_do_not_roll_forward(repo):
+    put(SOURCE, OLD)
+    origin = commit()
+    put(ATOMS + "sample.json", atom_descriptor(origin, OLD))
+    put(ATOMS + "sample.7ad48dfd.original.json",
+        atom_descriptor(origin, OLD, atom_id="sample.7ad48dfd.original"))
+    put(ATOMS + "sample-legacy.json",
+        atom_descriptor(origin, OLD, atom_id="sample-legacy"))
+    put("tests/keep.py", b"")
+    put(ORPHAN_RETENTION, {
+        "schema_version": 1,
+        "retained": [{
+            "ref": "package:sample-legacy", "reason": "frozen historical pin",
+            "consumers": ["tests/keep.py"],
+        }],
+    })
+    put(COMPOSITIONS + "sample-use.json", composition_descriptor(origin, OLD))
+    base = commit(origin)
+    put(SOURCE, NEW)
+    head = commit(base)
+    report = plan(head)
+    assert report["status"] == "planned" and report["blocked"] == []
+    assert [row["ref"] for row in report["atom_changes"]] == ["package:sample"]
+    frozen = [
+        Path(ATOMS + "sample.7ad48dfd.original.json").read_bytes(),
+        Path(ATOMS + "sample-legacy.json").read_bytes(),
+    ]
+    git("update-ref", "HEAD", head)
+    assert plan(head, apply=True)["applied"] is True
+    assert [
+        Path(ATOMS + "sample.7ad48dfd.original.json").read_bytes(),
+        Path(ATOMS + "sample-legacy.json").read_bytes(),
+    ] == frozen
+    assert json.loads(Path(ATOMS + "sample.json").read_text())["metadata"]["sources"][0][
+        "commit"
+    ] == head
+
+
+def test_apply_preserves_existing_sibling_files(repo):
+    origin, base, head = setup_repo()
+    git("update-ref", "HEAD", head)
+    sibling = Path(ATOMS + "sample.json.tmp")
+    sibling.write_bytes(b"keep me")
+    assert plan(head, apply=True)["applied"] is True
+    assert sibling.read_bytes() == b"keep me"
+    assert json.loads(Path(ATOMS + "sample.json").read_text())["metadata"]["sources"][0][
+        "commit"
+    ] == head
+
+
+def test_apply_rejects_destination_checkout_at_another_head(repo, tmp_path):
+    origin, base, head = setup_repo()
+    git("update-ref", "HEAD", head)
+    other = tmp_path / "other-worktree"
+    git("worktree", "add", "--detach", str(other), base)
+    before = (other / ATOMS / "sample.json").read_bytes()
+    with pytest.raises(ValueError, match="checkout HEAD differs"):
+        plan(head, apply=True, checkout=other)
+    assert (other / ATOMS / "sample.json").read_bytes() == before
