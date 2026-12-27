@@ -1808,7 +1808,17 @@ if atomic_release:
         assert inventory == expected_inventory
     print(f"Installed atomic Knowledge release matches {expected}")
 else:
+    from inferrsi.apps.cli.native_operator import _library_guide
+    from inferrsi.knowledge.atomic.knowledge_find import installed_skill_root
+
     inventory = check_legacy_knowledge(checkout)
+    guide = _library_guide(
+        installed_skill_root(), "kernel-writing-guide cann",
+        "playbooks/optimization/kernel-writing-guide/references/cann-custom-operator-development.md",
+    )
+    assert guide["knowledge_source"] == "packaged_data"
+    assert guide["status"] == "source_guide_ready"
+    assert "knowledge_generation" not in guide
     check_installed_indexer_compare(checkout)
 
 # #451 C1: the shared data/byte contracts ship as one package. The four retired root

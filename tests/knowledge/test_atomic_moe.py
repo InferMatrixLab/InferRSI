@@ -25,7 +25,7 @@ NAME = "reason-moe-kernels"
 REF = "checkout:" + NAME
 PREFIX = f"systems/platforms/cuda/{NAME}/"
 SPEC_FILE = ATOMS.parent / "compositions" / (NAME + ".json")
-INDEX_ATOM = ATOMS / "skill-library.363c551f.index.json"
+INDEX_ATOM = ATOMS / "skill-library.82037fef.index.json"
 SOURCE_COMMIT = "363c551f4922444c328b2bf4c4805b27dadd5873"
 EXPECTED_REFS = (
     "references/grouped-gemm-layouts-and-scaling.md",
@@ -128,9 +128,8 @@ def test_moe_grant_contains_exact_pinned_composition(installed_moe):
     grant = json.loads((repo / ".github/release-knowledge/grant.json").read_text(encoding="utf-8"))
     registry = release_skill_index(ATOMS)
     assert grant["pins"][REF] == installed.catalog[REF]["revision"]
-    # A later release can move registration while retaining the original for pinned reads.
-    for descriptor in (INDEX_ATOM, registry):
-        ref = f"package:{descriptor.stem}"
-        assert grant["pins"][ref] == installed.catalog[ref]["revision"]
+    assert registry == INDEX_ATOM
+    registry_ref = f"package:{registry.stem}"
+    assert grant["pins"][registry_ref] == installed.catalog[registry_ref]["revision"]
     assert "checkout:reason-blackwell-kernels" in grant["pins"]
     assert "package:skill-library.7ad48dfd.index" in grant["pins"]
