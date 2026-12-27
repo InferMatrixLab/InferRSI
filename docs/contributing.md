@@ -332,11 +332,12 @@ Keep the existing four lanes:
 | [Merge](../.github/workflows/ci-merge.yml) | Manifest check and lightweight CPU smoke on main |
 | [Nightly](../.github/workflows/ci-nightly.yml) | Scheduled lint/tests, evidence layout and label drift |
 
-On draft PRs the Ready workflow defers parallel pytest and both downstream
-full checks. A skipped draft job uses a different name so it cannot satisfy
-either required `full-check` context. Wheel checks, PR references, knowledge
-checks and advisory hosts still run. Marking the PR ready starts a fresh run,
-including all pytest groups and both required full checks. The same gates run
+On draft PRs the Ready workflow defers Φ-Bench grading, parallel pytest and
+both downstream full checks. Both wheel smoke tests still run as
+`draft-wheel-smoke`. Neither those jobs nor the skipped full checks publish
+the required `installed-package` or `full-check` names. PR references, knowledge
+checks and advisory hosts still run. Marking the PR ready starts a fresh run
+with both CPU grades, all pytest groups and both full checks. The same gates run
 for new commits on reviewable PRs, reopened reviewable PRs and merge groups.
 
 Ready CI builds the source distribution and wheel, installs the core wheel
@@ -515,9 +516,13 @@ and [GitHub's workflow execution policy guide](https://docs.github.com/en/action
    For both runs, record the run URL, full PR head SHA, status state and
    description, and the status's `target_url`. Expect a fresh
    `success / Not applicable` status pointing at each corresponding run.
-2. On the same head, record the Skill PR evaluation run URL. Expect
-   `startup_failure` with zero jobs and check **Policy insights** for the
-   event block on `.github/workflows/skill-eval-pr.yml`.
+2. After the manual-only workflow reaches `main`, record a PR update that
+   touches a previously matched path such as `src/inferrsi/knowledge/data/skill_library/**`.
+   Check the event time, PR head and Actions history for `skill-eval-pr.yml`.
+   No `pull_request_target` run should appear for that event. With dispatch
+   access, [request a manual plan](skill-eval-pr.md#run-a-manual-plan) on
+   `main`. Record the run, the advisory revision and the skipped execution job.
+   Leave the Actions policies unchanged.
 3. Confirm that `protect-main` still requires `knowledge-model-policy` from
    GitHub Actions.
 

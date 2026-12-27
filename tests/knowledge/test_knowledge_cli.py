@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -194,6 +195,19 @@ def test_collect_selects_explicit_checkout_identity():
     assert line[1].startswith("sha256:")
 
 
+def checkout_inventory(root):
+    index = json.loads((SKILLS / "skill-index.json").read_bytes())
+    skills = index["skills"]
+    first = min(skills)
+    assert first != SOURCE
+    index["skills"] = {name: skills[name] for name in (first, SOURCE)}
+    for entry in index["skills"].values():
+        path = entry["path"]
+        shutil.copytree(SKILLS / path, root / path)
+    (root / "skill-index.json").write_text(json.dumps(index), encoding="utf-8")
+    return first
+
+
 @pytest.mark.parametrize("authority", ["checkout", "store"])
 @pytest.mark.parametrize("exact", [True, False], ids=["exact", "inventory"])
 @pytest.mark.parametrize("selection", ["host", "standalone", "stale-pin", "release-wheel"])
@@ -211,6 +225,10 @@ def test_collect_and_read_explicit_source_use_their_own_authority(
         reader = KnowledgeReader(store=store)
         identity = f"store:{LOCAL}"
         source_args = ["--store", str(tmp_path)]
+    elif not exact:
+        root = tmp_path / "skills"
+        first = checkout_inventory(root)
+        source_args = ["--skill-root", str(root)]
 
     target = tmp_path / "_atomic"
     generation = build_release(make_author_root(tmp_path), target, permits=allow)
@@ -250,6 +268,8 @@ def test_collect_and_read_explicit_source_use_their_own_authority(
     assert result["retrieval"]["request"]["sources"] == [authority]
     [item] = result["items"]
     assert item["authority"] == authority
+    if authority == "checkout" and not exact:
+        assert item["ref"] == f"checkout:{first}"
     if exact:
         assert item["ref"] == identity and item["revision"] == source.revision
     elif item["ref"] != identity:

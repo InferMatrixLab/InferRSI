@@ -68,6 +68,18 @@ class Partition:
         config.hook.pytest_deselected(items=excluded)
         items[:] = selected
 
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_makereport(self, item, call):
+        # pytest 7.4 permits older pluggy. Match only the exact ripgrep skip reason,
+        # whether raised by a setup marker or by the test itself.
+        outcome = yield
+        report = outcome.get_result()
+        if (report.skipped and call.excinfo is not None
+                and isinstance(call.excinfo.value, pytest.skip.Exception)
+                and str(call.excinfo.value) == "requires ripgrep"):
+            report.outcome = "failed"
+            report.longrepr = f"{item.nodeid} requires ripgrep on shard {self.shard}"
+
     def pytest_runtest_logreport(self, report):
         # One teardown per item, including skips and xfails. Subtests share the parent.
         if report.when == "teardown":

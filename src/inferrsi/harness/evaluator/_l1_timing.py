@@ -10,6 +10,7 @@ from ..executor.protocol_child import loads_strict
 from ..records import service_io
 from ..records.artifact_primitives import digest
 from . import _l1_gate as gate
+from . import _screening
 
 ORPHAN = "l1_plan_without_admission"
 
@@ -53,8 +54,8 @@ def admission(handoff, *, attempt_id, snapshot_id, baseline_id, workload_id, con
     deadline = min(started_at + config["timeout_seconds"], outer)
     if not service_io.finite_number(at) or not started_at <= completed <= at < deadline:
         raise Refusal("out_of_bounds_l1_admitted_at")
-    admitted = gate.admit_handoff(
-        handoff, attempt_id=attempt_id, snapshot_id=snapshot_id, baseline_id=baseline_id,
+    admitted = _screening.admit(
+        config, handoff, attempt_id=attempt_id, snapshot_id=snapshot_id, baseline_id=baseline_id,
         workload_id=workload_id, rules_version=config["rules_version"], deadline=deadline,
         started_at=started_at, now=at,
     )
@@ -273,7 +274,10 @@ def decide(plan, receipt, *, deadline, outer, manager_at, observed_at, cancellat
         if observed_at is not None and cancellation is None:
             raise Refusal("l1_dispatch_still_required")
         evidence = {"status": "inconclusive", "reason": "l1_probe_interrupted_cleanup_confirmed"}
-    verdict = gate.evaluate_probe_evidence(plan, evidence, **inputs)
+    if (plan.get("stage") == "S2" and receipt
+            and receipt["evidence"].get("isolation_unverified")):
+        evidence["isolation_unverified"] = True
+    verdict = _screening.evaluate(plan, evidence, **inputs)
     if (verdict["verdict"] == "FAIL" and finished is not None
             and (cancellation is None or finished < cancellation)):
         return verdict
@@ -395,8 +399,13 @@ def resolve(admitted, record, raw, *, manager_at, observed_at, cancellation, cle
             "device_executed": False, "allow_downstream": False,
         }, None
     if probes:
+        plan = admitted["l1_plan"]
+        if plan.get("stage") == "S2" and manifest:
+            plan = {**plan, "token_check": manifest.get("token_check"),
+                    "token_domain": manifest.get("token_domain"),
+                    "trace_workloads": manifest.get("trace_workloads", [])}
         result = decide(
-            admitted["l1_plan"], receipt, deadline=record["l1_deadline"],
+            plan, receipt, deadline=record["l1_deadline"],
             outer=record["outer_deadline"], manager_at=manager_at,
             observed_at=observed_at, cancellation=cancellation, **inputs,
         )
@@ -417,6 +426,7 @@ def audit_fields(facts, result, receipt):
         "settlement_id": digest(facts), "basis": result["basis"],
         "private_reason": result["private_reason"], "device_executed": result["device_executed"],
         "hard_gate_reasons": result.get("hard_gate_reasons"), "probe_receipt": receipt,
+        **({"coverage_gaps": result["coverage_gaps"]} if "coverage_gaps" in result else {}),
     }
 
 

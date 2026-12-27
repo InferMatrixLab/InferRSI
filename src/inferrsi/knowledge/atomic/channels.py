@@ -20,6 +20,10 @@ Three rules follow from that and are enforced here rather than by convention:
 Channels are opt-in. Resolving a registry never imports or probes one until the
 platform gate has selected it, and an absent registry leaves `find` behaving
 exactly as it did before channels existed.
+
+An assistant can also explicitly select one discovery source. These sources
+have no Read capability and never participate in backend dispatch. Their
+transient previews are separate from the metadata saved by the caller.
 """
 
 from __future__ import annotations
@@ -175,6 +179,20 @@ class Channel(Protocol):
              expected_revision: str | None = None) -> str: ...
 
 
+@dataclass(frozen=True)
+class DiscoveryResult:
+    record: dict[str, Any]
+    previews: tuple[str, ...] = field(default=(), repr=False)
+
+
+class DiscoverySource(Protocol):
+    name: str
+
+    def approval(self) -> str | None: ...
+
+    def lookup(self, query: str, *, deadline: float) -> DiscoveryResult: ...
+
+
 @dataclass
 class ChannelRegistry:
     """The channels this checkout has, and the gate that decides which run.
@@ -189,6 +207,45 @@ class ChannelRegistry:
     channels: list[Channel] = field(default_factory=list)
     declared_backend: str | None = None
     conflicting_defaults: bool = False
+    discovery: tuple[DiscoverySource, ...] = ()
+
+    def discovery_names(self) -> tuple[str, ...]:
+        names = tuple(source.name for source in self.discovery)
+        return names if len(set(names)) == len(names) else ()
+
+    def discovery_named(self, name: str) -> DiscoverySource | None:
+        names = self.discovery_names()
+        return self.discovery[names.index(name)] if name in names else None
+
+    def discover(self, name: str, query: str, *, limit: int, deadline: float) -> DiscoveryResult:
+        if type(limit) is not int or limit < 1 or not math.isfinite(deadline):
+            raise ValueError("Invalid discovery limit or deadline")
+        source = self.discovery_named(name)
+        disabled = DiscoveryResult({"state": NOT_ENABLED, "items": []})
+        unavailable = DiscoveryResult({"state": "unavailable", "items": []})
+        if source is None:
+            return disabled
+        if time.monotonic() >= deadline:
+            return unavailable
+        try:
+            expected = source.approval()
+            if not expected:
+                return disabled
+            result = source.lookup(query, deadline=deadline)
+            record = result.record
+            if record["state"] == NOT_ENABLED:
+                return disabled
+            if record["state"] != OK or time.monotonic() >= deadline:
+                return unavailable
+            if record.get("grant_sha256") != expected or source.approval() != expected:
+                return disabled
+            items = record["items"]
+            if (len(items) != len(result.previews)
+                    or any("read_args" in item or "snippet" in item for item in items)):
+                return unavailable
+        except (OSError, ValueError, KeyError, TypeError):
+            return unavailable
+        return DiscoveryResult({**record, "items": items[:limit]}, result.previews[:limit])
 
     def named(self, name: str) -> Channel | None:
         matches = [channel for channel in self.channels if channel.name == name]

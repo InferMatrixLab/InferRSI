@@ -255,7 +255,15 @@ def observe_process_cleanup(pid, process_group_id, started_at):
 
 def observe_cleanup(root):
     state = read(root / "state.json")
-    progress = read(root / "execution" / "progress.json")
+    attempt = state["pending"] or state["attempts"][-1]
+    if attempt.get("dispatch_permitted") is False:
+        method = "CPU fixture checked durable Manager dispatch prohibition"
+        progress = {
+            "device_id": state["plan"]["device_id"], "services": [], "unconfirmed_adapters": [],
+        }
+    else:
+        method = "CPU fixture process inspection"
+        progress = read(root / "execution" / "progress.json")
     services = {}
     for service in progress["services"]:
         owner = read(root / service["owner"])
@@ -274,15 +282,15 @@ def observe_cleanup(root):
         for item in (*services.values(), *adapters.values())
     )
     return {
-        "attempt_id": state["pending"]["attempt_id"],
+        "attempt_id": attempt["attempt_id"],
         "plan_sha256": state["plan_sha256"],
         "device_id": progress["device_id"],
         "host": socket.gethostname(),
         "observed_at": utc_now(),
-        "reason": "CPU comparison interrupted after durable B2",
+        "reason": "Independent CPU comparison cleanup observation",
         "cleanup_complete": empty,
         "device_empty": empty,
-        "device_evidence": {"method": "CPU fixture process inspection"},
+        "device_evidence": {"method": method},
         "services": services,
         **({"adapters": adapters} if adapters else {}),
     }

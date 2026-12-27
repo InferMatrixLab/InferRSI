@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-rlt/audit-recurrent-kv-finalization/SKILL.md",
         "sha256": "fb59f58e1c1ee9490f9c933b9c5ac7788bff367511e6f947c96f53939fc8f521"
       },
@@ -120,38 +120,38 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:audit-recurrent-kv-finalization.guide.navigation",
-          "revision": "sha256:c13da5e2877c3a42da6ee72c4252efc14dd1c87a8f60fef39215caecbd9ef7ee"
+          "revision": "sha256:c7d2833adefa8218d744f44213ba71707388f448925b6a2a0bcbbd70f6491911"
         },
         "decision": {
           "ref": "checkout:audit-recurrent-kv-finalization.guide.decision",
-          "revision": "sha256:c8c1659bced466e2f95814b1109d58e7426c8ee005ef59c30aa61369d88087ee"
+          "revision": "sha256:7359242d48f36b673cf2ebd9ed113cb77d39947fe0e1b87aa5f10bf3ed9acc33"
         },
         "procedure": {
           "ref": "checkout:audit-recurrent-kv-finalization.guide.procedure",
-          "revision": "sha256:ec828521cd1faa0c3e5fccdbe289b1a7e5f00c978a00d198fa2c4f72d342c88b",
+          "revision": "sha256:2dc90c2ae9b02cd1e799d490db22f38a2fd5d69ed35941c14d9980fb20b1993d",
           "requires": [
             "decision"
           ]
         },
         "license": {
           "ref": "checkout:audit-recurrent-kv-finalization.license",
-          "revision": "sha256:b528dcedc71d0610a9da2559cf27dc40d28e0f510aebc5528e58982f60b2a448"
+          "revision": "sha256:7cdc95221f0d44ca08b62b1ca9148d82f25cd27d130c891129badaf8af950269"
         },
         "original": {
           "ref": "checkout:audit-recurrent-kv-finalization.original",
-          "revision": "sha256:980a91c3b4e7fe94cfacc7d475ab034a63d50c500fcb5b1bc4555a01d845356c"
+          "revision": "sha256:c66e64792470f6b2abcc974bf88d941659d3349fadb57dc5408ec4287798d470"
         },
         "references-notice": {
           "ref": "checkout:audit-recurrent-kv-finalization.references-notice",
-          "revision": "sha256:6d4665d96d89f856ebf45e60a9a9d5f32b05e888306a23eac61ce4ed9c153880"
+          "revision": "sha256:92176d9168aec1eb306cf6b0b307dd45ff6c75ba233e7d22bbc3cf8194333bae"
         },
         "references-source-identity": {
           "ref": "checkout:audit-recurrent-kv-finalization.references-source-identity",
-          "revision": "sha256:0a0eca02c9acc438acadbbdfb7a5423374a007389bbe2c702c1bd94605b085de"
+          "revision": "sha256:4d5dad6e53f6f84be70ee476931f08a8117a85bfce659a0511e49ff70ff4271b"
         },
         "references-source-notes": {
           "ref": "checkout:audit-recurrent-kv-finalization.references-source-notes",
-          "revision": "sha256:383e594cca2d2e7fcc30c6f8a38873c536104bb9c84d2f1282f6bdcf5c76a7fe"
+          "revision": "sha256:66ec837c52f5ec320b981cd1d9dac569d5fac34fff88fb24f94868dbe8c7786c"
         }
       },
       "routes": {

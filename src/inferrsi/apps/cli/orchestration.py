@@ -148,11 +148,15 @@ def _guidance(root: Path, action: str, receipt: dict, plan: dict,
     if (next_action == "edit_candidate_and_submit_round"
             and (receipt.get("diagnosis") or not plan.get("diagnosis_required"))):
         view["before_wait"] = _before_wait(plan)
+        check = plan.get("candidate_pre_check") or plan.get("candidate_static_check")
         async_ok = (receipt.get("evaluation_mode") == "service_reuse" and plan.get("box_round")
-                    and not plan.get("candidate_pre_check")
-                    and not plan.get("candidate_static_check"))
-        view["round"] = ("session round --async" if async_ok else
-                         "session round")
+                    and (not check or check == "multistage"))
+        view["round"] = "session round --async" if async_ok else "session round"
+        if async_ok and check == "multistage":
+            view["before_wait"]["multistage"] = (
+                "Box accepts --async with the multistage candidate_static_check. "
+                "Wait for S0–S3 to finish. Overlap draft work only after S4 returns submitted."
+            )
     return view if suggestions or "before_wait" in view else None
 
 

@@ -150,6 +150,7 @@ def _attempt_rows(trials):
                      accounting.get("attempts"), accounting.get("failed_attempts"), statuses,
                      _metric_value("wall_seconds", accounting.get("success_wall_seconds")),
                      _metric_value("wall_seconds", accounting.get("total_wall_seconds")),
+                     _metric_value("tokens", accounting.get("observed_tokens")),
                      _metric_value("tokens", accounting.get("tokens")),
                      accounting.get("token_coverage"), (unknown or "None") if accounting else None))
     return rows
@@ -194,7 +195,9 @@ def _current_evidence(row):
 def _trial_attempt_rows(trial):
     return [(row.get("attempt"), row.get("status"), row.get("eligible"), _attempt_wall(row),
              _metric_value("wall_seconds", row.get("wall_seconds")),
+             _metric_value("tokens", row.get("observed_tokens")),
              _metric_value("tokens", row.get("tokens")),
+             row.get("token_coverage"),
              "\n".join(row.get("gaps") or []) or "None", _current_evidence(row))
             for row in trial.get("attempts") or []]
 
@@ -512,7 +515,7 @@ def _documents(report, json_digest):
     heading("Attempts and wall time", 3)
     table(("Task", "Arm", "Repeat", "Attempts", "Failed attempts", "Attempt statuses",
            "Successful campaign wall (s)", "Total wall from first attempt start (s)",
-           "Tokens across attempts", "Token coverage", "Unknown reasons"),
+           "Observed tokens", "Tokens across attempts", "Token coverage", "Unknown reasons"),
           _attempt_rows(report["trials"]))
     paragraph("Every attempt of an arm is retained. Total wall runs from the first attempt's "
               "native session start to the last attempt's native session end, as exported "
@@ -525,7 +528,8 @@ def _documents(report, json_digest):
               "successful wall. "
               "The frozen verdict above still uses the selected attempt's campaign wall and "
               "is unchanged. Tokens across attempts are known only when every attempt has a "
-              "complete session export; unknown tokens stay unknown.")
+              "complete session export. Observed tokens include attributed partial counts. "
+              "They are a subtotal only and unknown tokens stay unknown.")
 
     devices = _device_rows(report["trials"])
     if devices:
@@ -553,7 +557,8 @@ def _documents(report, json_digest):
         if len(trial.get("attempts") or []) > 1:
             heading("Attempts", 4)
             table(("Attempt", "Status", "Eligible", "Attempt wall (s)", "Campaign wall (s)",
-                   "Session tokens", "Gaps", "Current evidence"),
+                   "Observed tokens", "Session tokens", "Token coverage", "Gaps",
+                   "Current evidence"),
                   _trial_attempt_rows(trial))
         rows = _trace_rows(trial)
         if rows:
@@ -647,11 +652,11 @@ def _documents(report, json_digest):
     return "\n".join(md), document
 
 
-def write_comparison_report(report: dict, directory: Path) -> dict:
+def write_comparison_report(report: dict, directory: Path, *, case_trace=False) -> dict:
     """Write JSON and escaped Markdown/HTML projections of the same derived snapshot.
 
-    Regeneration replaces only these three known derived files. Both human
-    documents identify the exact JSON digest; no source experiment is modified.
+    The optional Case Trace and Dashboard require a fresh destination. All
+    views identify the same JSON digest and leave the source experiment intact.
     """
     if (not isinstance(report, dict) or type(report.get("schema_version")) is not int
             or report["schema_version"] != 1
@@ -661,14 +666,32 @@ def write_comparison_report(report: dict, directory: Path) -> dict:
         )
     raw = (json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
            + "\n").encode("utf-8")
-    markdown, html = _documents(report, hashlib.sha256(raw).hexdigest())
+    json_digest = hashlib.sha256(raw).hexdigest()
+    markdown, html = _documents(report, json_digest)
     directory = Path(directory).absolute()
     if any(parent.is_symlink() for parent in (directory, *directory.parents)):
         raise ValueError("Comparison report output cannot traverse symbolic links")
-    directory.mkdir(parents=True, exist_ok=True)
     outputs = {"json": ("comparison-result.json", raw),
                "markdown": ("report.md", markdown.encode("utf-8")),
                "html": ("report.html", html.encode("utf-8"))}
+    if case_trace:
+        from .comparison_trace import comparison_review
+        from .trace_review import render_trace
+
+        trace, dashboard = render_trace(comparison_review(report, json_digest))
+        outputs["trace"] = ("trace.json", (trace + "\n").encode("utf-8"))
+        outputs["dashboard"] = ("dashboard.html", dashboard.encode("utf-8"))
+        # Publish all five files together. A failed export must not advertise
+        # a partial snapshot or replace files belonging to an earlier report.
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        if directory.exists():
+            raise ValueError("Case Trace export requires a new comparison report directory")
+        with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".comparison-") as stage:
+            for name, data in outputs.values():
+                (Path(stage) / name).write_bytes(data)
+            Path(stage).rename(directory)
+        return {key: str(directory / name) for key, (name, _) in outputs.items()}
+    directory.mkdir(parents=True, exist_ok=True)
     for name, _ in outputs.values():
         destination = directory / name
         if destination.is_symlink() or destination.exists() and not destination.is_file():

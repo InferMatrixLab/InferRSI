@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/workflows/maintenance/skill-evolution-playbook/SKILL.md",
-        "sha256": "f988a0569be93fec550da52484d22d970b0a6c31394ea463ad6ee40e0877ede6"
+        "sha256": "193a18a0f9778242a7c926d8224e09b124ecd673fadd87ee2e3c3e9448a835b5"
       },
       {
         "type": "unknown",
@@ -48,7 +48,22 @@
     "attribution": [],
     "empirical_validation": "not_run",
     "required_resources": [
-      "workflows/maintenance/skill-evolution-playbook/SKILL.md"
+      "workflows/maintenance/skill-evolution-playbook/SKILL.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/COMPARISON.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/INTEGRATION_NOTES.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/QA.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/README.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/UNREAD_LEADS.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/cases/methodology-counterexamples.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/knowledge/evidence-routing.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/learning-to-commit.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/protocol-details.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/readset.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/repo-to-skill.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/skillopt.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/source-manifest.json",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/trace2skill.md",
+      "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/updates/bounded-updates.md"
     ],
     "composition": {
       "when": {},
@@ -61,22 +76,82 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:skill-evolution-playbook.original.navigation",
-          "revision": "sha256:71c75dd0054b9ae8dfc152c1104c992a6a398d52c8d2d6b3eee84cf8ad1e97d4"
+          "revision": "sha256:b19a6ce7251b276cc5c8beaf133ddfbed77b0774fb6d8837c1b108e37a1e107d"
         },
         "decision": {
           "ref": "checkout:skill-evolution-playbook.original.decision",
-          "revision": "sha256:72c952b6f4153775d65cda7160a153ee00c449c0049bd6d8d535f5c6f704b769"
+          "revision": "sha256:f4150a2bb78d669d4bc22260b02c84722f0b0740013f0276a2d5962b69939c3f"
         },
         "procedure": {
           "ref": "checkout:skill-evolution-playbook.original.procedure",
-          "revision": "sha256:1bb67a476f20d6d15675bc24088a780b79e0c2a9e96e28885c0af86af11e5d93",
+          "revision": "sha256:3c3e33100a8b3e926373a4fdaf45d9feec44917e33619a4bac78debd5846a3b0",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:skill-evolution-playbook.original",
-          "revision": "sha256:c527116d08710c491fdcb143dbfcb3615b3857255c76c58d9287b56349bd749d"
+          "revision": "sha256:efcddec72df27ca085a6dc9556acedbb60e6f3e3e0804ddf3d597b9f48bc6f21"
+        },
+        "comparison": {
+          "ref": "checkout:skill-evolution-playbook.comparison",
+          "revision": "sha256:5f2ff469973fce97457ab79247000ff539501357de17d047eabe465ed2b477dc"
+        },
+        "integration_notes": {
+          "ref": "checkout:skill-evolution-playbook.integration_notes",
+          "revision": "sha256:dbe2ebb6cd3c4986ae7b3fcf5f13c7e92f6927640ecfe986754fd3db0922ed9e"
+        },
+        "qa": {
+          "ref": "checkout:skill-evolution-playbook.qa",
+          "revision": "sha256:625470e4956145f08bbe4fb1b3798a4c178242b4ab9df32a73a30dec29aa77fc"
+        },
+        "readme": {
+          "ref": "checkout:skill-evolution-playbook.readme",
+          "revision": "sha256:2747c7ba09e5753f6fccd5db7f1b737f23538cd1bec94df1ae272e9c5d63bfff"
+        },
+        "unread_leads": {
+          "ref": "checkout:skill-evolution-playbook.unread_leads",
+          "revision": "sha256:1156d4d0f06ab4c13c90c82b39c45741ffa6c170b1a3da3bcc0baf1304d19736"
+        },
+        "methodology-counterexamples": {
+          "ref": "checkout:skill-evolution-playbook.methodology-counterexamples",
+          "revision": "sha256:2c719cd785d0ff565a15b864f51befd9a05db9c600ea58f8816ad90c54c121fd"
+        },
+        "evidence-routing": {
+          "ref": "checkout:skill-evolution-playbook.evidence-routing",
+          "revision": "sha256:a59c0b9d07bd3f97c0b48ef929f11f3aab2e52bacc67227e53ddf70c9a4ae696"
+        },
+        "learning-to-commit": {
+          "ref": "checkout:skill-evolution-playbook.learning-to-commit",
+          "revision": "sha256:4d91edb0a1062b3e506e7d03288b40b8a9b93b3b4c34492cb38eca41ae4e0d92"
+        },
+        "protocol-details": {
+          "ref": "checkout:skill-evolution-playbook.protocol-details",
+          "revision": "sha256:c0f32c0d7f2da797bf821c3de77a4f463e74f92788760f3921101d4303b415af"
+        },
+        "readset": {
+          "ref": "checkout:skill-evolution-playbook.readset",
+          "revision": "sha256:55d14196a9fa5c52317f33511650d3cd0b7c9b0e03d2f8f321f79f50dc05e0fe"
+        },
+        "repo-to-skill": {
+          "ref": "checkout:skill-evolution-playbook.repo-to-skill",
+          "revision": "sha256:d09dcbfae61335903bdc0e6238ef40b7b680b787043b22e961ce97bb4adf92b1"
+        },
+        "skillopt": {
+          "ref": "checkout:skill-evolution-playbook.skillopt",
+          "revision": "sha256:3af4e5e00b9d5d3e0119331b0ddb38c3cef6e51d6e00b3a00c66486cfa2e9c2e"
+        },
+        "source-manifest": {
+          "ref": "checkout:skill-evolution-playbook.source-manifest",
+          "revision": "sha256:0954005de5702b6f9d2d1f28ec90d8efa40bbcc1ad40f154bf15b1982a836f5a"
+        },
+        "trace2skill": {
+          "ref": "checkout:skill-evolution-playbook.trace2skill",
+          "revision": "sha256:730b03715fa90ba2bc518d04de8ef000f3062a8b453f652f0a855a008c18bbc5"
+        },
+        "bounded-updates": {
+          "ref": "checkout:skill-evolution-playbook.bounded-updates",
+          "revision": "sha256:0ba35fa8c2cfc7369aaaf11c1d31d53500aa71eb3c5f334d2e1aae41985b8c8f"
         }
       },
       "routes": {
@@ -101,13 +176,43 @@
         "originals": {
           "layer": "L3",
           "required": [
-            "original"
+            "original",
+            "comparison",
+            "integration_notes",
+            "qa",
+            "readme",
+            "unread_leads",
+            "methodology-counterexamples",
+            "evidence-routing",
+            "learning-to-commit",
+            "protocol-details",
+            "readset",
+            "repo-to-skill",
+            "skillopt",
+            "source-manifest",
+            "trace2skill",
+            "bounded-updates"
           ]
         }
       }
     }
   },
   "directory_resources": {
-    "workflows/maintenance/skill-evolution-playbook/SKILL.md": "original"
+    "workflows/maintenance/skill-evolution-playbook/SKILL.md": "original",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/COMPARISON.md": "comparison",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/INTEGRATION_NOTES.md": "integration_notes",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/QA.md": "qa",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/README.md": "readme",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/UNREAD_LEADS.md": "unread_leads",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/cases/methodology-counterexamples.md": "methodology-counterexamples",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/knowledge/evidence-routing.md": "evidence-routing",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/learning-to-commit.md": "learning-to-commit",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/protocol-details.md": "protocol-details",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/readset.md": "readset",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/repo-to-skill.md": "repo-to-skill",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/skillopt.md": "skillopt",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/source-manifest.json": "source-manifest",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/references/trace2skill.md": "trace2skill",
+    "workflows/maintenance/skill-evolution-playbook/references/papers-20261015/updates/bounded-updates.md": "bounded-updates"
   }
 }

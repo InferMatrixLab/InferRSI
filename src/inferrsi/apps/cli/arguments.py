@@ -229,6 +229,8 @@ def _optimization_start(start, *, project):
         start.add_argument("--box-profile", type=Path,
                            help="Qualified registered profile for approved Box round reuse")
         start.add_argument("--repo", type=Path, required=True)
+        start.add_argument("--public-sources", action="store_true",
+                           help="Allow the assistant to choose one approved public source")
         start.add_argument("--include", action="append", required=True,
                            help="Project-relative input file/directory; repeat for dependencies")
         start.add_argument("--protocol", type=Path, required=True)
@@ -282,12 +284,15 @@ def _optimization_start(start, *, project):
     start.add_argument("--rounds", type=int, required=True)
     start.add_argument("--max-minutes", type=float, required=True)
     start.add_argument("--evaluation-timeout-seconds", type=float, required=True)
-    start.add_argument("--candidate-pre-check", choices=("l0", "l1"), default=None,
-                       help="Run candidate pre-check gate (l0 static or l0->l1 runtime)")
+    screening = start.add_mutually_exclusive_group()
+    screening.add_argument("--multistage", action="store_true",
+                           help="Use multistage rounds for this session (S0–S4 for services)")
+    screening.add_argument("--candidate-pre-check", choices=("l0", "l1"),
+                           help="Choose static or legacy runtime candidate screening")
     start.add_argument("--l1-probe-timeout-seconds", type=float,
-                       help="L1 runtime probe wall-clock budget per candidate (default 120)")
+                       help="L1 or --multistage S2 probe budget per candidate (default 120s)")
     start.add_argument("--l1-probe-manifest", type=Path, metavar="PATH",
-                       help="Freeze a private device probe manifest for --candidate-pre-check=l1")
+                       help="Freeze a private device probe manifest for l1 or --multistage")
     start.add_argument("--candidate-static-check", action=argparse.BooleanOptionalAction,
                        default=False,
                        help="Check retained candidate snapshots before runtime evaluation")
@@ -313,10 +318,14 @@ def _optimization_start(start, *, project):
     analysis.add_argument("--analysis-policy-file", type=Path,
                           help="Freeze a candidate Analyzer ranking configuration (JSON id, "
                                "version, weights) for this session")
+    from ..integrations.cannbot import CHANNEL_NAME
     from ..integrations.cannbot.project import PLATFORMS
 
-    start.add_argument("--external-source", choices=("cannbot", "mindie-agent"),
-                       help="Freeze one approved external knowledge source for the session")
+    start.add_argument(
+        "--external-source", choices=(CHANNEL_NAME, "mindie-agent"),
+        type=lambda name: CHANNEL_NAME if name == "cannbot" else name,
+        help="Freeze one approved source for the session (cannbot aliases cannbot-knowledge)",
+    )
     start.add_argument("--cannbot-platform", choices=PLATFORMS,
                        help="Opt into CANNBot retrieval on the declared Ascend platform")
     start.add_argument("--evaluation-prefix", default="", help="Quoted allocator argv prefix")
@@ -423,8 +432,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                                    help="Why search should continue after the failed final")
                 stage.add_argument(
                     "--async", dest="async_round", action="store_true",
-                    help="Seal candidate, launch resident Box round in background, and return "
-                         "immediately (non-authoritative submission receipt)",
+                    help="Run a formal Box round in the background. Multistage waits for "
+                         "S0–S3 before returning an S4 submission receipt.",
                 )
         if name == "wait":
             stage.add_argument(
@@ -938,7 +947,8 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     compare.add_argument(
-        "--focus", choices=("knowledge", "inferrsi", "indexer", "analyzer"), default="knowledge",
+        "--focus", choices=("knowledge", "inferrsi", "indexer", "analyzer"),
+        default=argparse.SUPPRESS,  # prepare() supplies the default, report uses the frozen focus.
         help=(
             "Comparison focus: knowledge on/off (default), inferrsi vs plain agent "
             "(two rounds per arm by default), indexer candidate vs baseline "
@@ -949,6 +959,9 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                                               "grade", "collect", "retry", "report"),
                          default="prepare",
                          help="Prepare a new experiment; use its --output for later operations")
+    compare.add_argument("--case-trace", action="store_true",
+                         help="With --action report, also export a private Case Trace JSON "
+                         "and offline Dashboard for this comparison")
     compare.add_argument("--step", type=int, help="Next plain submission number for --action grade")
     compare.add_argument("--description", help="Plain agent's change summary for --action grade")
     compare_base = compare.add_mutually_exclusive_group()
@@ -1848,6 +1861,9 @@ def _session_arguments(commands) -> None:
                          "base URL (requires --model)")
     consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
                          "(default: OPENAI_API_KEY)")
+    consult.add_argument("--search-public", action="store_true",
+                         help="Consult one approved pinned source with a named Chat Completions "
+                              "model and --provider-base-url (Find shortlist only)")
     consult.add_argument("--search-mode", choices=("find", "ripgrep"), default="find",
                          help="Rank with Find (default) or refine up to three literal body "
                          "searches with rg (shortlist only)")

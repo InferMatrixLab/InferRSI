@@ -30,6 +30,11 @@ def select(profile):
             or selected["precision"] not in ("fp16", "bf16", "fp32")):
         raise ValueError("Invalid operator or precision")
     config = {k: profile.get(k) for k in (*fields, "probe_seconds")}
+    for key in ("quantization", "kv_cache_dtype", "engram_cpu_offload"):
+        if key in profile:
+            config[key] = profile[key]
+    if "occurrence_key" in selected:
+        config["occurrence_key"] = selected["occurrence_key"]
     config["visible_device"] = profile.get("visible_device", profile["lease"])
     config["output_initialization"] = "aa55"
     config.update({k: selected.get(k) for k in

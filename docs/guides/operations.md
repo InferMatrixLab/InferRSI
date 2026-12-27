@@ -337,7 +337,13 @@ the Find query. The read-only preflight verifies the checkout root and requested
 revision, searches installed Knowledge locally and returns the pinned
 implementation and verification guide. It exits nonzero when the checkout or
 guide cannot be verified and returns `next_action` for read-only preparation.
-Continue when `native_preflight.status` is `guide_ready` for the requested
+An installed sealed generation returns `guide_ready`. An editable install or
+wheel without a generation returns `source_guide_ready`. The selected skill root
+sets `knowledge_source` to `source_checkout` for the canonical source tree or
+`packaged_data` for bundled data, independently of the target checkout. Both
+use the same reader and omit `knowledge_generation`. `guide_revision` pins the whole skill
+bundle independently of `checkout_commit`. A failed generation check stops
+the command. Continue only when one of these ready states covers the requested
 revision, the guide applies and the requested work is authorized. If the
 checkout or revision cannot be confirmed, report the request and the observed
 checkout and wait for the matching checkout or a confirmed target change.
@@ -1152,8 +1158,8 @@ snapshot pinned at startup. The campaign Dashboard remains available through
   recovery and dashboard generation from the Harness control record.
 - **Check a candidate before evaluation.** Opt in with `--candidate-pre-check=l0|l1`
   (or legacy `--candidate-static-check`) when starting a managed project or
-  benchmark session. See
-  [candidate static checks](candidate-static-check.md) for outcomes and recovery.
+  benchmark session. Choose [multistage rounds](candidate-static-check.md#multistage-screening-for-new-sessions)
+  with `--multistage` at session start for integrated screening and formal evaluation.
 - **Optimize a packaged task.** Follow the [benchmark session workflow](../benchmarks/optimization-benchmarks.md)
   through rounds and independent final retest. By default the initiator prepares,
   dispatches and binds one [fresh native session](native-agent-sessions.md). The

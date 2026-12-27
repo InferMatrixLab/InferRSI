@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "17939c60c85f01015715cb5a74a795aa77576827",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/performance-ceiling-analysis/SKILL.md",
         "sha256": "baeab73fb1fbf09da6ae0930b380720c66d9dc8085f8ccd1fb61381bb894799f"
       },
@@ -316,126 +316,126 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:performance-ceiling-analysis.17939c60.original.navigation",
-          "revision": "sha256:edb3a7b6829b3759543085ec78b743fa96b7b2598c64ae5adab7ec877c5e34c9"
+          "revision": "sha256:ba6c2b9990db7f7c0c9431e2027264f47255b0c9009dcbf5ff99bef06a36a472"
         },
         "decision": {
           "ref": "checkout:performance-ceiling-analysis.17939c60.original.decision",
-          "revision": "sha256:1c3f05f73cf6e9c03fc38e625eafdfde4e2efe20131d9b196d5282a05ba4388d"
+          "revision": "sha256:06e14505f6dce6de73509d5c015a8897f3bb884dfe2c7e795d8df1f20b1ed0ed"
         },
         "procedure": {
           "ref": "checkout:performance-ceiling-analysis.17939c60.original.procedure",
-          "revision": "sha256:e131b0bf8364e17d890c7f0553532841e9c897150271d9c682da7f3fd1497b2a",
+          "revision": "sha256:f622b851a42565f223f56c092a806889462398d01337060e9b68ff2651526954",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:performance-ceiling-analysis.17939c60.original",
-          "revision": "sha256:84315a4ec3943cff5084f1973d134e113925ab03d5908c0f917f4eeca7697c89"
+          "revision": "sha256:09c30fb2106cfef92b161c23f7f4d9e34eea4b0c1725a28bbeba6c253d7a3f30"
         },
         "acceptance-criteria": {
           "ref": "checkout:performance-ceiling-analysis.17939c60.acceptance-criteria",
-          "revision": "sha256:2ef1e96ed78ddc3c7ae6f0738470f6d81dfaf2a35a591f3def743a3ba6b15745"
+          "revision": "sha256:3c2a066efed539f87a3777c038fcdcd22e67f1761e7442b81914296e00c94f91"
         },
         "flexgen-offload-feasibility": {
           "ref": "checkout:performance-ceiling-analysis.flexgen-offload-feasibility",
-          "revision": "sha256:a13c62fbf422d04f8c797cd14b1d84c34f73af521a2d672090e06200b6a18895"
+          "revision": "sha256:df4d382dd0a490b4c706edfe4390f1bc2c0e7343709cb089244b5cff22b404ff"
         },
         "huggingarch-checkpoint-anchor": {
           "ref": "checkout:performance-ceiling-analysis.huggingarch-checkpoint-anchor",
-          "revision": "sha256:cdd6a5150b6c5642f60a7ee8c43510bfd0288929c64703c07476f8f20877121a"
+          "revision": "sha256:94285873b1fc24a69763aff99a09b847d3580495dfa4ed6522ad452ecad2a5e9"
         },
         "huggingarch-source-identity": {
           "ref": "checkout:performance-ceiling-analysis.huggingarch-source-identity",
-          "revision": "sha256:5331b19c9c9a14933e76746a258379be6004f2b340c67b65e2b3a672aa12d76f"
+          "revision": "sha256:bcc1d9cc62880fa795803ec985be13638c68792ba8436a138e08e6fa3371aaaa"
         },
         "mooncake-prefix-reuse-feasibility": {
           "ref": "checkout:performance-ceiling-analysis.mooncake-prefix-reuse-feasibility",
-          "revision": "sha256:94ee02bf1bc8657fda0d7d144d1b502e5264cb062d2dc86da43e2c871e9e7f8a"
+          "revision": "sha256:ee2cb19fdccffd90b7821c3d913f163140e4116d00f9b3976191c8fceac5070d"
         },
         "integration-notes": {
           "ref": "checkout:performance-ceiling-analysis.integration-notes",
-          "revision": "sha256:3df77f18897d9ebe1fd70b978b0c943774f438c013bcc4437f3d23ab8cd36a7f"
+          "revision": "sha256:43c99a8dbf18464d81a6606fcfc92b3e5c1c11a234959ac53aefedd8ac01f9be"
         },
         "mechanisms": {
           "ref": "checkout:performance-ceiling-analysis.mechanisms",
-          "revision": "sha256:86ba55c90f98a8fc186587db69a33d2b792f9c389a75a95e5e257b04e3f12063"
+          "revision": "sha256:bc8a99daa77e19b00064855d4b28cc2442a6ef4b6f72c9440a35f65f66d12fa6"
         },
         "readme": {
           "ref": "checkout:performance-ceiling-analysis.readme",
-          "revision": "sha256:2f1c8bf9c8a354a694af151eccd439c8e23025c967919b803b640f5ead980dd7"
+          "revision": "sha256:43c4a55a658f50bfb509c650b0163fd5ea75b962d11e787bf7752b6eb4bb471d"
         },
         "readset": {
           "ref": "checkout:performance-ceiling-analysis.readset",
-          "revision": "sha256:eb380974eb997424f7d6ba011a1362c78bf0f44e0b8093f5327d48d5cb0c9c0c"
+          "revision": "sha256:e493e6b640daac2474096711f24ae016b65351ee859f58e0a079f49a2b827f9a"
         },
         "static-checks": {
           "ref": "checkout:performance-ceiling-analysis.static-checks",
-          "revision": "sha256:5e3ad8ca80c51f37a2c52abec4d32e47b4bb5597b9dc62be3995c42b2a140685"
+          "revision": "sha256:07caf44aa6345e8aa0bdfdc7a80a0953d245d562abc34cfb8482311407548b66"
         },
         "decision-cases": {
           "ref": "checkout:performance-ceiling-analysis.decision-cases",
-          "revision": "sha256:a299df22fb0f35addffc5affca7b751f25cf76a35e6fa238a619d9d58043b6ab"
+          "revision": "sha256:40a03512390f4f730b898308529ee8afb72a333aa4c895f9129ef2c2403e32df"
         },
         "govern-optimization-experiments-procedure": {
           "ref": "checkout:performance-ceiling-analysis.govern-optimization-experiments-procedure",
-          "revision": "sha256:04c731912cc3654ff42724476b637b0cb9f9e096b5e34c1de0e4b8c4c826380b"
+          "revision": "sha256:4338b37bf1643d8baa8e30b0677b20454b9c3d74831d195b6614df624c75c96e"
         },
         "govern-optimization-experiments-source-notes": {
           "ref": "checkout:performance-ceiling-analysis.govern-optimization-experiments-source-notes",
-          "revision": "sha256:eafee491545b04c63711b701daac6c9eb1f36b44f92968c683a98d75547c7c3f"
+          "revision": "sha256:0f37ef686401865312c337e23b1640382b026cbab05b7045b79c4805bce75a8d"
         },
         "bounds-predictions-and-decisions": {
           "ref": "checkout:performance-ceiling-analysis.bounds-predictions-and-decisions",
-          "revision": "sha256:cd60879b8b2661793918b9d337b27034393d80deec7ac70316826d21b54f158a"
+          "revision": "sha256:6487fd4b5338ae623942cc5cdff20c9e96bafa7a699209245a618afd936f5e80"
         },
         "redirect-cross-layer-optimization-procedure": {
           "ref": "checkout:performance-ceiling-analysis.redirect-cross-layer-optimization-procedure",
-          "revision": "sha256:95f56b19efa699d13746ad65f97ceafb0006376dff7bc6676f3cbe62e9589e2f"
+          "revision": "sha256:2d5640a91e28473e5b24de0d9ec6542c2fdc72aa15881549ad91a6e7f898bfed"
         },
         "redirect-cross-layer-optimization-source-notes": {
           "ref": "checkout:performance-ceiling-analysis.redirect-cross-layer-optimization-source-notes",
-          "revision": "sha256:6c4e5cf9da7785c38bfefd30ef1830414f54c89aa6bbdcff095c9b9ff3f95faa"
+          "revision": "sha256:27308be776f5e3c1d57f6b745f1e8cb26d550ab7c00da84eb24a87655cb0666e"
         },
         "agentic-kernel": {
           "ref": "checkout:performance-ceiling-analysis.agentic-kernel",
-          "revision": "sha256:513ae85fc069530640869782dd07c01682bad052f9fab6c314724c7340731714"
+          "revision": "sha256:de9bbcd9166e9220c7b7a8f190ac5430824ff0b5db2b3c4b447d90c98f60d4ca"
         },
         "flashvector": {
           "ref": "checkout:performance-ceiling-analysis.flashvector",
-          "revision": "sha256:633950c2d389ed7b6bf8ad70d35bb4312b731ebb5725f2057b475e8ffc00084f"
+          "revision": "sha256:9c031e84c2e19d0a99c46f6948734c61e48216621993cef512c9c88a4bae1fdc"
         },
         "inferencebench": {
           "ref": "checkout:performance-ceiling-analysis.inferencebench",
-          "revision": "sha256:acf679562a204b265c0e8f0952aae9bc02d67c09855c15cbe450c2d7d221cf28"
+          "revision": "sha256:cd970e1d4f52dea2128e093d90b634e5a2251e96bc31a791a811a2c6b4cf6209"
         },
         "prior-coverage": {
           "ref": "checkout:performance-ceiling-analysis.prior-coverage",
-          "revision": "sha256:edfd020b066d000e5c25e330fe1eff1821da58815a61d954539c905045697c31"
+          "revision": "sha256:52a53ba34cf5bbd307d54b001aa925a1c692a0776548e041a3136fcd485b8de6"
         },
         "vidur": {
           "ref": "checkout:performance-ceiling-analysis.vidur",
-          "revision": "sha256:07d4e7c12905f0d82cc78505f299857b2711a2a54f1131325827107f7b8041c0"
+          "revision": "sha256:9d6ef6decc40f47675d8fa0a17a84b1cf7bf04cedcc0d82bfaec2dd1ec22c825"
         },
         "roofline-contract": {
           "ref": "checkout:performance-ceiling-analysis.roofline-contract",
-          "revision": "sha256:4b9d7157be4040456481decfb1e8812adc4a76d52eabbc76a888d1a0c8b4009b"
+          "revision": "sha256:a53a7270ed97e621782abfb7e48fe8f17be7f65e115a7035e4724371ceb3ff47"
         },
         "roofline-example": {
           "ref": "checkout:performance-ceiling-analysis.roofline-example",
-          "revision": "sha256:04efdc7b904178223347774d1fee1d1abe98525be668489805758582c711cabc"
+          "revision": "sha256:f0999f394ba9d57f988f1fbd1d0340787ca54e45fb2f6a7bcbb6362804f0c41d"
         },
         "xllm-pd-handoff": {
           "ref": "checkout:performance-ceiling-analysis.xllm-pd-handoff",
-          "revision": "sha256:3762448c764cb47b835334ba61c055ba017ab539e329110088fa022f6fe92baf"
+          "revision": "sha256:1ca219e079cd04b03780ad214b77fc82394a803407d8d7d1cd2a7e2eecb34bc7"
         },
         "roofline": {
           "ref": "checkout:performance-ceiling-analysis.roofline",
-          "revision": "sha256:4a11baa340a9cc6fdb5ef204c8ca0b48fddc324375f8389ff48ed98e49b132d4"
+          "revision": "sha256:dc0b103402701ae8ae39b54b61808b45db382e95f1196826fcd89bbdc8a92380"
         },
         "sm90-sm100-operator-sol": {
           "ref": "checkout:performance-ceiling-analysis.sm90-sm100-operator-sol",
-          "revision": "sha256:e8157f8077eab2dde472a222048d51d0e9ea956c8f459a2543fc154777248d90"
+          "revision": "sha256:bed02560abf79b29b5da4504449bb3225d532ba90b148c6cd3b3e0f36d03d3d5"
         }
       },
       "routes": {

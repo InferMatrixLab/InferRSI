@@ -108,8 +108,7 @@ metadata:
         "references/source-readset.json"
       ],
       "references": [
-        "../../../platforms/host/host-memory-management/SKILL.md",
-        "../dcp-async-save-performance/SKILL.md"
+        "../../../platforms/host/host-memory-management/SKILL.md"
       ],
       "applicability": {
         "scope": "Major user workflows and selected deep mechanisms of pinned pytorch/pytorch source; exact device/operator qualification remains task-specific.",
@@ -189,10 +188,9 @@ spans from tree inventory. [Script disposition](references/source-script-map.md)
 explains bundled helpers and excluded source tooling.
 
 Existing owners remain authoritative for their focused procedures:
-[host memory management](../../../platforms/host/host-memory-management/SKILL.md)
-and [DCP async save performance](../dcp-async-save-performance/SKILL.md).
-Their source revisions and evidence stay independent; following a link does not
-update their pins or qualify the current PyTorch snapshot.
+[host memory management](../../../platforms/host/host-memory-management/SKILL.md).
+Its source revision and evidence stay independent; following a link does not
+update its pin or qualify the current PyTorch snapshot.
 
 Read [notices](references/notices.md) before redistribution. This InferRSI
 package preserves the AREX operating-role, visibility and repository-license

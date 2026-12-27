@@ -74,6 +74,14 @@ def test_gap_drains_and_admission_is_generation_bound():
         with pytest.raises(BoxError, match="closed"):
             proxy.forward(COMPLETION, {}, deadline, lambda *_: None, stage="first")
         assert proxy.finish("next", deadline) == 0
+        assert proxy.begin("audited")
+        with pytest.raises(HTTPError) as caught:
+            urlopen(Request(url, data=b"[]"), timeout=4)
+        assert caught.value.code == 400
+        assert request() == b"done"
+        audit = {}
+        assert proxy.finish("audited", deadline, audit=audit) == 1
+        assert audit == {"admitted_requests_delta": 2, "failed_requests_delta": 1, "in_flight": 0}
     finally:
         assert proxy.close(deadline)
 

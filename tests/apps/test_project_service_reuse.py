@@ -150,6 +150,7 @@ if observed != "missing":
             ],
             "metric_key": "metrics.latency", "unit": "ms", "max_drift_pct": 5,
             "check_point": "before_comparison",
+            "timeout_seconds": 2 * config["sampling"]["stage_timeout_seconds"],
         },
     }
     campaign["config"].write_text(json.dumps(config))

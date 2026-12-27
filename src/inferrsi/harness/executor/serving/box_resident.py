@@ -24,6 +24,7 @@ from inferrsi.box.protocol import BoxError, runtime_manifest_digest, source_hash
 from ...records import service_io
 from ...records.artifact_primitives import file_lock
 from ...records.atomic_json import atomic_write_json, durable_write_json
+from .._private import command_prefix
 from ..device_lease import DeviceLease, LeaseError
 from .box_search import (
     BoxSearchError,
@@ -715,7 +716,7 @@ def _run_stop_command(stop_meta: dict | None, timeout: float) -> bool:
     result_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         completed = subprocess.run(
-            argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+            [*command_prefix(env), *argv], cwd=cwd, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=max(1.0, timeout), check=False,
         )

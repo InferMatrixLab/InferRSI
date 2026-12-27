@@ -1,7 +1,6 @@
 """Compare both Casebook guides against the decisions observed from the released wheel."""
 
 import json
-import shutil
 from pathlib import PurePosixPath
 from zipfile import ZipFile
 
@@ -11,6 +10,11 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     BASELINE,
@@ -67,9 +71,10 @@ def directory_sources(root, files):
     author, release = case_sources(root, files)
     for ref in DIRECTORIES:
         name = ref.partition(":")[2]
-        for directory, filename in (("atoms", f"{name}.original.json"),
-                                    ("compositions", f"{name}.json")):
-            shutil.copyfile(ATOMS.parent / directory / filename, author / directory / filename)
+        stage_historical_atom(ATOMS / f"{name}.original.json", author, release)
+        composition = ATOMS.parent / "compositions" / f"{name}.json"
+        declaration = stage_historical_composition(composition, author)
+        revise_composition_nodes(author, release, declaration, composition)
     return author, release
 
 

@@ -279,6 +279,7 @@ benchmark session. Results are copied out before cleanup. Run
 | [experiments/mindie_diagnosis.py](experiments/mindie_diagnosis.py) | module | Compatibility launcher for [inferrsi mindie import](../docs/examples/mindie-diagnosis.md). Retire after one release cycle without regressions | — |
 | [experiments/parallel_round.py](experiments/parallel_round.py) | file | Coordinate a synthetic round with local processes and files | `parallel_round.py` |
 | [experiments/qwen_http_container.sh](experiments/qwen_http_container.sh) | shell | Run a Qwen HTTP measurement or open a session workspace on Ascend | — |
+| [experiments/minimax_h3_container.sh](experiments/minimax_h3_container.sh) | shell | Prepare the pinned MiniMax-H3 image and engine, measure a baseline or open an Ascend A2 optimization session | — |
 | [experiments/realtime_venus_lifecycle.py](experiments/realtime_venus_lifecycle.py) | file | Send audio over WebSocket and report protocol outcomes | `realtime_venus_lifecycle.py` |
 | [experiments/reproduce_external_skill.py](experiments/reproduce_external_skill.py) | file | Reproduce a pinned synthetic Git skill over loopback | `reproduce_external_skill.py` |
 

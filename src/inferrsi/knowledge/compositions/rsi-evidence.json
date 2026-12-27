@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/workflows/governance/rsi-evidence/SKILL.md",
         "sha256": "5edd2bd544da050d2688f37c85ae6e7927eaee24af764e3c96b6cec04982990a"
       },
@@ -68,54 +68,54 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:rsi-evidence.original.navigation",
-          "revision": "sha256:600c6680f42d521eee9727f7aea197b6be3d669ae7e96337b5dcd45f7190079a"
+          "revision": "sha256:c33f2f648c1f337760846189335599731984342cd35bd12b9f1d4dda70d1a1d4"
         },
         "decision": {
           "ref": "checkout:rsi-evidence.original.decision",
-          "revision": "sha256:e6dfa4f199733096bddec10f7024c25c0b030065c09a21cb970653150abc4e0b"
+          "revision": "sha256:c22a0dc4529e55a529b9770918ab3eaf72c05d4588a4678cfda430f3be0eb24a"
         },
         "procedure": {
           "ref": "checkout:rsi-evidence.original.procedure",
-          "revision": "sha256:5d9ccfa49ac55d3855b7c6af41142be3371c57f7e72602217eb8b6efb4164307",
+          "revision": "sha256:22edb4ded210164b4784722539de1f582398359cf195c609d7526986cbf5cd4c",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:rsi-evidence.original",
-          "revision": "sha256:8f1f5835e75528adc8668a3b114b23b4270fb40e6deea596eb68dc8de8018df7"
+          "revision": "sha256:91b2ba57a7f0b36a0d5357b74914dca79205d825275aba53adb636db5c13a376"
         },
         "license": {
           "ref": "checkout:rsi-evidence.license",
-          "revision": "sha256:9e9faea75bf047ee5bbf25c0ba4d98c624d293425c54015b8f25969d9ea82e1a"
+          "revision": "sha256:80abb4f5faa191d13caa1c1902dc751be4b7c9a0676bb3af92f7fef02f66134d"
         },
         "license-mit": {
           "ref": "checkout:rsi-evidence.license-mit",
-          "revision": "sha256:21f15fa81cb5c361df0046d879f9615a2b5bb279c5be2e347662817cb60ad6e7"
+          "revision": "sha256:7bf2136f3a2846b6c05f9206906a1f68de0ff60be597089073a819492c50e82c"
         },
         "notice": {
           "ref": "checkout:rsi-evidence.notice",
-          "revision": "sha256:e8996f7f4f4b0280ae9c18f122fbd8534fca62a805577602622bf86586b153b7"
+          "revision": "sha256:abc1aca96d91c16587114e25562bb25d20c837580fcfcfb931fb6ed6ffa7278f"
         },
         "readme": {
           "ref": "checkout:rsi-evidence.readme",
-          "revision": "sha256:e875756b5c56185ee85aeaa47efa830c7d2bdbd8703367a955b65dc68e4696e5"
+          "revision": "sha256:6e831c6e808fa558714b6c2f46b771f0f72ee1db78390abe29db51da27d58592"
         },
         "decision-cases": {
           "ref": "checkout:rsi-evidence.decision-cases",
-          "revision": "sha256:49e195212a299d9551a4d13b6d6ff6455d2b05053181ce491d0bb5de8f7389b7"
+          "revision": "sha256:19d316d3a7243daeaed99099270d18a3c2aaa822fe2c32759c8c48f4ff63d0a0"
         },
         "mechanisms": {
           "ref": "checkout:rsi-evidence.mechanisms",
-          "revision": "sha256:77f19cd5b5c1888471a31080c45cf465ae6907f054dcf1f209ea5545bbbb6d9f"
+          "revision": "sha256:4753a036ef1a3d3fb55fbd31e5d25ee0b007d2f977bba65d85ab541a1ec3424e"
         },
         "source-ledger": {
           "ref": "checkout:rsi-evidence.source-ledger",
-          "revision": "sha256:e5b5ffda7a73de20b30593ec591922b3f2f579cb9bb0e569488b0d5bb35d56b6"
+          "revision": "sha256:043653b16f26f9d058b729c0f6341be55a8e674a644ed75012e428a394968cc0"
         },
         "omni-experiments": {
           "ref": "checkout:rsi-evidence.omni-experiments",
-          "revision": "sha256:d9a3e28875876aa26b0d66700ddf9455b00807c9bb38b362eb33b173f1b79980"
+          "revision": "sha256:fbabcecdc961438df53eaf6386f6e7412295b56dca0ac3db693303d2ba6f16ae"
         }
       },
       "routes": {

@@ -161,6 +161,16 @@ Harness 没有常驻 Agent 驱动。Agent 逐次调用这些操作，代码在�
 
 ## 普通项目怎么接入
 
+在 `session start project` 选择评测模式，后续沿用同一套 `baseline`、`round` 和 `final` 流程。
+
+| 模式 | 入口 | 评测方式 |
+| --- | --- | --- |
+| 一次性命令 | 任务的测量和质量命令 | 按原协议执行顺序评测或 AB/BA |
+| Managed | `--evaluation-config` | 按服务协议执行预热、采样和质量检查 |
+| [多级筛选](candidate-static-check.md#multistage-screening-for-new-sessions) | 创建会话时加 `--multistage` | 同一份快照完成分级检查。受管服务默认使用 [S4 矩阵](service-reuse-campaigns.md#s4-request-matrix)，一次性命令和题库保留任务评测器 |
+
+多级模式默认关闭。仅正式 Box 服务轮次支持 `session round --async`。多级模式会等 S0 至 S3 完成或按规则跳过，进入 S4 后可准备下一份草稿。等 `session wait --attempt ID --until settled` 确认实际父版本后再提交。
+
 ### Default sequential evaluation
 
 New project sessions measure A once per reference epoch, then measure B, C and

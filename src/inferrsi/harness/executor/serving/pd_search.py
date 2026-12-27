@@ -34,6 +34,7 @@ from .box_search import (
     NativeVllmBoxSearch,
     RuntimeBoxRoundAdapter,
 )
+from .hardware import normalize_pd_plan
 
 _VISIBLE = {"ASCEND_RT_VISIBLE_DEVICES", "ASCEND_VISIBLE_DEVICES", "NPU_VISIBLE_DEVICES"}
 _PREFILL_KEYS = {
@@ -60,23 +61,6 @@ def is_valid_pd_module(module: str, module_path: str, role: str = "worker") -> b
         and not module.startswith("vllm_ascend.distributed.kv_transfer.")
         and module_path == module.replace(".", "/") + ".py"
     )
-
-
-def normalize_pd_plan(plan, *, error_cls=ValueError) -> tuple[tuple[str, str, dict], ...]:
-    """Normalize a 1P1D or xPyD plan into ordered ``(instance_name, role, row)`` tuples."""
-    if not isinstance(plan, dict) or P not in plan or D not in plan:
-        raise error_cls("invalid PD device or transport declaration")
-    instances: list[tuple[str, str, dict]] = []
-    for role in (P, D):
-        entry = plan[role]
-        if isinstance(entry, dict):
-            instances.append((role, role, entry))
-        elif isinstance(entry, list) and entry and all(isinstance(item, dict) for item in entry):
-            for idx, item in enumerate(entry):
-                instances.append((f"{role}-{idx}", role, item))
-        else:
-            raise error_cls("invalid PD device or transport declaration")
-    return tuple(instances)
 
 
 def pd_devices_map(plan) -> dict[str, list[int]]:

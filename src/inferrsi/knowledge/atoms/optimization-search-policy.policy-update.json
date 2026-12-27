@@ -34,7 +34,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/planning/optimization-search-policy/references/papers-20261015/updates/optimization-search-policy.md",
         "sha256": "d3db44fa9a6831b86a02c638b323ed943e69fe256866213f10d68c72d762879e"
       },

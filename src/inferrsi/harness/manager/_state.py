@@ -19,7 +19,8 @@ from .. import analyzer, evaluator
 from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _l1_timing as timing
-from ..evaluator import reference_guard
+from ..evaluator import _screening, reference_guard
+from ..evaluator.service_evidence import service_round_choice
 from ..executor import TaskProtocolError, _service_snapshot_git, candidates
 from ..executor._ordinary import validate_frozen_files
 from ..indexer import find as indexer_find
@@ -79,6 +80,18 @@ def _baseline_candidate(plan):
 
 def initialize(root: Path, plan: dict) -> dict:
     plan["diagnosis_required"] = True
+    if plan.get(static_round.LEVEL_KEY) == "multistage":
+        config = plan[static_round.CONFIG]
+        static_round.freeze_precision(root, plan)
+        config["s2"] = "device" if "l1_manifest_id" in config else "task"
+        if plan.get("task_source") == "project" and not service_io.is_service_record(plan):
+            plan["evaluation_settings"]["multistage"] = True
+        if service_io.is_service_record(plan):
+            settings = plan["evaluation_settings"]
+            plan["mindie_history_by_epoch"] = True
+            if (settings.get("verify_cold_operator") is True
+                    and settings["protocol_id"] == "ascend-hotspot-cold-v2"):
+                config["s2"] = "cold_operator"
     if plan.get("schema_version") == 4:
         from . import _sequential_project as sequential
 
@@ -1271,6 +1284,9 @@ def _settle(root, plan, state, pending, execution, assess, *, static_rejection=N
                     raise ValueError("The task must supply the measured baseline objective")
     except (Exception, SystemExit) as error:
         assessment = _failure(error)
+    assessment = _screening.finalize(
+        pending, assessment, task_checks=(pending.get("pre_check") or {}).get("task_checks"),
+    )
     score = assessment.get("score")
     # Normalized so every record carries the key, even for a scoreless ineligible round.
     assessment["score"] = score if assessment["status"] == "completed" else None
@@ -1443,7 +1459,13 @@ def _dispatch_downstream_after_precheck(root, plan, state, pending, assess, dead
             validate_frozen_files(root / "frozen", plan["frozen_files"])
         except (OSError, ValueError) as error:
             return _reject_frozen_attempt(root, plan, state, error)
-    dispatch = worker.dispatch(root, pending, deadline)
+    if service and pending.get("async_round"):
+        directory = service_io.safe_path(root, relative)
+        dispatch = worker._dispatch_state(directory, pending["attempt_id"], deadline)
+        if dispatch is None:
+            return async_round.submit(root, pending)
+    else:
+        dispatch = worker.dispatch(root, pending, deadline)
     if dispatch == worker.EXPIRED:
         return _stop_static_round(root, plan, state, pending)
     if dispatch == "running":
@@ -1618,7 +1640,13 @@ def _advance_pre_check(
     pc = pending[static_round.PRE_CHECK]
     if pc.get("timing_refusal"):
         return status(root)
-    modern = timing.versioned(plan[static_round.CONFIG])
+    config = plan[static_round.CONFIG]
+    modern = timing.versioned(config)
+    if plan.get(static_round.LEVEL_KEY) == _screening.LEVEL and (
+        not modern or pc.get("candidate_pre_check") != _screening.LEVEL
+        or config["level"] != _screening.LEVEL or pc.get("s2") != config["s2"]
+    ):
+        raise timing.Refusal("conflicting_screening_plan")
     frozen = l1_round.load(root, plan, pending) if modern else None
     if state.get("integrity_error") and not frozen:
         return _reject_frozen_attempt(root, plan, state, state["integrity_error"])
@@ -1660,18 +1688,20 @@ def _advance_pre_check(
             handoff is None
             and not owns_scan_lock
             and cancelled_at is None
-            and pc["deadline"] <= now < outer_deadline
+            and (pc.get("scan_started") or pc["deadline"] <= now < outer_deadline)
         ):
-            # Coordinate with an in-flight scanner before timeout while outer budget holds.
             try:
                 with file_lock(service_io.safe_path(directory, static_round.SCAN_LOCK)):
                     handoff = static_round.read_l0_handoff(root, pending)
             except BlockingIOError:
                 return status(root)
+        if handoff is None and pc.get("scan_started"):
+            handoff = {"status": "cleanup_unverified"}
         admitted = None
         completed_at = None
         if handoff is not None:
-            static_round.persist_l0_handoff(root, pending, handoff)
+            if not owns_scan_lock:
+                static_round.persist_l0_handoff(root, pending, handoff)
             admitted = static_round.admit_handoff(pending, handoff, now=now)
             completed_at = admitted.get("completed_at")
         handoff_audit = {}
@@ -1870,6 +1900,10 @@ def _advance_pre_check(
         return _settle_pre_check_rejection(root, plan, state, pending, assess, pc["feedback"])
     if not pc["allow_downstream"]:
         return _stop_static_round(root, plan, state, pending)
+    if (owns_scan_lock and frozen and pc.get("candidate_pre_check") == _screening.LEVEL
+            and "mindie_screening" in plan.get("evaluation_settings", {})
+            and not plan.get("box_round") and pc.get("s2") != "device"):
+        return None
     return _dispatch_downstream_after_precheck(
         root, plan, state, pending, assess, outer_deadline
     )
@@ -1925,6 +1959,8 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                 inputs = static_round.inputs(root, plan, pending)
                 options = static_round.scan_options(plan, pending)
                 l0_deadline = pc["deadline"]
+                if options.get("require_cleanup"):
+                    pc = static_round.persist_pre_check(root, state, pending, scan_started=True)
                 scan_pending = {**pending, static_round.PRE_CHECK: dict(pc)}
             elif pc["phase"] == "l1_running":
                 dispatch_args = (
@@ -1959,22 +1995,28 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                         pc["l1_deadline"],
                         min(pc["evaluation_deadline"], pc["search_deadline"]),
                     )
+            if pc["phase"] == "settled":
+                from ..executor.serving import _mindie
 
+                _mindie.predict(root, plan, pending)
+
+        if not observed.get("async_round"):
+            scanner.close()
+        if dispatch_args is not None:
+            l1_worker.dispatch(root, *dispatch_args)
+        if dispatch_args is not None or pc["phase"] == "settled":
+            with _reacquire_session(root, lock_deadline):
+                plan, state = _control(root)
+                pending = state["pending"]
+                if not pending or pending["path"] != observed["path"]:
+                    return status(root)
+                result = _advance_l1_round(root, plan, state, pending, assess)
+                if result is not None:
+                    return result
     if wait_l0_deadline is not None:
         return _wait_for_l1_static_deadline(
             root, observed["path"], wait_l0_deadline, lock_deadline, assess
         )
-
-    if dispatch_args is not None:
-        l1_worker.dispatch(root, *dispatch_args)
-        with _reacquire_session(root, lock_deadline):
-            plan, state = _control(root)
-            pending = state["pending"]
-            if not pending or pending["path"] != observed["path"]:
-                return status(root)
-            result = _advance_l1_round(root, plan, state, pending, assess)
-            if result is not None:
-                return result
     return status(root)
 
 
@@ -1992,7 +2034,12 @@ def continue_static_round(root, view, assess=None, *, cancel=None):
     if cancel is not None and not cancel.strip():
         raise ValueError("Record a reason to cancel the static check")
     if has_l1:
-        return _continue_l1_round(root, view, assess, cancel=cancel)
+        result = _continue_l1_round(root, view, assess, cancel=cancel)
+        if result.get("status") == "submitted":
+            return async_round.wait_service_round(
+                root, attempt_id=result["attempt_id"], submission=result,
+            )
+        return result
     lock_deadline = time.monotonic() + view["remaining_seconds"]
     with ExitStack() as scanner:
         with _reacquire_session(root, lock_deadline):
@@ -2537,7 +2584,9 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
         _require_writable_service(plan)
     executor.validate_service_settings(plan["evaluation_settings"])
     active_plan = _retained_service_plan(root, plan, state)
-    executor.validate_service_conditions(state["conditions"])
+    executor.validate_service_conditions(
+        state["conditions"], adapter=active_plan["evaluation_settings"].get("box_adapter")
+    )
     candidates.members(service_io.safe_path(root, plan["baseline_path"]))
     diagnoses = _diagnosis_index(state)
     for attempt in state["attempts"]:
@@ -2572,7 +2621,8 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
             retained = None
         if observed_contexts is not None:
             observed_contexts[path] = retained
-    default_cleanup_stage = None if static_round.effective_level(plan) == "l1" else "runtime"
+    level = static_round.effective_level(plan)
+    default_cleanup_stage = None if level in ("l1", _screening.LEVEL) else "runtime"
     for event in state["recovery_events"]:
         if event["kind"] == "cleanup_inspection":
             proof = service_io.read(service_io.safe_path(root, event["path"]))
@@ -2946,6 +2996,7 @@ def _service_status(root, plan, state):
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
         "allocated_rounds": len(state["rounds"]),
         "round_limit": plan["round_limit"],
+        **({"s4_policy": plan["s4_policy"]} if "s4_policy" in plan else {}),
         **stages.report(plan, state, remaining),
         "remaining_seconds": remaining,
         "remaining_search_seconds": max(0, remaining - plan["final_reserve_seconds"]),
@@ -3021,6 +3072,7 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
         **service_io.execution_plan_view(plan),
         **_service_guard_view(state),
         **stage,
+        **({"s4_policy": plan["s4_policy"]} if "s4_policy" in plan else {}),
         "planned_rounds": plan["round_limit"],
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
         "selected_candidate": state["best"],
@@ -3069,21 +3121,9 @@ def _service_establish_guard(plan, state):
         state["reference_block_reason"] = None
 
 
-def _service_round_choice(plan, state, record):
-    if record["assessment"]["verdict"] != "PASS":
-        return None, False
-    execution = record["execution"]
-    choice = evaluator.service_choice(record, execution)
-    reference = state["best"]
-    return choice, reference is None or evaluator.prefer_service_measurements(
-        plan["evaluation_settings"], choice["measurements"]["values"],
-        reference["measurements"]["values"],
-    )
-
-
 def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None):
     from .. import executor
-    from ..executor.serving._attempt import SHORT_CHECK_DOMAIN_CLEAR, discard_short_check_workspace
+    from ..executor.serving._attempt import COMMAND_DOMAIN_CLEAR, discard_short_check_workspace
 
     if state["pending"] is None or state["pending"]["attempt_id"] != pending["attempt_id"]:
         raise ValueError("Pending attempt identity mismatch")
@@ -3164,10 +3204,12 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         if plan.get("comparison", {}).get("reference_guard", {}).get("short_check")
         else {}
     )
-    if short_checks and (
-        any(domain not in SHORT_CHECK_DOMAIN_CLEAR for domain in short_checks.values())
+    checks_pending = short_checks and (
+        any(domain not in COMMAND_DOMAIN_CLEAR for domain in short_checks.values())
         or not _service_cleanup_confirmed(root, state, {**pending, "execution": execution})
-    ):
+    )
+    if checks_pending or (plan.get(static_round.LEVEL_KEY) == _screening.LEVEL
+                          and stages.preparation_pending(root, pending)):
         state["state"] = "blocked"
         atomic_write_json(root / "state.json", state)
         return _service_command_result(root, plan, state, execution)
@@ -3186,6 +3228,7 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         record["box_recovery"] = attempt_recovery.capture_box(root, pending, transactions)
     reason = evaluator.service_settlement_reason(
         root, plan, state, record, operator=stages.operator_verifier(plan),
+        task_checks=(pending.get("pre_check") or {}).get("task_checks", ()),
     )
     if reason:
         record["assessment_before_settlement"] = record["assessment"]
@@ -3201,7 +3244,7 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
     if guard_reason in reference_guard.REFERENCE_BLOCK_REASONS:
         state["reference_block_reason"] = guard_reason
     if kind == "round":
-        choice, record["selected"] = _service_round_choice(plan, state, record)
+        choice, record["selected"] = service_round_choice(plan, record, state["best"])
         handoff = record["execution"].get("box", {}).get("handoff")
         if handoff is not None and handoff["retained"] != record["selected"]:
             from ._service_search import retire_idle_resident
@@ -3270,7 +3313,7 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
         state["state"] = "blocked" if verdict == "INCONCLUSIVE" else "active"
         if verdict == "PASS":
             state["stagnation"].update(consecutive=0, notified=False)
-        elif verdict != "INCONCLUSIVE":
+        elif verdict != "INCONCLUSIVE" and guard_reason != "s4_early_stop":
             stagnation = state["stagnation"]
             stagnation["consecutive"] += 1
             policy = plan["evaluation_settings"]["stagnation"]
@@ -3420,14 +3463,17 @@ def _service_execute(
             "role": "baseline",
             "reference_kind": reference_kind,
             "parent": None,
-            "initial": None,
+            "initial": (references[0] if reference_kind == "parent"
+                        and "s4" in plan["evaluation_settings"]["sampling"] else None),
         }
         result = stages.execute_attempt(root, subdir, plan, job, deadline)
         runs.append(result)
         cleaned, valid = evaluator.service_reference_result(
             root, subdir, plan, job, result, operator=stages.operator_verifier(plan),
         )
-        if not valid or result["assessment"]["verdict"] != "PASS":
+        if (not valid or result["assessment"]["verdict"] != "PASS"
+                or (label == "baseline" and plan.get(static_round.LEVEL_KEY) == _screening.LEVEL
+                    and stages.preparation_pending(root, pending))):
             reason = result["assessment"]["reason"]
             return {
                 "assessment": evaluator.service_assessment(
@@ -3474,12 +3520,12 @@ def _service_cleanup_confirmed(root, state, attempt):
 
 
 def _service_short_check_domains(root, attempt, execution=None):
-    from ..executor.serving._attempt import short_check_domain
+    from ..executor.serving._attempt import command_domain
 
     domains = {}
     for suffix in ("", "/baseline", "/parent"):
         directory = service_io.safe_path(root, attempt["path"] + suffix)
-        domain = short_check_domain(directory)
+        domain = command_domain(directory, "execution", "short-check")
         if domain is None:
             record = execution if not suffix else None
             path = service_io.safe_path(directory, "execution/execution.json")
@@ -3499,7 +3545,7 @@ def _service_short_check_domains(root, attempt, execution=None):
 
 def _service_validate_cleanup(root, attempt, proof, *, stage="runtime"):
     from ..executor import process_group_empty
-    from ..executor.serving._attempt import SHORT_CHECK_DOMAIN_CLEAR
+    from ..executor.serving._attempt import COMMAND_DOMAIN_CLEAR
 
     if (
         attempt is None
@@ -3532,7 +3578,9 @@ def _service_validate_cleanup(root, attempt, proof, *, stage="runtime"):
         if (not service_io.positive_number(accepted_at)
                 or not accepted_at < proof["observed_at"] <= time.time()):
             raise ValueError(f"Cleanup inspection must observe the {stage} worker after acceptance")
-    if any(domain not in SHORT_CHECK_DOMAIN_CLEAR for domain in (
+    if stages.preparation_pending(root, attempt):
+        raise ValueError("MindIE preparation process domain is live or its cleanup is unverified")
+    if any(domain not in COMMAND_DOMAIN_CLEAR for domain in (
         _service_short_check_domains(root, attempt).values()
     )):
         raise ValueError("Recorded short-check process domain is live or its cleanup is unverified")
@@ -3724,7 +3772,11 @@ def service_command(root, request, *, ranking_policy_for=None):
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
         _, live_control = _control(root)
-        if live_pending := async_round.live_async_pending(root, live_control):
+        live_pending = async_round.live_async_pending(root, live_control)
+        if live_pending and not (
+            getattr(request, "cancel_static_check", None)
+            and (live_pending.get("pre_check") or {}).get("phase") in ("l0_waiting", "l1_running")
+        ):
             raise ValueError(
                 f"Pending async round {live_pending['attempt_id']} is still running; "
                 f"wait for settle before running {action}"
@@ -3966,10 +4018,8 @@ def service_command(root, request, *, ranking_policy_for=None):
             if async_mode:
                 if not plan.get("box_round"):
                     raise ValueError("--async requires a Box-enabled service_reuse round")
-                if static_round.enabled(plan):
-                    raise ValueError(
-                        "--async cannot be combined with candidate_static_check in Phase 1"
-                    )
+                if static_round.effective_level(plan) not in (None, _screening.LEVEL):
+                    raise ValueError("--async cannot be combined with L0/L1 candidate pre-checks")
             if continuation is None:
                 if initial is None or parent is None:
                     raise ValueError("Complete baseline and compatible reference refresh first")
@@ -4051,7 +4101,8 @@ def service_command(root, request, *, ranking_policy_for=None):
                 if old and old.get("switch_target"):
                     raise ValueError("Use --next-stage to retry a stage switch")
                 conditions = state["conditions"] if drift else service_io.read(request.conditions)
-            executor.validate_service_conditions(conditions)
+            settings = transition["settings"] if transition else plan["evaluation_settings"]
+            executor.validate_service_conditions(conditions, adapter=settings.get("box_adapter"))
             if not transition and not old:
                 if not drift and conditions == state["conditions"]:
                     raise ValueError("No changed conditions; reuse compatible retained references")
@@ -4070,8 +4121,7 @@ def service_command(root, request, *, ranking_policy_for=None):
                 from ..evaluator.project_objectives import review_service_targets
 
                 refresh_review = review_service_targets(
-                    request.target_review, conditions, plan["baseline_revision"],
-                    transition["settings"] if transition else plan["evaluation_settings"],
+                    request.target_review, conditions, plan["baseline_revision"], settings,
                     root / ("frozen/protocol" if transition else state["protocol_path"]),
                     python=plan["python"], evaluation_prefix=plan["evaluation_prefix"],
                 )
@@ -4245,6 +4295,8 @@ def service_command(root, request, *, ranking_policy_for=None):
         state["pending"] = pending
         static_round.begin(root, plan, pending, _service_deadline(state) - reserve,
                            snapshot_id=snapshot_id)
+        if async_mode and static_round.has_check(pending):
+            async_round.reset_progress(root, pending)
         writer = (
             durable_write_json
             if (static_round.has_check(pending) or async_mode)
@@ -4255,31 +4307,17 @@ def service_command(root, request, *, ranking_policy_for=None):
             static_round.retain_record(root, pending)
         if transition or (continuation and "stage_id" in state):
             atomic_write_json(root / "summary.json", _service_summary(root, plan, state))
+        if static_round.has_check(pending):
+            return _service_status(root, plan, state)
         if async_mode:
-            async_round.reset_progress(root, pending)
             try:
-                async_round.spawn_async_worker(root, pending)
+                return async_round.submit(root, pending)
             except BaseException:
                 state["pending"] = None
                 if added_round_slot and state["rounds"]:
                     state["rounds"].pop()
                 diagnosis_trace.save_state(root, state, durable_write_json)
                 raise
-            return {
-                "session": str(root),
-                "status": "submitted",
-                "attempt_id": attempt_id,
-                "round_number": number,
-                "snapshot_committed": True,
-                "sealed_revision": commit,
-                "authoritative": False,
-                "verdict": None,
-                "progress_path": f"{relative}/{async_round.PROGRESS_FILE}",
-                "next_action": "wait_for_pending_round",
-                "exit_code": 0,
-            }
-        if static_round.has_check(pending):
-            return _service_status(root, plan, state)
         try:
             if admission:
                 result = {

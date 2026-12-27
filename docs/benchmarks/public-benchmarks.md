@@ -160,8 +160,82 @@ from inferrsi.benchmark.external.rsibench_trial import summarize
 rows = summarize([Path("private-output-a"), Path("private-output-b")])
 ```
 
-Read the original trial on the same filesystem. The summary de-duplicates
-job/trial IDs, rejects conflicting receipts and retains independent failures.
+Check `trial_checks_passed` separately from the upstream grade. Before the job
+starts, the controller takes `accuracy_rule` from the compiled scoring
+configuration after applying the Modal overlay. It retains only `center`,
+`tolerance` and `comparison` in the private job record and subsequent receipt.
+Only an omitted comparison [defaults to `two_sided`](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L323-L328).
+An explicit JSON `null` is invalid. An unusable gate leaves a null rule
+without changing dispatch. [Video calibration](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/harbor_envs/modal/video_calibration.py#L5-L18)
+can change the gate's reference data and source while preserving the rule.
+
+For a graded trial, Benchmark checks that the accuracy in `gate-result.json`,
+`benchmark-summary.json` and `reward.json` agrees and is a number in [0, 1].
+Keep the original JSON precision. The upstream driver [reads the saved summary](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L1129-L1142)
+for scoring. Rounding a displayed value can change a decision at a limit.
+Benchmark replays the [pinned verifier](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L239-L245)
+using `accuracy >= center - tolerance` for `lower_bound` and
+`abs(accuracy - center) <= tolerance` for `two_sided`. A genuine veto can
+still yield a verified zero.
+
+On an otherwise complete trial, an older receipt without the rule yields
+`missing_accuracy_rule`, an unusable rule yields `invalid_accuracy_rule`,
+and a contradictory `accuracy_within_tolerance` yields `accuracy_gate_mismatch`.
+Each retains the upstream status, reason and scores with `receipts_verified`
+and `trial_checks_passed` both false. Keep the original receipt unchanged.
+Today's task files cannot establish which rule was in effect for an older run.
+
+For a receipt with `full_window_sec`, keep the original `performance.window`
+inside `verifier/benchmark-summary.json`. The scalar copy in `performance.raw`
+omits the counter validity flag and request counts. The
+[pinned verifier](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/infer_verifier.py#L263-L272)
+requires a positive duration of at most 3,600 seconds. The
+[window checks](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/clean_benchmark.py#L117-L174)
+allow one microsecond of absolute error in elapsed time. A clean deadline
+can include one partially served request. It counts as attempted. A
+completed window must finish every selected request.
+
+The [producer's projection](https://github.com/GenSI-THUAIR/RSIBench-Infra/blob/bb77cf14c9b1e122db8c28256936fdf8ba0f7d2f/verify/inference/clean_benchmark.py#L175-L202)
+sets `output_throughput` to the exact quotient of received output tokens
+and elapsed seconds. Only the raw `output_tps` comparison uses relative
+and absolute tolerances of 1e-9. Replay checks the six request counts,
+success rate, prompt limit, arrival mode, request rate and protocol for
+internal consistency. The receipt independently pins the duration.
+
+Existing measurement, cleanup and accuracy errors take precedence.
+A missing or null embedded window yields `missing_window_evidence`.
+An invalid duration, malformed counters or a disagreement with the
+projection yields `window_mismatch`. Both leave the grade
+and scores visible with both verification flags false. This applies to
+older full-window trials too. Separate diagnostic files cannot replace
+the embedded record. Trials without a full-duration requirement retain
+their existing checks.
+
+Read the original trial on the same filesystem. If you also supply a restored
+copy, the [A7 rule](https://github.com/InferMatrixLab/InferRSI/issues/1750)
+counts the trial once. The summary checks each distinct resolved directory's
+request, controller result and receipt before opening any trial. A failed
+controller or unreadable control record keeps its own failure row. Otherwise,
+nonblank string `job_id` and `trial_id` values in the receipt identify a trial,
+even if its call log is missing. The first occurrence of each pair of IDs
+determines its row position.
+
+- Different receipts for one pair yield `conflicting_receipts` before any trial
+  files are opened for that pair. JSON key order and whitespace do not matter.
+  Preserve the value types when copying receipts. Changing an integer `1` to
+  `1.0` or `true` in one copy creates a receipt conflict.
+- With matching receipts, the reader checks each copy against its own request
+  and evidence. Identical results retain the original row, including a verified
+  zero or an ungraded result. If both copies lack the call log, they yield
+  one `unreadable_run` row without a score. If one copy passes and the other
+  lacks the log, their results differ and the group yields `conflicting_evidence`.
+  Each directory costs at most one recheck. The first disagreement ends the group.
+
+Both conflicts return one `invalid_result` with only the IDs, reason, status
+and unverified flags. No score survives. Check the original records against
+the separately retained receipt before relying on that trial. Rechecking
+never dispatches a new job or grants a formal score.
+
 The controller sets `receipts_verified=true` after checking the same trial's
 call, submission, deployment and score records. In a later trajectory step,
 Codex must use `apply_patch` to add or update an absolute engine path listed in

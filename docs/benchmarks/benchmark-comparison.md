@@ -191,13 +191,48 @@ The CLI neither starts a hidden Agent CLI nor invents a conversation identity.
    It is also refused while another trial is active, unless you pass `--parallel`.
    The retry keeps the collected attempt as evidence. It opens a fresh attempt
    with its own native job (`jobs/<id>-attempt-NNN`) and workspace
-   (`<workspace>-attempt-NNN`), the same frozen runtime and the same prompt.
+   (`<workspace>-attempt-NNN`) and the same frozen runtime. Use the retry's
+   new start command, including its exact `--condition`.
    Dispatch, bind, record and collect that attempt as in steps 2-5, with a new
    native session ID. Never rename, move or edit an earlier campaign to retry.
    Retry does not change how Harness classifies a failure.
 7. Generate a progress or final comparison with `--action report`. Read
    `--action status` to resume. It shows each trial's current `attempt` and its
    `previous_attempts`. Reporting never executes missing rounds/finals.
+
+### Returning a campaign to the right attempt
+
+New plans freeze a distinct `campaign_binding` (`attempt-v1` and a random ID)
+even when two comparisons use identical settings. The managed start command
+includes the trial ID, attempt number and comparison plan digest in the frozen
+session condition. Keep this value unchanged when running remotely. Copy the
+complete returned tree to that attempt's `campaign/` directory. The public
+`--trial` ID and arm name stay the same across retries.
+
+For new plans, Apps checks the native request and returned campaign at
+collection and on every report, including archives. Read `campaign_ownership` in
+each JSON attempt or the Case Trace comparison history for the live check.
+
+| Value | What the evidence supports |
+| --- | --- |
+| `attempt` | The managed campaign matches this dispatch. |
+| `grading_job` | The plain grader ledger matches its native job in a new plan. |
+| `legacy_trial_only` | An older managed plan identifies the trial. Its original rules still apply and cannot distinguish retries by condition. |
+| `request_mismatch` | The native job belongs to another attempt or lacks its expected reference. Its receipts cannot supply this attempt's observations. |
+| `campaign_mismatch` | The returned campaign does not match the dispatch or changed between reads. Its rounds, final and measurements are withheld. |
+| `null` | No ownership label is available, for example before a campaign returns or for an older plain trial. |
+
+Plain trials prepared without `campaign_binding` still check `grading_job`.
+The label stays `null` whether the job matches or differs. Check the trial's
+`gaps` and the attempt's `reverification` for the result of the live check.
+
+If a late return replaces a retry's campaign, the planned pair remains in the
+report with an evidence gap. A verified native session can still supply its own
+time window and observed counters. The campaign wall and costs that require
+campaign coverage stay unknown. Restore the original tree and run `--action
+report` again. A fresh check uses the restored evidence. The first collection
+still determines retry eligibility. This check detects a misdirected return
+and does not attest what ran on an external host.
 
 All managed optimization arms require a diagnosis. Before
 search, each such session profiles the frozen baseline or uses measurements from the
@@ -354,12 +389,74 @@ The trace labels these as Agent declarations; delivery does not prove use.
 Unrecorded citations remain unknown, rather than treating every previous search
 as knowledge used by every round.
 
+## Review a comparison in the Case Trace Dashboard
+
+For an existing experiment, request the two extra views when generating a
+progress or final report. Use the comparison directory containing
+`experiment.json` and `state.json`.
+
+```bash
+inferrsi benchmarks compare --action report --output "$comparison" --case-trace
+```
+
+Open `reports.dashboard` (`dashboard.html`) offline. The **Case** selector lists
+every planned trial by task, arm and repeat, including pending trials. Compare
+the status at collection with the current recheck. Earlier attempts have only
+summaries. The rounds and separate final belong to the current attempt. A
+missing final remains unknown even when a round was adopted.
+
+`reports.trace` (`trace.json`) holds the same data embedded in the Dashboard.
+Each [Case Trace v1](../../trace/case_trace.schema.json) is reconstructed from
+one trial. Its ID contains the SHA-256 of the exact `comparison-result.json`
+bytes and the one-based trial position. Use the zero-based JSON Pointers in
+`extensions.comparison.ref`, the attempt summaries and the measurement rows
+to inspect that file. Only the comparison report determines eligibility and
+paired conclusions. Keep the views private and use them only for review.
+
+The option requires `--action report` and `--output` alone. The report uses
+the frozen focus and includes all trials. Without `--case-trace`, the usual
+JSON, Markdown and HTML outputs are unchanged.
+
+### Try a two-repeat CPU example
+
+From a development checkout, run the synthetic comparison with a fresh
+temporary directory. It uses local subprocesses and synthetic host receipts.
+
+```bash
+demo=$(mktemp -d)
+python -m pytest --basetemp "$demo" \
+  tests/benchmark/test_benchmark_compare.py::test_comparison_case_trace_round_trip
+find "$demo" -path '*/two-repeats/reports/*/dashboard.html'
+```
+
+Open either page and select **test-work · on · repeat 1**. The first attempt
+failed. The retry recorded a round score of 2 and an independent final of
+1.75×. The test removes the first job's evidence before the second export.
+Only the later page shows that job's failed recheck. Both pages preserve the
+original failure, and repeat 2 has no measurements. The test validates all
+four cases against the schema and checks the embedded JSON and file digest.
+
 ## Read the report
 
 The report leads with [Benchmark metrics](benchmark-metrics.md): each arm's
 independent final speedup, accepted/assessed steps and token coverage, followed
 by paired performance benefit and token consumption ratios. This versioned
-summary preserves the existing comparison conclusion and old factor directions.
+summary and the efficiency assessment use opposite token ratio directions.
+
+**Session tokens.** Newly prepared comparisons freeze
+`"token_coverage_rule": "terminal-session-v1"` in `experiment.json`. Both
+collection and reporting check the selected attempt's
+[terminal declaration](benchmark-metrics.md#token-scope-and-producer).
+For example, two hosts exporting 10 and 100 tokens without coverage
+declarations provide two observations. Both the consumption ratio and the
+efficiency factor stay unknown. A policy selecting tokens reports
+`insufficient_evidence`. A speedup-only policy can still compare the finals.
+With complete declarations the ratios are 0.1 and 10 respectively. Two
+verified zeros give a neutral efficiency factor and an undefined consumption ratio.
+
+On a historical plan without the rule, the attempt table can show `complete`
+for a host export while the versioned metric shows `partial`. The table replays
+the original counting rule. The versioned metric requires a coverage declaration.
 
 **Final performance** describes how each task's independently retested speedups
 compare. Read `final_performance.tasks[]` in the command output or JSON report.
@@ -413,10 +510,16 @@ arrival times are never used as attempt boundaries. When a needed boundary is
 missing, invalid or unverifiable, total wall stays unknown. The **Unknown
 reasons** column then names the attempt and the reason. Failed attempts are
 terminal attempts without an eligible completed result; a pending or running
-attempt is not counted as failed. Tokens across attempts are summed only when
-every attempt has a complete `session_total` export. Otherwise they stay
-unknown, and the observed subtotal is shown with `partial` coverage. Trials with
-more than one attempt also get a per-attempt table.
+attempt is not counted as failed. Trials with more than one attempt also get
+a per-attempt table.
+
+**Observed tokens** sums attributable counters once per attempt. **Tokens
+across attempts** requires every attempt to have complete coverage under
+the frozen rule. If a failed attempt exports 24 tokens without a declaration
+and a covered retry uses 100, the selected attempt contributes 100 to the
+assessment. The arm reports `observed_tokens: 124`, `token_coverage: partial`
+and `tokens: null`. Unreadable or shared sessions contribute to neither sum.
+With no attributable observations, coverage is `unknown`.
 
 A collected attempt keeps the status, eligibility and gaps it was collected
 with. Failed attempts count only this recorded classification. A lost or changed
@@ -458,6 +561,16 @@ wall time or tokens. The default efficiency basis is final optimization speedup
 and actual campaign wall time; token usage is displayed separately. Add tokens
 to policy.metrics only with comparable whole-session observations. Tolerances
 are frozen relative neutral bands, not statistical significance tests.
+
+Efficiency and final performance use the same arithmetic on their respective
+pairs. For an odd count, the middle ratio supplies the factor. For an even
+count, the factor is the geometric mean of the two middle ratios. Benchmark
+retains their original operands through multiplication, so swapping the same
+two measurements between repeats gives exactly 1. The reported factor is
+neutral at both ends of the reciprocal band. For example, 2.1 versus 2 is
+neutral at a 5% tolerance in either arm order. No extra margin is added.
+Recomputing older reports can change the last digits of a ratio and correct
+a direction at a boundary. Historical reports remain unchanged.
 
 Conclusions distinguish observed improvement, no gain, regression, tradeoff and
 insufficient evidence. Missing/invalid declared pairs stay in denominators and

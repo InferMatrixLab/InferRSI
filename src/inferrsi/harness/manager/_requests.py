@@ -29,6 +29,7 @@ class _StartSession(_Session):
     candidate_static_check: bool = False
     static_check_timeout_seconds: float | None = None
     candidate_pre_check: Literal["l0", "l1"] | None = None
+    multistage: bool = False
     l1_probe_timeout_seconds: float | None = None
     l1_probe_manifest: Path | None = None
 
@@ -48,6 +49,7 @@ class StartBenchmarkSession(_StartSession):
 @dataclass(frozen=True, kw_only=True)
 class StartProjectSession(_StartSession):
     repo: Path
+    public_repo: dict | None = None
     include: list[str]
     protocol: Path
     instructions: Path

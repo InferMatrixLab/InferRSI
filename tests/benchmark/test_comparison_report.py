@@ -297,12 +297,26 @@ def test_attempts_section_shows_failed_attempts_and_unknown_tokens(tmp_path):
         assert "not attempt boundaries" in document
     row = next(line for line in markdown.splitlines() if "1: blocked; 2: completed" in line)
     assert row == ("| task | on | 1 | 2 | 1 | 1: blocked; 2: completed | 10.00 | 110.00 "
-                   "| unknown | partial | tokens: attempt 1: "
+                   "| 50 | unknown | partial | tokens: attempt 1: "
                    "complete\\_session\\_usage\\_unavailable |")
     # Older snapshots without accounting still render, with unknown attempt fields.
     legacy = next(line for line in markdown.splitlines() if line.startswith("| task | off | 1 |"))
     assert legacy == ("| task | off | 1 | unknown | unknown | unknown | unknown | unknown "
-                      "| unknown | unknown | unknown |")
+                      "| unknown | unknown | unknown | unknown |")
+
+
+@pytest.mark.parametrize("observed", [0, 37])
+def test_attempt_accounting_counts_each_observation_once(observed):
+    covered = _attempt(1, "completed", tokens=15, observed_tokens=15)
+    partial = _attempt(2, "failed", tokens=None, observed_tokens=observed)
+    missing = _attempt(3, "blocked", tokens=None)
+    result = attempt_accounting([covered, partial, missing])
+    assert result["tokens"] is None and result["token_coverage"] == "partial"
+    assert result["observed_tokens"] == 15 + observed
+    assert result["missing_reasons"]["tokens"] == [
+        "attempt 2: complete_session_usage_unavailable",
+        "attempt 3: complete_session_usage_unavailable",
+    ]
 
 
 def test_attempts_section_separates_recorded_status_from_current_evidence(tmp_path):
@@ -391,3 +405,47 @@ def test_attempt_accounting_keeps_unknown_bounds_and_partial_tokens():
         attempt_accounting([_attempt(2, "completed")])
     with pytest.raises(ValueError):
         attempt_accounting([])
+
+
+def test_comparison_dashboard_only_projects_review_fields(tmp_path):
+    private = "</script><script>private-sentinel()</script>"
+    value = report()
+    for trial in value["trials"]:
+        trial["attempts"] = [_attempt(1, "completed", native_session={"session_id": private})]
+        trial["attempts"][0]["campaign_ownership"] = private
+        trial["attempts"][0]["reverification"] = {
+            "status": "completed", "eligible": True, "verified": True, "added_gaps": [private],
+        }
+        trial["observed_settings"] = {"model": private}
+        trial["trace"][0].update(strategy=private, hypothesis=private, quality=True,
+                                 knowledge_refs=[private], available_contexts=[private])
+        trial["trace"][1].update(adopted=False, quality=False, best_speedup=2)
+        trial["final"] = {"speedup": None, "selected_candidate": {
+            "kind": "candidate", "candidate_id": private, "path": private},
+            "assessment": {"reason": private, "status": "completed", "quality_passed": True,
+                           "verdict": "FAIL", "target_met": False, "score": 2}}
+    paths = write_comparison_report(value, tmp_path / "out", case_trace=True)
+    assert private in Path(paths["json"]).read_text(encoding="utf-8")
+    for key in ("trace", "dashboard"):
+        assert "private-sentinel" not in Path(paths[key]).read_text(encoding="utf-8")
+    case = json.loads(Path(paths["trace"]).read_bytes())["cases"][0]
+    assert case["extensions"]["comparison"]["attempts"][0]["campaign_ownership"] is None
+    accepted, other, final = case["attempts"]
+    assert accepted["extensions"]["quality_passed"] is True and accepted["verdict"] is None
+    assert other["extensions"]["quality_passed"] is False and not other["metrics"]
+    assert other["decision"] is None and other["extensions"]["adopted"] is False
+    assert final["verdict"] == "FAIL" and final["candidate_id"] is None
+    assert final["extensions"]["quality_passed"] is True
+    assert final["extensions"]["target_met"] is False
+    assert not final["metrics"] and case["coverage"]["measured_attempts"] == 1
+
+
+def test_comparison_dashboard_refuses_to_overwrite_existing_files(tmp_path):
+    value = report()
+    for trial in value["trials"]:
+        trial["attempts"] = [_attempt(1, "completed")]
+    existing = tmp_path / "dashboard.html"
+    existing.write_bytes(b"unrelated")
+    with pytest.raises(ValueError, match="new comparison report directory"):
+        write_comparison_report(value, tmp_path, case_trace=True)
+    assert list(tmp_path.iterdir()) == [existing] and existing.read_bytes() == b"unrelated"

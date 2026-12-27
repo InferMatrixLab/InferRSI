@@ -4,7 +4,7 @@
     "id": "weight-loading-optimization",
     "kind": "skill",
     "entrypoint": "playbooks/optimization/weight-loading-optimization/SKILL.md",
-    "title": "Optimize the serving-level weight load path from storage to device: judge the load path on four dimensions (source, format, placement, duplication), account startup fixed overhead separately from per-request cost with bytes-and-counts lines and hit-criteria warmup validation, verify sharded weight downloads against the safetensors index, apply device-side weight prefetch only on profiled memory-bound hot spots, and order CPU-tier offload candidates by change surface. Includes source-scoped disk-loading modes, pinned staging, synchronous checkpoint save semantics and fastsafetensors broadcast/scatter/coalesced delivery; also audit streamed expert-cache byte correctness and begin/end overlap contracts. Use when startup/loading latency dominates or a streamed expert-cache change needs correctness verification; route DCP asynchronous save performance and distributed recovery validity to their separate skills.\n",
+    "title": "Optimize the serving-level weight load path from storage to device: judge the load path on four dimensions (source, format, placement, duplication), account startup fixed overhead separately from per-request cost with bytes-and-counts lines and hit-criteria warmup validation, verify sharded weight downloads against the safetensors index, apply device-side weight prefetch only on profiled memory-bound hot spots, and order CPU-tier offload candidates by change surface. Includes source-scoped disk-loading modes, pinned staging, synchronous checkpoint save semantics and fastsafetensors broadcast/scatter/coalesced delivery; also audit streamed expert-cache byte correctness and begin/end overlap contracts. Use when startup/loading latency dominates or a streamed expert-cache change needs correctness verification.\n",
     "origin": [
       "external"
     ],
@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/weight-loading-optimization/SKILL.md",
-        "sha256": "e5be547a1ddac312be09a5d8a8d61645f4de1c8e3f23e432cd297bcef677cc8e"
+        "sha256": "5530e293df00903cc92212937e9f6a5648cf7c916449477cf4194df1e61ce00f"
       },
       {
         "type": "git",
@@ -100,7 +100,7 @@
       }
     ],
     "applicability": {
-      "scope": "Diagnosing the serving-level weight load path from storage to device and choosing changes to it when startup or loading latency dominates: locating the cost by source, format, placement and duplication, accounting once-per-process loading and warmup apart from per-request cost, verifying sharded downloads, restricting device-side prefetch to profiled memory-bound hot spots and ordering CPU-tier offload; also covers source-scoped disk-loading modes, pinned staging, synchronous checkpoint save semantics, fastsafetensors broadcast/scatter/coalesced delivery and the separation of model preparation from serving. Request-time host overhead belongs to host-overhead-profiling, DCP asynchronous save performance to dcp-async-save-performance and distributed recovery validity to checkpoint-recovery-consistency; for disk-streamed routed experts, audit independent byte identity, resident/pending slot ownership, ordered accumulation and actual oracle callback coverage; the DeepSeek source slice describes POSIX storage, C/OpenMP and pthread ownership; target validation must identify its actual direct/buffered and reader-pool paths",
+      "scope": "Diagnosing the serving-level weight load path from storage to device and choosing changes to it when startup or loading latency dominates: locating the cost by source, format, placement and duplication, accounting once-per-process loading and warmup apart from per-request cost, verifying sharded downloads, restricting device-side prefetch to profiled memory-bound hot spots and ordering CPU-tier offload; also covers source-scoped disk-loading modes, pinned staging, synchronous checkpoint save semantics, fastsafetensors broadcast/scatter/coalesced delivery and the separation of model preparation from serving. Request-time host overhead belongs to host-overhead-profiling; for disk-streamed routed experts, audit independent byte identity, resident/pending slot ownership, ordered accumulation and actual oracle callback coverage; the DeepSeek source slice describes POSIX storage, C/OpenMP and pthread ownership; target validation must identify its actual direct/buffered and reader-pool paths",
       "prerequisites": "Flag names and API entry paths are re-verified against the pinned source revisions, and torch_npu.npu_prefetch details against the target CANN version, before they are relied on; card state is checked before launch and process placement fixed before measuring, through ascend-device-health and os-process-placement; the Diffusers enable_model_cpu_offload path requires accelerate",
       "input_contract": "The current load path's byte source, file format, host-first or direct device placement and duplicated copies across processes or instances; startup timings for loading and warmup with byte and access counts per segment, and the expected warmup hit criteria; the safetensors index weight_map and the downloaded shard set; a profile showing memory-bound hot spots and the adjacent compute or communication segments; free device memory and whether an OOM occurs during construction or inference; for cross-rank delivery, the file-to-loader-group-rank map, tensor names, shapes, dtypes and call order, the required replicated or sliced output, the model's expected shard layout and the collective backend; for streamed expert-cache changes, the selected direct/buffered I/O and reader-pool path, tensor offsets and cache-slot budget, requested keys, source callback table, independent byte/numerical reference and checked fixture coverage",
       "produced_artifact": "The located load-path cost on the four dimensions with its matching lever, a startup ledger that keeps fixed overhead apart from per-request cost, a structural shard-completeness result naming the missing shards, a prefetch proposal behind an enable_prefetch switch defaulting to False or a recorded decision not to prefetch, an offload candidate order, the recorded loading mode, a distributed delivery choice with its proposed verification, and a preparation/serving record of serialized and rebuilt state, live resource owners and ABI/prepared-contract versions; proposed changes and verification targets, not a measured startup or delivery gain; a source-bound expert-cache byte/state audit and oracle-path coverage record, with synthetic-fixture, fallback and SKIP limits",
@@ -232,42 +232,42 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:weight-loading-optimization.original.navigation",
-          "revision": "sha256:c288603970f02ef08ee3f3ebf5c23084eba0f2f4592807ccd4017d75baebc8c4"
+          "revision": "sha256:1930cca2b8d0eb3e995327d24e58f0c075226f0f7cb3c442244c747ae675151c"
         },
         "decision": {
           "ref": "checkout:weight-loading-optimization.original.decision",
-          "revision": "sha256:6a6bc57fc80c405dadd4d578ccecabef84d77999e1e6c1cb36570993b653e6db"
+          "revision": "sha256:5a7ad649258a1610f855ae77c8ed4164df2ccc7e2158d8178681bce9c33b73f2"
         },
         "procedure": {
           "ref": "checkout:weight-loading-optimization.original.procedure",
-          "revision": "sha256:2232542c416853be806983d9cdf1f1899cd57b0302a6c56fa3650d108f6a75a5",
+          "revision": "sha256:768117f43a42554980deec0d1e86939d8cb2ac626e33ddc42d086693b36837cb",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:weight-loading-optimization.original",
-          "revision": "sha256:ff8f9b4fba69352382301af6c926c81ece62b43db05772f96c4389e48f76f730"
+          "revision": "sha256:7b869dcf3ba97b51b1f57fedebf86fd63bc63d9dab4debdf0d7ea3a43995e1ef"
         },
         "deepseek-expert-cache-oracles": {
           "ref": "checkout:weight-loading-optimization.deepseek-expert-cache-oracles",
-          "revision": "sha256:276bdf99748b5bcee0791a2e32fe40c9d792eaa4d9cd91f7c40cca584d264735"
+          "revision": "sha256:7ed35e4afb9ab07bd3ccfe0aca2d05d948c3584391731bb23c514db5bb0650f7"
         },
         "deepseek-expert-cache-source": {
           "ref": "checkout:weight-loading-optimization.deepseek-expert-cache-source",
-          "revision": "sha256:3ec493ec9c560277113fd7d80db34e7e8c935a6cf1d839da39339f99266d4631"
+          "revision": "sha256:b5068143f9d56cb3c44c1f0654ee79edbd3131000053dc96c9864d4c18a9c72b"
         },
         "fastsafetensors-transfer-readset": {
           "ref": "checkout:weight-loading-optimization.fastsafetensors-transfer-readset",
-          "revision": "sha256:48073ef79f67a360301aab61abc2bfa974c6a79fb9efd723c8861b0da4fe00a7"
+          "revision": "sha256:07f62f23c173357c68ea2ba6f1747d96c6466841864198f14db44aec3e2789fd"
         },
         "flare-preparation-boundary": {
           "ref": "checkout:weight-loading-optimization.flare-preparation-boundary",
-          "revision": "sha256:fa7543eb1b7d4e2f49003cd6d5c0a16cd932018b0ea30be9c1bb93f7591c64c7"
+          "revision": "sha256:d2334d31bfccaebf63b5f978b6cc2b4934fb498b98ab73cac957c44518e0e439"
         },
         "llama-loading-readset": {
           "ref": "checkout:weight-loading-optimization.llama-loading-readset",
-          "revision": "sha256:6cda6bd15fd3126648e6d2cb06ae6af8d738830d2d41940cdabafdbfb7e0a1ea"
+          "revision": "sha256:d88d93fcfd741bb35094c43af08c6bfeb1ad814fb315a9f4baa8cac0105f0906"
         }
       },
       "routes": {

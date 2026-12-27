@@ -73,6 +73,13 @@ def external_channels(
     )
 
 
+def assistant_channels(project_id: str, policy: dict, *, recipient: dict) -> ChannelRegistry:
+    from .public_repository import approved_channels
+
+    discovery = approved_channels(project_id, policy, recipient)
+    return ChannelRegistry(discovery=discovery)
+
+
 def freeze_project(start: Path | None = None, *, source: str) -> dict | None:
     from .mindie import project as mindie_project
 

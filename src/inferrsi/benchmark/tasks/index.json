@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "packages": [
+    "minimax-h3-t2va",
     "moe-forward-npu",
     "omni-http-e2e",
     "qwen21-denoise-npu",

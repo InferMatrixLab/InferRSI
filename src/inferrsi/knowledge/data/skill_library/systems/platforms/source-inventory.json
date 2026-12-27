@@ -4,9 +4,9 @@
   "local_inventory_review_date": "2026-10-30",
   "upstream_reads_performed_for_this_inventory": false,
   "scope": {
-    "registered_hardware_owners": 22,
+    "registered_hardware_owners": 21,
     "by_directory": {
-      "ascend": 14,
+      "ascend": 13,
       "cuda": 3,
       "host": 5
     },
@@ -20,7 +20,7 @@
     "dates": "inspection_date is the source reading date recorded in the cited evidence, not this inventory review, a commit date or a sync date. null means not recorded.",
     "identity": "Historical prefixes, release tags and rolling URLs remain distinct from full Git revisions; resolution alone is not a semantic reread.",
     "license": "License notes report the retained declarations and their scope, including UNKNOWN or absent declarations. They do not grant rights or relicense mixed-source owners.",
-    "validation": "All 22 owners remain candidate with empirical_validation=not_run. Static source, packaging and link checks do not establish hardware compatibility, numerical quality, performance or agent efficacy.",
+    "validation": "All 21 owners remain candidate with empirical_validation=not_run. Static source, packaging and link checks do not establish hardware compatibility, numerical quality, performance or agent efficacy.",
     "maintenance": "Update the affected row when its owner evidence changes; full source paths, ranges, hashes and notices stay with the linked owner. This file adds no skill ID or runtime interface."
   },
   "owners": [
@@ -65,7 +65,7 @@
           "depth": "Operator-profiling warmup guidance cited by the device-health procedure.",
           "identity": "75ec89ce (historical Git prefix)",
           "inspection_date": null,
-          "license_note": "No source-specific license established here; related mirrored profiling owner retains UNKNOWN.",
+          "license_note": "No source-specific license established here.",
           "evidence": [
             "SKILL.md"
           ]
@@ -91,17 +91,6 @@
           ]
         },
         {
-          "source": "ascend-ai-coding/awesome-ascend-skills",
-          "channel": "direct repository read retained",
-          "depth": "Selected quick verifier, parser and torch.distributed benchmark wrapper implementation plus supported-ops documentation; not the native collective backend.",
-          "identity": "75ec89ce9d401be8ac95980e1c3f42f8d4315057 (full Git commit)",
-          "inspection_date": "2026-10-23",
-          "license_note": "README declares MIT, copyright 2024 Ascend AI Coding. This does not replace the separate cannbot-import UNKNOWN declaration.",
-          "evidence": [
-            "references/awesome-ascend-communication-tests.md"
-          ]
-        },
-        {
           "source": "cann/hccl",
           "channel": "direct official repository read retained",
           "depth": "Selected native positive-count multi-rank AICPU mesh one-shot AllReduce: API/device gate, cost selection, scratch-bounded chunking, peer writes, thread synchronization and local reduction. Simulator semantic test definitions are separate from execution.",
@@ -116,7 +105,7 @@
         }
       ],
       "limits": [
-        "The wrapper-test slice does not establish its native backend. The separate HCCL read follows one selected cache-disabled OPBASE AICPU mesh AllReduce path and stops at HCOMM/ACL calls; legacy routes, other collectives/engines, physical transport, numerical correctness, memory/bandwidth and model/service gains remain unqualified. No source simulator/native test was executed."
+        "The HCCL read follows one selected cache-disabled OPBASE AICPU mesh AllReduce path and stops at HCOMM/ACL calls; legacy routes, other collectives/engines, physical transport, numerical correctness, memory/bandwidth and model/service gains remain unqualified. No source simulator/native test was executed."
       ]
     },
     {
@@ -170,26 +159,6 @@
       ],
       "limits": [
         "No bundled owner readset or original inspection date; identity resolution and the separate ACLGraph source slice do not revalidate these lessons or prove stack compatibility."
-      ]
-    },
-    {
-      "id": "ascend-operator-profiling",
-      "owner": "ascend/ascend-operator-profiling",
-      "source_slices": [
-        {
-          "source": "cann/cannbot-skills external/cannbot/ops/ops-profiling, via awesome-ascend-skills",
-          "channel": "GitCode skill mirror import",
-          "depth": "Imported operator-profiling procedure; references a perf_summary.py helper that is not bundled in this owner.",
-          "identity": "synced-commit ac5bbd2b4cf427d011874e11f8d1e8b1bef66eda (full Git commit); metadata synced-date 2026-05-26 is not an inspection date.",
-          "inspection_date": null,
-          "license_note": "UNKNOWN in metadata and procedure; the procedure calls awesome-ascend-skills its source while synced-from names cannbot-skills.",
-          "evidence": [
-            "SKILL.md"
-          ]
-        }
-      ],
-      "limits": [
-        "Preserve the two attribution descriptions. No normalized source readset, native profiler/CSV implementation audit or executed benchmark supports the inherited numerical heuristics."
       ]
     },
     {
@@ -257,22 +226,10 @@
           "evidence": [
             "SKILL.md"
           ]
-        },
-        {
-          "source": "cann/cannbot official model-infer-optimize plugin",
-          "channel": "direct repository read retained",
-          "depth": "Fixed-stage role/workflow instructions plus selected registered callback and archive-helper implementation; dependency skills/recipes not inspected.",
-          "identity": "c0e2ad23ee1a73e3c0f84c8df1cc459e2aae3110 (full Git commit)",
-          "inspection_date": "2026-10-23",
-          "license_note": "Selected official plugin CANN-2.0 with Huawei notices and retained agreement; purpose/distribution restrictions remain in its ledger. Not a license for historical cannbot-skills.",
-          "evidence": [
-            "references/cannbot-stage-evidence.md",
-            "references/cannbot-CANN-2.0-LICENSE.md"
-          ]
         }
       ],
       "limits": [
-        "Only the official fixed-stage increment is normalized. Lexical callback completion is not numerical validation; agent-host integration and NPU execution remain unverified."
+        "The MindStudio service attribution slice separates request, scheduler and worker windows; agent-host integration and NPU execution remain unverified."
       ]
     },
     {
