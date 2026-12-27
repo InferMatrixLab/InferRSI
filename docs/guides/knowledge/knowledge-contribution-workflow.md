@@ -339,9 +339,10 @@ After a source edit lands, run
 `PYTHONPATH=src python -m tools.knowledge.plan_pins --head <full-commit>` to
 list pending atom and composition pin changes. The planner updates only complete L3 original atoms whose source blob changed,
 plus generated parts located by their declared section or JSON pointers.
-Historical commit-suffixed atoms and entries in
-`tools/knowledge/orphan_retention.json` stay frozen; only the active registry
-marker and current pins roll forward. Excerpts without a locator and parts
+Historical pins stay frozen when recorded in
+`tools/knowledge/orphan_retention.json`, `tools/knowledge/frozen_pins.json`, or
+bound as aliases of a `legacy_package_resources` composition; only the active
+registry marker and current pins roll forward. Excerpts without a locator and parts
 whose locator disappeared are reported under `blocked` with candidate byte
 ranges for manual review. The planner never edits `grant.json` or licenses; re-seal the
 grant separately through the existing release builder after committing the

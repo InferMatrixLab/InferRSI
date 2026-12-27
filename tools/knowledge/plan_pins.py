@@ -24,8 +24,8 @@ from tools.knowledge.lifecycle_inputs import KNOWLEDGE, Incomplete, Tree, parse_
 from tools.knowledge.lifecycle_release import ORPHAN_RETENTION
 
 REPOSITORY = "https://github.com/InferMatrixLab/InferRSI"
+FROZEN_PINS = "tools/knowledge/frozen_pins.json"
 _FULL_OID = re.compile(r"[0-9a-f]{40}")
-_HISTORICAL_ID = re.compile(r"\.[0-9a-f]{7,40}\.")
 _MAX_CANDIDATES = 10
 
 
@@ -73,24 +73,55 @@ def _ref(document: dict) -> str:
 
 
 def _frozen_refs(tree: Tree) -> set[str]:
-    if ORPHAN_RETENTION not in tree.files:
-        return set()
-    manifest = parse_json(tree.read([ORPHAN_RETENTION])[ORPHAN_RETENTION])
-    entries = manifest.get("retained") if isinstance(manifest, dict) else None
-    if not isinstance(entries, list):
-        raise ValueError("invalid orphan retention manifest")
-    return {
-        entry["ref"] for entry in entries
-        if isinstance(entry, dict) and isinstance(entry.get("ref"), str)
-    }
+    frozen = set()
+    if ORPHAN_RETENTION in tree.files:
+        manifest = parse_json(tree.read([ORPHAN_RETENTION])[ORPHAN_RETENTION])
+        entries = manifest.get("retained") if isinstance(manifest, dict) else None
+        if not isinstance(entries, list):
+            raise ValueError("invalid orphan retention manifest")
+        frozen.update(
+            entry["ref"] for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("ref"), str)
+        )
+    if FROZEN_PINS in tree.files:
+        document = parse_json(tree.read([FROZEN_PINS])[FROZEN_PINS])
+        entries = document.get("frozen") if isinstance(document, dict) else None
+        if (not isinstance(document, dict) or set(document) != {"schema_version", "frozen"}
+                or type(document["schema_version"]) is not int
+                or document["schema_version"] != 1 or not isinstance(entries, list)):
+            raise ValueError("invalid frozen pin manifest")
+        for entry in entries:
+            if (not isinstance(entry, dict) or set(entry) != {"ref", "reason"}
+                    or not isinstance(entry["ref"], str) or not isinstance(entry["reason"], str)):
+                raise ValueError("invalid frozen pin entry")
+            if entry["ref"] in frozen:
+                raise ValueError(f"duplicate frozen pin: {entry['ref']}")
+            frozen.add(entry["ref"])
+    prefix = KNOWLEDGE + "compositions/"
+    paths = sorted(
+        path for path in tree.files
+        if path.startswith(prefix) and path.endswith(".json")
+        and "/" not in path.removeprefix(prefix)
+    )
+    for path, raw in tree.read(paths).items():
+        document = parse_json(raw)
+        legacy = document.get("legacy_package_resources")
+        if not isinstance(legacy, dict):
+            continue
+        nodes = document.get("metadata", {}).get("composition", {}).get("nodes", {})
+        aliases = legacy.get("aliases")
+        if not isinstance(aliases, dict):
+            raise ValueError(f"invalid legacy package aliases: {path}")
+        for name in aliases.values():
+            node = nodes.get(name)
+            if not isinstance(node, dict) or not isinstance(node.get("ref"), str):
+                raise ValueError(f"missing legacy package node: {path}: {name}")
+            frozen.add(node["ref"])
+    return frozen
 
 
 def _is_frozen(document: dict, frozen: set[str]) -> bool:
-    if document.get("register_skills") is True:
-        return False
-    return _ref(document) in frozen or bool(
-        _HISTORICAL_ID.search(document["metadata"]["id"])
-    )
+    return document.get("register_skills") is not True and _ref(document) in frozen
 
 
 def _part_problem(
@@ -149,13 +180,11 @@ def _plan_atom(
     start, end = span["byte_range"]
     if not (0 <= start <= end <= len(old_body)):
         return None, {"path": path, "ref": _ref(document), "reason": "pinned_span_out_of_range"}
-    origin = {
-        "layer": atom.get("layer"), "source": source, "source_path": source_path,
-        "source_byte_range": [start, end], "sha256": span.get("sha256"),
-    }
-    if not complete_original(old_body, origin):
-        if atom.get("layer") != "L3":
-            return None, {"path": path, "ref": _ref(document), "reason": "non_l3_original"}
+    full_span = (
+        start == 0 and end == len(old_body)
+        and span.get("sha256") == source.get("sha256")
+    )
+    if not full_span:
         found, truncated = _candidates(old_body[start:end], new_body)
         return None, {
             "path": path,
@@ -164,6 +193,14 @@ def _plan_atom(
             "candidates": found,
             "candidates_truncated": truncated,
         }
+    if atom.get("layer") != "L3":
+        return None, {"path": path, "ref": _ref(document), "reason": "non_l3_original"}
+    origin = {
+        "layer": atom.get("layer"), "source": source, "source_path": source_path,
+        "source_byte_range": [start, end], "sha256": span.get("sha256"),
+    }
+    if not complete_original(old_body, origin):
+        return None, {"path": path, "ref": _ref(document), "reason": "not_complete_original"}
     commit = source["commit"]
     updated = copy.deepcopy(document)
     updated_source = updated["metadata"]["sources"][index]
@@ -296,7 +333,9 @@ def _materialize_roots(
     return roots
 
 
-def _write_checkout(changes: list[dict], tree: Tree, checkout: Path) -> None:
+def _write_checkout(
+    changes: list[dict], tree: Tree, checkout: Path, *, source_paths: list[str],
+) -> None:
     current = _git_at(checkout, "rev-parse", "HEAD").decode().strip()
     if current != tree.revision:
         raise ValueError("checkout HEAD differs from the planned head")
@@ -305,6 +344,11 @@ def _write_checkout(changes: list[dict], tree: Tree, checkout: Path) -> None:
         path = checkout / change["path"]
         if not path.is_file() or path.read_bytes() != originals[change["path"]]:
             raise ValueError(f"checkout differs from the planned tree: {change['path']}")
+    sources = tree.read(source_paths) if source_paths else {}
+    for source_path in source_paths:
+        path = checkout / source_path
+        if not path.is_file() or path.read_bytes() != sources[source_path]:
+            raise ValueError(f"checkout source differs from the planned tree: {source_path}")
     staged = []
     try:
         for change in changes:
@@ -419,17 +463,18 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
         updated = copy.deepcopy(document)
         node_changes, source_changes = {}, {}
         # Update declared local source pins that match changed atom source paths.
-        for index, source in enumerate(updated["metadata"].get("sources", [])):
-            path_source = source.get("path")
-            if source.get("repo") == REPOSITORY and path_source in source_updates:
-                new_commit, new_sha = source_updates[path_source]
-                if source.get("commit") != new_commit or source.get("sha256") != new_sha:
-                    source_changes[str(index)] = {
-                        "commit": {"before": source.get("commit"), "after": new_commit},
-                        "sha256": {"before": source.get("sha256"), "after": new_sha},
-                    }
-                    source["commit"] = new_commit
-                    source["sha256"] = new_sha
+        if "legacy_package_resources" not in document:
+            for index, source in enumerate(updated["metadata"].get("sources", [])):
+                path_source = source.get("path")
+                if (source.get("repo") == REPOSITORY and path_source in source_updates):
+                    new_commit, new_sha = source_updates[path_source]
+                    if source.get("commit") != new_commit or source.get("sha256") != new_sha:
+                        source_changes[str(index)] = {
+                            "commit": {"before": source.get("commit"), "after": new_commit},
+                            "sha256": {"before": source.get("sha256"), "after": new_sha},
+                        }
+                        source["commit"] = new_commit
+                        source["sha256"] = new_sha
         work_comps[path] = updated
         comp_meta[path] = {
             "ref": _ref(document), "node_changes": node_changes,
@@ -454,7 +499,11 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
             material[pin] = atom_material(bundle, bundle.view())
         for path, document in work_comps.items():
             meta = comp_meta[path]
+            if "legacy_package_resources" in document:
+                continue
             for name, node in document["metadata"]["composition"]["nodes"].items():
+                if node["ref"] in frozen:
+                    continue
                 new_revision = revisions.get(node["ref"])
                 if new_revision is not None and new_revision != node["revision"]:
                     meta["node_changes"][name] = {
@@ -486,10 +535,12 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
                 node_pin = AtomPin(node["ref"], node["revision"])
                 if node_pin not in material:
                     raise ValueError(f"Missing pinned atom {node_pin.ref} at {node_pin.revision}")
+    changed_compositions = {
+        path for path, (_raw, document) in composition_docs.items()
+        if work_comps[path] != document
+    }
     composition_changes = []
-    for path, (raw, _document) in composition_docs.items():
-        if final_comps[path] == raw:
-            continue
+    for path in sorted(changed_compositions):
         ref = comp_meta[path]["ref"]
         composition_changes.append({
             "path": path,
@@ -502,10 +553,12 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
         change["revision"] = revisions.get(change["ref"])
     writes = [{"path": path, "raw": update["raw"]} for path, update in sorted(updates.items())]
     writes += [{"path": path, "raw": raw} for path, raw in sorted(final_comps.items())
-               if raw != composition_docs[path][0]]
+               if path in changed_compositions]
     applied = False
     if apply:
-        _write_checkout(writes, tree, checkout or Path.cwd())
+        _write_checkout(
+            writes, tree, checkout or Path.cwd(), source_paths=sorted(source_updates),
+        )
         applied = True
     return {
         "schema_version": 1, "head": head,

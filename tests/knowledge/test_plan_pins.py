@@ -3,14 +3,16 @@
 import hashlib
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
+from inferrsi.knowledge.atomic.build import _authored_inputs
 from inferrsi.knowledge.atomic.json import member_spans
 from tests.knowledge.test_lifecycle_inputs import commit, git, put
 from tests.knowledge.test_lifecycle_inputs import repo as repo
 from tools.knowledge.lifecycle_release import ORPHAN_RETENTION
-from tools.knowledge.plan_pins import REPOSITORY, plan
+from tools.knowledge.plan_pins import FROZEN_PINS, REPOSITORY, plan
 
 ATOMS = "src/inferrsi/knowledge/atoms/"
 COMPOSITIONS = "src/inferrsi/knowledge/compositions/"
@@ -78,6 +80,48 @@ def composition_descriptor(commit_sha, raw):
     }
 
 
+def legacy_composition_descriptor(commit_sha, raw, alias_revision):
+    return {
+        "metadata": {
+            "id": "sample-legacy-use", "kind": "knowledge", "state": "candidate",
+            "applicability": {}, "limitations": [], "attribution": "fixture",
+            "sources": [{
+                "type": "git", "repo": REPOSITORY, "commit": commit_sha,
+                "path": SOURCE, "sha256": digest(raw),
+            }],
+            "composition": {
+                "when": {}, "license": "Apache-2.0",
+                "permissions": {"read": True, "retain": True, "redistribute": True},
+                "nodes": {
+                    "alias": {"ref": "package:sample-legacy", "revision": alias_revision},
+                },
+                "routes": {"alias": {"layer": "L3", "required": ["alias"]}},
+            },
+        },
+        "legacy_package_resources": {
+            "revision": "sha256:" + "1" * 64,
+            "aliases": {"data/skill_library/sample/data.json": "alias"},
+        },
+    }
+
+
+def revision_of(descriptor, origin):
+    with TemporaryDirectory() as temporary:
+        base = Path(temporary)
+        atoms = base / "atoms"
+        atoms.mkdir()
+        (atoms / "atom.json").write_bytes(json.dumps(descriptor).encode())
+        root = base / "root"
+        path = root / SOURCE
+        path.parent.mkdir(parents=True)
+        path.write_bytes(OLD)
+        for _stem, pin, _bundle, _register, _recipe in _authored_inputs(
+            atoms, "atom", {}, {origin: root}
+        ):
+            return pin.revision
+    raise AssertionError("atom revision missing")
+
+
 def setup_repo():
     put(SOURCE, OLD)
     origin = commit()
@@ -125,11 +169,12 @@ def test_apply_writes_descriptors_and_rerun_is_empty(repo):
     assert plan(applied)["status"] == "empty"
 
 
-def test_excerpt_atom_is_blocked_with_candidate_ranges(repo):
+@pytest.mark.parametrize("layer", ["L0", "L1", "L2", "L3"])
+def test_excerpt_atom_is_blocked_with_candidate_ranges(repo, layer):
     put(SOURCE, b"prefix old fragment suffix\n")
     origin = commit()
     put(ATOMS + "fragment.json", atom_descriptor(origin, b"prefix old fragment suffix\n",
-                                                 start=7, end=19))
+                                                 start=7, end=19, layer=layer))
     head_base = commit(origin)
     put(SOURCE, b"prefix old fragment suffix extended\n")
     head = commit(head_base)
@@ -200,8 +245,8 @@ def test_historical_and_manifest_frozen_pins_do_not_roll_forward(repo):
     put(SOURCE, OLD)
     origin = commit()
     put(ATOMS + "sample.json", atom_descriptor(origin, OLD))
-    put(ATOMS + "sample.7ad48dfd.original.json",
-        atom_descriptor(origin, OLD, atom_id="sample.7ad48dfd.original"))
+    put(ATOMS + "sample-history.json",
+        atom_descriptor(origin, OLD, atom_id="sample-history"))
     put(ATOMS + "sample-legacy.json",
         atom_descriptor(origin, OLD, atom_id="sample-legacy"))
     put("tests/keep.py", b"")
@@ -212,6 +257,10 @@ def test_historical_and_manifest_frozen_pins_do_not_roll_forward(repo):
             "consumers": ["tests/keep.py"],
         }],
     })
+    put(FROZEN_PINS, {
+        "schema_version": 1,
+        "frozen": [{"ref": "package:sample-history", "reason": "historical pin"}],
+    })
     put(COMPOSITIONS + "sample-use.json", composition_descriptor(origin, OLD))
     base = commit(origin)
     put(SOURCE, NEW)
@@ -220,18 +269,57 @@ def test_historical_and_manifest_frozen_pins_do_not_roll_forward(repo):
     assert report["status"] == "planned" and report["blocked"] == []
     assert [row["ref"] for row in report["atom_changes"]] == ["package:sample"]
     frozen = [
-        Path(ATOMS + "sample.7ad48dfd.original.json").read_bytes(),
+        Path(ATOMS + "sample-history.json").read_bytes(),
         Path(ATOMS + "sample-legacy.json").read_bytes(),
     ]
     git("update-ref", "HEAD", head)
     assert plan(head, apply=True)["applied"] is True
     assert [
-        Path(ATOMS + "sample.7ad48dfd.original.json").read_bytes(),
+        Path(ATOMS + "sample-history.json").read_bytes(),
         Path(ATOMS + "sample-legacy.json").read_bytes(),
     ] == frozen
     assert json.loads(Path(ATOMS + "sample.json").read_text())["metadata"]["sources"][0][
         "commit"
     ] == head
+
+
+def test_legacy_package_alias_pin_stays_frozen(repo):
+    put(SOURCE, OLD)
+    origin = commit()
+    put(ATOMS + "sample.json", atom_descriptor(origin, OLD))
+    legacy_atom = atom_descriptor(origin, OLD, atom_id="sample-legacy")
+    put(ATOMS + "sample-legacy.json", legacy_atom)
+    alias_revision = revision_of(legacy_atom, origin)
+    put(COMPOSITIONS + "sample-legacy-use.json",
+        legacy_composition_descriptor(origin, OLD, alias_revision))
+    put(COMPOSITIONS + "sample-use.json", composition_descriptor(origin, OLD))
+    base = commit(origin)
+    put(SOURCE, NEW)
+    head = commit(base)
+    report = plan(head)
+    assert report["status"] == "planned" and report["blocked"] == []
+    assert [row["ref"] for row in report["atom_changes"]] == ["package:sample"]
+    assert [row["ref"] for row in report["composition_changes"]] == ["package:sample-use"]
+    legacy_composition = Path(COMPOSITIONS + "sample-legacy-use.json").read_bytes()
+    legacy_atom_bytes = Path(ATOMS + "sample-legacy.json").read_bytes()
+    git("update-ref", "HEAD", head)
+    assert plan(head, apply=True)["applied"] is True
+    assert Path(COMPOSITIONS + "sample-legacy-use.json").read_bytes() == legacy_composition
+    assert Path(ATOMS + "sample-legacy.json").read_bytes() == legacy_atom_bytes
+    document = json.loads(legacy_composition)
+    assert document["metadata"]["sources"][0]["commit"] == origin
+    assert document["metadata"]["composition"]["nodes"]["alias"]["revision"] == alias_revision
+
+
+def test_apply_rejects_dirty_source_path(repo):
+    origin, base, head = setup_repo()
+    git("update-ref", "HEAD", head)
+    Path(SOURCE).write_bytes(b"local dirty copy\n")
+    with pytest.raises(ValueError, match="checkout source differs"):
+        plan(head, apply=True)
+    assert json.loads(Path(ATOMS + "sample.json").read_text())["metadata"]["sources"][0][
+        "commit"
+    ] == origin
 
 
 def test_apply_preserves_existing_sibling_files(repo):
