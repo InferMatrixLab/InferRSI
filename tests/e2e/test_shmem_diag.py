@@ -26,17 +26,57 @@ def test_shmem_pipeline_is_opt_in():
         pipeline({"HUNYUAN_SHMEM_DIAG": "true"})
 
 
-def test_probe_brackets_fences():
+def test_probe_brackets_async_work():
     events = []
     workspace = SimpleNamespace(_check_stream=lambda: None, _fence=lambda: events.append("fence"),
                                 close=lambda: events.append("close"))
     profiler = SimpleNamespace(start=lambda: events.append("start"),
+                               step=lambda: events.append("save"),
                                stop=lambda: events.append("stop"))
-    probe.run_barriers(workspace, profiler, lambda: events.append("sync"), lambda _: None)
+    probe.run_probe(workspace, profiler, lambda: events.append("sync"), lambda _: None,
+                    lambda label, shift: events.append(label))
     assert events == [
-        "fence", "sync", "start", "fence", "sync", "fence", "sync", "stop",
+        "fence", "sync", "warmup", "sync", "start", *(["fence"] * 32), "sync",
+        "round0", "round1", "round2", "round3", "sync", "save", "stop",
         "fence", "sync", "close",
     ]
+
+
+def test_trace_needs_timed_events_for_each_requested_activity(tmp_path):
+    path = tmp_path / "trace.json"
+    cpu = {"ph": "X", "name": "aten::copy_", "dur": 1}
+    device = {"ph": "M", "name": "process_name", "pid": 3, "args": {"name": "Ascend Hardware"}}
+    kernel = {"ph": "X", "pid": 3, "dur": "1.2"}
+    path.write_text(json.dumps({"traceEvents": [cpu, device, kernel]}))
+    assert probe.trace_counts(path, ("CPU", "NPU")) == {"CPU": 1, "NPU": 1}
+    path.write_text(json.dumps([cpu, device, dict(kernel, dur=0)]))
+    with pytest.raises(ValueError, match="Missing timed events"):
+        probe.trace_counts(path, ("CPU", "NPU"))
+    assert probe.trace_counts(path, ("CPU",))["CPU"] == 1
+    path.write_text(json.dumps([device, kernel]))
+    assert probe.trace_counts(path, ("NPU",))["NPU"] == 1
+    with pytest.raises(ValueError, match="Missing timed events"):
+        probe.trace_counts(path, ("CPU",))
+
+
+def test_check_exchange_detects_bad_forward_even_if_reverse_matches():
+    torch = SimpleNamespace(equal=lambda a, b: a is b)
+
+    def tensors():
+        return [SimpleNamespace(dtype="bf16") for _ in range(3)]
+
+    forward, reverse = tensors(), tensors()
+    for t in forward + reverse:
+        t.cpu = lambda t=t: t
+    pair = (forward, reverse)
+    rotated = (forward[1:] + forward[:1], reverse[1:] + reverse[:1])
+    probe.check_exchange(torch, [pair, rotated], reverse, forward)
+    with pytest.raises(ValueError, match="Exchange 1 forward Q"):
+        probe.check_exchange(torch, [pair, pair], reverse, forward)
+    with pytest.raises(ValueError, match="forward Q"):
+        probe.check_exchange(torch, [(reverse, reverse)], reverse, forward)
+    with pytest.raises(ValueError, match="reverse Q"):
+        probe.check_exchange(torch, [(forward, forward)], reverse, forward)
 
 
 @pytest.mark.parametrize("failed", ["off", "combined", None])
