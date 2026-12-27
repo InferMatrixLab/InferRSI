@@ -2,6 +2,7 @@
 
 import json
 import runpy
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -175,3 +176,24 @@ def test_replay():
     result = json.loads((tmp_path / "result.json").read_bytes())
     assert result["completed"] == 2
     assert result.get("kernels") == (3 if mode == "worker" else None)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Buildkite host hooks use Bash")
+def test_agent_prepares_shmem_directory_only_for_diagnostics(tmp_path):
+    hook = Path(__file__).resolve().parents[2] / ".buildkite/hooks/pre-command"
+    path = tmp_path / "buildkite-artifacts/shmem-diag"
+
+    def prepare(key):
+        return subprocess.run(
+            ["bash", str(hook)], cwd=tmp_path, capture_output=True, text=True,
+            env={"BUILDKITE_NPU_RESERVED": "3,5,6,7", "BUILDKITE_STEP_KEY": key},
+        )
+
+    assert prepare("hunyuan-image-3-agent-a2").returncode == 0
+    assert not path.exists()
+    assert prepare("hunyuan-shmem-diag").returncode == 0
+    assert path.is_dir()
+    path.rmdir()
+    path.symlink_to(tmp_path, target_is_directory=True)
+    result = prepare("hunyuan-shmem-diag")
+    assert result.returncode != 0 and "Refusing a symlink" in result.stderr

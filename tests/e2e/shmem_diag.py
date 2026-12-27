@@ -134,7 +134,8 @@ def main():
     from inferrsi.benchmark.omni_http.upstream_omni import freeze_runner
 
     output = Path("buildkite-artifacts/shmem-diag").resolve()
-    output.mkdir(parents=True, exist_ok=True)
+    if not output.is_dir():
+        raise RuntimeError("Missing agent-prepared SHMEM artifact directory")
     task = json.loads(TASK.read_bytes())
     bench = task["omni_bench"]
     model = task["model"]
