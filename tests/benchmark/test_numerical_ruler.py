@@ -730,6 +730,197 @@ def test_fp8_single_rounding_zero_norm_scaling_and_propagate_precedence(tmp_path
     assert missing_ref_rep["verdict"] == "FAIL"
 
 
+def test_extreme_eta_fro_compensated_signed_bias_and_incomplete_metamorphic(tmp_path):
+    torch = pytest.importorskip("torch")
+    step_dir = tmp_path / "step"
+    step_dir.mkdir()
+
+    def write_pt(name: str, values: list[float]):
+        p = step_dir / f"{name}.pt"
+        torch.save(torch.tensor(values, dtype=torch.float64), p)
+        return p
+
+    def make_sample(sid: str, r_vals, p_vals, c_vals, meta=None):
+        rp = write_pt(f"{sid}_r", r_vals)
+        pp = write_pt(f"{sid}_p", p_vals)
+        cp = write_pt(f"{sid}_c", c_vals)
+        entry = {
+            "id": sid,
+            "ruler": {"path": rp, "control": CONTROL, "sha256": sha256(rp)},
+            "precision_ref": {"path": pp, "control": CONTROL, "sha256": sha256(pp)},
+            "candidate": {"path": cp, "control": CONTROL},
+        }
+        if meta is not None:
+            entry["metamorphic"] = meta
+        return entry
+
+    fp64_1d = TensorContract(dtype="float64", ndim=1, nan_policy="forbid")
+    eta_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={**{m: 4.0 for m in METRICS}, "eta_fro": 1.0},
+        bias_sigma=1.0,
+        aggregate_budget_limit=1.0,
+    )
+    eta_rep = compare_tensors(
+        [
+            make_sample(
+                "eta_big",
+                [1e308, 1e308, 1e308, 1e308],
+                [7.5e307, 1e308, 1e308, 1e308],
+                [5e307, 1e308, 1e308, 1e308],
+            )
+        ],
+        fp64_1d,
+        eta_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert eta_rep["verdict"] == "FAIL" and eta_rep["passed"] is False
+    assert eta_rep["samples"][0]["metrics"]["eta_fro"] == pytest.approx(2.0)
+
+    bias_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 2.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=1.0,
+    )
+    big_bias_rep = compare_tensors(
+        [
+            make_sample(
+                "bias_big",
+                [-5e307, -5e307],
+                [1e307, 1e307],
+                [5e307, 5e307],
+            )
+        ],
+        fp64_1d,
+        bias_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    scaled_bias_rep = compare_tensors(
+        [
+            make_sample(
+                "bias_unit",
+                [-0.5, -0.5],
+                [0.1, 0.1],
+                [0.5, 0.5],
+            )
+        ],
+        fp64_1d,
+        bias_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert big_bias_rep["verdict"] == "PASS" and big_bias_rep["passed"] is True
+    assert big_bias_rep["samples"][0]["metrics"]["signed_bias"] == pytest.approx(
+        scaled_bias_rep["samples"][0]["metrics"]["signed_bias"]
+    )
+
+    x, y = 2.0**-6, 2.0**-60
+    perm_a = compare_tensors(
+        [make_sample("perm_a", [1.0, 0.0, 1.0], [1.0 + x, 0.0, 1.0 - x], [1.0 + x, y, 1.0 - x])],
+        fp64_1d,
+        bias_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    perm_b = compare_tensors(
+        [make_sample("perm_b", [1.0, 1.0, 0.0], [1.0 + x, 1.0 - x, 0.0], [1.0 + x, 1.0 - x, y])],
+        fp64_1d,
+        bias_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert perm_a["verdict"] == "FAIL" and perm_b["verdict"] == "FAIL"
+    assert (
+        perm_a["samples"][0]["diagnostics"]["candidate_error"]["signed_bias"]
+        == perm_b["samples"][0]["diagnostics"]["candidate_error"]["signed_bias"]
+    )
+
+    id_rule = MetamorphicRule("identity", output_factor=1.0, max_ulps=0)
+    meta_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 2.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=1.0,
+        metamorphic_rules=(id_rule,),
+    )
+    scaled_bad_ctrl = write_pt("meta_bad_ctrl", [1.5])
+    over_bad_ctrl = compare_tensors(
+        [
+            make_sample(
+                "over_bad_ctrl",
+                [1.0],
+                [1.125],
+                [1.5],
+                meta={
+                    "identity": {"path": scaled_bad_ctrl, "control": {**CONTROL, "backend": "x"}}
+                },
+            )
+        ],
+        fp64_1d,
+        meta_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    over_missing_meta = compare_tensors(
+        [
+            make_sample(
+                "over_missing_meta",
+                [1.0],
+                [1.125],
+                [1.5],
+                meta={"identity": {"path": step_dir / "no_meta.pt", "control": CONTROL}},
+            )
+        ],
+        fp64_1d,
+        meta_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert over_bad_ctrl["verdict"] == "FAIL" and over_bad_ctrl["passed"] is False
+    assert over_missing_meta["verdict"] == "FAIL" and over_missing_meta["passed"] is False
+
+    tight_meta_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 2.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=0.4,
+        metamorphic_rules=(id_rule,),
+    )
+    agg_over_missing_meta = compare_tensors(
+        [make_sample("agg_over_meta", [1.0], [1.125], [1.125])],
+        fp64_1d,
+        tight_meta_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert agg_over_missing_meta["verdict"] == "FAIL"
+    assert any(r.startswith("aggregate: ") for r in agg_over_missing_meta["reasons"])
+
+    ok_triple_missing_meta = compare_tensors(
+        [
+            make_sample(
+                "ok_missing_meta",
+                [1.0],
+                [1.125],
+                [1.125],
+                meta={"identity": {"path": step_dir / "no_meta2.pt", "control": CONTROL}},
+            )
+        ],
+        fp64_1d,
+        meta_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert (
+        ok_triple_missing_meta["verdict"] == "INCONCLUSIVE"
+        and ok_triple_missing_meta["passed"] is None
+    )
+    assert ok_triple_missing_meta["samples"][0]["reasons"] == ["metamorphic[identity]_missing"]
+
+
 def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):
     tight_gate = NumericalRulerGate(
         matched_controls=GATE.matched_controls,

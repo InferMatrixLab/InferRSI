@@ -483,13 +483,58 @@ def _quantile_abs(torch, errors64, q: float) -> float:
     return float(torch.quantile(magnitudes, q))
 
 
-def _scaled_l2(torch, vec64) -> float:
-    if vec64.numel() == 0:
+def _eta_fro(torch, err64, scale64) -> float:
+    if err64.numel() == 0:
         return 0.0
-    peak = float(vec64.abs().max())
+    e_peak = float(err64.abs().max())
+    if e_peak == 0.0:
+        return 0.0
+    if not math.isfinite(e_peak):
+        return float("inf")
+    s_peak = float(scale64.abs().max()) if scale64.numel() else 0.0
+    if not math.isfinite(s_peak):
+        return float("inf")
+    u_e = float(torch.linalg.vector_norm(err64 / e_peak))
+    if s_peak == 0.0:
+        return (e_peak / _TINY) * u_e if e_peak >= _TINY else (e_peak * u_e) / _TINY
+    u_s = float(torch.linalg.vector_norm(scale64 / s_peak))
+    if s_peak <= _TINY and s_peak * u_s <= _TINY:
+        return (e_peak / _TINY) * u_e if e_peak >= _TINY else (e_peak * u_e) / _TINY
+    q = u_e / u_s
+    if q <= 1.0:
+        return (e_peak * q) / s_peak
+    ratio_peaks = e_peak / s_peak
+    return ratio_peaks * q if math.isfinite(ratio_peaks) else e_peak * (q / s_peak)
+
+
+def _fsum_tensor(vec64) -> float:
+    count = int(vec64.numel())
+    if count == 0:
+        return 0.0
+    contig = vec64.contiguous()
+    buf = (ctypes.c_double * count).from_address(contig.data_ptr())
+    return math.fsum(buf)
+
+
+def _abs_mean(err64) -> float:
+    n = int(err64.numel())
+    if n == 0:
+        return 0.0
+    peak = float(err64.abs().max())
     if peak == 0.0 or not math.isfinite(peak):
         return peak
-    return peak * float(torch.linalg.vector_norm(vec64 / peak))
+    _, exp = math.frexp(peak)
+    if exp <= 960:
+        return abs(_fsum_tensor(err64)) / n
+    split = math.ldexp(1.0, 500)
+    big_mask = err64.abs() >= split
+    big_scaled = err64[big_mask] * math.ldexp(1.0, -512)
+    sum_big_scaled = _fsum_tensor(big_scaled)
+    sum_small = _fsum_tensor(err64[~big_mask])
+    if sum_big_scaled == 0.0:
+        return abs(sum_small) / n
+    mean_big = math.ldexp(sum_big_scaled / n, 512)
+    return abs(mean_big + sum_small / n)
 
 
 def _norm_ratio(torch, y64, ruler64) -> float:
@@ -509,14 +554,11 @@ def _norm_ratio(torch, y64, ruler64) -> float:
 
 def _error_metrics(torch, y64, ruler64, scale64) -> dict[str, float]:
     err = y64 - ruler64
-    n = max(int(err.numel()), 1)
-    s_norm = _scaled_l2(torch, scale64)
-    e_norm = _scaled_l2(torch, err)
     return {
         "max_abs": float(err.abs().max()) if err.numel() else 0.0,
-        "eta_fro": e_norm / max(s_norm, _TINY),
+        "eta_fro": _eta_fro(torch, err, scale64),
         "p999_abs": _quantile_abs(torch, err, 0.999),
-        "signed_bias": float(err.sum().abs()) / n,
+        "signed_bias": _abs_mean(err),
         "norm_ratio": _norm_ratio(torch, y64, ruler64),
     }
 
@@ -528,14 +570,11 @@ def _floor_metrics(torch, ruler64, out_dtype: str, scale64, bias_sigma: float) -
     n = max(int(err.numel()), 1)
     e_peak = float(err.abs().max()) if err.numel() else 0.0
     if err.numel() > 1 and e_peak > 0.0 and math.isfinite(e_peak):
-        std = e_peak * float((err / e_peak).std(unbiased=False))
-    elif err.numel() > 1:
-        std = float(err.std(unbiased=False))
+        unit_std = float((err / e_peak).std(unbiased=False))
+        sem = e_peak * (unit_std / math.sqrt(n))
     else:
-        std = 0.0
-    floor["signed_bias"] = (
-        float(err.mean().abs()) + bias_sigma * std / math.sqrt(n) if err.numel() else 0.0
-    )
+        sem = 0.0
+    floor["signed_bias"] = floor["signed_bias"] + bias_sigma * sem if err.numel() else 0.0
     r_peak = float(ruler64.abs().max()) if ruler64.numel() else 0.0
     if r_peak > 0.0 and e_peak > 0.0 and math.isfinite(r_peak) and math.isfinite(e_peak):
         rn = ruler64 / r_peak
@@ -543,9 +582,8 @@ def _floor_metrics(torch, ruler64, out_dtype: str, scale64, bias_sigma: float) -
         rr_unit = float((rn * rn).sum())
         if rr_unit > 0.0:
             weighted_unit = float(torch.sqrt((rn * rn * en * en).sum()))
-            floor["norm_ratio"] = (
-                floor["norm_ratio"] + bias_sigma * (e_peak / r_peak) * weighted_unit / rr_unit
-            )
+            ratio_er = (e_peak / r_peak) * (weighted_unit / rr_unit)
+            floor["norm_ratio"] = floor["norm_ratio"] + bias_sigma * ratio_er
     return floor
 
 
@@ -582,11 +620,13 @@ def _check_metamorphic(
     metamorphic: Mapping | None,
     contract: TensorContract,
     gate: NumericalRulerGate,
+    missing_reasons: Mapping | None = None,
 ) -> tuple[list[str], list[str], dict]:
     """Return (fail_reasons, inconclusive_reasons, diagnostics)."""
     if not gate.metamorphic_rules:
         return [], [], {}
     provided = metamorphic if isinstance(metamorphic, Mapping) else {}
+    reason_overrides = missing_reasons if isinstance(missing_reasons, Mapping) else {}
     fail_reasons, inc_reasons, details = [], [], {}
     dt = _torch_dtype(torch, contract.dtype)
     dtype_max = float(torch.finfo(dt).max)
@@ -598,7 +638,9 @@ def _check_metamorphic(
     for rule in gate.metamorphic_rules:
         scaled = provided.get(rule.name)
         if not isinstance(scaled, TensorArtifact):
-            inc_reasons.append(f"metamorphic_missing: {rule.name}")
+            inc_reasons.append(
+                reason_overrides.get(rule.name, f"metamorphic_missing: {rule.name}")
+            )
             continue
         defects = _candidate_contract_errors(scaled, contract)
         if defects or scaled.shape_tuple != candidate.shape_tuple:
@@ -720,6 +762,7 @@ def measure_sample(
     *,
     scale: TensorArtifact | None = None,
     metamorphic: Mapping | None = None,
+    metamorphic_reasons: Mapping | None = None,
 ) -> dict:
     import torch
 
@@ -777,7 +820,7 @@ def measure_sample(
     cand64 = _active_flat64(torch, candidate)
     fail_reasons = _candidate_value_failures(torch, candidate, cand64, ruler, contract, gate)
     meta_fails, meta_incs, meta_diag = _check_metamorphic(
-        torch, candidate, cand64, metamorphic, contract, gate
+        torch, candidate, cand64, metamorphic, contract, gate, metamorphic_reasons
     )
     fail_reasons.extend(meta_fails)
     if fail_reasons:
@@ -817,9 +860,8 @@ def measure_sample(
         else:
             scale64 = scale_raw[ruler_fin].abs()
 
-    inc_reasons.extend(meta_incs)
     if inc_reasons:
-        return {**record, "status": "INCONCLUSIVE", "reasons": inc_reasons}
+        return {**record, "status": "INCONCLUSIVE", "reasons": [*inc_reasons, *meta_incs]}
 
     r_fin = ruler64[ruler_fin]
     p_fin = ref64[ruler_fin]
@@ -839,7 +881,7 @@ def measure_sample(
         )
     ]
     if overflow_bars:
-        return {**record, "status": "INCONCLUSIVE", "reasons": overflow_bars}
+        return {**record, "status": "INCONCLUSIVE", "reasons": [*overflow_bars, *meta_incs]}
 
     cand_m = _error_metrics(torch, c_fin, r_fin, s_fin)
     ratio_violations = []
@@ -875,12 +917,24 @@ def measure_sample(
     if meta_diag:
         diagnostics["metamorphic"] = meta_diag
 
+    controls = {field: ruler.control[field] for field in gate.matched_controls}
     if ratio_violations:
         return {
             **record,
             "status": "FAIL",
             "reasons": ratio_violations,
-            "controls": {field: ruler.control[field] for field in gate.matched_controls},
+            "controls": controls,
+            "diagnostics": diagnostics,
+        }
+
+    if meta_incs:
+        bar_fails = _bar_violations(ratios)
+        return {
+            **record,
+            "status": "FAIL" if bar_fails else "INCONCLUSIVE",
+            "reasons": bar_fails if bar_fails else meta_incs,
+            "controls": controls,
+            "metrics": ratios,
             "diagnostics": diagnostics,
         }
 
@@ -888,7 +942,7 @@ def measure_sample(
         **record,
         "status": "MEASURED",
         "reasons": [],
-        "controls": {field: ruler.control[field] for field in gate.matched_controls},
+        "controls": controls,
         "metrics": ratios,
         "diagnostics": diagnostics,
     }
@@ -925,7 +979,7 @@ def _validate_sample_artifacts(
 ) -> tuple[set[str], list[tuple[str | None, str]]]:
     artifacts = sample.get("artifacts")
     required_roles = {"ruler", "precision_ref", "candidate"}
-    if sample.get("status") == "MEASURED":
+    if sample.get("status") == "MEASURED" or "metrics" in sample:
         if not isinstance(artifacts, Mapping) or not required_roles <= set(artifacts):
             raise ValueError(
                 f"measured sample {sample['id']} requires ruler, precision_ref, and candidate"
@@ -1019,7 +1073,7 @@ def summarize(
         recorded_digests.update(digests)
         all_bindings.extend(bindings)
         status = record.get("status")
-        if status == "MEASURED":
+        if status == "MEASURED" or "metrics" in record:
             metrics = record.get("metrics")
             if (
                 not isinstance(metrics, Mapping)
@@ -1029,7 +1083,8 @@ def summarize(
                 raise ValueError(
                     "A measured sample needs finite nonnegative values for every metric"
                 )
-            violations = _bar_violations(metrics)
+        if status == "MEASURED":
+            violations = _bar_violations(record["metrics"])
             record = {
                 **record,
                 "status": "FAIL" if violations else "PASS",
@@ -1037,6 +1092,14 @@ def summarize(
             }
         elif status not in ("FAIL", "INCONCLUSIVE") or not record.get("reasons"):
             raise ValueError("An unmeasured sample needs FAIL or INCONCLUSIVE with reasons")
+        elif status == "INCONCLUSIVE" and "metrics" in record:
+            violations = _bar_violations(record["metrics"])
+            if violations:
+                record = {
+                    **record,
+                    "status": "FAIL",
+                    "reasons": violations,
+                }
         samples.append(dict(record))
 
     checked_retained = _validate_retained_evidence(retained_evidence, recorded_digests)
@@ -1186,7 +1249,7 @@ def compare_tensors(
     retained: dict[str, str] = {}
     for sample in samples:
         loaded = {}
-        reasons = []
+        primary_reasons = []
         sample_locators: set[tuple[str, str | None]] = set()
         roles = [("ruler", sample["ruler"]), ("precision_ref", sample["precision_ref"]),
                  ("candidate", sample["candidate"])]
@@ -1199,11 +1262,11 @@ def compare_tensors(
             if rel_key is not None:
                 locator = (rel_key, entry.get("key"))
                 if locator in sample_locators:
-                    reasons.append(f"duplicate_role_locator: {role}")
+                    primary_reasons.append(f"duplicate_role_locator: {role}")
                     continue
                 sample_locators.add(locator)
             if not file_path.is_file():
-                reasons.append(f"{role}_missing")
+                primary_reasons.append(f"{role}_missing")
                 continue
             try:
                 artifact = load_tensor(
@@ -1216,13 +1279,13 @@ def compare_tensors(
                     max_bytes=max_bytes,
                 )
             except _TensorTooLargeError:
-                reasons.append(f"{role}_too_large")
+                primary_reasons.append(f"{role}_too_large")
                 continue
             except _LOAD_ERRORS as error:
-                reasons.append(f"{role}_undecodable: {type(error).__name__}")
+                primary_reasons.append(f"{role}_undecodable: {type(error).__name__}")
                 continue
             if entry.get("sha256") not in (None, artifact.sha256):
-                reasons.append(f"{role}_hash_mismatch")
+                primary_reasons.append(f"{role}_hash_mismatch")
                 continue
             loaded[role] = artifact
             if rel_key is not None:
@@ -1230,10 +1293,11 @@ def compare_tensors(
                 retained[rel_key] = artifact.sha256
 
         loaded_meta = {}
+        meta_reasons: dict[str, str] = {}
         meta_entries = sample.get("metamorphic") or {}
         for rule in gate.metamorphic_rules:
             if rule.name not in meta_entries:
-                reasons.append(f"metamorphic_missing: {rule.name}")
+                meta_reasons[rule.name] = f"metamorphic_missing: {rule.name}"
                 continue
             entry = meta_entries[rule.name]
             file_path = Path(entry["path"])
@@ -1241,11 +1305,11 @@ def compare_tensors(
             if rel_key is not None:
                 locator = (rel_key, entry.get("key"))
                 if locator in sample_locators:
-                    reasons.append(f"duplicate_role_locator: metamorphic[{rule.name}]")
+                    meta_reasons[rule.name] = f"duplicate_role_locator: metamorphic[{rule.name}]"
                     continue
                 sample_locators.add(locator)
             if not file_path.is_file():
-                reasons.append(f"metamorphic[{rule.name}]_missing")
+                meta_reasons[rule.name] = f"metamorphic[{rule.name}]_missing"
                 continue
             try:
                 artifact = load_tensor(
@@ -1258,20 +1322,22 @@ def compare_tensors(
                     max_bytes=max_bytes,
                 )
             except _TensorTooLargeError:
-                reasons.append(f"metamorphic[{rule.name}]_too_large")
+                meta_reasons[rule.name] = f"metamorphic[{rule.name}]_too_large"
                 continue
             except _LOAD_ERRORS as error:
-                reasons.append(f"metamorphic[{rule.name}]_undecodable: {type(error).__name__}")
+                meta_reasons[rule.name] = (
+                    f"metamorphic[{rule.name}]_undecodable: {type(error).__name__}"
+                )
                 continue
             if entry.get("sha256") not in (None, artifact.sha256):
-                reasons.append(f"metamorphic[{rule.name}]_hash_mismatch")
+                meta_reasons[rule.name] = f"metamorphic[{rule.name}]_hash_mismatch"
                 continue
             loaded_meta[rule.name] = artifact
             if rel_key is not None:
                 assert artifact.sha256 is not None
                 retained[rel_key] = artifact.sha256
 
-        if not reasons:
+        if not primary_reasons:
             records.append(
                 measure_sample(
                     sample["id"],
@@ -1282,9 +1348,12 @@ def compare_tensors(
                     gate,
                     scale=loaded.get("scale"),
                     metamorphic=loaded_meta,
+                    metamorphic_reasons=meta_reasons,
                 )
             )
             continue
+
+        reasons = [*primary_reasons, *meta_reasons.values()]
 
         artifacts_record = {role: _artifact_meta(art) for role, art in loaded.items()}
         if loaded_meta:
