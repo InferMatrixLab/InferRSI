@@ -22,7 +22,7 @@ HISTORY_COMMIT = "e2f3be102c66c358803ed2186ed67bf627ebcbdf"
 REPIN_COMMIT = "d608a8bce3e7192e7da53528336a4b3d27533ddb"
 R4C_COMMIT = "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8"
 HISTORY_DESCRIPTORS = ("r3-v0.3.4-descriptors.zip", "r4c-v0.3.4-descriptors.zip")
-HISTORICAL_COMPOSITIONS = "r5-v0.3.4-compositions.zip"
+HISTORICAL_COMPOSITIONS = "r5-v0.3.4-compositions.json"
 HISTORICAL_ATOM_COMMITS = {
     "ascend-optimization-casebook": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
     "audit-h3-runtime-residency": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
@@ -176,6 +176,12 @@ def historical_composition(descriptor: dict) -> dict:
     return result
 
 
+@lru_cache(maxsize=None)
+def _historical_compositions() -> dict:
+    raw = (FIXTURES / HISTORICAL_COMPOSITIONS).read_bytes()
+    return json.loads(raw)["compositions"]
+
+
 def _historical_atom_commit(atom_id: str, source: dict) -> str:
     if source["commit"] != ROLLED_COMMIT:
         return _historical_commit(source)
@@ -194,11 +200,23 @@ def historical_descriptor(path: Path) -> dict:
         archived = _archive_members(archive_name)
         if member in archived:
             return json.loads(archived[member])
-    if family == "compositions":
-        archived = _archive_members(HISTORICAL_COMPOSITIONS)
-        if member in archived:
-            return json.loads(archived[member])
     current = json.loads(path.read_bytes())
+    if family == "compositions":
+        patches = _historical_compositions().get(path.stem)
+        if patches is not None:
+            result = copy.deepcopy(current)
+            for node in result["metadata"]["composition"]["nodes"].values():
+                node.pop("revision", None)
+            for segments, value in patches:
+                target = result
+                for segment in segments[:-1]:
+                    target = target[segment]
+                key = segments[-1]
+                if value == "<delete>":
+                    del target[key]
+                else:
+                    target[key] = copy.deepcopy(value)
+            return result
     if family == "atoms":
         span = current["metadata"]["atom"]["source_span"]
         source = current["metadata"]["sources"][span["source_index"]]
