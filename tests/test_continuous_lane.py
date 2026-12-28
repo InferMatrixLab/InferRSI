@@ -413,6 +413,36 @@ class ContinuousLaneAPITests(unittest.TestCase):
             head = Path(drained["head"]["tree"])
             self.assertEqual((head / "score[1].txt").read_text(), "edited\n")
 
+    def test_mark_charge_freezes_ownership_before_later_edits(self) -> None:
+        """Public charge must freeze literal ownership so later in-glob writes stay out of drain."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            (seed / "extra.txt").write_text("orig\n")
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(lanes=[{"id": "L_a", "globs": ["*"]}]),
+                seed,
+                camp,
+            )
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            ticket_id = claimed["ticket"]["ticket_id"]
+            work = Path(claimed["ticket"]["work_tree"])
+            (work / "score.txt").write_text("80\n")
+            charged = mark_measure_budget_started(camp, ticket_id)
+            self.assertTrue(charged["ok"], charged)
+            self.assertTrue(charged["ticket"].get("globs_narrowed"), charged)
+            self.assertEqual(charged["ticket"]["globs"], ["score.txt"])
+            (work / "extra.txt").write_text("post-charge\n")
+            served = serve_continuous_lane_ticket(camp, ticket_id)
+            self.assertTrue(served["ok"], served)
+            self.assertEqual(served["ticket"]["globs"], ["score.txt"])
+            drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(drained.get("promoted"), drained)
+            head = Path(drained["head"]["tree"])
+            self.assertEqual((head / "score.txt").read_text(), "80\n")
+            self.assertEqual((head / "extra.txt").read_text(), "orig\n")
+
     def test_narrow_ticket_globs_before_serve(self) -> None:
         """Narrow records changed paths, including allowlist files outside claim globs."""
         with tempfile.TemporaryDirectory() as tmp:

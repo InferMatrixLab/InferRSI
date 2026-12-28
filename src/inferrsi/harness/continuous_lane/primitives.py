@@ -566,6 +566,17 @@ def _ticket_owned_relpaths(ticket: dict) -> list[str]:
     )
 
 
+def _freeze_ticket_globs(ticket: dict, owned: list[str]) -> bool:
+    """Persist exact owned paths so later in-glob writes cannot join drain."""
+    if not owned or _ticket_globs_are_literal(ticket):
+        return False
+    if "recommended_globs" not in ticket:
+        ticket["recommended_globs"] = list(ticket.get("globs") or [])
+    ticket["globs"] = list(owned)
+    ticket["globs_narrowed"] = True
+    return True
+
+
 def _live_tickets(campaign_dir: Path) -> list[dict]:
     tickets_dir = campaign_dir / "tickets"
     if not tickets_dir.is_dir():
@@ -1022,12 +1033,15 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
                 attempt_charged=ticket_id in _load_budget(campaign_dir).get("attempts", {}),
             )
         if ticket.get("measure_budget_started"):
+            if _freeze_ticket_globs(ticket, _ticket_owned_relpaths(ticket)):
+                write_json(path, ticket)
             return {"ok": True, "ticket": ticket, "charged": False}
         plan = _load_plan(campaign_dir)
         budget = _load_budget(campaign_dir)
         # Resume: budget durable but ticket flag missing after a crash.
         # This must run before clash/no_edit: the attempt is already charged.
         if ticket_id in budget.get("attempts", {}):
+            _freeze_ticket_globs(ticket, _ticket_owned_relpaths(ticket))
             ticket["measure_budget_started"] = True
             ticket["status"] = "measuring"
             write_json(path, ticket)
@@ -1049,6 +1063,7 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
             )
         if budget["attempt_count"] >= plan["budget_total"]:
             return _refusal(reason="budget exhausted", ticket_id=ticket_id)
+        _freeze_ticket_globs(ticket, owned)
         # Charge budget first (durable), then stamp the ticket flag.
         budget["attempts"][ticket_id] = True
         budget["attempt_count"] = len(budget["attempts"])
@@ -1127,18 +1142,22 @@ def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
                 reason=f"ticket not servable: {ticket.get('status')}",
                 ticket=ticket,
             )
-        if ticket.get("measure_budget_started") or ticket.get("status") == "measuring":
-            return {"ok": True, "ticket": ticket}
-        if ticket_id in _load_budget(campaign_dir).get("attempts", {}):
-            # Crash after durable charge, before the ticket flag: resume, do not
-            # re-apply uncharged ownership refusals.
-            return {"ok": True, "ticket": ticket}
+        charged = (
+            ticket.get("measure_budget_started")
+            or ticket.get("status") == "measuring"
+            or ticket_id in _load_budget(campaign_dir).get("attempts", {})
+        )
         work = Path(ticket["work_tree"])
         base = Path(ticket["base_tree"])
         scope = list(ticket.get("globs") or [])
         owned = _owned_relpaths(
             work, base, scope, literal=_ticket_globs_are_literal(ticket)
         )
+        if charged:
+            # Already paid: freeze ownership for drain, but do not refuse.
+            if _freeze_ticket_globs(ticket, owned):
+                write_json(path, ticket)
+            return {"ok": True, "ticket": ticket}
         if not owned:
             return _refusal(
                 reason="no_edit",
@@ -1153,10 +1172,7 @@ def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
                 paths=clash,
                 attempt_charged=False,
             )
-        if "recommended_globs" not in ticket:
-            ticket["recommended_globs"] = list(scope)
-        ticket["globs"] = list(owned)
-        ticket["globs_narrowed"] = True
+        _freeze_ticket_globs(ticket, owned)
         write_json(path, ticket)
         return {"ok": True, "ticket": ticket}
 
@@ -1276,6 +1292,7 @@ def cancel_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
             if ticket_id in budget.get("attempts", {}) and not ticket.get(
                 "measure_budget_started"
             ):
+                _freeze_ticket_globs(ticket, _ticket_owned_relpaths(ticket))
                 ticket["measure_budget_started"] = True
                 write_json(path, ticket)
             return _refusal(reason="already charged", ticket=ticket, attempt_charged=True)

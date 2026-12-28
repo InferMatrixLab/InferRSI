@@ -18,7 +18,7 @@ Continuous Lane primitive (caller-driven `open` / `claim` / `serve` /
 | Piece | Path |
 | --- | --- |
 | Primitives | `src/inferrsi/harness/continuous_lane/primitives.py` |
-| Manager re-export | `src/inferrsi/harness/manager/_continuous_lane.py` |
+| Manager surface | `src/inferrsi/harness/manager/_continuous_lane.py` (not imported by `harness.manager`) |
 | Apps bind | `src/inferrsi/apps/workflows/continuous_lane.py` |
 | Offline CLI | `tools/experiments/continuous_lane.py` (`open|claim|narrow|serve|status|drain|cancel`) |
 | Tests | `tests/test_continuous_lane.py` |
@@ -142,11 +142,13 @@ Caller remains the director. InferRSI supplies primitives:
    compile check that fails must not call serve. Narrow ticket globs to
    the changed (and deleted) paths; `narrow` may take a wider allowlist
    than the recommended globs. An unchanged work tree is `no_edit` at 0
-   attempt: `narrow` and serve both refuse it.
+   attempt: `narrow`, serve, and `mark_measure_budget_started` all refuse it.
 4. **Serve + measure** — under device lease, against the frozen gate vs the
    **claim-bound** baseline (`base_digest` / claim snapshot), never against a
    newer Trunk HEAD that advanced after claim. Persist the metric on the
-   ticket receipt. Charge happens here.
+   ticket receipt. Charge happens here. The first successful charge also
+   freezes ticket globs to the owned paths so later in-glob writes cannot
+   join drain.
 5. **On RETAIN / fail** — mark terminal; lane may claim the next ticket
    immediately (no barrier).
 6. **On PASS** — enqueue into the merge queue; lane may claim the next ticket
@@ -332,7 +334,7 @@ RETAIN / PASS / later merge discard all stay **1** attempt for that
 | --- | --- |
 | Durable `measure_budget_started` for `attempt_id` (lease held, about to serve/boot) | **1 attempt** |
 | Boot fail / timeout / infra after that event | **1 attempt** (already charged; no second count) |
-| Compile check / repair / narrow / `no_edit` serve refuse / cancel / crash **before** `measure_budget_started` | **0** attempt |
+| Compile check / repair / narrow / `no_edit` serve or charge refuse / cancel / crash **before** `measure_budget_started` | **0** attempt |
 | PASS enqueued then discarded on merge re-measure | **1 attempt** (no extra); merge re-measure wall time is recorded but not a second attempt |
 | Apply conflict on merge (`apply_failed`) | **1 attempt** (already charged at measure start); merge receipt with `verdict: discard_members`, no `new_head_digest` |
 | Successful HEAD promote | **1 merge** |
