@@ -764,6 +764,210 @@ def test_workflow_pins_corpus_snapshot_and_rejects_midrun_corpus_mutation(tmp_pa
     assert st_h["status"] != "accepted_h1"
 
 
+@pytest.fixture
+def loopback_evolver():
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from threading import Thread
+
+    from inferrsi.apps.workflows.indexer_evolution import make_openai_compatible_provider
+
+    replies, jobs = [], []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            jobs.append(self.headers["X-InferRSI-Job-Id"])
+            reply = replies.pop(0)
+            if reply is None:  # Drop the connection before sending headers.
+                return
+            body = reply if isinstance(reply, bytes) else json.dumps(reply).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        submit = make_openai_compatible_provider(
+            base_url=f"http://127.0.0.1:{server.server_port}/v1",
+            model="mock-evolver", call_budget_units=2.0, timeout_seconds=5.0,
+        )
+        thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        try:
+            yield submit, replies, jobs
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _evolver_proposal(evidence=None):
+    if evidence is None:
+        evidence = {"evidence_id": "dev", "sha256": "a" * 64}
+    return {
+        "parent_rule_id": DEFAULT_RANKING_POLICY.policy_id,
+        "parent_config_sha256": DEFAULT_RANKING_POLICY.receipt()["config_sha256"],
+        "candidate_id": "round-two",
+        "weight_overrides": {"applicability": 1.0},
+        "hypothesis": "Reduce applicability weight.",
+        "cited_evidence": [
+            {"evidence_id": evidence["evidence_id"], "sha256": evidence["sha256"]},
+        ],
+        "applicability": "development CPU queries",
+    }
+
+
+def _billed_reply(content):
+    return {
+        "id": "resp-1",
+        "usage": {"prompt_tokens": 17, "completion_tokens": 3},
+        "choices": [{"message": {"content": content}}],
+    }
+
+
+def _with_raw_applicability(raw):
+    # Keep malformed literals intact inside an otherwise valid envelope.
+    content = json.dumps({**_evolver_proposal(), "applicability": "$scope"})
+    return content.replace('"$scope"', raw)
+
+
+def _nested_proposal(depth):
+    return _with_raw_applicability('{"v":' * (depth - 1) + '{}' + '}' * (depth - 1))
+
+
+@pytest.mark.parametrize("content", [
+    None, [1], "[1,2]", "null", "not JSON",
+    _with_raw_applicability('{"v":NaN}'), _with_raw_applicability('{"v":1e500}'),
+    _with_raw_applicability(r'{"v":"\ud800"}'), _with_raw_applicability(r'{"\ud800":1}'),
+    _nested_proposal(129), _nested_proposal(2000),
+], ids=["null", "array", "json-array", "json-null", "text", "nan", "overflow",
+        "surrogate", "surrogate-key", "depth-129", "decoder-limit"])
+def test_billed_unusable_content_keeps_receipt(loopback_evolver, content):
+    submit, replies, _ = loopback_evolver
+    replies.append(_billed_reply(content))
+    reply = submit("job-1", {"prompt": "dev"}, {})
+    assert reply["proposal"] is None
+    assert reply["session_id"] == "resp-1"
+    assert reply["usage"] == {"input_tokens": 17, "output_tokens": 3}
+    assert reply["budget_units_used"] == 2.0
+    assert reply["native_receipt"]["proposal_parse_error"] in {
+        "TypeError", "ValueError", "JSONDecodeError", "UnicodeEncodeError", "RecursionError",
+    }
+
+
+def test_billed_choice_and_depth_boundaries(loopback_evolver):
+    submit, replies, _ = loopback_evolver
+    at_limit = _nested_proposal(128)
+    replies.extend([{**_billed_reply(""), "choices": []}, _billed_reply(at_limit)])
+    rejected = submit("job-1", {"prompt": "dev"}, {})
+    assert rejected["proposal"] is None
+    assert rejected["native_receipt"]["proposal_parse_error"] == "IndexError"
+    accepted = submit("job-2", {"prompt": "dev"}, {})
+    assert accepted["proposal"] == json.loads(at_limit)
+    assert "proposal_parse_error" not in accepted["native_receipt"]
+
+
+@pytest.mark.parametrize("change", [
+    {"extra": "unknown"}, {"hypothesis": None}, {"applicability": []},
+    {"weight_overrides": {"applicability": True}}, {"cited_evidence": [{"evidence_id": "dev"}]},
+])
+def test_unconfirmed_billing_requires_proposal_shape(loopback_evolver, change):
+    submit, replies, _ = loopback_evolver
+    reply = _billed_reply(json.dumps({**_evolver_proposal(), **change}))
+    del reply["usage"]
+    replies.append(reply)
+    with pytest.raises(ValueError):
+        submit("job-1", {"prompt": "dev"}, {})
+
+
+@pytest.mark.parametrize("metadata", [
+    {"id": None}, {"id": "  "}, {"id": True}, {"id": 123}, {"id": {}}, {"id": "\ud800"},
+    {"id": "x" * 16385}, {"usage": []}, {"usage": {"completion_tokens": 3}},
+    {"usage": {"prompt_tokens": False, "completion_tokens": 3}},
+    {"usage": {"prompt_tokens": 1, "completion_tokens": 1.5}},
+    {"usage": {"prompt_tokens": 1, "completion_tokens": -1}},
+    {"usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": -1}},
+], ids=["no-id", "blank", "bool", "int", "object", "surrogate", "oversized", "array",
+        "missing-count", "bool-count", "float-count", "negative-count", "negative-total"])
+def test_unconfirmed_billing_fails_closed(loopback_evolver, metadata):
+    submit, replies, _ = loopback_evolver
+    replies.append({**_billed_reply(json.dumps(_evolver_proposal())), **metadata})
+    with pytest.raises(ValueError):
+        submit("job-1", {"prompt": "dev"}, {})
+
+
+@pytest.mark.parametrize(("first", "confirmed"), [
+    pytest.param(_billed_reply("```json\n{}\n```"), True, id="fenced"),
+    pytest.param(_billed_reply(_nested_proposal(129)), True, id="over-depth"),
+    pytest.param(_billed_reply("{}"), True, id="billed-empty-object"),
+    pytest.param({**_billed_reply("{}"), "usage": None}, False, id="empty-object-no-usage"),
+    pytest.param({"id": "resp-1", "choices": [{"message": {"content": '{"candidate_id":"x"}'}}]},
+                 False, id="incomplete-no-usage"),
+    pytest.param({"id": "resp-1", "choices": []}, False, id="missing-usage"),
+    pytest.param({**_billed_reply("bad"), "id": None}, False, id="missing-id"),
+    pytest.param({**_billed_reply("{}"), "usage": {}}, False, id="empty-usage"),
+    pytest.param(b'{"id":"A","id":"B","usage":{"prompt_tokens":17,"completion_tokens":3}}',
+                 False, id="duplicate-id"),
+    pytest.param(b'{"id":"resp-1","usage":null,"usage":{"prompt_tokens":17,"completion_tokens":3}}',
+                 False, id="duplicate-usage"),
+    pytest.param(b'{"id":"resp-1","usage":{"prompt_tokens":900,"prompt_tokens":17,"completion_tokens":3}}',
+                 False, id="duplicate-count"),
+    pytest.param(_billed_reply(_with_raw_applicability('{"v":1,"v":2}')),
+                 True, id="billed-duplicate-proposal-key"),
+    pytest.param({**_billed_reply(_with_raw_applicability('{"v":NaN,"v":2}')), "usage": None},
+                 False, id="duplicate-proposal-key-no-usage"),
+    pytest.param([], False, id="non-object"),
+    pytest.param(b"not JSON", False, id="invalid-json"),
+    pytest.param(None, False, id="lost"),
+])
+def test_provider_billing_survives_restart(tmp_path, loopback_evolver, first, confirmed):
+    from inferrsi.harness.manager.search.indexer_evolution import IndexerEvolutionController
+
+    submit, replies, jobs = loopback_evolver
+    replies.append(first)
+
+    def provide(job_id, handoff, delivery_receipt):
+        if jobs:
+            evidence = delivery_receipt["delivered_evidence"][0]
+            proposal = _evolver_proposal(evidence)
+            replies.append({
+                "id": "resp-2", "choices": [{"message": {"content": json.dumps(proposal)}}],
+            })
+        return submit(job_id, handoff, delivery_receipt)
+
+    out = tmp_path / "evolution"
+    report = run_indexer_evolution(
+        output_dir=out, dev_query_suite=_ranking_corpus_suite(), baseline_name="default",
+        space=RankingSpace(bounds={"applicability": (0.0, 6.0, 1.0)}, base=DEFAULT_RANKING_POLICY),
+        evolution_config={
+            "max_rounds": 2, "total_budget_units": 10.0,
+            "call_reservation_units": 6.0, "context_bytes": 65536,
+        },
+        evolver_mode="provider", provider_submit_fn=provide,
+        skill_root=_copy_ranking_corpus(tmp_path),
+    )
+    budget = report["budget"]
+    assert IndexerEvolutionController(out).status()["budget"] == budget
+    settlement = out / "evolver_jobs" / "round_001" / "settlement.json"
+    if not confirmed:
+        assert len(jobs) == 1
+        assert report["stop_reason"] == "provider_response_lost"
+        assert budget["spent_units"] == 0 and budget["reserved_units"] == 6.0
+        assert budget["uncertain_calls"][0]["job_id"] == jobs[0]
+        assert not settlement.exists()
+        return
+
+    assert [r["outcome"] for r in report["rounds"]] == ["rejected_proposal", "retained_h0"]
+    assert len(set(jobs)) == len(jobs) == 2
+    assert budget["settled_job_ids"] == jobs
+    assert budget["spent_units"] == 4.0 and budget["reserved_units"] == 0
+    assert budget["uncertain_calls"] == []
+    assert (budget["total_input_tokens"], budget["total_output_tokens"]) == (17, 3)
+    assert budget["usage_tokens_known"] is False  # Valid second proposal omitted usage.
+    receipt = json.loads(settlement.read_text(encoding="utf-8"))
+    assert receipt["charged_units"] == 2.0 and receipt["proposal"] is None
+    assert receipt["native_receipt"]["response_id"] == "resp-1"
+
+
 def test_builtin_provider_enforces_fixed_call_cost_before_dispatch(tmp_path, monkeypatch):
     """Built-in provider with fixed cost 1.0 refuses dispatch when budget/reservation is 0.5."""
     from inferrsi.apps.workflows import indexer_evolution as evo_wf

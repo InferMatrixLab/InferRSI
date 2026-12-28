@@ -7,7 +7,6 @@ import json
 import math
 import os
 import urllib.request
-import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -59,6 +58,11 @@ from .indexer_comparison import (
     compare_indexer_policies,
 )
 from .knowledge import open_knowledge_store
+
+_EVOLVER_PROPOSAL_FIELDS = (
+    "parent_rule_id", "parent_config_sha256", "candidate_id", "weight_overrides",
+    "hypothesis", "cited_evidence", "applicability",
+)
 
 
 def _sha256_file(path: Path) -> str:
@@ -213,6 +217,70 @@ def _summarize_dev_baseline(report: Mapping) -> dict:
     }
 
 
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    # Never let a later value silently replace a receipt or proposal field.
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate provider JSON key")
+    return result
+
+
+def _evolver_usage(usage: object) -> dict[str, int] | None:
+    if usage is None:
+        return None
+    if not isinstance(usage, dict):
+        raise ValueError("Invalid provider usage")
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        if key == "total_tokens" and key not in usage:
+            continue
+        count = usage.get(key)
+        if type(count) is not int or count < 0:
+            raise ValueError(f"Invalid provider usage: {key}")
+    return {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]}
+
+
+def _check_proposal_json(value: object, depth: int = 0) -> None:
+    """Check persistence limits before passing provider-controlled JSON to Harness."""
+    if isinstance(value, (dict, list)):
+        if depth > 128:
+            raise ValueError("Proposal nesting exceeds 128")
+        if isinstance(value, dict):
+            for key in value:
+                key.encode("utf-8")
+        for child in value.values() if isinstance(value, dict) else value:
+            _check_proposal_json(child, depth + 1)
+    elif isinstance(value, str):
+        value.encode("utf-8")
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Non-finite proposal number")
+
+
+def _check_evolver_envelope(proposal: object) -> None:
+    """Check the wire shape only. Benchmark decides parent, evidence and candidate validity."""
+    if not isinstance(proposal, dict) or proposal.keys() != set(_EVOLVER_PROPOSAL_FIELDS):
+        raise ValueError("Expected the requested proposal fields")
+    text_fields = ("parent_rule_id", "parent_config_sha256", "candidate_id", "hypothesis")
+    if any(not isinstance(proposal[k], str) or not proposal[k].strip() for k in text_fields):
+        raise ValueError("Invalid proposal text")
+    scope = proposal["applicability"]
+    if isinstance(scope, str):
+        scope = scope.strip()
+    if not isinstance(scope, (str, dict)) or not scope:
+        raise ValueError("Invalid applicability")
+    weights = proposal["weight_overrides"]
+    if (not isinstance(weights, dict) or not weights
+            or any(type(v) not in (int, float) for v in weights.values())):
+        raise ValueError("Expected a nonempty weight mapping")
+    citations = proposal["cited_evidence"]
+    if not isinstance(citations, list) or not citations:
+        raise ValueError("Expected cited evidence")
+    for item in citations:
+        if (not isinstance(item, dict) or item.keys() != {"evidence_id", "sha256"}
+                or any(not isinstance(v, str) or not v.strip() for v in item.values())):
+            raise ValueError("Invalid cited evidence")
+    _check_proposal_json(proposal)
+
+
 def make_openai_compatible_provider(
     *,
     base_url: str,
@@ -270,9 +338,9 @@ def make_openai_compatible_provider(
         system_prompt = (
             "You are the InferRSI Indexer Evolver. Given the delivered verified development "
             "evidence and RankingSpace JSON, propose ONE weight change JSON object with exact "
-            "keys: parent_rule_id, parent_config_sha256, candidate_id, weight_overrides, "
-            "hypothesis, cited_evidence (list of {evidence_id, sha256} strictly from "
-            "delivered_evidence), and applicability. Return JSON only."
+            f"keys: {', '.join(_EVOLVER_PROPOSAL_FIELDS)}. "
+            "cited_evidence must be a list of {evidence_id, sha256} strictly from "
+            "delivered_evidence. Return JSON only."
         )
         body = json.dumps({
             "model": model,
@@ -292,24 +360,35 @@ def make_openai_compatible_provider(
         with _open_provider_request(
             request, timeout=timeout_seconds, direct_only=direct_only,
         ) as response:
-            raw = json.loads(response.read().decode("utf-8"))
-        choice = raw["choices"][0]["message"]["content"]
-        proposal = json.loads(choice)
-        raw_usage = raw.get("usage")
-        usage = None
-        if isinstance(raw_usage, dict):
-            prompt_tokens = raw_usage.get("prompt_tokens")
-            completion_tokens = raw_usage.get("completion_tokens")
-            if type(prompt_tokens) is int and type(completion_tokens) is int:
-                usage = {"input_tokens": prompt_tokens, "output_tokens": completion_tokens}
-        session_id = str(raw.get("id") or f"llm-{uuid.uuid4().hex[:12]}")
+            raw = json.loads(response.read().decode("utf-8"), object_pairs_hook=_unique_object)
+        if not isinstance(raw, dict):
+            raise ValueError("Expected a provider response object")
+        session_id = raw.get("id")
+        if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 16384:
+            raise ValueError("Invalid provider response id")
+        session_id.encode("utf-8")
+        usage = _evolver_usage(raw.get("usage"))
+        receipt = {"job_id": job_id, "response_id": session_id, "model": model}
+
+        # A confirmed, billed completion can still contain an unusable proposal.
+        native_receipt = receipt.copy()
+        try:
+            proposal = json.loads(
+                raw["choices"][0]["message"]["content"], object_pairs_hook=_unique_object,
+            )
+            _check_evolver_envelope(proposal)
+        except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
+            if usage is None:
+                raise
+            proposal = None
+            native_receipt["proposal_parse_error"] = type(exc).__name__
         return {
             "job_id": job_id,
             "host": "openai_compatible",
             "session_id": session_id,
             "state": "completed",
-            "creation_receipt": {"job_id": job_id, "response_id": session_id, "model": model},
-            "native_receipt": {"job_id": job_id, "response_id": session_id, "model": model},
+            "creation_receipt": receipt,
+            "native_receipt": native_receipt,
             "usage": usage,
             "budget_units_used": fixed_units,
             "proposal": proposal,
