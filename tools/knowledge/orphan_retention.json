@@ -240,6 +240,20 @@
       "consumers": [
         ".github/release-knowledge/grant.json"
       ]
+    },
+    {
+      "ref": "checkout:performance-ceiling-analysis.17939c60.acceptance-criteria",
+      "reason": "Historical 17939c60 snapshot retained for the release grant",
+      "consumers": [
+        ".github/release-knowledge/grant.json"
+      ]
+    },
+    {
+      "ref": "checkout:performance-ceiling-analysis.17939c60.original",
+      "reason": "Historical 17939c60 snapshot retained for the release grant",
+      "consumers": [
+        ".github/release-knowledge/grant.json"
+      ]
     }
   ]
 }
