@@ -10,9 +10,9 @@ from time import monotonic
 
 
 def main() -> None:
-    from inferrsi.harness.executor.serving._gpu_s1 import _resolve_paths_from_policy, resolve_policy
     from inferrsi.harness.executor.serving.gpu_s1 import StepSpec, collect_probe
     from inferrsi.harness.executor.serving.gpu_s1.micro_probe import case_target, probe_deployment
+    from inferrsi.harness.executor.serving.gpu_s1.policy import resolve_paths, resolve_policy
 
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("evaluation", "case", "output"):
@@ -35,7 +35,7 @@ def main() -> None:
     policy = resolve_policy(dict(settings, gpu_screening=target))
     if policy is None:
         raise ValueError("Incompatible GPU deployment or model configuration")
-    hw, _ = _resolve_paths_from_policy(policy)
+    hw, _ = resolve_paths(policy)
     deployment = probe_deployment(policy["identity"], hw)
     steps = [StepSpec.from_dict(step) for step in case["steps"]]
     started = monotonic()

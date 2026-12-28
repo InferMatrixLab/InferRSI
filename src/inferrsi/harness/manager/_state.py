@@ -2584,6 +2584,8 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
         _require_writable_service(plan)
     executor.validate_service_settings(plan["evaluation_settings"])
     active_plan = _retained_service_plan(root, plan, state)
+    if plan.get(static_round.LEVEL_KEY) == "multistage":
+        stages.validate_screening(active_plan["evaluation_settings"])
     executor.validate_service_conditions(
         state["conditions"], adapter=active_plan["evaluation_settings"].get("box_adapter")
     )
@@ -3355,9 +3357,10 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
                          stop_reason=record["hypothesis"] if record.get("end_search") else reason)
         elif not record.get("admission_failure"):
             state["state"] = "blocked"
-    from ..executor.serving import _gpu_s1
+    if stages.gpu_s1_enabled(plan):
+        from ..executor.serving import _gpu_s1
 
-    _gpu_s1.record_settlement(root, plan, record)
+        _gpu_s1.record_settlement(root, plan, record)
     _service_account_capture(root, state, pending, record["execution"])
     state["last_profiling_error"] = record["execution"].get("profiling_error")
     state["attempts"].append(record)

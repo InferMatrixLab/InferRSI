@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 
+GPU_RUNTIMES = {"vllm", "vllm_cuda", "vllm-cuda", "cuda", "gpu"}
 _SIZES = {
     "tp": "tensor_parallel_size", "dp": "data_parallel_size", "pp": "pipeline_parallel_size",
 }
@@ -9,6 +10,31 @@ _FLAGS = {
     flag: k for k, name in _SIZES.items() for flag in ("-" + k, "--" + name.replace("_", "-"))
 }
 _ROLES = ("prefill", "decode")
+
+
+def supports_gpu_screening(settings):
+    """Identify eligible deployments without loading a model or an optional backend."""
+    if "mindie_screening" in settings:
+        return False
+    conditions = settings.get("conditions") or {}
+    runtime = str(conditions.get("runtime", "")).casefold()
+    if runtime not in GPU_RUNTIMES:
+        return False
+    config = conditions.get("effective_config", {})
+    if not isinstance(config, dict):
+        return False
+    profile = config.get("hardware_profile", {})
+    if not isinstance(profile, dict):
+        return False
+    if "gpu_screening" in settings:
+        raw = settings["gpu_screening"]
+        return isinstance(raw, dict) and raw.get("enabled", True) is True
+    return (
+        runtime.startswith("vllm")
+        or "vllm" in config
+        or "vllm_version" in config
+        or ("model" in profile and ("serve_args" in profile or "prefill" in profile))
+    )
 
 
 def normalize_pd_plan(plan, *, error_cls=ValueError) -> tuple[tuple[str, str, dict], ...]:

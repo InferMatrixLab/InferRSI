@@ -238,145 +238,6 @@ def validate_mindie(settings):
         raise ValueError("Incomplete MindIE screening settings") from exc
 
 
-def validate_gpu_screening(settings):
-    """Check explicit or partial GPU S1 screening settings before any device use."""
-    from . import _gpu_s1
-    from .gpu_s1 import _sched_sandbox
-    from .gpu_s1.base_model import OP_FAMILIES
-    from .gpu_s1.contracts import CalibrationProfile, StepSpec
-    from .gpu_s1.graph_diff import validate_trace
-    from .gpu_s1.micro_probe import anchor_modes, probe_deployment
-
-    raw = settings["gpu_screening"]
-    if not isinstance(raw, dict):
-        raise ValueError("gpu_screening must be an object")
-    if "enabled" in raw and type(raw["enabled"]) is not bool:
-        raise ValueError("gpu_screening.enabled must be a bool")
-    if raw.get("enabled") is False:
-        return
-
-    if "mindie_screening" in settings:
-        raise ValueError("Cannot combine GPU and MindIE screening")
-    # Support both lightweight override dicts (no manual prepare.py needed) and full prepared dicts.
-    policy = _gpu_s1.resolve_policy(settings)
-    if policy is None:
-        raise ValueError("Invalid or incompatible GPU screening deployment")
-    conditions = settings["conditions"]
-    try:
-        identity = policy["identity"]
-        if (
-            identity["conditions"] != conditions
-            or not identity["version"]
-            or identity["protocol_id"] != settings["protocol_id"]
-            or not isinstance(identity["model"], str)
-            or not isinstance(identity["sku"], str)
-            or not identity["sku"].strip()
-            or identity["sku"].strip().casefold().startswith("ascend")
-            or type(identity["tp"]) is not int
-            or identity["tp"] < 1
-            or type(policy["reuse"]) is not int
-            or policy["reuse"] < 1
-            or not service_io.finite_number(policy["noise"])
-            or policy["noise"] < 0
-            or not service_io.finite_number(policy["preparation_seconds"])
-            or policy["preparation_seconds"] < 0
-            or not isinstance(policy["history"], dict)
-            or any(
-                mode not in ("cold", "warm")
-                or not isinstance(samples, list)
-                or not all(map(service_io.positive_number, samples))
-                for mode, samples in policy["history"].items()
-            )
-            or type(policy.get("calibrate_on_baseline", True)) is not bool
-            or type(policy.get("skip_hot_switch", True)) is not bool
-            or type(policy.get("prewarm_scheduler", False)) is not bool
-            or not isinstance(policy["table"], list)
-            or not (
-                policy["table"]
-                or policy.get("steps")
-                or policy.get("unavailable")
-                or policy.get("window")
-                or policy.get("vllm_driver")
-            )
-        ):
-            raise ValueError("Invalid GPU screening deployment or cost table")
-        CalibrationProfile.from_dict(policy.get("calibration", {}))
-        if "step_anchors" in policy:
-            if not {"identity", "calibration", "calibration_prior"} <= raw.keys():
-                raise ValueError("Freeze GPU step_anchors with prepare.py before use")
-            CalibrationProfile.from_dict(policy["calibration_prior"])
-            hw, _ = _gpu_s1._resolve_paths_from_policy(policy)
-            anchor_modes(probe_deployment(identity, hw), policy["step_anchors"])
-        if "vllm_driver" in policy:
-            _sched_sandbox.dependencies(policy["vllm_driver"])
-        for name in ("metric_steps", "bucket_steps"):
-            for step in policy.get(name, {}).values():
-                StepSpec.from_dict(step)
-        for name in ("deployment", "kernel", "graph", "window"):
-            if name not in policy:
-                continue
-            section = policy[name]
-            if not isinstance(section, dict):
-                raise ValueError("Invalid GPU screening section")
-            if name == "graph" and "fake_tensor" in section:
-                validate_trace(section["fake_tensor"])
-            if name == "kernel" and "hotspot_family" in section:
-                if section["hotspot_family"] not in OP_FAMILIES:
-                    raise ValueError("Unknown kernel hotspot family")
-            paths = (
-                section["entries"]
-                if name == "graph" and "entry" not in section
-                else [section["entry"]]
-            )
-            if (
-                not isinstance(paths, list)
-                or not paths
-                or any(
-                    not isinstance(p, str)
-                    or not p
-                    or "\\" in p
-                    or ":" in p
-                    or Path(p).is_absolute()
-                    or ".." in Path(p).parts
-                    for p in paths
-                )
-            ):
-                raise ValueError("Unsafe GPU screening entry")
-        for row in policy["table"]:
-            if not service_io.positive_number(row["ms"]):
-                raise ValueError("Invalid GPU step cost table row")
-            StepSpec.from_dict(row)
-        for step in policy.get("steps", ()):
-            StepSpec.from_dict(step)
-        if "deferred" in policy:
-            raise ValueError("Regenerate GPU settings with in-process step preparation")
-        if "adaptive" in policy:
-            adaptive = policy["adaptive"]
-            if not isinstance(adaptive, dict) or set(adaptive) - {
-                "aci_alpha",
-                "aci_step",
-                "lcb_z",
-                "recency_decay",
-                "lineage_decay",
-                "epoch_decay",
-            }:
-                raise ValueError("Invalid adaptive GPU S1 configuration")
-            for key, lo, hi in (
-                ("aci_alpha", 0.0, 0.5),
-                ("aci_step", 0.0, 0.5),
-                ("lcb_z", 0.0, 5.0),
-                ("recency_decay", 0.0, 1.0),
-                ("lineage_decay", 0.0, 1.0),
-                ("epoch_decay", 0.0, 1.0),
-            ):
-                if key in adaptive and (
-                    not service_io.finite_number(adaptive[key]) or not lo <= adaptive[key] <= hi
-                ):
-                    raise ValueError(f"Out-of-range adaptive parameter: {key}")
-    except (KeyError, TypeError, AttributeError) as exc:
-        raise ValueError("Incomplete GPU screening settings") from exc
-
-
 def validate_service_settings(
     settings, *, new_campaign=False, staged=False, require_reference_guard=False,
 ):
@@ -422,8 +283,6 @@ def validate_service_settings(
     sampling = settings.get("sampling", {})
     if "mindie_screening" in settings:
         validate_mindie(settings)
-    if "gpu_screening" in settings:
-        validate_gpu_screening(settings)
     if not service_io.positive_number(sampling.get("stage_timeout_seconds")):
         raise ValueError("Positive stage timeout required")
     if "profile_timeout_seconds" in sampling and not service_io.positive_number(
@@ -727,7 +586,8 @@ def validate_retained_service_protocol(root, plan, protocol_path):
     members(service_io.safe_path(root, protocol_path))
 
 
-def prepare_service(root, args, *, require_reference_guard=False, review_targets=None):
+def prepare_service(root, args, *, require_reference_guard=False, review_targets=None,
+                    validate_screening=None):
     from inferrsi import __version__
 
     settings = service_io.read(args.evaluation_config)
@@ -749,6 +609,10 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     transitions = stages(settings, protocol, args.rounds)
     policies = {}
     if multistage:
+        if validate_screening is not None:
+            validate_screening(settings)
+            for row in transitions:
+                validate_screening(row["settings"])
         initial = settings["staged_evaluation"]["initial_stage_id"] if transitions else "initial"
         policies[initial] = _s4_matrix.sampling_policy(settings)
     for row in transitions:

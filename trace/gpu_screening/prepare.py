@@ -47,7 +47,6 @@ def prepare(
     ``evaluation.json`` with zero manual preparation. Use this CLI only when freezing an
     external calibration profile, custom hardware spec, or precomputed step table.
     """
-    from inferrsi.harness.executor.serving._gpu_s1 import _resolve_paths_from_policy, resolve_policy
     from inferrsi.harness.executor.serving.gpu_s1 import (
         CalibrationProfile,
         StepSpec,
@@ -60,6 +59,7 @@ def prepare(
         fit_step_anchors,
         probe_deployment,
     )
+    from inferrsi.harness.executor.serving.gpu_s1.policy import resolve_paths, resolve_policy
 
     started = time.monotonic()
     cpu = time.process_time()
@@ -111,7 +111,7 @@ def prepare(
     prior = cal_profile
     probe_seconds = 0.0
     if anchors or probe is not None:
-        hw, hf = _resolve_paths_from_policy(policy)
+        hw, hf = resolve_paths(policy)
         deployment = probe_deployment(identity, hw)
         modes = anchor_modes(deployment, anchors, probe=probe)
         anchors = [sample.to_dict() for _, sample in modes]
@@ -148,7 +148,6 @@ def prepare(
         **{k: target[k] for k in ("custom_hw_path", "hf_config_path") if k in target},
         "calibration": cal_dict,
         "calibrate_on_baseline": bool(case.get("calibrate_on_baseline", True)),
-        "skip_hot_switch": bool(case.get("skip_hot_switch", True)),
         "reuse": case["reuse"],
         "history": history,
         "noise": noise,
@@ -205,6 +204,7 @@ def prepare(
 
 def main() -> None:
     from inferrsi.harness.executor.serving._plan import validate_service_settings
+    from inferrsi.harness.executor.serving.gpu_s1.policy import validate_gpu_screening
 
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("evaluation", "case", "output"):
@@ -232,6 +232,7 @@ def main() -> None:
     )
     settings["gpu_screening"] = plan
     validate_service_settings(settings)
+    validate_gpu_screening(settings)
     args.output.write_text(json.dumps(settings, indent=2, allow_nan=False) + "\n", encoding="utf-8")
 
 

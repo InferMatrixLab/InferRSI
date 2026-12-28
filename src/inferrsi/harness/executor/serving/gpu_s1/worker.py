@@ -9,7 +9,7 @@ import time
 from dataclasses import fields
 from pathlib import Path
 
-from ..hardware import launch_parallelism
+from ..hardware import GPU_RUNTIMES, launch_parallelism
 from .contracts import (
     CalibrationProfile,
     DeploymentSpec,
@@ -22,7 +22,6 @@ from .specs import get_hardware_spec
 from .step_oracle import StepCostOracle
 from .surrogate import AdaptiveStepSurrogate
 
-GPU_RUNTIMES = {"vllm", "vllm_cuda", "vllm-cuda", "cuda", "gpu"}
 SCHEDULER_KEYS = {f.name for f in fields(SchedulerSpec)}
 _QUANT = {
     "fp8",

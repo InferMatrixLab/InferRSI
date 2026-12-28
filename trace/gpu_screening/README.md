@@ -6,9 +6,11 @@ passes, and which candidate becomes the comparison parent.
 
 ## Activation
 
-GPU S1 uses the open-source `GenZ-LLM-Analyzer` (`genz-llm`) theoretical model
-as its base physics engine with InferRSI calibration. Install the optional
-extra to enable it.
+Start the service campaign with `--multistage` to enable GPU S1. Default,
+L0 and L1 campaigns never dispatch GPU S1 or write its calibration, predictions
+or feedback, even when the task includes a `gpu_screening` block.
+GPU S1 uses the optional `GenZ-LLM-Analyzer` (`genz-llm`) physics model
+with InferRSI calibration.
 
 ```sh
 pip install 'inferrsi[gpu-s1]'
@@ -23,8 +25,8 @@ C2 policy and scheduler replay also require Linux, bubblewrap (`bwrap` on
 fails, S1 returns `inconclusive` with `cpu_isolation_unavailable`. The host
 never executes the scheduling policy directly.
 
-A supported vLLM service can use the default, L0 or multistage pre-check.
-The estimator reads the active stage's conditions, hardware profile and
+Within a multistage campaign, supported vLLM deployments need no additional
+configuration. The estimator reads the active stage's conditions, hardware profile and
 `serve_args`. A disaggregated deployment uses separate prefill and decode
 parallel groups. A plain CUDA runtime without a vLLM profile requires opt-in.
 
@@ -65,8 +67,8 @@ relative to the retained candidate trees.
 The host never imports candidate model code or compiles a kernel. Python sources
 are limited to 2 MiB per file and standalone policies to 64 KiB. Missing
 evidence, a failed sandbox preflight or an exhausted budget cannot reject a
-candidate. Hot switches skip S1 by default. Set `skip_hot_switch` to false
-to opt in. A cold retry replaces the hot record and charges its elapsed time.
+candidate. Hot switches always skip S1, including when legacy settings specify
+`skip_hot_switch: false`. A cold retry replaces the hot record and charges its elapsed time.
 
 ## C3 control flow and optional FakeTensor tracing
 
@@ -440,6 +442,12 @@ percentage error of 48.41%. The report includes `bucket_mdae_ms` alongside
 `bucket_mape` because short observations amplify relative errors.
 
 ### M0 replay
+
+The measurements below used `genz-llm==0.0.16`. Pin this version to reproduce
+the estimates. The optional extra specifies the minimum supported version.
+Each GenZ release uses a separate cost cache, and a new release may change the
+estimated latencies. Recheck the retained sessions before comparing results
+across releases.
 
 The sequential replay preserves reference order and refits physical parameters
 on verified references. `--holdout-parent ROUND` freezes calibration before

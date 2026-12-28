@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sys
 import time
 from bisect import insort
 from contextlib import ExitStack, contextmanager, suppress
@@ -35,117 +34,13 @@ from .gpu_s1.genz_adapter import ColdPhysics, genz_import_seconds
 from .gpu_s1.graph_diff import diff_graph_sources
 from .gpu_s1.hotspots import profile_binding, profile_shares
 from .gpu_s1.pipeline import S1Estimator
-from .gpu_s1.specs import get_hardware_spec, get_model_spec, needs_genz_model
+from .gpu_s1.policy import INPUT_ERRORS, resolve_paths, resolve_policy
+from .gpu_s1.specs import get_model_spec
 from .gpu_s1.step_oracle import StepCostOracle
 from .gpu_s1.workload import matrix_steps, scheduler_latency
 
 _MAX_SOURCE_BYTES = 2 << 20
-_DEFAULT_AUTO_STEPS: tuple[dict[str, Any], ...] = (
-    {"phase": "prefill", "lengths": [512], "prefix": 0},
-    {"phase": "decode", "lengths": [512, 512], "prefix": 0},
-    {"phase": "decode", "lengths": [512, 512, 512, 512], "prefix": 0},
-)
-
 _LOG = logging.getLogger(__name__)
-_INPUT_ERRORS = (
-    ValueError,
-    KeyError,
-    TypeError,
-    OSError,
-    ArithmeticError,
-    IndexError,
-    AttributeError,
-    RecursionError,
-)
-
-
-def resolve_policy(settings, *, plan=None, settlement=False):
-    if not isinstance(settings, dict) or "mindie_screening" in settings:
-        return None
-    raw = settings.get("gpu_screening", {})
-    if not isinstance(raw, dict) or raw.get("enabled") is False:
-        return None
-    conditions = settings.get("conditions") or {}
-    runtime = str(conditions.get("runtime", "")).casefold()
-    if runtime not in _gpu_worker.GPU_RUNTIMES or not settings.get("protocol_id"):
-        return None
-    config = conditions.get("effective_config", {})
-    if not isinstance(config, dict):
-        return None
-    profile = config.get("hardware_profile", {})
-    if not isinstance(profile, dict):
-        return None
-    vllm = (
-        runtime.startswith("vllm")
-        or "vllm" in config
-        or "vllm_version" in config
-        or ("model" in profile and ("serve_args" in profile or "prefill" in profile))
-    )
-    if not vllm and "gpu_screening" not in settings:
-        return None
-    identity = raw.get("identity")
-    if identity is None:
-        identity = {
-            "model": raw.get("model") or profile.get("model") or conditions.get("model"),
-            "sku": raw.get("sku") or _gpu_worker.configured_sku(conditions) or "generic",
-            "conditions": conditions,
-            "protocol_id": settings["protocol_id"],
-            "schema": SCHEMA_VERSION,
-            "version": "inferrsi-gpu-s1/auto",
-            **{k: raw[k] for k in ("tp", "pp", "dp", "ep") if k in raw},
-        }
-    try:
-        policy = dict(raw, auto_resolved="identity" not in raw)
-        if not raw.get("hf_config_path") and config.get("model_path"):
-            config_path = Path(config["model_path"]) / "config.json"
-            if config_path.is_absolute() and config_path.is_file():
-                policy["hf_config_path"] = str(config_path)
-        hw, hf = _resolve_paths_from_policy(policy)
-        dep = _gpu_worker.parse_deployment(identity, custom_hw_path=hw)
-        if _gpu_worker.is_pd(identity):
-            _gpu_worker.parse_deployment(identity, phase="decode", custom_hw_path=hw)
-        identity = {**identity, **{k: getattr(dep, k) for k in ("tp", "pp", "dp", "ep")}}
-        policy["identity"] = identity
-        if not settlement:
-            get_hardware_spec(dep.sku, custom_path=hw)
-        defer_model = (raw.get("window") or raw.get("vllm_driver")) and (
-            "GenZ" not in sys.modules and needs_genz_model(dep.model, hf)
-        )
-        if not settlement and not defer_model and (hf is not None or backend_available()):
-            get_model_spec(dep.model, hf_config_path=hf)
-        policy.setdefault("history", {})
-        policy.setdefault("preparation_seconds", 0.0)
-        policy.setdefault("noise", 0.03)
-        policy.setdefault("skip_hot_switch", True)
-        policy.setdefault("reuse", max(1, (plan or {}).get("round_limit") or 10))
-        policy.setdefault("table", [])
-        policy.pop("_matrix", None)
-        if (
-            not settlement
-            and "steps" not in raw
-            and not policy["table"]
-            and not policy.get("window")
-        ):
-            config = settings.get("sampling", {}).get("s4", {})
-            workload = matrix_steps(config)
-            if workload:
-                policy["_matrix"] = config
-                policy["steps"] = [
-                    step.to_dict()
-                    for step in dict.fromkeys(s for group in workload.values() for s in group)
-                ]
-        policy.setdefault(
-            "steps",
-            policy["table"] or ([] if policy.get("window") else list(_DEFAULT_AUTO_STEPS)),
-        )
-        policy.setdefault("calibrate_on_baseline", True)
-        return policy
-    except _INPUT_ERRORS:
-        return None
-
-
-def is_active(settings, *, plan=None):
-    return resolve_policy(settings, plan=plan) is not None
 
 
 def _settings(plan, row):
@@ -244,15 +139,6 @@ def _load_or_create_engine(
         lineage_decay=float(adaptive_cfg.get("lineage_decay", 0.85)),
         epoch_decay=float(adaptive_cfg.get("epoch_decay", 0.80)),
     )
-
-
-def _resolve_paths_from_policy(policy: dict[str, Any]) -> tuple[Path | None, Path | None]:
-    hw = Path(policy["custom_hw_path"]) if policy.get("custom_hw_path") else None
-    hf = Path(policy["hf_config_path"]) if policy.get("hf_config_path") else None
-    for path in (hw, hf):
-        if path is not None and (not path.is_absolute() or ".." in path.parts):
-            raise ValueError("GPU spec paths must be absolute and normalized")
-    return hw, hf
 
 
 def _policy_steps(policy: dict[str, Any]) -> list[StepSpec]:
@@ -559,7 +445,7 @@ def prepare_scheduler(root, plan, pending, *, deadline):
         or config.get("profile") not in ("short", "mixed", "long")
     ):
         raise _sched_sandbox.DriverError
-    hw, hf = _resolve_paths_from_policy(policy)
+    hw, hf = resolve_paths(policy)
     entry = (policy.get("deployment") or {}).get("entry")
     parent = pending["parent"]
     cache = _physics_cache_path(root, pending)
@@ -718,7 +604,7 @@ def _prediction(
             mixed_kernel_changes=change.mixed,
         )
         return result
-    hw, hf = _resolve_paths_from_policy(policy)
+    hw, hf = resolve_paths(policy)
     cache_path = _physics_cache_path(root, pending)
     steps = _policy_steps(policy)
     settings = _settings(plan, pending)
@@ -1034,7 +920,7 @@ def predict(
             prepared=prepared,
             prewarm=prewarm,
         )
-    except _INPUT_ERRORS as exc:
+    except INPUT_ERRORS as exc:
         _LOG.warning("GPU S1 prediction unavailable (%s)", type(exc).__name__)
 
 
@@ -1091,10 +977,10 @@ def begin(
             available = min(available, limit - time.time())
     stop = start + available - min(0.05, available * 0.1)
     conditions = pending["conditions"]
-    if not backend_available():
-        result = _skip("missing_gpu_s1_extra")
-    elif hot and policy.get("skip_hot_switch", True):
+    if hot:
         result = _skip("hot_switch")
+    elif not backend_available():
+        result = _skip("missing_gpu_s1_extra")
     elif (
         conditions != settings["conditions"]
         or conditions != parent["conditions"]
@@ -1133,7 +1019,7 @@ def begin(
             result = _inconclusive(result, "cpu_isolation_unavailable")
         except TimeoutError:
             result = _inconclusive(result, "deadline")
-        except _INPUT_ERRORS as exc:
+        except INPUT_ERRORS as exc:
             result = _inconclusive(result, "unavailable_input", error=type(exc).__name__)
     if result["status"] == "skipped" and (
         "R1_kernel" in buckets or any(p.endswith(".ptxas") for p in file_buckets or ())
@@ -1313,7 +1199,7 @@ def _apply(root, record, settings, policy, engine, candidate_name):
         )
     if matrix:
         return entry
-    hw, hf = _resolve_paths_from_policy(policy)
+    hw, hf = resolve_paths(policy)
     cache_path = _physics_cache_path(root, record)
     identity = policy["identity"]
     entry = (policy.get("deployment") or {}).get("entry")
@@ -1519,5 +1405,5 @@ def record_settlement(root, plan, record):
             except InterruptedError:
                 # The last round may have no later settlement to replay its checkpoint.
                 return _settle(root, plan, record)
-    except _INPUT_ERRORS as exc:
+    except INPUT_ERRORS as exc:
         _LOG.warning("GPU S1 settlement unavailable (%s)", type(exc).__name__)

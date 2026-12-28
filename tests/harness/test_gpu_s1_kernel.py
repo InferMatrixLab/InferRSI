@@ -9,7 +9,6 @@ from gpu_screening import account, prepare, replay
 
 from inferrsi.harness.evaluator import _l1_timing
 from inferrsi.harness.executor.serving import _gpu_s1 as screening
-from inferrsi.harness.executor.serving import _plan
 from inferrsi.harness.executor.serving.gpu_s1 import (
     CalibrationProfile,
     DeploymentSpec,
@@ -20,6 +19,7 @@ from inferrsi.harness.executor.serving.gpu_s1 import (
     hotspots,
 )
 from inferrsi.harness.executor.serving.gpu_s1.compiler_audit import compare_artifacts
+from inferrsi.harness.executor.serving.gpu_s1.policy import validate_gpu_screening
 from tests.fixtures.service_reuse import begin, call
 from tests.harness import test_screening_stage_box_ready as box
 from tests.harness.test_gpu_s1_screening import (
@@ -60,11 +60,11 @@ def test_prepare_single_kernel_mapping_without_a_step_table():
     settings["gpu_screening"] = policy = prepare.prepare(
         settings, case, kineto_summary={"gemm": 1, "norm": 3}
     )
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
     assert not policy["table"] and policy["calibration"]["hotspot_shares"]["gemm"] == 0.25
     policy["kernel"]["hotspot_family"] = "unspecified"
     with pytest.raises(ValueError):
-        _plan.validate_gpu_screening(settings)
+        validate_gpu_screening(settings)
 
 
 @requires_genz
@@ -85,25 +85,30 @@ def test_oracle_overlay_uses_device_components_even_with_kineto():
 
 @requires_genz
 def test_service_round_keeps_compiler_evidence_advisory(tmp_path, capsys):
-    task = _make_service_campaign(tmp_path, capsys, "service")
+    task = _make_service_campaign(tmp_path, capsys, "service", multistage=True)
     repo = task["repo"]
-    path = repo / "linear.ptxas"
-    task["start"].extend(["--include", path.name])
+    path = repo / "kernels/linear.ptxas"
+    path.parent.mkdir()
+    task["start"].extend(["--include", "kernels"])
     path.write_text(_PARENT)
-    box._git(repo, "add", path.name)
+    box._git(repo, "add", "kernels")
     box._git(repo, "commit", "-qm", "Record initial compiler resources")
     config = _gpu_settings()
+    config["sampling"]["s4_mode"] = "task"
     config["gpu_screening"] = dict(
-        kernel=dict(entry=path.name, hotspot_family="gemm"),
+        kernel=dict(entry="kernels/linear.ptxas", hotspot_family="gemm"),
         calibration=dict(hotspot_shares={"gemm": 0.25}),
     )
     task["config"].write_text(json.dumps(config))
     begin(task)
     path.write_text(_CANDIDATE)
     box._git(repo, "commit", "-qam", "Change register allocation")
-    call(task, "round", "--candidate", repo, "--hypothesis", "Change register allocation")
+    call(
+        task, "round", "--candidate", repo, "--hypothesis", "Change register allocation", expected=2
+    )
     root = task["root"]
     record = json.loads((root / "state.json").read_bytes())["attempts"][-1]
+    assert record["assessment"]["reason"] == "incomplete_screening"
     result = _read_private(root, record["attempt_id"], "s1")["s1"]
     assert result["advice"] == "unknown" and result["reason"] == "increased_spills"
     assert result["s1_only_prediction"]["amdahl_speedup_bound"] == pytest.approx(4 / 3)
@@ -120,7 +125,7 @@ def kernel_task(tmp_path, gpu_task):
         kernel=dict(entry="sample.ptxas", hotspot_family="gemm"),
         calibration=dict(hotspot_shares={"gemm": 0.25}),
     )
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
     for aid, text in (("base", _PARENT), ("r01", _CANDIDATE)):
         path = tmp_path / "attempts" / aid / "candidate"
         (path / "sample.ptxas").write_text(text)

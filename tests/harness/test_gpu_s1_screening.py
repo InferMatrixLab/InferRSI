@@ -20,7 +20,8 @@ from inferrsi.harness.executor.serving import _plan
 from inferrsi.harness.executor.serving.gpu_s1 import AdaptiveS1Engine, get_hardware_spec
 from inferrsi.harness.executor.serving.gpu_s1 import _sched_sandbox as sandbox
 from inferrsi.harness.executor.serving.gpu_s1 import worker as gpu_worker
-from tests.fixtures.service_reuse import begin, call, diagnose, settings, submit
+from inferrsi.harness.executor.serving.gpu_s1.policy import validate_gpu_screening
+from tests.fixtures.service_reuse import begin, call, diagnose, settings
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.harness import test_screening_stage_box_ready as box
 from tests.harness.test_screening_replay import _make_service_campaign
@@ -76,7 +77,7 @@ def gpu_task(tmp_path):
         "graph": {"entry": "model.py"},
     }
     policy = settings["gpu_screening"] = prepare.prepare(settings, case)
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
 
     # Create retained baseline and candidate workspaces
     base_dir = tmp_path / "attempts/base/candidate"
@@ -144,7 +145,7 @@ def test_prepare_and_validate_generic_gpu_screening(gpu_task, monkeypatch):
     bad_settings = json.loads(json.dumps(settings))
     bad_settings["gpu_screening"]["adaptive"] = {"aci_alpha": 0.9}
     with pytest.raises(ValueError, match="Out-of-range"):
-        _plan.validate_gpu_screening(bad_settings)
+        validate_gpu_screening(bad_settings)
 
 
 @requires_genz
@@ -159,7 +160,7 @@ def test_custom_sku_alias_survives_preparation_prediction_and_settlement(gpu_tas
         settings, dict(case, sku="new-card"), custom_hw_path=path
     )
     assert policy["table"]
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
     screening.record_settlement(tmp_path, plan, _settled(base))
     screening.predict(tmp_path, plan, pending)
     result = _read_private(tmp_path, "r01", "s1")["s1"]
@@ -258,7 +259,7 @@ def test_graph_diff_prediction_and_closed_loop_settlement(gpu_task, tmp_path, au
 def test_conditional_graph_hazard_is_advisory_and_unpriced(gpu_task, tmp_path):
     plan, _, pending, policy, _ = gpu_task
     policy["graph"]["fake_tensor"] = {"site_packages": str(tmp_path / "missing")}
-    _plan.validate_gpu_screening(plan["evaluation_settings"])
+    validate_gpu_screening(plan["evaluation_settings"])
     (tmp_path / pending["path"] / "candidate/model.py").write_text(
         "def forward(x, r, w):\n    if r is None:\n        return x.cpu()\n    return x\n"
     )
@@ -330,8 +331,8 @@ def test_scheduler_window_replay_and_skip_guards(gpu_task, tmp_path, monkeypatch
         "reason": "deployment_changed",
     }
 
-    # Hot switches skip the CPU estimator by default.
-    assert policy["skip_hot_switch"] is True
+    # Older prepared settings cannot opt a hot switch into an S1 prediction.
+    policy["skip_hot_switch"] = False
     hot_pending = dict(pending, attempt_id="r03")
     screening.begin(tmp_path, plan, hot_pending, [], hot=True)
     assert _read_private(tmp_path, "r03", "s1")["s1"] == {
@@ -346,27 +347,25 @@ def test_scheduler_window_replay_and_skip_guards(gpu_task, tmp_path, monkeypatch
     assert not feedback["updates"]
 
 
-def test_zero_config_auto_activation_without_prepare_py(gpu_task, tmp_path):
-    """Standard GPU vLLM campaigns need NO gpu_screening block and NO manual prepare.py."""
-    plan, baseline_attempt, pending, _, _ = gpu_task
+def test_vllm_policy_resolution_without_prepare_py(gpu_task):
+    """Deployment detection is independent of the manager's multistage opt-in."""
+    plan, *_ = gpu_task
     settings = plan["evaluation_settings"]
-    # Remove gpu_screening completely -> plain standard InferRSI evaluation.json!
     settings.pop("gpu_screening")
 
-    assert screening.is_active(settings, plan=plan) is True
     resolved = screening.resolve_policy(settings, plan=plan)
     assert resolved is not None and resolved["auto_resolved"] is True
     assert resolved["calibrate_on_baseline"] is True
     assert resolved["preparation_seconds"] == 0.0
 
     settings["gpu_screening"] = {"noise": 0.05, "adaptive": {"lcb_z": 1.2}}
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
     assert screening.resolve_policy(settings)["noise"] == 0.05
     settings["gpu_screening"] = {"enabled": False}
-    assert not screening.is_active(settings)
+    assert screening.resolve_policy(settings) is None
     del settings["gpu_screening"]
     settings["conditions"]["runtime"] = "CANN"
-    assert not screening.is_active(settings)
+    assert screening.resolve_policy(settings) is None
 
 
 def _gpu_settings():
@@ -389,18 +388,36 @@ def test_prepared_settings_pass_full_service_validation(history, gpu_task):
         config, case, calibration={"anchors_digest": "legacy"}
     )
     _plan.validate_service_settings(config)
+    validate_gpu_screening(config)
     assert "anchors_digest" not in config["gpu_screening"]["calibration"]
 
 
-@pytest.mark.parametrize("mode", ["default", "l0", "multistage"])
-@requires_genz
-def test_real_session_detects_model_change(tmp_path, capsys, mode):
+def _unexpected_gpu_s1(*args, **kwargs):
+    pytest.fail("Ordinary service entered GPU S1")
+
+
+@pytest.mark.parametrize("level", [None, "l0", "l1"])
+def test_explicit_gpu_settings_cannot_enable_multistage(tmp_path, monkeypatch, level):
+    from inferrsi.harness.manager import _service_stages as stages
+
+    config = dict(_gpu_settings(), gpu_screening={"enabled": True})
+    plan = dict(evaluation_settings=config, candidate_pre_check=level)
+
+    monkeypatch.setattr(screening, "predict", _unexpected_gpu_s1)
+    monkeypatch.setattr(stages.executor, "execute_service_attempt", lambda *args: "executed")
+    assert stages.execute_attempt(tmp_path, tmp_path, plan, {"kind": "round"}, 0) == "executed"
+
+
+@pytest.mark.parametrize("mode", ["default", "l0", pytest.param("multistage", marks=requires_genz)])
+def test_real_session_only_screens_multistage_model_changes(tmp_path, capsys, monkeypatch, mode):
     task = _make_service_campaign(tmp_path, capsys, "service", multistage=mode == "multistage")
     config = json.loads(task["config"].read_bytes())
     config["conditions"] = _gpu_settings()["conditions"]
     task["config"].write_text(json.dumps(config))
     if mode == "l0":
         task["start"].extend(["--candidate-pre-check", mode])
+    if mode != "multistage":
+        monkeypatch.setattr(screening, "record_settlement", _unexpected_gpu_s1)
     repo = task["repo"]
     layer = repo / "models/layer.py"
     with layer.open("a") as out:
@@ -423,24 +440,57 @@ def test_real_session_detects_model_change(tmp_path, capsys, mode):
     )
     root = task["root"]
     record = json.loads((root / "state.json").read_bytes())["attempts"][-1]
+    if mode != "multistage":
+        assert record["assessment"]["verdict"] == "PASS"
+        assert not (root / ".private/gpu_s1").exists()
+        return
     aid = record["attempt_id"]
     pred = _read_private(root, aid, "s1")["s1"]
     assert pred["track"] == "graph" and pred["layer_edits"] == {"clone": -1}
-    if mode == "multistage":
-        # The CPU fixture supplies no S2 measurement. A failed settlement cannot train S1.
-        assert pred["buckets"] == ["R3_model_graph"]
-        assert record["assessment"]["verdict"] == "INCONCLUSIVE"
-        assert not screening._path(root, record, "feedback").exists()
+    # The CPU fixture supplies no S2 measurement. An inconclusive round has no feedback.
+    assert pred["buckets"] == ["R3_model_graph"]
+    assert record["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert not screening._path(root, record, "feedback").exists()
+
+
+def _configure_gpu_transition(campaign, config, policy):
+    from tests.apps.test_staged_evaluation import change_formal, configure
+
+    configure(campaign, limit=2, boundaries=(1,))
+    config["staged_evaluation"] = json.loads(campaign["config"].read_bytes())["staged_evaluation"]
+    config["gpu_screening"] = {"enabled": False}
+    change_formal(
+        campaign,
+        conditions=config["conditions"],
+        sampling=config["sampling"],
+        gpu_screening=policy,
+    )
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_multistage_validates_gpu_policy_before_freezing(campaign, staged):
+    config = _gpu_settings()
+    config["sampling"]["s4_mode"] = "task"
+    invalid = {"noise": -1}
+    if staged:
+        _configure_gpu_transition(campaign, config, invalid)
     else:
-        assert _read_private(root, aid, "feedback")["updates"][0]["fidelity"] == "s4"
+        config["gpu_screening"] = invalid
+    campaign["config"].write_text(json.dumps(config))
+    campaign["start"].append("--multistage")
+    with pytest.raises(SystemExit):
+        call(campaign, "start")
+    assert "Invalid GPU screening deployment" in campaign["capsys"].readouterr().err
+    assert not campaign["root"].exists()
 
 
 @pytest.mark.parametrize("mode", ["automatic", "prepared", "staged"])
 @requires_genz
 def test_refresh_uses_current_deployment_and_reference(campaign, mode):
-    from tests.apps.test_staged_evaluation import change_formal, configure
+    from tests.harness.test_s4 import start, submit
 
     config = _gpu_settings()
+    config["sampling"]["s4_mode"] = "task"
     root = campaign["root"]
     staged = mode == "staged"
     if mode == "prepared":
@@ -456,16 +506,11 @@ def test_refresh_uses_current_deployment_and_reference(campaign, mode):
             ),
         )
     if staged:
-        configure(campaign, limit=2, boundaries=(1,))
-        config["staged_evaluation"] = json.loads(campaign["config"].read_text())[
-            "staged_evaluation"
-        ]
-        change_formal(campaign, conditions=config["conditions"], gpu_screening={"noise": 0.08})
-        config["gpu_screening"] = {"enabled": False}
-    campaign["config"].write_text(json.dumps(config))
-    begin(campaign)
-    submit(campaign, version="one", a=90)
+        _configure_gpu_transition(campaign, config, {"noise": 0.08})
+    start(campaign, config, module="loader/weights.py")
+    assert submit(campaign, a=90)["latest_observation"]["selected"]
     if staged:
+        assert not (root / ".private/gpu_s1").exists()
         extra = ["--next-stage"]
     else:
         path = root.parent / "updated.json"
@@ -482,10 +527,11 @@ def test_refresh_uses_current_deployment_and_reference(campaign, mode):
         < refresh["elapsed_seconds"]
     )
     diagnose(campaign)
-    submit(campaign, version="two", a=80)
+    submit(campaign, a=80)
     row = json.loads((root / "state.json").read_bytes())["attempts"][-1]
     doc = _read_private(root, row["attempt_id"], "s1")
     assert doc["s1"]["status"] == "completed"
+    assert _read_private(root, row["attempt_id"], "feedback")["updates"][0]["fidelity"] == "s4"
     if staged:
         assert doc["protocol_id"] == "formal" and doc["s1"]["aci_quantile"] == 0.08
     if mode == "prepared":
@@ -494,8 +540,7 @@ def test_refresh_uses_current_deployment_and_reference(campaign, mode):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Resident Box uses Unix sockets")
-@requires_genz
-def test_resident_box_learns_after_cleanup(tmp_path, monkeypatch):
+def test_ordinary_resident_box_does_not_record_gpu_feedback(tmp_path, monkeypatch):
     leases = tmp_path / "leases"
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(leases))
     monkeypatch.setattr(box, "settings", _gpu_settings)
@@ -506,9 +551,7 @@ def test_resident_box_learns_after_cleanup(tmp_path, monkeypatch):
         assert completed.returncode == 0, completed.stderr
         assert row["execution"]["evaluation_path"] == "box"
         assert row["execution"]["cleanup_verified"] and row["selected"]
-        fb = _read_private(root, row["attempt_id"], "feedback")
-        assert fb["promoted"] and len(fb["updates"]) == 1
-        assert fb["updates"][0]["actual_relative_change"] == pytest.approx(-0.2)
+        assert not (root / ".private/gpu_s1").exists()
     finally:
         box.retire_resident_box(root)
 
@@ -603,8 +646,7 @@ def test_promoted_parent_supersedes_frozen_source_and_l0_paths(gpu_task, tmp_pat
 
 @requires_genz
 def test_cold_fallback_replaces_hot_skip_and_preserves_route(gpu_task, tmp_path):
-    plan, _, pending, policy, _ = gpu_task
-    del policy["skip_hot_switch"]
+    plan, _, pending, _, _ = gpu_task
     screening.predict(tmp_path, plan, pending, box=True, hot=True)
     assert _read_private(tmp_path, "r01", "s1")["s1"]["reason"] == "hot_switch"
     screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
@@ -756,7 +798,7 @@ def test_real_s4_task_without_sku_and_explicit_model_path(tmp_path):
     config["conditions"]["runtime"] = "cuda"
     config["conditions"]["effective_config"] = {}
     config["conditions"]["model"] = "qwen3-8b"
-    assert not screening.is_active(config)
+    assert screening.resolve_policy(config) is None
 
 
 @pytest.mark.parametrize("flag", ["--enable-expert-parallel", "-ep", "--no-enable-expert-parallel"])
@@ -787,7 +829,7 @@ def test_pd_uses_each_roles_devices_and_launch_settings():
     decode = gpu_worker.parse_deployment(identity, phase="decode")
     assert decode.tp == 1 and not decode.cuda_graph
     profile["devices"] = 4
-    assert not screening.is_active(config)
+    assert screening.resolve_policy(config) is None
 
 
 def test_anchor_units_and_no_unrelated_minimize_fallback(gpu_task):
@@ -989,7 +1031,7 @@ def test_missing_gpu_s1_extra_skips_cleanly_like_mindie(gpu_task, tmp_path, monk
 
     # Plan validation still works in pure Python without genz-llm installed.
     settings = json.loads(json.dumps(plan["evaluation_settings"]))
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
 
     # prepare.py marks unavailable instead of failing when gpu-s1 extra is absent.
     prepared = prepare.prepare(settings, case)
@@ -1094,7 +1136,7 @@ def test_matrix_graph_route_confirms_a_live_branch_in_isolation(gpu_task, tmp_pa
         ),
         history={"cold": [240]},
     )
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
     for name, body in (
         ("base", "return x"),
         ("r01", "return x.cpu() if x.is_cuda and x.dtype == torch.bfloat16 else x"),
@@ -1135,7 +1177,7 @@ def test_round_zero_anchors_are_reused_once_per_matrix_fit(gpu_task, tmp_path, m
     start = time.monotonic()
     policy = settings["gpu_screening"] = prepare.prepare(settings, case, probe=probe)
     assert 7 <= policy["preparation_seconds"] <= 7 + (time.monotonic() - start)
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
     assert policy["calibration"]["step_host_ms"] == 0.4
     assert policy["calibration"]["anchor_count"] == 3
     assert [a["observed_ms"] for a in policy["step_anchors"]] == [40, 6, 6]
@@ -1180,11 +1222,11 @@ def test_unprepared_anchors_cannot_cross_a_deployment_refresh(gpu_task):
         calibration={"step_host_ms": 0.4},
     )
     with pytest.raises(ValueError, match="prepare.py"):
-        _plan.validate_gpu_screening(settings)
+        validate_gpu_screening(settings)
     config = dict(base["conditions"]["effective_config"], enforce_eager=True)
     refresh = dict(kind="refresh", conditions=dict(base["conditions"], effective_config=config))
     fresh = screening._settings(plan, refresh)
-    _plan.validate_gpu_screening(fresh)
+    validate_gpu_screening(fresh)
     assert not {"step_anchors", "calibration"}.intersection(fresh["gpu_screening"])
     assert policy["step_anchors"]
 
@@ -1341,7 +1383,7 @@ def test_explicit_static_window_precedes_r2_and_preserves_no_divergence(
     plan, _, pending, settings = _matrix_task(gpu_task)
     window = {"entry": "vllm/v1/core/sched/policy.py"}
     settings["gpu_screening"] = {"window": window, "history": {"cold": [100]}}
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
     for name in ("base", "r01"):
         path = tmp_path / "attempts" / name / "candidate" / window["entry"]
         path.parent.mkdir(parents=True)
@@ -1373,7 +1415,7 @@ def test_explicit_static_window_precedes_r2_and_preserves_no_divergence(
 def test_static_schedule_still_prices_changed_device_costs(gpu_task, tmp_path, monkeypatch):
     plan, _, pending, settings = _matrix_task(gpu_task)
     settings["gpu_screening"]["window"] = {"entry": "policy.py"}
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
     for name, enabled in (("base", True), ("r01", False)):
         directory = tmp_path / "attempts" / name / "candidate"
         (directory / "deployment.json").write_text(json.dumps({"cuda_graph": enabled}))
@@ -1440,7 +1482,7 @@ def _scheduler_case(gpu_task, tmp_path, path, parent, candidate, **policy):
     settings["conditions"]["effective_config"]["max_num_seqs"] = 4
     settings["gpu_screening"] = dict(history={"cold": [900]}, **policy)
     pending["evaluation_deadline"] = time.time() + 120
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
     for name, source in (("base", parent), ("r01", candidate)):
         entry = tmp_path / "attempts" / name / "candidate" / path
         entry.parent.mkdir(exist_ok=True, parents=True)
@@ -1775,7 +1817,7 @@ def test_real_scheduler_source_changes_the_s4_trajectory(gpu_task, tmp_path):
 def _matrix_graph_pair(gpu_task, root, expression, *, deployment=None, **policy):
     plan, _, pending, settings = _matrix_task(gpu_task)
     settings["gpu_screening"].update(policy)
-    _plan.validate_gpu_screening(settings)
+    validate_gpu_screening(settings)
     for name, body in (("base", "x"), ("r01", expression)):
         directory = root / "attempts" / name / "candidate"
         config = deployment if name == "r01" and deployment else {"cuda_graph": True}
