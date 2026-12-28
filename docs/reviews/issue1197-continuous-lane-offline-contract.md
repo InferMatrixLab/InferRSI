@@ -141,7 +141,8 @@ Caller remains the director. InferRSI supplies primitives:
    compile check / same-ticket repair stay **0** attempt. A required
    compile check that fails must not call serve. Narrow ticket globs to
    the changed (and deleted) paths; `narrow` may take a wider allowlist
-   than the recommended globs.
+   than the recommended globs. An unchanged work tree is `no_edit` at 0
+   attempt: `narrow` and serve both refuse it.
 4. **Serve + measure** — under device lease, against the frozen gate vs the
    **claim-bound** baseline (`base_digest` / claim snapshot), never against a
    newer Trunk HEAD that advanced after claim. Persist the metric on the
@@ -331,7 +332,7 @@ RETAIN / PASS / later merge discard all stay **1** attempt for that
 | --- | --- |
 | Durable `measure_budget_started` for `attempt_id` (lease held, about to serve/boot) | **1 attempt** |
 | Boot fail / timeout / infra after that event | **1 attempt** (already charged; no second count) |
-| Compile check / repair / narrow / cancel / crash **before** `measure_budget_started` | **0** attempt |
+| Compile check / repair / narrow / `no_edit` serve refuse / cancel / crash **before** `measure_budget_started` | **0** attempt |
 | PASS enqueued then discarded on merge re-measure | **1 attempt** (no extra); merge re-measure wall time is recorded but not a second attempt |
 | Apply conflict on merge (`apply_failed`) | **1 attempt** (already charged at measure start); merge receipt with `verdict: discard_members`, no `new_head_digest` |
 | Successful HEAD promote | **1 merge** |
@@ -412,7 +413,8 @@ and babysit stay outside `src/inferrsi/harness/continuous_lane/`.
    repair stays 0 attempt. Stop repair on a repeated build error, no edit, a
    repair cap, or a wall clock; then cancel at 0.
 6. Narrow ticket globs to the changed paths (`narrow`, or serve auto-narrows
-   within the ticket's current globs). Then serve. Charge happens here.
+   within the ticket's current globs). Unchanged trees refuse as `no_edit`
+   at 0 attempt. Then serve. Charge happens here.
 7. PASS tickets enqueue. Release locks and claim again.
 
 **Invariants for orchestrators:**

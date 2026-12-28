@@ -998,7 +998,8 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
 
     Under the campaign lock, only ``claimed`` / ``measuring`` tickets may
     charge or resume — a concurrent cancel that already wrote a terminal
-    status must not be resurrected into ``measuring``.
+    status must not be resurrected into ``measuring``. An unchanged work
+    tree is ``no_edit`` and does not charge.
     """
     campaign_dir = campaign_dir.resolve()
     path = _ticket_path(campaign_dir, ticket_id)
@@ -1036,6 +1037,12 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
             ticket["status"] = "measuring"
             write_json(path, ticket)
             return {"ok": True, "ticket": ticket, "charged": False, "budget": budget}
+        if not owned:
+            return _refusal(
+                reason="no_edit",
+                ticket=ticket,
+                attempt_charged=False,
+            )
         if budget["attempt_count"] >= plan["budget_total"]:
             return _refusal(reason="budget exhausted", ticket_id=ticket_id)
         # Charge budget first (durable), then stamp the ticket flag.
@@ -1112,6 +1119,12 @@ def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
         base = Path(ticket["base_tree"])
         scope = list(ticket.get("globs") or [])
         owned = _owned_relpaths(work, base, scope)
+        if not owned:
+            return _refusal(
+                reason="no_edit",
+                ticket=ticket,
+                attempt_charged=False,
+            )
         clash = _ownership_clash(campaign_dir, ticket, owned)
         if clash:
             return _refusal(
@@ -1120,11 +1133,10 @@ def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
                 paths=clash,
                 attempt_charged=False,
             )
-        if owned:
-            if "recommended_globs" not in ticket:
-                ticket["recommended_globs"] = list(scope)
-            ticket["globs"] = list(owned)
-            write_json(path, ticket)
+        if "recommended_globs" not in ticket:
+            ticket["recommended_globs"] = list(scope)
+        ticket["globs"] = list(owned)
+        write_json(path, ticket)
         return {"ok": True, "ticket": ticket}
 
 

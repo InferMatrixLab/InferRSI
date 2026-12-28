@@ -359,6 +359,34 @@ class ContinuousLaneAPITests(unittest.TestCase):
             budget = json.loads((camp / "budget.json").read_text())
             self.assertEqual(budget["attempt_count"], 1)
 
+    def test_serve_refuses_no_edit_before_charge(self) -> None:
+        """Unchanged work tree must not burn an attempt at serve."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            ticket_id = claimed["ticket"]["ticket_id"]
+            narrowed = narrow_continuous_lane_ticket_globs(camp, ticket_id)
+            self.assertFalse(narrowed["ok"], narrowed)
+            self.assertEqual(narrowed.get("reason"), "no_edit")
+            served = serve_continuous_lane_ticket(camp, ticket_id)
+            self.assertFalse(served["ok"], served)
+            self.assertEqual(served.get("reason"), "no_edit")
+            self.assertFalse(served.get("attempt_charged"))
+            status = continuous_lane_ticket_status(camp, ticket_id)["ticket"]
+            self.assertEqual(status["status"], "claimed")
+            self.assertFalse(status.get("measure_budget_started"))
+            budget = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget["attempt_count"], 0)
+            charged = mark_measure_budget_started(camp, ticket_id)
+            self.assertFalse(charged["ok"], charged)
+            self.assertEqual(charged.get("reason"), "no_edit")
+            self.assertFalse(charged.get("attempt_charged"))
+            budget = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget["attempt_count"], 0)
+
     def test_narrow_ticket_globs_before_serve(self) -> None:
         """Narrow records changed paths, including allowlist files outside claim globs."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -491,6 +519,7 @@ class ContinuousLaneAPITests(unittest.TestCase):
 
             claimed2 = claim_continuous_lane_ticket(camp, "L_a")
             tid2 = claimed2["ticket"]["ticket_id"]
+            Path(claimed2["ticket"]["work_tree"], "score.txt").write_text("90\n")
             started = mark_measure_budget_started(camp, tid2)
             self.assertTrue(started["charged"])
             budget = json.loads((camp / "budget.json").read_text())
@@ -751,6 +780,7 @@ class ContinuousLaneAPITests(unittest.TestCase):
             open_continuous_lane(_spec(), seed, camp)
             claimed = claim_continuous_lane_ticket(camp, "L_a")
             tid = claimed["ticket"]["ticket_id"]
+            Path(claimed["ticket"]["work_tree"], "score.txt").write_text("90\n")
             started = mark_measure_budget_started(camp, tid)
             self.assertTrue(started["ok"] and started["charged"], started)
             cancelled = cancel_continuous_lane_ticket(camp, tid)
