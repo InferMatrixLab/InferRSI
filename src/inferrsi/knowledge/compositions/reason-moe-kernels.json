@@ -199,6 +199,7 @@
       "playbooks/optimization/kernel-writing-guide/SKILL.md",
       "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
       "systems/platforms/cuda/reason-hopper-kernels/SKILL.md",
+      "systems/platforms/cuda/reason-mla-kernels/SKILL.md",
       "systems/platforms/cuda/reason-moe-kernels/SKILL.md",
       "systems/platforms/cuda/reason-moe-kernels/references/grouped-gemm-layouts-and-scaling.md",
       "systems/platforms/cuda/reason-moe-kernels/references/moe-dispatch-and-ep-overlap.md",
@@ -260,6 +261,10 @@
         "sources": {
           "ref": "checkout:reason-moe-kernels.sources",
           "revision": "sha256:3247bc3ad920fa250fb45cab61f1499a2df80edba311db9e98c7f28fe55ca704"
+        },
+        "reason-mla-kernels": {
+          "ref": "checkout:reason-mla-kernels.original",
+          "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         }
       },
       "routes": {
@@ -281,6 +286,7 @@
             "procedure",
             "reason-hopper-kernels",
             "reason-blackwell-kernels",
+            "reason-mla-kernels",
             "kernel-writing-guide"
           ]
         },
@@ -294,7 +300,8 @@
             "grouped-gemm-layouts-and-scaling",
             "moe-dispatch-and-ep-overlap",
             "source-inventory",
-            "sources"
+            "sources",
+            "reason-mla-kernels"
           ]
         }
       }
@@ -308,6 +315,7 @@
     "systems/platforms/cuda/reason-moe-kernels/references/grouped-gemm-layouts-and-scaling.md": "grouped-gemm-layouts-and-scaling",
     "systems/platforms/cuda/reason-moe-kernels/references/moe-dispatch-and-ep-overlap.md": "moe-dispatch-and-ep-overlap",
     "systems/platforms/cuda/reason-moe-kernels/references/source-inventory.json": "source-inventory",
-    "systems/platforms/cuda/reason-moe-kernels/references/sources.md": "sources"
+    "systems/platforms/cuda/reason-moe-kernels/references/sources.md": "sources",
+    "systems/platforms/cuda/reason-mla-kernels/SKILL.md": "reason-mla-kernels"
   }
 }

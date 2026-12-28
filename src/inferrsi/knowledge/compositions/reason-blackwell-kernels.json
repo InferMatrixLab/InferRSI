@@ -87,7 +87,9 @@
       "systems/platforms/cuda/reason-blackwell-kernels/references/block-scaled-fp4-fp8.md",
       "systems/platforms/cuda/reason-blackwell-kernels/references/clc-and-scheduling.md",
       "systems/platforms/cuda/reason-blackwell-kernels/references/tcgen05-and-tmem.md",
-      "systems/platforms/cuda/reason-hopper-kernels/SKILL.md"
+      "systems/platforms/cuda/reason-hopper-kernels/SKILL.md",
+      "systems/platforms/cuda/reason-mla-kernels/SKILL.md",
+      "systems/platforms/cuda/reason-moe-kernels/SKILL.md"
     ],
     "composition": {
       "when": {},
@@ -140,6 +142,14 @@
         "tcgen05-and-tmem": {
           "ref": "checkout:reason-blackwell-kernels.tcgen05-and-tmem",
           "revision": "sha256:1902f6d4225d49d787dfc96ef7700c4bfe68f9d4ad7dfce75d7387c438c2594e"
+        },
+        "reason-moe-kernels": {
+          "ref": "checkout:reason-moe-kernels.original",
+          "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "reason-mla-kernels": {
+          "ref": "checkout:reason-mla-kernels.original",
+          "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         }
       },
       "routes": {
@@ -160,6 +170,8 @@
           "required": [
             "procedure",
             "reason-hopper-kernels",
+            "reason-moe-kernels",
+            "reason-mla-kernels",
             "diagnose-attention-bottlenecks",
             "kernel-writing-guide"
           ]
@@ -173,7 +185,9 @@
             "block-scaled-fp4-fp8",
             "clc-and-scheduling",
             "tcgen05-and-tmem",
-            "reason-hopper-kernels"
+            "reason-hopper-kernels",
+            "reason-moe-kernels",
+            "reason-mla-kernels"
           ]
         }
       }
@@ -186,6 +200,8 @@
     "systems/platforms/cuda/reason-blackwell-kernels/references/block-scaled-fp4-fp8.md": "block-scaled-fp4-fp8",
     "systems/platforms/cuda/reason-blackwell-kernels/references/clc-and-scheduling.md": "clc-and-scheduling",
     "systems/platforms/cuda/reason-blackwell-kernels/references/tcgen05-and-tmem.md": "tcgen05-and-tmem",
-    "systems/platforms/cuda/reason-hopper-kernels/SKILL.md": "reason-hopper-kernels"
+    "systems/platforms/cuda/reason-hopper-kernels/SKILL.md": "reason-hopper-kernels",
+    "systems/platforms/cuda/reason-moe-kernels/SKILL.md": "reason-moe-kernels",
+    "systems/platforms/cuda/reason-mla-kernels/SKILL.md": "reason-mla-kernels"
   }
 }

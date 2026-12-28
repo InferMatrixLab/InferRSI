@@ -188,6 +188,7 @@
       "systems/engines/h3-c/audit-h3-runtime-residency/SKILL.md",
       "systems/engines/h3-c/audit-h3-runtime-residency/references/THIRD_PARTY_NOTICES.md",
       "systems/engines/h3-c/audit-h3-runtime-residency/references/minimax-h3-apple.md",
+      "systems/engines/h3-c/audit-h3-runtime-residency/references/minimax-h3-profile.json",
       "systems/engines/h3-c/audit-h3-runtime-residency/references/minimax-h3-weight-inventory.json",
       "systems/engines/h3-c/audit-h3-runtime-residency/references/phase-residency.md",
       "systems/engines/h3-c/audit-h3-runtime-residency/references/precision-and-streaming.md",
@@ -258,6 +259,10 @@
         "validation": {
           "ref": "checkout:audit-h3-runtime-residency.validation",
           "revision": "sha256:15afdcb78f01c81708533d085d45e728c2d715dbaa9081676aa493ecc7e562fa"
+        },
+        "minimax-h3-profile": {
+          "ref": "checkout:audit-h3-runtime-residency.minimax-h3-profile",
+          "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         }
       },
       "routes": {
@@ -291,7 +296,8 @@
             "precision-and-streaming",
             "source-identity",
             "source-notes",
-            "validation"
+            "validation",
+            "minimax-h3-profile"
           ]
         }
       },
@@ -310,6 +316,7 @@
     "systems/engines/h3-c/audit-h3-runtime-residency/references/precision-and-streaming.md": "precision-and-streaming",
     "systems/engines/h3-c/audit-h3-runtime-residency/references/source-identity.json": "source-identity",
     "systems/engines/h3-c/audit-h3-runtime-residency/references/source-notes.md": "source-notes",
-    "systems/engines/h3-c/audit-h3-runtime-residency/references/validation.md": "validation"
+    "systems/engines/h3-c/audit-h3-runtime-residency/references/validation.md": "validation",
+    "systems/engines/h3-c/audit-h3-runtime-residency/references/minimax-h3-profile.json": "minimax-h3-profile"
   }
 }
