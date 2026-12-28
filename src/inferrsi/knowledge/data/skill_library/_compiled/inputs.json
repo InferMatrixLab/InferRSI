@@ -815,7 +815,7 @@
       "description": "Policy for how an optimization agent should select, order, and stop optimization experiments. Covers candidate generation, exploration vs exploitation, diversity, negative experiment memory, budget allocation, and stopping criteria. Drawn from vllm-evolve (phase-locked optimization round), TRT-LLM casebook (prior-art matching), and SkillOpt (bounded edit + gate). Use when deciding what to try next and when to stop.\n"
     },
     "files": {
-      "SKILL.md": "1caa1c49519d71d80dd0ba7e1f39b66a471c5f19bd5bde4f0a8a0e43d4691e3d",
+      "SKILL.md": "42c5478846807dbda887d12776688aa884425157dfe4598c9b82108087fa38d2",
       "cases/sarathi-chunk-budget.json": "681871983ec4033ef9861ad270bc0d312f9134a76933b8f7ce740659ef1e4dd5",
       "cases/sarathi-chunk-budget.md": "2c2a8147001d24d1abc8672f15cf0ca759ae461b734413c8dcb7497634bb6821",
       "references/distserve-phase-placement/README.md": "56e16efce447dfd4990a024ff1d6f7cb428f8e3e1f7b32a7e4d05f57139b836a",

@@ -1,5 +1,5 @@
 {
-  "generation": "sha256:169c6863fc3c5d9347aea12a2535fc66c2b2387c2789860bc58110dd41166df4",
+  "generation": "sha256:d5ab465a57b08945e32e5247d910aa6c9ada8fbcb5e725c24bf8962b7b4b017e",
   "operations": [
     "read",
     "retain",
@@ -1072,7 +1072,7 @@
     "package:sglang_omni.common.omni.pipeline_state_and_transport.original.validation": "sha256:a1b26f030a1fbdaa75185195c946cb47833ed7643124fb78d6f3ca37a2810317",
     "package:sglang_omni.common.omni.pipeline_state_and_transport.original.when": "sha256:cab95a42ffdc212f131b64ebe42c7fba568f55cdde5ea3d39242f92f63a8ec75",
     "package:skill-library.7ad48dfd.index": "sha256:e2f731300fee29fd7227ece916a1b8685c9bdb285095316ee99aea5076c4f334",
-    "package:skill-library.82037fef.index": "sha256:669cb18f2190e303e37d285defb925092bd72ef2e50fb4e2f484cc59d51b99dd",
+    "package:skill-library.96650220.index": "sha256:28c47685d2cd1b5e836f4bc03aa67c69ae6175164936bf329699eb09d095c198",
     "package:skill-library.v0-3-4.index": "sha256:f71f87edec7de8839af2aa696f2013068e5b9dd3dbd42257f95d04520fac8616",
     "package:skill-library.v0-3-4.inference-task-router": "sha256:eed0c47e172ab2ee0cf6954f633e4e358f447244e153dd54a2cc7c9ea6d5e879",
     "package:skill-library.v0-3-4.readme": "sha256:18b09724f437de940904f02fefe61a5a74878440fa5ad2a902a6110050eb2068",
