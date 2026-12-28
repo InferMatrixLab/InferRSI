@@ -1394,3 +1394,271 @@ def test_compare_tensors_verifies_file_hashes_and_weights_only_loading(tmp_path)
             dataset=DATASET,
             step_dir=step_dir,
         )
+
+
+def test_frexp_norm_ratios_bigint_mean_and_decoded_candidate_contract(tmp_path):
+    torch = pytest.importorskip("torch")
+    step_dir = tmp_path / "step"
+    step_dir.mkdir()
+    fp64_1d = TensorContract(dtype="float64", ndim=1, nan_policy="forbid")
+
+    def save_t(name, tensor):
+        p = step_dir / f"{name}.pt"
+        torch.save(tensor, p)
+        return p
+
+    def pinned_entry(name, values, dt=torch.float64):
+        p = save_t(name, torch.tensor(values, dtype=dt))
+        return {"path": p, "sha256": sha256(p), "control": CONTROL}
+
+    def cand_entry(name, tensor):
+        p = save_t(name, tensor)
+        return {"path": p, "control": CONTROL}
+
+    eta_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={**{m: 2.0 for m in METRICS}, "eta_fro": 1.0},
+        bias_sigma=1.0,
+        aggregate_budget_limit=1.0,
+    )
+    for tag, x_val, s_val in (
+        ("sub", 2.0**-1074, 2.0**-400),
+        ("sub4", 4.0 * 2.0**-1074, 4.0 * 2.0**-400),
+    ):
+        eta_rep = compare_tensors(
+            [
+                {
+                    "id": tag,
+                    "ruler": pinned_entry(f"{tag}_r", [1.0] + [0.0] * 15),
+                    "precision_ref": pinned_entry(f"{tag}_p", [1.0, x_val] + [0.0] * 14),
+                    "candidate": cand_entry(
+                        f"{tag}_c",
+                        torch.tensor([1.0, 2.0 * x_val] + [0.0] * 14, dtype=torch.float64),
+                    ),
+                    "scale": pinned_entry(f"{tag}_s", [s_val] * 16),
+                }
+            ],
+            fp64_1d,
+            eta_gate,
+            dataset=DATASET,
+            step_dir=step_dir,
+        )
+        assert eta_rep["verdict"] == "FAIL" and eta_rep["passed"] is False
+        assert eta_rep["samples"][0]["metrics"]["eta_fro"] == pytest.approx(2.0)
+
+    bias_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 2.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=1.0,
+    )
+    big_b, mid_l = 2.0**970, 2.0**500
+    for tag, div in (("raw", 1.0), ("scaled", 4096.0)):
+        b, mid, u = big_b / div, mid_l / div, 1.0 / div
+        bias_rep = compare_tensors(
+            [
+                {
+                    "id": f"bias_{tag}",
+                    "ruler": pinned_entry(f"b_{tag}_r", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, b]),
+                    "precision_ref": pinned_entry(
+                        f"b_{tag}_p", [b, -b, 0.0, 0.0, 0.0, 0.0, b]
+                    ),
+                    "candidate": cand_entry(
+                        f"b_{tag}_c",
+                        torch.tensor(
+                            [b, -b, mid, -0.5 * mid, -0.5 * mid, u, b], dtype=torch.float64
+                        ),
+                    ),
+                }
+            ],
+            fp64_1d,
+            bias_gate,
+            dataset=DATASET,
+            step_dir=step_dir,
+        )
+        assert bias_rep["verdict"] == "FAIL" and bias_rep["passed"] is False
+        assert bias_rep["samples"][0]["diagnostics"]["candidate_error"][
+            "signed_bias"
+        ] == pytest.approx(u / 7.0)
+
+    top = 2.0**1023
+    unit_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 1.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=1.0,
+    )
+    top_rep = compare_tensors(
+        [
+            {
+                "id": "bias_top",
+                "ruler": pinned_entry("bt_r", [0.0, 0.0, top]),
+                "precision_ref": pinned_entry("bt_p", [top, top, top]),
+                "candidate": cand_entry(
+                    "bt_c", torch.tensor([top, top, top], dtype=torch.float64)
+                ),
+            }
+        ],
+        fp64_1d,
+        unit_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert top_rep["verdict"] == "PASS" and top_rep["passed"] is True
+    assert top_rep["samples"][0]["diagnostics"]["candidate_error"][
+        "signed_bias"
+    ] == pytest.approx((2.0 / 3.0) * top)
+
+    nr_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 3.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=1.0,
+    )
+    for count in (1, 2):
+        nr_rep = compare_tensors(
+            [
+                {
+                    "id": f"nr_{count}",
+                    "ruler": pinned_entry(f"nr_{count}_r", [1.0] * count),
+                    "precision_ref": pinned_entry(f"nr_{count}_p", [2.0**537] * count),
+                    "candidate": cand_entry(
+                        f"nr_{count}_c",
+                        torch.tensor([2.0**538] * count, dtype=torch.float64),
+                    ),
+                }
+            ],
+            fp64_1d,
+            nr_gate,
+            dataset=DATASET,
+            step_dir=step_dir,
+        )
+        assert nr_rep["verdict"] == "PASS" and nr_rep["passed"] is True
+        assert nr_rep["samples"][0]["metrics"]["norm_ratio"] == pytest.approx(2.0 / 3.0)
+
+    fp32_1 = TensorContract(dtype="float32", shape=(1,), nan_policy="forbid")
+    r_1 = pinned_entry("c_r1", [1.0], torch.float64)
+    p_1 = pinned_entry("c_p1", [1.0], torch.float32)
+
+    int_cand = compare_tensors(
+        [
+            {
+                "id": "int_cand",
+                "ruler": r_1,
+                "precision_ref": p_1,
+                "candidate": cand_entry("c_int", torch.tensor([1], dtype=torch.int32)),
+            }
+        ],
+        fp32_1,
+        bias_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert int_cand["verdict"] == "FAIL" and int_cand["passed"] is False
+    assert int_cand["samples"][0]["reasons"] == [
+        "candidate_tensor_contract: dtype int32 != float32"
+    ]
+
+    scalar_cand = compare_tensors(
+        [
+            {
+                "id": "scalar_cand",
+                "ruler": r_1,
+                "precision_ref": p_1,
+                "candidate": cand_entry("c_scalar", torch.tensor(1.0, dtype=torch.float32)),
+            }
+        ],
+        fp32_1,
+        bias_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert scalar_cand["verdict"] == "FAIL" and scalar_cand["passed"] is False
+    assert scalar_cand["samples"][0]["reasons"] == [
+        "candidate_tensor_contract: shape [] != [1]"
+    ]
+
+    empty_cand = compare_tensors(
+        [
+            {
+                "id": "empty_cand",
+                "ruler": r_1,
+                "precision_ref": p_1,
+                "candidate": cand_entry("c_empty", torch.zeros((0,), dtype=torch.float32)),
+            }
+        ],
+        fp32_1,
+        bias_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert empty_cand["verdict"] == "FAIL" and empty_cand["passed"] is False
+    assert empty_cand["samples"][0]["reasons"] == [
+        "candidate_tensor_contract: shape [0] != [1]"
+    ]
+
+    meta_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 2.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=1.0,
+        metamorphic_rules=(MetamorphicRule(name="id", output_factor=1.0, max_ulps=0),),
+    )
+    int_meta = compare_tensors(
+        [
+            {
+                "id": "int_meta",
+                "ruler": r_1,
+                "precision_ref": p_1,
+                "candidate": cand_entry("c_ok", torch.tensor([1.0], dtype=torch.float32)),
+                "metamorphic": {
+                    "id": cand_entry("m_int", torch.tensor([1], dtype=torch.int32))
+                },
+            }
+        ],
+        fp32_1,
+        meta_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert int_meta["verdict"] == "FAIL" and int_meta["passed"] is False
+    assert int_meta["samples"][0]["reasons"] == [
+        "metamorphic_contract[id]: dtype int32 != float32"
+    ]
+
+    bad_ref = compare_tensors(
+        [
+            {
+                "id": "int_ruler",
+                "ruler": pinned_entry("r_int", [1], torch.int32),
+                "precision_ref": p_1,
+                "candidate": cand_entry("c_ok2", torch.tensor([1.0], dtype=torch.float32)),
+            }
+        ],
+        fp32_1,
+        bias_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert bad_ref["verdict"] == "INCONCLUSIVE" and bad_ref["passed"] is None
+    assert bad_ref["samples"][0]["reasons"] == ["ruler_undecodable: ValueError"]
+
+    bad_tokens = compare_tensors(
+        [
+            {
+                "id": "bad_valid_tokens",
+                "ruler": r_1,
+                "precision_ref": p_1,
+                "candidate": {
+                    **cand_entry("c_ok3", torch.tensor([1.0], dtype=torch.float32)),
+                    "valid_tokens": 5,
+                },
+            }
+        ],
+        fp32_1,
+        bias_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert bad_tokens["verdict"] == "INCONCLUSIVE" and bad_tokens["passed"] is None
+    assert bad_tokens["samples"][0]["reasons"] == ["candidate_undecodable: ValueError"]
