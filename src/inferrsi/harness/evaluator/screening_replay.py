@@ -1300,6 +1300,7 @@ def _replay_l1(
         "level": plan["candidate_pre_check"],
         "attempt_path": attempt_path,
         "attempt_id": attempt_id,
+        **({"snapshot_id": verified_snapshot} if "dispatch_id" in record else {}),
         "verdict": verdict,
         "feedback": feedback,
         "allow_downstream": recomputed["allow_downstream"] and not inverted,
