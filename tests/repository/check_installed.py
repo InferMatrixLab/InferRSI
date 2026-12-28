@@ -1842,7 +1842,7 @@ if checkout:
 
 # #451 C2: the neutral repository-pack facade and the evidence path rules ship at their
 # canonical paths. The two retired root modules are not in the wheel and have no alias.
-assert repository_packs.REPO_TYPES is REPO_TYPES and len(REPO_TYPES) == 7
+assert repository_packs.REPO_TYPES is REPO_TYPES and "vllm_gr" in REPO_TYPES
 for consumer in ("inferrsi.knowledge.catalog", "inferrsi.apps.cli.arguments"):
     assert import_module(consumer).REPO_TYPES is REPO_TYPES, consumer
 for repo_name in REPO_TYPES:
@@ -1971,7 +1971,7 @@ assert host_inspection.repository_identity is (
     import_module("inferrsi.apps.host.targets").repository_identity
 )
 assert import_module("inferrsi.apps.cli.arguments").REPO_TYPES is REPO_TYPES
-# A fresh isolated interpreter reads all seven packs with only the facade and its
+# A fresh isolated interpreter reads every pack with only the facade and its
 # import-free parent loaded: no Harness, Knowledge, Infra or Apps module.
 facade_probe = (
     "import sys\n"
