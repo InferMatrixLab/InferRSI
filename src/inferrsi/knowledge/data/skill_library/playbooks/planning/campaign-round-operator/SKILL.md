@@ -67,8 +67,8 @@ A Test that asks for five Rounds closes five Rounds. Promoting and retaining bot
 ## Not Continuous Lane (#1333)
 
 **Continuous Lane** shares Lane ids but is a different operator contract: no
-outer Round, no stack-and-joint close each cycle. Recommended globs may overlap;
-live tickets must not keep conflicting edits to the same path. The driver claims
+outer Round, no stack-and-joint close each cycle. Lane globs must not overlap:
+`open_continuous_lane` refuses a plan whose globs overlap. The driver claims
 tickets until the **attempt** budget is exhausted; M0 serializes promotes;
 CannBench-style gates run in harness jobs the Lane must not rewrite.
 
@@ -110,7 +110,7 @@ Each image comparison is the median of N end-to-end requests on the same process
 2. Each Lane edits inside its glob. Revert anything outside the glob. If nothing inside the glob changed, dispatch that Lane once more in this Round. Do not submit an unchanged tree. While that happens, the harness is already measuring the incumbent. See the schedule below.
 3. Refuse a boot-breaking edit before submit. Send that Lane back once and tell it to restore the key and edit the named bottleneck. A second failure stays rejected.
 4. Boot the candidate once. Readiness is that same boot. When the server is ready, take the candidate samples on that process. Do not stop it and boot it again for a clean measure. If the candidate does not become ready, hand the error message (ready-probe reason and serve log tail) back to that Lane's editing agent, let it debug inside the same Round, then boot and measure again. Repeat up to 30 times. After 30 failures, reject the Lane with no candidate samples.
-5. Compare that Lane's candidate samples with the incumbent samples taken on the same devices.
+5. Compare that Lane's candidate samples with the incumbent samples taken on the same devices. The Lane passes only when that comparison clears the frozen `min_improvement_pct`; a strictly faster median below that floor does not pass and is not stacked.
 6. Close stacks only the Lanes that passed, in Lane order. Boot the stacked tree on every device group the Round can use in parallel (each group is one replica). On each replica, alternate incumbent and candidate trials on the same process against a frozen incumbent snapshot—do not reuse the mean of Lane incumbent samples as the joint incumbent. Pair samples by replica, workload, and repetition; drop incomplete pairs. The joint verdict comes from the shared joint-close evidence across all eligible replicas, never from the lead or fastest replica alone; a failed replica can reduce the pair count and block promotion. If the stack is not ready, or no Lane passed, keep the incumbent and do not spend joint samples.
 7. An unsettled Lane is that Lane's negative result. Rewrite it to rejected and still close the Round. One unsettled Lane does not refuse the Round.
 8. Promote only when at least `minimum_pairs` complete pairs remain, the paired medians are strictly better on the gate metric, and the percent improvement clears `min_improvement_pct`. Any other joint result keeps the incumbent. Write the Round record either way. Stop when the closed count reaches the budget.

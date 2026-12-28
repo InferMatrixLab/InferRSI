@@ -179,8 +179,9 @@ samples.
 
 ## Close on every device group that fits
 
-Submit only a tree that differs inside its glob. A change that measures slower
-or falls outside the glob is a finished negative result for that lane. A change
+Submit only a tree that differs inside its glob. A change that measures slower,
+misses the frozen `min_improvement_pct`, or falls outside the glob is a finished
+negative result for that lane. A change
 that fails to start is finished only after the boot-debug budget above is
 spent. An unsettled lane is that lane's negative result. It does not refuse the
 whole round.
@@ -220,8 +221,8 @@ threshold rules to that one replica (`minimum_pairs` is often 1).
 ## Continuous Lane (#1333) is not this playbook
 
 InferRSI **Continuous Lane** (`open_continuous_lane`, #1197 contract) reuses Lane
-ids but **drops the outer Round barrier**. Recommended globs may overlap; live
-tickets narrow to the paths they actually changed before serve. Do not map those
+ids but **drops the outer Round barrier**. Lane globs must not overlap;
+`open_continuous_lane` refuses a plan whose globs overlap. Do not map those
 campaigns onto Test / Round / joint-close steps above.
 
 | | Parallel-round Test (this skill) | Continuous Lane (#1333) |
