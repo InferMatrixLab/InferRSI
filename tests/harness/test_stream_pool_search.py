@@ -371,6 +371,28 @@ def test_first_valid_snapshot_owns_score_across_restart(pair, first, settle_earl
     assert reopened.finalize(expected["slot_id"])["source_attempt_id"] == expected["attempt_id"]
 
 
+@pytest.mark.parametrize("pair", [None, "biased"], indirect=True)
+def test_measured_failure_cannot_be_rescored_after_settlement(pair):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    search.start(devices=DEVICES, calibration=calibration(sessions))
+    submit(search, "A", 1, 105)
+    winner = submit(search, "A", 2, 75)
+    settled = search.settle()
+    assert settled["operations"]["A-1"]["verdict"] == "FAIL"
+    row = manager.observe_service_records(sessions["A"])[1]["attempts"][1]
+    assert row["assessment"]["reason"] == "performance_gate_not_met"
+    assert settled["operations"]["A-1"]["snapshot_id"] == row["snapshot_id"]
+    assert settled["best"]["attempt_id"] == winner["attempt_id"]
+    search = PairedSearch(pool, sessions, run=native)
+    with pytest.raises(ValueError, match="snapshot_already_measured"):
+        submit(search, "B", 1, 105)
+    closed = search.settle(end_search=True)
+    assert "B-1" not in closed["operations"] and not list(sessions["B"].glob("rounds/*/attempt-*"))
+    assert closed["best"]["attempt_id"] == winner["attempt_id"]
+    assert search.finalize("A")["source_attempt_id"] == winner["attempt_id"]
+
+
 @pytest.mark.parametrize("pair", ["biased"], indirect=True)
 def test_lost_first_reply_and_missing_evidence_do_not_unlock_a_rescore(pair):
     pool, sessions = pair
@@ -779,6 +801,7 @@ def test_rejected_s0_and_s2_attempts_cannot_displace_incumbent(pair, monkeypatch
     submit(search, "B", 2, 50)
     closed = search.settle(end_search=True)
     assert closed["operations"]["B-2"]["verdict"] == "FAIL"
+    assert all("snapshot_id" not in closed["operations"][key] for key in ("s0", "B-2"))
     assert closed["best"]["attempt_id"] == incumbent["attempt_id"]
 
 

@@ -53,11 +53,13 @@ Reuse the operation ID after a lost reply. Recovery matches the dispatch ID
 and original session before waiting for that attempt. An uncertain dispatch
 without a matching native record blocks fresh submissions on both slots.
 
-The first accepted attempt reserves its snapshot for this search. The
+An in-flight attempt reserves its snapshot for this search. Both an accepted
+result and a measured `FAIL` keep that reservation after settlement. The
 Manager compares the retained candidate files against the journal before
 publishing a new round. Reusing those files under a new operation ID on
 either slot raises `snapshot_already_measured` without spending a round.
-An inconclusive attempt can still use the native `retry_of` path. The
+A rejection before measurement releases the reservation. An inconclusive
+attempt can still use the native `retry_of` path. The
 serial and parallel calibration controls are separate from candidate rounds.
 
 Settlement uses the native acceptance chain, current reference epoch, formal

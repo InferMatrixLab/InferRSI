@@ -105,7 +105,7 @@ class PairedSearch:
         else:
             dispatch["excluded_snapshots"] = [
                 job["snapshot_id"] for job in record["operations"].values()
-                if "snapshot_id" in job and job.get("verdict") in (None, "PASS")
+                if "snapshot_id" in job and job.get("verdict") != "INCONCLUSIVE"
             ]
         save({**record, "dispatch": dispatch})
         try:
@@ -130,7 +130,8 @@ class PairedSearch:
                             and other["slot_id"] == job["slot_id"]
                             for other in record["operations"].values()), "unbound_round")
         job.update(fields(row, "attempt_id", "revision", "round_number"))
-        if status["pending"] or row["attempt_id"] in status["accepted_attempt_ids"]:
+        if (status["pending"] or row["attempt_id"] in status["accepted_attempt_ids"]
+                or row["assessment"]["verdict"] == "FAIL" and row["execution"].get("measurements")):
             require(row.get("snapshot_id"), "missing_candidate_snapshot")
             job["snapshot_id"] = row["snapshot_id"]
 
@@ -209,6 +210,10 @@ class PairedSearch:
                     and result["attempt_id"] == attempt
                     and result["round_number"] == job["round_number"], "round_pending")
             job["verdict"] = result["verdict"]
+            if (job["verdict"] == "FAIL"
+                    and not result["observation"]["execution"].get("measurements")):
+                # Release an in-flight reservation if screening stopped before measurement.
+                job.pop("snapshot_id", None)
             save(record)
 
     def _select(self, record):
