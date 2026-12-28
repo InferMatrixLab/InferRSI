@@ -1,6 +1,6 @@
 """Offline Continuous Lane primitives (sibling of sync parallel_round).
 
-Caller-driven open / claim / serve / status / drain — no round barrier.
+Caller-driven open / claim / narrow / serve / status / drain — no round barrier.
 Trunk HEAD advances only through a durable merge receipt, then a projected
 head.json (contract: receipt is the sole promote commit point).
 
@@ -536,6 +536,56 @@ def _globs_overlap(left: list[str], right: list[str]) -> bool:
     return any(_patterns_overlap(a, b) for a in left for b in right)
 
 
+_LIVE_TICKET_STATUSES = frozenset({"claimed", "measuring", "queued_merge", "merging"})
+
+
+def _ticket_scope_globs(ticket: dict) -> list[str]:
+    """Recommended globs stay the edit hint; narrowed globs are serve ownership."""
+    recommended = ticket.get("recommended_globs")
+    if isinstance(recommended, list) and recommended and all(type(g) is str for g in recommended):
+        return list(recommended)
+    return list(ticket.get("globs") or [])
+
+
+def _owned_relpaths(work: Path, base: Path, globs: list[str]) -> list[str]:
+    """Changed and deleted paths under ``globs`` — the live ownership set."""
+    if not work.is_dir() or not base.is_dir() or not globs:
+        return []
+    owned = set(_changed_relpaths(work, base, globs))
+    owned.update(_managed_deletes(work, base, globs))
+    return sorted(owned)
+
+
+def _live_tickets(campaign_dir: Path) -> list[dict]:
+    tickets_dir = campaign_dir / "tickets"
+    if not tickets_dir.is_dir():
+        return []
+    live: list[dict] = []
+    for path in tickets_dir.glob("*.json"):
+        ticket = _read_json(path)
+        if ticket.get("status") in _LIVE_TICKET_STATUSES:
+            live.append(ticket)
+    return live
+
+
+def _ownership_clash(campaign_dir: Path, ticket: dict, owned: list[str]) -> list[str]:
+    """Paths this ticket shares with another live ticket's current ownership."""
+    if not owned:
+        return []
+    mine = set(owned)
+    clash: set[str] = set()
+    for other in _live_tickets(campaign_dir):
+        if other.get("ticket_id") == ticket.get("ticket_id"):
+            continue
+        other_work = Path(other.get("work_tree") or "")
+        other_base = Path(other.get("base_tree") or "")
+        other_owned = set(
+            _owned_relpaths(other_work, other_base, list(other.get("globs") or []))
+        )
+        clash.update(mine & other_owned)
+    return sorted(clash)
+
+
 def _list_merge_receipts(campaign_dir: Path) -> list[dict]:
     merges = campaign_dir / "merges"
     if not merges.is_dir():
@@ -789,11 +839,9 @@ def open_continuous_lane(
         if not isinstance(globs, list) or not globs or any(type(g) is not str for g in globs):
             raise CampaignPlanError(f"{lane_id} needs path globs")
         seen.add(lane_id)
+        # Plan globs are recommended edit hints and may overlap across lanes.
+        # Live ownership is the narrowed changed-path set at serve.
         normalized.append({"id": lane_id, "globs": list(globs)})
-    for index, lane in enumerate(normalized):
-        for other in normalized[index + 1 :]:
-            if _globs_overlap(lane["globs"], other["globs"]):
-                raise CampaignPlanError(f"{lane['id']} overlaps {other['id']}")
 
     campaign_dir = campaign_dir.resolve()
     if campaign_dir.exists() and any(campaign_dir.iterdir()):
@@ -891,6 +939,7 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
                 "ticket_id": ticket_id,
                 "lane_id": lane_id,
                 "globs": list(lane["globs"]),
+                "recommended_globs": list(lane["globs"]),
                 "base_digest": None,
                 "baseline_metric": head["metric"],
                 "work_tree": str(work.resolve()),
@@ -966,6 +1015,19 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
             )
         if ticket.get("measure_budget_started"):
             return {"ok": True, "ticket": ticket, "charged": False}
+        owned = _owned_relpaths(
+            Path(ticket["work_tree"]),
+            Path(ticket["base_tree"]),
+            list(ticket.get("globs") or []),
+        )
+        clash = _ownership_clash(campaign_dir, ticket, owned)
+        if clash:
+            return _refusal(
+                reason="overlapping live ticket paths",
+                ticket=ticket,
+                paths=clash,
+                attempt_charged=False,
+            )
         plan = _load_plan(campaign_dir)
         budget = _load_budget(campaign_dir)
         # Resume: budget durable but ticket flag missing after a crash.
@@ -986,6 +1048,86 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
         return {"ok": True, "ticket": ticket, "charged": True, "budget": budget}
 
 
+def narrow_continuous_lane_ticket_globs(
+    campaign_dir: Path,
+    ticket_id: str,
+    globs: list[str] | None = None,
+) -> dict:
+    """Rewrite ticket globs to the paths this ticket actually owns.
+
+    Call before serve. ``globs`` defaults to the claim-time recommended set;
+    a caller may pass a wider allowlist so drain applies those edits too.
+    Empty ownership is ``no_edit`` — cancel at 0 attempt. Does not charge.
+    """
+    campaign_dir = campaign_dir.resolve()
+    path = _ticket_path(campaign_dir, ticket_id)
+    if not path.is_file():
+        return _refusal(reason="unknown ticket", ticket_id=ticket_id)
+    if globs is not None and (
+        not isinstance(globs, list) or not globs or any(type(g) is not str or not g for g in globs)
+    ):
+        return _refusal(reason="narrow globs must be a non-empty string list", ticket_id=ticket_id)
+    with _campaign_lock(campaign_dir):
+        ticket = _read_json(path)
+        if ticket.get("status") != "claimed" or ticket.get("measure_budget_started"):
+            return _refusal(
+                reason=f"ticket not narrowable: {ticket.get('status')}",
+                ticket=ticket,
+                attempt_charged=bool(ticket.get("measure_budget_started")),
+            )
+        scope = list(globs) if globs is not None else _ticket_scope_globs(ticket)
+        work = Path(ticket["work_tree"])
+        base = Path(ticket["base_tree"])
+        owned = _owned_relpaths(work, base, scope)
+        if not owned:
+            return _refusal(reason="no_edit", ticket=ticket, attempt_charged=False)
+        clash = _ownership_clash(campaign_dir, ticket, owned)
+        if clash:
+            return _refusal(
+                reason="overlapping live ticket paths",
+                ticket=ticket,
+                paths=clash,
+                attempt_charged=False,
+            )
+        if "recommended_globs" not in ticket:
+            ticket["recommended_globs"] = list(ticket.get("globs") or [])
+        ticket["globs"] = list(owned)
+        write_json(path, ticket)
+        return {"ok": True, "ticket": ticket, "globs": list(owned)}
+
+
+def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
+    """Narrow uncharged tickets and refuse live path clashes before charge."""
+    path = _ticket_path(campaign_dir, ticket_id)
+    with _campaign_lock(campaign_dir):
+        ticket = _read_json(path)
+        if ticket.get("status") not in {"claimed", "measuring"}:
+            return _refusal(
+                reason=f"ticket not servable: {ticket.get('status')}",
+                ticket=ticket,
+            )
+        if ticket.get("measure_budget_started") or ticket.get("status") == "measuring":
+            return {"ok": True, "ticket": ticket}
+        work = Path(ticket["work_tree"])
+        base = Path(ticket["base_tree"])
+        scope = list(ticket.get("globs") or [])
+        owned = _owned_relpaths(work, base, scope)
+        clash = _ownership_clash(campaign_dir, ticket, owned)
+        if clash:
+            return _refusal(
+                reason="overlapping live ticket paths",
+                ticket=ticket,
+                paths=clash,
+                attempt_charged=False,
+            )
+        if owned:
+            if "recommended_globs" not in ticket:
+                ticket["recommended_globs"] = list(scope)
+            ticket["globs"] = list(owned)
+            write_json(path, ticket)
+        return {"ok": True, "ticket": ticket}
+
+
 def serve_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
     """Measure work tree vs claim-bound baseline; PASS enqueues for merge."""
     campaign_dir = campaign_dir.resolve()
@@ -996,6 +1138,11 @@ def serve_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
     ticket = _read_json(path)
     if ticket.get("status") not in {"claimed", "measuring"}:
         return _refusal(reason=f"ticket not servable: {ticket.get('status')}", ticket=ticket)
+
+    prepared = _prepare_serve_ownership(campaign_dir, ticket_id)
+    if not prepared.get("ok"):
+        return prepared
+    ticket = prepared["ticket"]
 
     if not ticket.get("measure_budget_started"):
         started = mark_measure_budget_started(campaign_dir, ticket_id)

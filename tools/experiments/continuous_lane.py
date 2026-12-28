@@ -1,4 +1,7 @@
-"""Offline Continuous Lane coordinator (sibling of tools/experiments/parallel_round.py)."""
+"""Offline Continuous Lane coordinator (sibling of tools/experiments/parallel_round.py).
+
+Commands: open, claim, narrow, serve, status, drain, cancel, recover.
+"""
 
 from __future__ import annotations
 
@@ -11,6 +14,7 @@ from inferrsi.apps.workflows.continuous_lane import (
     cancel_ticket,
     claim_ticket,
     drain_merge,
+    narrow_ticket,
     open_campaign,
     recover_campaign,
     serve_ticket,
@@ -34,6 +38,13 @@ def main(argv: list[str] | None = None) -> int:
     claim_cmd = commands.add_parser("claim", help="Claim a ticket for an idle lane")
     claim_cmd.add_argument("--campaign-dir", required=True, type=Path)
     claim_cmd.add_argument("--lane", required=True)
+
+    narrow_cmd = commands.add_parser(
+        "narrow", help="Rewrite ticket globs to changed paths before serve"
+    )
+    narrow_cmd.add_argument("--campaign-dir", required=True, type=Path)
+    narrow_cmd.add_argument("--ticket", required=True)
+    narrow_cmd.add_argument("--glob", action="append", dest="globs")
 
     serve_cmd = commands.add_parser("serve", help="Measure ticket vs claim-bound baseline")
     serve_cmd.add_argument("--campaign-dir", required=True, type=Path)
@@ -61,6 +72,8 @@ def main(argv: list[str] | None = None) -> int:
         result = open_campaign(_load(args.spec), args.seed, args.campaign_dir)
     elif args.command == "claim":
         result = claim_ticket(args.campaign_dir, args.lane)
+    elif args.command == "narrow":
+        result = narrow_ticket(args.campaign_dir, args.ticket, args.globs)
     elif args.command == "serve":
         result = serve_ticket(args.campaign_dir, args.ticket)
     elif args.command == "status":

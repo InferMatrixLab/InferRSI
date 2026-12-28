@@ -16,6 +16,7 @@ from inferrsi.harness.continuous_lane import (
     continuous_lane_ticket_status,
     drain_continuous_lane_merge,
     mark_measure_budget_started,
+    narrow_continuous_lane_ticket_globs,
     open_continuous_lane,
     recover_continuous_lane_head,
     replay_continuous_lane_merge_evidence,
@@ -272,8 +273,8 @@ class ContinuousLaneAPITests(unittest.TestCase):
             with self.assertRaisesRegex(CampaignPlanError, "max_batch_size=1"):
                 drain_continuous_lane_merge(camp, max_batch_size=2)
 
-    def test_open_rejects_overlapping_globs(self) -> None:
-        """Overlapping ownership is rejected even for wildcard-prefix patterns."""
+    def test_open_allows_overlapping_recommended_globs(self) -> None:
+        """Recommended plan globs may overlap; live ownership is checked at serve."""
         overlapping = [
             (["*"], ["lane_b/*"]),
             (["*.py"], ["lane_b/*"]),
@@ -284,17 +285,110 @@ class ContinuousLaneAPITests(unittest.TestCase):
                 base = Path(tmp)
                 seed = _seed(base / "seed", 100.0)
                 camp = base / "camp"
-                with self.assertRaisesRegex(CampaignPlanError, "overlaps"):
-                    open_continuous_lane(
-                        _spec(
-                            lanes=[
-                                {"id": "L_a", "globs": left},
-                                {"id": "L_b", "globs": right},
-                            ]
-                        ),
-                        seed,
-                        camp,
-                    )
+                opened = open_continuous_lane(
+                    _spec(
+                        lanes=[
+                            {"id": "L_a", "globs": left},
+                            {"id": "L_b", "globs": right},
+                        ]
+                    ),
+                    seed,
+                    camp,
+                )
+                self.assertTrue(opened["ok"], opened)
+
+    def test_overlapping_recommended_globs_serve_disjoint_edits(self) -> None:
+        """Two lanes may share recommended globs if they change different paths."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(
+                    lanes=[
+                        {"id": "L_a", "globs": ["*"]},
+                        {"id": "L_b", "globs": ["*"]},
+                    ]
+                ),
+                seed,
+                camp,
+            )
+            a = claim_continuous_lane_ticket(camp, "L_a")
+            b = claim_continuous_lane_ticket(camp, "L_b")
+            Path(a["ticket"]["work_tree"], "lane_a", "x.txt").write_text("a2\n")
+            Path(b["ticket"]["work_tree"], "lane_b", "y.txt").write_text("b2\n")
+            served_a = serve_continuous_lane_ticket(camp, a["ticket"]["ticket_id"])
+            served_b = serve_continuous_lane_ticket(camp, b["ticket"]["ticket_id"])
+            self.assertTrue(served_a["ok"], served_a)
+            self.assertTrue(served_b["ok"], served_b)
+            self.assertEqual(served_a["ticket"]["globs"], ["lane_a/x.txt"])
+            self.assertEqual(served_b["ticket"]["globs"], ["lane_b/y.txt"])
+
+    def test_serve_refuses_overlapping_live_paths_before_charge(self) -> None:
+        """Same-path live edits refuse serve and leave attempt_count at 0."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(
+                    lanes=[
+                        {"id": "L_a", "globs": ["*"]},
+                        {"id": "L_b", "globs": ["*"]},
+                    ]
+                ),
+                seed,
+                camp,
+            )
+            a = claim_continuous_lane_ticket(camp, "L_a")
+            b = claim_continuous_lane_ticket(camp, "L_b")
+            Path(a["ticket"]["work_tree"], "lane_a", "x.txt").write_text("a2\n")
+            Path(b["ticket"]["work_tree"], "lane_a", "x.txt").write_text("b2\n")
+            served_a = serve_continuous_lane_ticket(camp, a["ticket"]["ticket_id"])
+            served_b = serve_continuous_lane_ticket(camp, b["ticket"]["ticket_id"])
+            self.assertFalse(served_a["ok"], served_a)
+            self.assertFalse(served_b["ok"], served_b)
+            self.assertEqual(served_a.get("reason"), "overlapping live ticket paths")
+            self.assertEqual(served_b.get("reason"), "overlapping live ticket paths")
+            self.assertFalse(served_a.get("attempt_charged"))
+            self.assertFalse(served_b.get("attempt_charged"))
+            cancelled_b = cancel_continuous_lane_ticket(camp, b["ticket"]["ticket_id"])
+            self.assertTrue(cancelled_b["ok"], cancelled_b)
+            served_a = serve_continuous_lane_ticket(camp, a["ticket"]["ticket_id"])
+            self.assertTrue(served_a["ok"], served_a)
+            budget = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget["attempt_count"], 1)
+
+    def test_narrow_ticket_globs_before_serve(self) -> None:
+        """Narrow records changed paths, including allowlist files outside claim globs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            ticket_id = claimed["ticket"]["ticket_id"]
+            work = Path(claimed["ticket"]["work_tree"])
+            (work / "lane_a" / "x.txt").write_text("a2\n")
+            (work / "lane_b" / "y.txt").write_text("from-a\n")
+            (work / "score.txt").write_text("80\n")
+            narrowed = narrow_continuous_lane_ticket_globs(
+                camp, ticket_id, globs=["lane_a/*", "lane_b/*", "score.txt"]
+            )
+            self.assertTrue(narrowed["ok"], narrowed)
+            self.assertEqual(
+                narrowed["ticket"]["globs"],
+                ["lane_a/x.txt", "lane_b/y.txt", "score.txt"],
+            )
+            self.assertEqual(
+                narrowed["ticket"]["recommended_globs"], ["lane_a/*", "score.txt"]
+            )
+            served = serve_continuous_lane_ticket(camp, ticket_id)
+            self.assertTrue(served["ok"], served)
+            drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(drained.get("promoted"), drained)
+            head = Path(drained["head"]["tree"])
+            self.assertEqual((head / "lane_b" / "y.txt").read_text(), "from-a\n")
 
     def test_open_allows_disjoint_globs(self) -> None:
         """Directory-scoped globs sharing no path remain openable."""
@@ -637,7 +731,11 @@ class ContinuousLaneAPITests(unittest.TestCase):
             self.assertTrue(results["cancel"]["ok"], results)
             self.assertFalse(results["cancel"].get("attempt_charged"))
             self.assertFalse(results["serve"]["ok"], results)
-            self.assertIn("not chargeable", results["serve"].get("reason", ""))
+            serve_reason = results["serve"].get("reason", "")
+            self.assertTrue(
+                "not chargeable" in serve_reason or "not servable" in serve_reason,
+                results,
+            )
             st = continuous_lane_ticket_status(camp, tid)["ticket"]
             self.assertEqual(st["status"], "discarded")
             budget = json.loads((camp / "budget.json").read_text())
