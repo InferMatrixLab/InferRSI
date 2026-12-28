@@ -800,6 +800,22 @@ def loopback_evolver():
             thread.join()
 
 
+def _evolver_proposal(evidence=None):
+    if evidence is None:
+        evidence = {"evidence_id": "dev", "sha256": "a" * 64}
+    return {
+        "parent_rule_id": DEFAULT_RANKING_POLICY.policy_id,
+        "parent_config_sha256": DEFAULT_RANKING_POLICY.receipt()["config_sha256"],
+        "candidate_id": "round-two",
+        "weight_overrides": {"applicability": 1.0},
+        "hypothesis": "Reduce applicability weight.",
+        "cited_evidence": [
+            {"evidence_id": evidence["evidence_id"], "sha256": evidence["sha256"]},
+        ],
+        "applicability": "development CPU queries",
+    }
+
+
 def _billed_reply(content):
     return {
         "id": "resp-1",
@@ -808,10 +824,21 @@ def _billed_reply(content):
     }
 
 
+def _with_raw_applicability(raw):
+    # Keep malformed literals intact inside an otherwise valid envelope.
+    content = json.dumps({**_evolver_proposal(), "applicability": "$scope"})
+    return content.replace('"$scope"', raw)
+
+
+def _nested_proposal(depth):
+    return _with_raw_applicability('{"v":' * (depth - 1) + '{}' + '}' * (depth - 1))
+
+
 @pytest.mark.parametrize("content", [
-    None, [1], "[1,2]", "null", "not JSON", '{"v":NaN}', '{"v":1e500}',
-    r'{"v":"\ud800"}', r'{"\ud800":1}', '{"v":' * 129 + '{}' + '}' * 129,
-    '{"v":' * 2000 + '{}' + '}' * 2000,
+    None, [1], "[1,2]", "null", "not JSON",
+    _with_raw_applicability('{"v":NaN}'), _with_raw_applicability('{"v":1e500}'),
+    _with_raw_applicability(r'{"v":"\ud800"}'), _with_raw_applicability(r'{"\ud800":1}'),
+    _nested_proposal(129), _nested_proposal(2000),
 ], ids=["null", "array", "json-array", "json-null", "text", "nan", "overflow",
         "surrogate", "surrogate-key", "depth-129", "decoder-limit"])
 def test_billed_unusable_content_keeps_receipt(loopback_evolver, content):
@@ -829,7 +856,7 @@ def test_billed_unusable_content_keeps_receipt(loopback_evolver, content):
 
 def test_billed_choice_and_depth_boundaries(loopback_evolver):
     submit, replies, _ = loopback_evolver
-    at_limit = '{"v":' * 128 + '{}' + '}' * 128
+    at_limit = _nested_proposal(128)
     replies.extend([{**_billed_reply(""), "choices": []}, _billed_reply(at_limit)])
     rejected = submit("job-1", {"prompt": "dev"}, {})
     assert rejected["proposal"] is None
@@ -837,6 +864,19 @@ def test_billed_choice_and_depth_boundaries(loopback_evolver):
     accepted = submit("job-2", {"prompt": "dev"}, {})
     assert accepted["proposal"] == json.loads(at_limit)
     assert "proposal_parse_error" not in accepted["native_receipt"]
+
+
+@pytest.mark.parametrize("change", [
+    {"extra": "unknown"}, {"hypothesis": None}, {"applicability": []},
+    {"weight_overrides": {"applicability": True}}, {"cited_evidence": [{"evidence_id": "dev"}]},
+])
+def test_unconfirmed_billing_requires_proposal_shape(loopback_evolver, change):
+    submit, replies, _ = loopback_evolver
+    reply = _billed_reply(json.dumps({**_evolver_proposal(), **change}))
+    del reply["usage"]
+    replies.append(reply)
+    with pytest.raises(ValueError):
+        submit("job-1", {"prompt": "dev"}, {})
 
 
 @pytest.mark.parametrize("metadata", [
@@ -850,14 +890,18 @@ def test_billed_choice_and_depth_boundaries(loopback_evolver):
         "missing-count", "bool-count", "float-count", "negative-count", "negative-total"])
 def test_unconfirmed_billing_fails_closed(loopback_evolver, metadata):
     submit, replies, _ = loopback_evolver
-    replies.append({**_billed_reply("{}"), **metadata})
+    replies.append({**_billed_reply(json.dumps(_evolver_proposal())), **metadata})
     with pytest.raises(ValueError):
         submit("job-1", {"prompt": "dev"}, {})
 
 
 @pytest.mark.parametrize(("first", "confirmed"), [
     pytest.param(_billed_reply("```json\n{}\n```"), True, id="fenced"),
-    pytest.param(_billed_reply('{"v":' * 129 + '{}' + '}' * 129), True, id="over-depth"),
+    pytest.param(_billed_reply(_nested_proposal(129)), True, id="over-depth"),
+    pytest.param(_billed_reply("{}"), True, id="billed-empty-object"),
+    pytest.param({**_billed_reply("{}"), "usage": None}, False, id="empty-object-no-usage"),
+    pytest.param({"id": "resp-1", "choices": [{"message": {"content": '{"candidate_id":"x"}'}}]},
+                 False, id="incomplete-no-usage"),
     pytest.param({"id": "resp-1", "choices": []}, False, id="missing-usage"),
     pytest.param({**_billed_reply("bad"), "id": None}, False, id="missing-id"),
     pytest.param({**_billed_reply("{}"), "usage": {}}, False, id="empty-usage"),
@@ -874,17 +918,7 @@ def test_provider_billing_survives_restart(tmp_path, loopback_evolver, first, co
     def provide(job_id, handoff, delivery_receipt):
         if jobs:
             evidence = delivery_receipt["delivered_evidence"][0]
-            proposal = {
-                "parent_rule_id": DEFAULT_RANKING_POLICY.policy_id,
-                "parent_config_sha256": DEFAULT_RANKING_POLICY.receipt()["config_sha256"],
-                "candidate_id": "round-two",
-                "weight_overrides": {"applicability": 1.0},
-                "hypothesis": "Reduce applicability weight.",
-                "cited_evidence": [
-                    {"evidence_id": evidence["evidence_id"], "sha256": evidence["sha256"]},
-                ],
-                "applicability": "development CPU queries",
-            }
+            proposal = _evolver_proposal(evidence)
             replies.append({
                 "id": "resp-2", "choices": [{"message": {"content": json.dumps(proposal)}}],
             })

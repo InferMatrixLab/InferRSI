@@ -59,6 +59,11 @@ from .indexer_comparison import (
 )
 from .knowledge import open_knowledge_store
 
+_EVOLVER_PROPOSAL_FIELDS = (
+    "parent_rule_id", "parent_config_sha256", "candidate_id", "weight_overrides",
+    "hypothesis", "cited_evidence", "applicability",
+)
+
 
 def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -242,6 +247,32 @@ def _check_proposal_json(value: object, depth: int = 0) -> None:
         raise ValueError("Non-finite proposal number")
 
 
+def _check_evolver_envelope(proposal: object) -> None:
+    """Check the wire shape only. Benchmark decides parent, evidence and candidate validity."""
+    if not isinstance(proposal, dict) or proposal.keys() != set(_EVOLVER_PROPOSAL_FIELDS):
+        raise ValueError("Expected the requested proposal fields")
+    text_fields = ("parent_rule_id", "parent_config_sha256", "candidate_id", "hypothesis")
+    if any(not isinstance(proposal[k], str) or not proposal[k].strip() for k in text_fields):
+        raise ValueError("Invalid proposal text")
+    scope = proposal["applicability"]
+    if isinstance(scope, str):
+        scope = scope.strip()
+    if not isinstance(scope, (str, dict)) or not scope:
+        raise ValueError("Invalid applicability")
+    weights = proposal["weight_overrides"]
+    if (not isinstance(weights, dict) or not weights
+            or any(type(v) not in (int, float) for v in weights.values())):
+        raise ValueError("Expected a nonempty weight mapping")
+    citations = proposal["cited_evidence"]
+    if not isinstance(citations, list) or not citations:
+        raise ValueError("Expected cited evidence")
+    for item in citations:
+        if (not isinstance(item, dict) or item.keys() != {"evidence_id", "sha256"}
+                or any(not isinstance(v, str) or not v.strip() for v in item.values())):
+            raise ValueError("Invalid cited evidence")
+    _check_proposal_json(proposal)
+
+
 def make_openai_compatible_provider(
     *,
     base_url: str,
@@ -299,9 +330,9 @@ def make_openai_compatible_provider(
         system_prompt = (
             "You are the InferRSI Indexer Evolver. Given the delivered verified development "
             "evidence and RankingSpace JSON, propose ONE weight change JSON object with exact "
-            "keys: parent_rule_id, parent_config_sha256, candidate_id, weight_overrides, "
-            "hypothesis, cited_evidence (list of {evidence_id, sha256} strictly from "
-            "delivered_evidence), and applicability. Return JSON only."
+            f"keys: {', '.join(_EVOLVER_PROPOSAL_FIELDS)}. "
+            "cited_evidence must be a list of {evidence_id, sha256} strictly from "
+            "delivered_evidence. Return JSON only."
         )
         body = json.dumps({
             "model": model,
@@ -335,9 +366,7 @@ def make_openai_compatible_provider(
         native_receipt = receipt.copy()
         try:
             proposal = json.loads(raw["choices"][0]["message"]["content"])
-            if not isinstance(proposal, dict):
-                raise ValueError("Expected a proposal object")
-            _check_proposal_json(proposal)
+            _check_evolver_envelope(proposal)
         except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
             if usage is None:
                 raise
