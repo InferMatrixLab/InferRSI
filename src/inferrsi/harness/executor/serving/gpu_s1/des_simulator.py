@@ -10,7 +10,7 @@ from time import monotonic
 from typing import Protocol
 
 from ....evaluator import s4
-from ....evaluator._s4_matrix import Request, geomean_rate, matrix
+from ....evaluator._s4_matrix import Request, check_execution, geomean_rate, matrix
 from ._sched_sandbox import STEP_BUDGET, DriverError
 from .contracts import CalibrationProfile, SchedulerSpec, StepCost, StepSpec, is_positive_finite
 
@@ -85,7 +85,7 @@ def compare_trajectory(profile, rows, observed_rows=None):
     for r in requests:
         row = predicted[r.ordinal]
         try:
-            s4._check_execution(r, row, row["top_k"])
+            check_execution(r, row, row["top_k"])
         except (ValueError, KeyError):
             violations.append(r.ordinal)
         actual = observed.get(r.ordinal, {})

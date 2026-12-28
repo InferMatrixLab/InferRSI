@@ -6,7 +6,7 @@ from statistics import geometric_mean, mean
 import pytest
 
 from inferrsi.harness.evaluator import s4
-from inferrsi.harness.evaluator._s4_matrix import matrix
+from inferrsi.harness.evaluator._s4_matrix import check_execution, matrix
 from inferrsi.harness.executor.serving.gpu_s1.contracts import (
     CalibrationProfile,
     SchedulerSpec,
@@ -176,7 +176,7 @@ def test_client_slots_engine_queue_and_s4_counters(profile):
     assert all(row["start"] == 0 for row in rows[:8])
     assert rows[8]["start"] == min(r["end"] for r in rows[:8])
     for req, row in zip(matrix(profile), rows, strict=True):
-        s4._check_execution(req, row, 5)
+        check_execution(req, row, 5)
         assert row["kv_tokens"] == req.input_tokens + req.output_tokens - 1
         if req.kind == "P":
             assert row["first"] > rows[req.ordinal - 3]["first"]
