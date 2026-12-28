@@ -24,14 +24,14 @@ def test_paired_curve_is_review_only():
     path = case["search_path"]
     assert path["source"] == "reconstructed" and path["search_space"]["state"] == "partial"
     assert path["retrievals"] == []
-    assert len(case["attempts"]) == len(case["controls"]) == len(path["iterations"]) == 8
-    assert case["coverage"]["measured_attempts"] == 8
+    assert len(case["attempts"]) == len(case["controls"]) == len(path["iterations"]) == 18
+    assert case["coverage"]["measured_attempts"] == 18
     retained = "initial"
     for n, (control, candidate, step) in enumerate(
         zip(case["controls"], case["attempts"], path["iterations"], strict=True), 1
     ):
         assert candidate["extensions"]["control_id"] == control["attempt_id"]
-        assert candidate["extensions"]["local_evaluation"] == "FAIL"
+        assert candidate["extensions"]["local_evaluation"] == ("FAIL" if n <= 16 else "PASS")
         assert control["round"] == candidate["round"] == step["round"] == n
         assert control["candidate_id"] == retained
         assert candidate["candidate_id"] == step["decision"]["candidate_id"]
@@ -43,7 +43,10 @@ def test_paired_curve_is_review_only():
         for arm in (control, candidate):
             ext = arm["extensions"]
             assert ext["checked_sequences"] == ext["exact_sequences"] == 3 * 253
+            if n >= 9:
+                assert ext["checked_tokens"] == ext["exact_tokens"] == 3 * 253 * 262
             assert arm["verdict"] is None
+            assert arm["quality_verdict"] is arm["performance_verdict"] is None
             assert [m["name"] for m in arm["metrics"]] == ["ttft", "tpot", "e2e"]
             for metric in arm["metrics"]:
                 runs = metric["extensions"]["run_means_ms"]
@@ -71,7 +74,7 @@ def test_each_segment_matches_its_metric_and_paired_table_row():
             assert key == base["name"] == candidate["name"]
             assert panel.find(f"{SVG}text").text == key.upper()
             segments = panel.findall(f"{SVG}g")
-            assert len(segments) == 8
+            assert len(segments) == 18
             segment = segments[i]
             assert segment.get("data-control") == control["attempt_id"]
             assert segment.get("data-candidate") == trial["attempt_id"]
@@ -94,6 +97,9 @@ def test_snapshot_requires_reviewed_bytes(tmp_path):
     assert case_catalog.qwen3_snapshot(tmp_path, entry) == json.loads(raw)
     target.write_bytes(raw.replace(b'"review_only"', b'"other"'))
     with pytest.raises(ValueError, match="Unreviewed"):
+        case_catalog.qwen3_snapshot(tmp_path, entry)
+    target.write_bytes(raw + b" " * (128 * 1024 + 1 - len(raw)))
+    with pytest.raises(ValueError, match="Oversized"):
         case_catalog.qwen3_snapshot(tmp_path, entry)
     with pytest.raises(ValueError, match="Expected"):
         case_catalog.qwen3_snapshot(tmp_path, {**entry, "case_id": "other"})

@@ -1,14 +1,14 @@
 # Qwen3-32B paired serving replays on Ascend A2
 
-**Exploratory, review only.** The latency objectives remained unmet. This
-[Case Trace](case_trace.json) reconstructs eight selected comparisons from
-separate reservations. [Issue #1905](https://github.com/InferMatrixLab/InferRSI/issues/1905)
+**Exploratory, review only.** The [Case Trace](case_trace.json) contains
+18 paired comparisons on a fixed synthetic workload. Pairs 1–16 returned
+**FAIL** in the local evaluator. Pairs 17 and 18 returned **PASS** on its
+first latency gate. No candidate met the stricter objective. Independent
+acceptance remains **INCONCLUSIVE**. [Issue #1905](https://github.com/InferMatrixLab/InferRSI/issues/1905)
 records the runtime revisions and the limits of this retrospective review.
-Each local InferRSI evaluation returned **FAIL**. Independent acceptance
-remains **INCONCLUSIVE** because the public record lacks the private inputs,
-local code overlays and target thresholds.
+The inputs, reference, local overlays and thresholds remain private.
 
-![Controls and candidates for three latency metrics over eight comparisons](latency.svg)
+![Paired TTFT, TPOT and E2E across 18 comparisons](latency.svg)
 
 ## How to read the curve
 
@@ -28,12 +28,24 @@ within each row. Each segment joins only the two arms of one reservation.
 | 6 | joint → light | 581.157 → 558.394 | 50.991 → 50.025 | 13,887.313 → 13,613.868 |
 | 7 | joint → blend | 578.509 → 540.527 | 51.049 → 48.212 | 13,902.191 → 13,123.892 |
 | 8 | blend → edge | 545.186 → 541.589 | 47.867 → 44.412 | 13,031.742 → 12,131.065 |
+| 9 | edge → mosaic | 542.514 → 505.222 | 44.022 → 42.110 | 12,032.340 → 11,495.992 |
+| 10 | mosaic → pull | 503.070 → 501.546 | 42.367 → 40.370 | 11,560.787 → 11,038.307 |
+| 11 | pull → compact | 502.009 → 430.104 | 40.581 → 35.541 | 11,095.732 → 9,706.408 |
+| 12 | compact → waves | 427.009 → 400.735 | 34.948 → 33.061 | 9,548.880 → 9,029.309 |
+| 13 | waves → cove | 397.882 → 394.965 | 32.719 → 31.479 | 8,937.808 → 8,610.193 |
+| 14 | cove → bay | 395.233 → 384.060 | 31.643 → 29.951 | 8,654.114 → 8,202.127 |
+| 15 | bay → wharf | 386.703 → 369.522 | 30.461 → 29.336 | 8,337.277 → 8,027.244 |
+| 16 | wharf → haven | 366.769 → 354.321 | 29.005 → 26.128 | 7,937.089 → 7,172.540 |
+| 17 | haven → marina | 354.269 → 320.254 | 25.999 → 23.668 | 7,140.024 → 6,496.861 |
+| 18 | marina → cairn | 320.736 → 301.481 | 23.592 → 22.471 | 6,478.312 → 6,166.471 |
 
 Pairs 6 and 7 each reran **joint**. The E2E change in pair 6 fell short
 of the local selection criterion, so **light** did not become the control
 for **blend**. Pair 8 reran **blend** on the same devices as **edge**.
-TTFT, TPOT and E2E still missed their targets. Compare each candidate
-with its own control only.
+Pairs 9–18 each reran the preceding selection as their control.
+For pair 18, both arms matched 198,858 of 198,858 output tokens in the
+three replays. The local decision says which settings were retained for
+testing. All public verdict fields remain unset.
 
 The largest change in first-token time occurred in pair 2. In pair 3 the
 first-token times were close while the intervals between output tokens
@@ -61,8 +73,18 @@ changes, so these observations cannot isolate a single operator's effect.
 8. **edge** grouped up to four verification queries, kept page boundaries
    separate and used measured graph costs to budget draft positions.
    Both arms retained batch statistics across the three replays.
+9. **mosaic** — Combine mixed attention with graph selection for prefill and verification.
+10. **pull** — Use shared buffers for decode projections and fixed-order reductions.
+11. **compact** — Select final-layer prefill rows and revise decode projections.
+12. **waves** — Pipeline prefill transfers and combine decode exchanges.
+13. **cove** — Tune prefill segments and add intermediate decode graph sizes.
+14. **bay** — Combine shard-local voting, local residuals and draft cache writes.
+15. **wharf** — Adjust first-token scheduling and overlap rotary work across projection groups.
+16. **haven** — Prefetch weights and split causal attention into segments.
+17. **marina** — Select projection kernels by shape and tune decode prefetch.
+18. **cairn** — Combine prepacked projection weights, row tiling and asynchronous prefetch.
 
-All eight pairs changed a local overlay and serving settings. The InferRSI
+All eighteen pairs changed a local overlay and serving settings. The InferRSI
 revisions in the issue identify the measurement framework. No control or
 candidate result can be attributed to a change of framework revision alone.
 
@@ -76,6 +98,16 @@ candidate result can be attributed to a change of framework revision alone.
 | 6 | 72 | 3,072 → 5,376 | Used batch feedback and up to five draft positions | 66–67 → 64–65 |
 | 7 | 72 | 3,072 → 5,376 | Combined batch feedback with a three-position cap | 66–67 → 60–62 |
 | 8 | 72 | 5,376 | Grouped queries within pages and updated the verification budget | 57–60 → 54–58 |
+| 9 | 72 | 5,376 | Combine mixed attention with graph selection for prefill and verification | 54–58 → 52–53 |
+| 10 | 72 | 5,376 | Use shared buffers for decode projections and fixed-order reductions | 52–53 → 51–52 |
+| 11 | 72 | 5,376 | Select final-layer prefill rows and revise decode projections | 52 → 50 |
+| 12 | 72 | 5,376 | Pipeline prefill transfers and combine decode exchanges | 48–49 → 46 |
+| 13 | 72 | 5,376 | Tune prefill segments and add intermediate decode graph sizes | 45–46 → 45 |
+| 14 | 72 | 5,376 | Combine shard-local voting, local residuals and draft cache writes | 44–45 → 42–43 |
+| 15 | 72 | 5,376 | Adjust first-token scheduling and overlap rotary work across projection groups | 43–44 → 40 |
+| 16 | 72 | 5,376 | Prefetch weights and split causal attention into segments | 38–39 → 37–38 |
+| 17 | 72 | 5,376 | Select projection kernels by shape and tune decode prefetch | 37 → 36 |
+| 18 | 72 | 5,376 | Combine prepacked projection weights, row tiling and asynchronous prefetch | 36 → 32–34 |
 
 Peak ranges span the three replays. The client counted open streams from
 send time to completion, including requests queued outside the execution
@@ -105,7 +137,7 @@ Warmups and arithmetic checks were excluded. TTFT ends at the first streamed
 token. TPOT divides the first-to-last token interval by 261. E2E ends at
 stream completion.
 
-All 759 sequences per arm matched the fixed token reference in the author's
+Across the 108 replays, all 759 sequences per arm matched the fixed token reference in the author's
 checks. This applies only to the frozen inputs. Single-run timings, private
 targets, identifiers, raw requests, generated sequences and host logs are
 omitted. The public data supports recomputing the aggregates.

@@ -109,12 +109,14 @@ def inkling(repo, entry):
             "attempts": attempts, "controls": []}
 
 
-def _snapshot(repo, entry, case_id, artifacts, approved):
+def _snapshot(repo, entry, case_id, artifacts, approved, *, max_bytes=65536):
     """Read only a reviewed case and its pinned snapshot, never arbitrary result files."""
     if entry["case_id"] != case_id or entry["artifacts"] != artifacts:
         raise ValueError(f"Expected the {case_id} snapshot")
     with _file(repo, f"trace/{case_id}/case_trace.json").open("rb") as stream:
-        raw = stream.read(65537)
+        raw = stream.read(max_bytes + 1)
+    if len(raw) > max_bytes:
+        raise ValueError(f"Oversized {case_id} snapshot")
     # Normalize checkout line endings without changing JSON content on Windows.
     raw = raw.replace(b"\r\n", b"\n")
     if hashlib.sha256(raw).hexdigest() != approved:
@@ -129,4 +131,5 @@ def http_snapshot(repo, entry):
 
 def qwen3_snapshot(repo, entry):
     return _snapshot(repo, entry, "qwen3_32b_a2", ["case_trace.json", "latency.svg"],
-                     "3a8ae7d258fff76790f0d128c4c76dddd18e0ccc1a25b8bd68697cc6e9db1b3c")
+                     "10e8843cbbeab03780ecc46f6c07a098f80cf71c039c7576cb03b3dd6aca2638",
+                     max_bytes=128 * 1024)
