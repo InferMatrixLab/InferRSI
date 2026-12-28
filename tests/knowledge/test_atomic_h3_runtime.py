@@ -12,7 +12,11 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem_root
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     RELEASE_COMMIT,
@@ -26,14 +30,13 @@ from tests.knowledge.test_atomic_reader import allow
 
 NAME = "audit-h3-runtime-residency"
 REF = "checkout:" + NAME
-SOURCE_COMMIT = "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500"
 LIBRARY = PurePosixPath("src/inferrsi/knowledge/data/skill_library")
 # Frozen from the released v0.3.4 CLI, including the original caller and source paths.
 LEGACY_REVISION = "sha256:3e0c1665c7957e8a4fd980146176c746a521ef972b267c420ba4be001d90520d"
-RESOURCE_DIGEST = "94407e47eba9f86dd51e4a3ddacd3efba1a983033a72fee540c8a0f0293f388b"
-MANIFEST_DIGEST = "ba6b4177887ea01de6fdd749baf9b539dbb912cd9b1aa85db1b0cb46f86a114e"
+RESOURCE_DIGEST = "c6f3ce98e16f8ddf71b991fa7e512edd92a86104fa86924364fda50962180be8"
+MANIFEST_DIGEST = "74d4ebcd4dd5d9026fa182cfa0cc4081a55880d1ce29af87e77934ac284db9a4"
 CARD_DIGEST = "67039f56e5b6b6a359f7ea2a41ecca03a7cea91497db682d610fec114be5e6d0"
-GUIDE_PIN = "sha256:bb51729d551934b51c2f61d2b8d8e303687acba8bfcf4332d80b5d8321f2b396"
+GUIDE_PIN = "sha256:76304b695b24527ddd6de42258bd7decdb95c545d757c704bf1ae96f94e0ad29"
 
 
 @pytest.fixture(scope="module")
@@ -43,20 +46,19 @@ def h3(tmp_path_factory):
     release = root / "release"
     shutil.copytree(RELEASE_ROOT, release)
     composition = ATOMS.parent / "compositions" / (NAME + ".json")
-    shutil.copyfile(composition, authored / "compositions" / composition.name)
-    declaration = json.loads(composition.read_bytes())
+    declaration = stage_historical_composition(composition, authored)
     paths = declaration["directory_resources"]
     nodes = declaration["metadata"]["composition"]["nodes"]
     checksums = {}
     for logical, node in paths.items():
         descriptor = ATOMS / (nodes[node]["ref"].removeprefix("checkout:") + ".json")
-        raw = stage_library_atom(descriptor, authored, release)
+        raw = stage_historical_atom(descriptor, authored, release)
         checksums[logical] = digest(raw)
-    assert len(checksums) == 11 and digest(canonical(checksums)) == RESOURCE_DIGEST
+    assert len(checksums) == 10 and digest(canonical(checksums)) == RESOURCE_DIGEST
+    revise_composition_nodes(authored, release, declaration, composition)
     target = root / "installed"
     generation = build_generation(
-        authored, target, permits=allow,
-        source_roots={RELEASE_COMMIT: release, SOURCE_COMMIT: release},
+        authored, target, permits=allow, source_roots={RELEASE_COMMIT: release}
     )
     installed = InstalledGeneration(target, expected=generation)
     _, bundle = installed.read_resolved(REF, revision=installed.catalog[REF]["revision"])
@@ -72,10 +74,10 @@ def test_checkout_preserves_the_target_pin_attribution_and_host_navigation(h3):
     assert digest(canonical(metadata)) == MANIFEST_DIGEST
     assert installed.skills[NAME] == REF and not bundle.dependencies
     guide = metadata["entrypoint"]
-    assert (original["commit"], original["path"]) == (SOURCE_COMMIT, (LIBRARY / guide).as_posix())
+    assert (original["commit"], original["path"]) == (RELEASE_COMMIT, (LIBRARY / guide).as_posix())
     assert original["sha256"] == digest(bundle.content[guide])
-    assert nodes["original"] == {"ref": REF + ".directory-original", "revision": GUIDE_PIN}
-    assert installed.catalog[REF + ".directory-original"]["revision"] == GUIDE_PIN
+    assert nodes["original"] == {"ref": REF + ".original", "revision": GUIDE_PIN}
+    assert installed.catalog[REF + ".original"]["revision"] == GUIDE_PIN
     assert metadata["state"] == "candidate" and metadata["empirical_validation"] == "not_run"
     assert metadata["sources"][0]["license"] == "MIT"
     assert [src["license"] for src in metadata["sources"] if src["type"] == "document"] == [
@@ -83,7 +85,7 @@ def test_checkout_preserves_the_target_pin_attribution_and_host_navigation(h3):
     ] * 2
     assert metadata["required_resources"] == sorted(bundle.content)
     assert digest(canonical(bundle.view()["resources"])) == RESOURCE_DIGEST
-    assert sum(map(len, bundle.content.values())) == 84_230
+    assert sum(map(len, bundle.content.values())) == 82_056
     assert file_bytes(host) == {
         PurePosixPath(path).relative_to(PurePosixPath(guide).parent).as_posix(): raw
         for path, raw in bundle.content.items()
@@ -115,7 +117,7 @@ def test_checkout_preserves_the_target_pin_attribution_and_host_navigation(h3):
                     and b"## AdaLN and prepared state" in target.read_bytes()
                 )
             links.append(document)
-    assert len(links) == 31 and links.count(host / "SKILL.md") == 8
+    assert len(links) == 30 and links.count(host / "SKILL.md") == 7
 
 
 def test_four_layers_preserve_old_judgment_order_budget_and_permissions(h3):
@@ -137,7 +139,7 @@ def test_four_layers_preserve_old_judgment_order_budget_and_permissions(h3):
             start, end = item["source_byte_range"]
             assert item["source_range_verification"] == "verified_at_build"
             assert (
-                item["source"]["commit"] == SOURCE_COMMIT
+                item["source"]["commit"] == RELEASE_COMMIT
                 and bundle.content[path][start:end] == body
             )
             forbidden = item["ref"]

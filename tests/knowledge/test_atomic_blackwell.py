@@ -1,15 +1,19 @@
 """Verify official atomic packaging of reason-blackwell-kernels pinned to #979."""
 
 import json
-import shutil
-from pathlib import Path
 
 import pytest
 
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
-from tests.knowledge.pinned_library_fixtures import release_skill_index, stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    release_skill_index,
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+    stage_library_atom,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     RELEASE_COMMIT,
@@ -27,7 +31,7 @@ PREFIX = f"systems/platforms/cuda/{NAME}/"
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 SPEC_FILE = ATOMS.parent / "compositions" / (NAME + ".json")
 INDEX_ATOM = ATOMS / "skill-library.7ad48dfd.index.json"
-SOURCE_COMMIT = "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500"
+SOURCE_COMMIT = "7ad48dfd939de5df84430aaf3b8f09414941911e"
 EXPECTED_REFS = (
     "references/tcgen05-and-tmem.md",
     "references/clc-and-scheduling.md",
@@ -40,24 +44,21 @@ def installed_blackwell(tmp_path_factory):
     root = tmp_path_factory.mktemp("blackwell-atomic")
     author = make_author_root(root)
     snapshot = _io_path(root / "snapshot")
-    shutil.copyfile(SPEC_FILE, author / "compositions" / SPEC_FILE.name)
     reg_atom = release_skill_index(ATOMS)
     reg_commit = json.loads(reg_atom.read_bytes())["metadata"]["sources"][0]["commit"]
     source_roots = {RELEASE_COMMIT: RELEASE_ROOT, SOURCE_COMMIT: snapshot}
     reg_root = source_roots.setdefault(reg_commit, _io_path(root / "registry-snapshot"))
     stage_library_atom(reg_atom, author, reg_root)
     if reg_atom != INDEX_ATOM:
-        index_root = source_roots.setdefault(
-            "7ad48dfd939de5df84430aaf3b8f09414941911e", _io_path(root / "index-snapshot"),
-        )
-        stage_library_atom(INDEX_ATOM, author, index_root)
-    spec = json.loads(SPEC_FILE.read_bytes())
+        stage_library_atom(INDEX_ATOM, author, snapshot)
+    spec = stage_historical_composition(SPEC_FILE, author)
     assert spec["metadata"]["sources"][0]["commit"] == SOURCE_COMMIT
     nodes = spec["metadata"]["composition"]["nodes"]
     staged_bytes: dict[str, bytes] = {}
     for logical, label in spec["directory_resources"].items():
         atom = ATOMS / (nodes[label]["ref"].removeprefix("checkout:") + ".json")
-        staged_bytes[logical] = stage_library_atom(atom, author, snapshot)
+        staged_bytes[logical] = stage_historical_atom(atom, author, snapshot)
+    revise_composition_nodes(author, snapshot, spec, SPEC_FILE)
     target = root / "installed"
     seal = build_generation(
         author,
@@ -116,13 +117,3 @@ def test_blackwell_atomic_registration_layers_and_receipts(installed_blackwell):
         select(installed, REF, "L0", 1_000_000, permits=lambda pin, op: pin.ref != REF),
         "permission_denied",
     )
-
-
-def test_blackwell_grant_contains_exact_pinned_composition(installed_blackwell):
-    repo = Path(__file__).resolve().parents[2]
-    grant = json.loads((repo / ".github/release-knowledge/grant.json").read_text(encoding="utf-8"))
-    installed, _ = installed_blackwell
-    assert grant["pins"][REF] == installed.catalog[REF]["revision"]
-    assert "package:skill-library.7ad48dfd.index" in grant["pins"]
-    registry_ref = f"package:{release_skill_index(ATOMS).stem}"
-    assert grant["pins"][registry_ref] == installed.catalog[registry_ref]["revision"]

@@ -2,6 +2,8 @@
 
 import copy
 import json
+import shutil
+import tempfile
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
@@ -19,7 +21,11 @@ REPO = FIXTURES.parents[2]
 HISTORY_COMMIT = "e2f3be102c66c358803ed2186ed67bf627ebcbdf"
 REPIN_COMMIT = "d608a8bce3e7192e7da53528336a4b3d27533ddb"
 R4C_COMMIT = "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8"
-HISTORY_DESCRIPTORS = ("r3-v0.3.4-descriptors.zip", "r4c-v0.3.4-descriptors.zip")
+HISTORY_DESCRIPTORS = (
+    "r3-v0.3.4-descriptors.zip",
+    "r4c-v0.3.4-descriptors.zip",
+    "r5-v0.3.4-descriptors.zip",
+)
 HISTORICAL_SKILL_SOURCES = {
     "weight-loading-optimization": (
         "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/"
@@ -197,13 +203,32 @@ def revise_composition_nodes(
     author: Path, pinned: Path, declaration: dict, composition: Path,
 ) -> dict:
     """Point composition nodes at the revisions of the historical atoms staged in author."""
-    material, revisions = {}, {}
-    for _stem, pin, bundle, _register, recipe in _authored_inputs(
-        author / "atoms", "atom", material, {HISTORY_COMMIT: pinned}
-    ):
-        if recipe is None:
-            material[pin] = atom_material(bundle, bundle.view())
-        revisions[pin.ref] = pin.revision
+    refs = {node.get("ref") for node in declaration["metadata"]["composition"]["nodes"].values()}
+    commits = set()
+    with tempfile.TemporaryDirectory(prefix="revise-") as temporary:
+        atoms = Path(temporary) / "atoms"
+        shutil.copytree(author / "atoms", atoms)
+        for path in list(atoms.glob("*.json")):
+            metadata = json.loads(path.read_bytes()).get("metadata", {})
+            atom_id = metadata.get("id")
+            if "atom" not in metadata or not any(
+                ref == f"checkout:{atom_id}" or ref.startswith(f"checkout:{atom_id}.")
+                for ref in refs
+            ):
+                path.unlink()
+                continue
+            span = metadata["atom"]["source_span"]
+            commit = metadata["sources"][span["source_index"]].get("commit")
+            if commit:
+                commits.add(commit)
+        roots = {commit: pinned for commit in commits}
+        material, revisions = {}, {}
+        for _stem, pin, bundle, _register, recipe in _authored_inputs(
+            atoms, "atom", material, roots
+        ):
+            if recipe is None:
+                material[pin] = atom_material(bundle, bundle.view())
+            revisions[pin.ref] = pin.revision
     for node in declaration["metadata"]["composition"]["nodes"].values():
         if node.get("ref") in revisions:
             node["revision"] = revisions[node["ref"]]
@@ -211,7 +236,6 @@ def revise_composition_nodes(
         json.dumps(declaration, indent=2, ensure_ascii=False).encode("utf-8")
     )
     return declaration
-
 
 def _stage_descriptor_bytes(
     descriptor_bytes: bytes, descriptor: Path, author: Path, pinned: Path,

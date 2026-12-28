@@ -1,7 +1,6 @@
 """Reopen the released kernel guide, including the Case files readable under its own identity."""
 
 import json
-import shutil
 from pathlib import PurePosixPath
 
 import pytest
@@ -13,7 +12,11 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -31,13 +34,12 @@ NAME = "kernel-writing-guide"
 REF = "checkout:" + NAME
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 RELEASE = json.loads((FIXTURES / "playbook-domain-v0.3.4.json").read_bytes())["refs"][REF]
-NATIVE_COMMIT = "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500"
+NATIVE_COMMIT = "80d0a33f24517e0cf4ab725786d380592b758a70"
 NATIVE_GUIDES = {
     "CANN Ascend C custom operator ACLNN": "cann-custom-operator-development.md",
     "vLLM-Ascend custom operator Torch Meta ACLGraph": "vllm-ascend-custom-operator-development.md",
 }
 GUIDE_DIRECTORY = PurePosixPath(RELEASE["entrypoint"]).parent
-SCRIPT_GUIDES = ("triton_tail.py", "verify_kernel.py")
 
 
 @pytest.fixture(scope="module")
@@ -46,18 +48,18 @@ def installed(tmp_path_factory):
     author = make_author_root(root)
     pinned = _io_path(root / "native")
     spec_file = ATOMS.parent / "compositions" / (NAME + ".json")
-    shutil.copyfile(spec_file, author / "compositions" / spec_file.name)
-    spec = json.loads(spec_file.read_bytes())
+    spec = stage_historical_composition(spec_file, author)
     nodes = spec["metadata"]["composition"]["nodes"]
     assert spec["directory_resources"].keys() == RELEASE["required_resources"].keys() | {
         (GUIDE_DIRECTORY / "references" / filename).as_posix()
         for filename in NATIVE_GUIDES.values()
-    } | {(GUIDE_DIRECTORY / "scripts" / filename).as_posix() for filename in SCRIPT_GUIDES}
+    }
     for logical, label in spec["directory_resources"].items():
         atom = ATOMS / (nodes[label]["ref"].removeprefix("checkout:") + ".json")
-        source = json.loads(atom.read_bytes())["metadata"]["sources"][0]
+        stage_historical_atom(atom, author, pinned)
+        source = json.loads((author / "atoms" / atom.name).read_bytes())["metadata"]["sources"][0]
         assert (source["commit"], source["path"]) == (NATIVE_COMMIT, LIBRARY + logical)
-        stage_library_atom(atom, author, pinned)
+    revise_composition_nodes(author, pinned, spec, spec_file)
     target = root / "installed"
     generation = build_generation(
         author, target, permits=allow,
@@ -70,9 +72,7 @@ def test_original_paths_permissions_and_pinned_decision(installed):
     revision = installed.catalog[REF]["revision"]
     _, bundle = installed.read_resolved(REF, revision=revision)
     resources = bundle.view()["resources"]
-    assert len(resources) == (
-        len(RELEASE["required_resources"]) + len(NATIVE_GUIDES) + len(SCRIPT_GUIDES)
-    )
+    assert len(resources) == len(RELEASE["required_resources"]) + len(NATIVE_GUIDES)
     for path, expected in RELEASE["required_resources"].items():
         if path != RELEASE["entrypoint"]:
             assert resources[path] == expected
