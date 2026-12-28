@@ -377,16 +377,25 @@ def check_inputs(args):
         return reference_static(args.reference)
 
 
+def verify_reference(reference, files):
+    if not isinstance(files, dict) or not files:
+        raise ValueError("Missing frozen reference files")
+    if collect_tree_hashes(reference) != files:
+        raise ValueError("Frozen reference changed")
+
+
 def validate_arguments(arguments):
     args = parser().parse_args(arguments)
+    files = collect_tree_hashes(args.reference)
     check_inputs(args)
+    verify_reference(args.reference, files)
     for name in SPEC["model_sha256"]:
         if not (args.model / name).is_file():
             raise ValueError(f"--model lacks pinned asset {name}")
     return {"repo": str(args.repo.resolve()), "model": str(args.model.resolve()),
             "reference": str(args.reference.resolve()), "tier": args.tier, "port": args.port,
             "health_timeout": args.health_timeout, "target_speedup": args.target_speedup,
-            "reference_files": collect_tree_hashes(args.reference)}
+            "reference_files": files}
 
 
 def arguments(candidate, output, settings):
@@ -399,16 +408,28 @@ def arguments(candidate, output, settings):
             *(["--target-speedup", str(target)] if target is not None else [])]
 
 
-def _verify_snapshot(output, candidate):
+def verify_snapshot(output, candidate, *, expected=None):
     identity = json.loads((output / "identity.json").read_bytes())
     if not isinstance(identity, dict) or set(identity) != {"candidate.py", *TASK_FILES}:
         raise ValueError("Missing evaluated source identities")
+    if expected is not None and identity != expected:
+        raise ValueError("Evaluated source identity changed")
     if identity["candidate.py"] != sha_file(candidate):
         raise ValueError("Task result is bound to another candidate")
     if collect_tree_hashes(output / "snapshot") != identity:
         raise ValueError("Evaluated source snapshot changed")
     if any(sha_file(TASK_DIR / name) != identity[name] for name in TASK_FILES):
         raise ValueError("Evaluated task differs from the frozen task")
+    return identity["candidate.py"]
+
+
+def verified_patch(output, candidate, *, expected=None):
+    candidate_sha = verify_snapshot(output, candidate, expected=expected)
+    patch = read_patch(output / "snapshot/candidate.py")
+    patch_path = output / "engine.patch"
+    if not patch_path.is_file() or patch_path.is_symlink() or patch_path.read_bytes() != patch:
+        raise ValueError("Patch and candidate disagree")
+    return candidate_sha, patch
 
 
 PSNR_RE = re.compile(r"average:([0-9.]+|inf)")
@@ -803,20 +824,13 @@ def timing_gate(output, reference, clips=None):
 def evaluate(output, candidate, settings, *, replay=False):
     """Recompute the candidate result from retained measurement evidence."""
     output = Path(output)
-    _verify_snapshot(output, candidate)
-    patch = read_patch(candidate)
-    patch_path = output / "engine.patch"
-    if not patch_path.is_file() or patch_path.read_bytes() != patch:
-        raise ValueError("Patch and candidate disagree")
+    candidate_sha, patch = verified_patch(output, candidate, expected=settings.get("snapshot"))
     reference = Path(settings["reference"])
     reference_doc = reference_static(reference)
     reference_files = settings.get("reference_files")
-    if not isinstance(reference_files, dict) or not reference_files:
-        raise ValueError("Missing frozen reference files")
-    if collect_tree_hashes(reference) != reference_files:
-        raise ValueError("Frozen reference changed")
+    verify_reference(reference, reference_files)
     clips = _CandidateMedia(output, replay)
-    result = {"revision": reference_doc["build"]["commit"], "candidate_sha256": sha_file(candidate),
+    result = {"revision": reference_doc["build"]["commit"], "candidate_sha256": candidate_sha,
               "patch_sha256": hashlib.sha256(patch).hexdigest(),
               "reference_sha256": reference_files["reference.json"], "quality_passed": None,
               **timing_gate(output, reference_doc, clips)}
@@ -836,16 +850,16 @@ def evaluate(output, candidate, settings, *, replay=False):
     if result["reason"]:
         return {**result, "status": "candidate_failure", "verdict": "FAIL",
                 "score": None, "eligible": False}
-    # Keep an improvement eligible independently of the final delivery target.
-    # Use the published two-scenario formula: log/exp can round an exact hit down.
-    raw = math.sqrt(math.prod(s["baseline_s"] / s["median_s"]
-                              for s in result["scenarios"].values()))
+    # Compare squared speedups before rounding: an exact target hit can lose a float ulp.
+    squared = math.prod(Fraction(str(s["baseline_s"])) / Fraction(str(s["median_s"]))
+                        for s in result["scenarios"].values())
+    raw = math.sqrt(squared)
     if not math.isfinite(raw):
         raise ValueError("Invalid geometric mean")
     score = raw if patch else 1.0
     reason = "completed"
     if target is not None:
-        result["target_met"] = score >= target
+        result["target_met"] = bool(patch) and squared >= Fraction(str(target)) ** 2
         reason = "target_reached" if result["target_met"] else "target_not_reached"
     return {**result, "status": "completed", "reason": reason,
             "verdict": "PASS" if result.get("target_met", True) else "FAIL",

@@ -65,10 +65,10 @@ def repo_patch(repo, edits):
     return subprocess.check_output(["git", "diff", "--cached", "--no-renames"], cwd=repo, text=True)
 
 
-def make_reference(root, commit):
+def make_reference(root, commit, medians=(100., 200.)):
     reference = root / "reference"
     videos = {}
-    e2e = {"8step": 100.0, "50step": 200.0}
+    e2e = dict(zip(SCENARIOS, medians, strict=True))
     for name in SCENARIOS:
         rel = f"reference/{name}_run1.mp4"
         (reference / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -521,13 +521,28 @@ def test_real_media_replay(engine, bench, monkeypatch):
         assert_inconclusive(replay())
 
 
-def test_exact_geometric_target_is_inclusive(measured, engine):
+@pytest.mark.parametrize("time50,target,met", [
+    (19.9999, "1.5", True), (20., "1.5", True), (20.0001, "1.5", False),
+    (21., "1.4638501094227998", False),  # Rounded score equals target; exact gain is lower.
+])
+def test_geometric_target_boundary(measured, engine, time50, target, met):
+    # (15 / 11) * (33 / 20) == 9 / 4, but dividing in float first rounds down.
     make, _, _, _ = measured
-    root, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model, "--target-speedup", "5")
-    candidate = make(medians=(100., 8.))  # sqrt(1 * 25) is exactly 5.
-    result = PROTOCOL.evaluate(root / "attempt/measurement", candidate, settings)
-    assert result["score"] == 5 and result["target_met"] and result["verdict"] == "PASS"
+    root, repo, commit, task, model, _ = engine
+    reference = make_reference(root, commit, (15., 33.))
+    settings = settings_for(task, reference, repo, model, "--target-speedup", target)
+    candidate = make(medians=(11., time50))
+    output = candidate.parent / "measurement"
+    result = PROTOCOL.evaluate(output, candidate, settings)
+    write_json(output / "result.json", result)
+    execution = {"status": "completed", "returncode": 0}
+    replay = PROTOCOL.assess(candidate.parent, settings, execution)
+    for observation in (result, replay):
+        assert observation["status"] == "completed" and observation["eligible"] is True
+        assert observation["target_met"] is met
+        assert observation["verdict"] == ("PASS" if met else "FAIL")
+        if time50 == 20.:
+            assert observation["score"] == 1.5
 
 
 @pytest.mark.parametrize("patch,medians,ratio,eligible", [
@@ -810,21 +825,62 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
         "scenarios": SCENARIOS,
     }
 
-    # Keep both invalid inputs and mid-run source drift out of the scoring path.
-    for failure in ("malformed", "drift"):
-        bad = tmp_path / failure
-        sys.argv[sys.argv.index("--output-dir") + 1] = str(bad)
-        if failure == "malformed":
-            candidate.write_text("invalid", encoding="utf-8")
-        else:
-            candidate.write_text(repr(patch), encoding="utf-8")
-            times.update({name: [5.] for name in SCENARIOS})
-            monkeypatch.setattr(bench, "stop_server", lambda proc: candidate.write_text("''"))
-        with pytest.raises(SystemExit) as exc:
-            bench.main()
-        assert exc.value.code == 1
-        assert not (bad / "result.json").exists()
-        assert not (bad / "diagnostic.json").exists()
+
+@pytest.mark.parametrize("drift", ["malformed", "candidate", "snapshot/task.json", "engine.patch",
+                                   "reference", "rejected_candidate", "stable_rejection"])
+def test_standalone_receipt_requires_the_checked_inputs(engine, bench, monkeypatch, drift):
+    root, repo, _, _, model, reference = engine
+    candidate, output = root / "candidate.py", root / "measurement"
+    candidate.write_text("malformed" if drift == "malformed" else "''")
+    argv = ["benchmark.py", "--candidate", str(candidate), "--output-dir", str(output),
+            "--repo", str(repo), "--model", str(model), "--reference", str(reference)]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(bench, "require_media_tools", lambda: None)
+    ref = reference / "reference.json"
+
+    def identity(_):
+        doc = json.loads(ref.read_bytes())
+        if drift == "reference":
+            write_json(ref, {**doc, "host": "changed-host"})
+        return {k: doc[k] for k in ("host", "devices", "model_revision", "runtime_id",
+                                     "workload_sha256", "serve_env")}
+
+    monkeypatch.setattr(bench, "reference_identity", identity)
+    if drift in ("rejected_candidate", "stable_rejection"):
+        candidate.write_text(repr("diff --git a/absent b/absent\n"))
+        checkout = bench.checkout_engine
+
+        def reject(*args):
+            if drift == "rejected_candidate":
+                candidate.write_text("''")
+            return checkout(*args)
+
+        monkeypatch.setattr(bench, "checkout_engine", reject)
+        if drift == "stable_rejection":
+            assert bench.main() == 2
+            recorded = json.loads((output / "result.json").read_bytes())
+            assert recorded == PROTOCOL.static_patch_result(candidate, "patch_apply_failed")
+            return
+    else:
+        argv.append("--diagnostic-only")
+        monkeypatch.setattr(bench, "start_server", lambda *a, **k: (object(), {}))
+        monkeypatch.setattr(bench, "run_request",
+                            lambda port, clip, spec: run_record(1, spec["id"]))
+
+        def stop(_):
+            if drift == "candidate":
+                candidate.write_text("'changed'")
+            elif drift in ("snapshot/task.json", "engine.patch"):
+                (output / drift).write_text("changed")
+
+        monkeypatch.setattr(bench, "stop_server", stop)
+    with pytest.raises(SystemExit) as exc:
+        bench.main()
+    assert exc.value.code == 1
+    assert not (output / "result.json").exists()
+    assert not (output / "diagnostic.json").exists()
+    if drift == "reference":
+        assert not output.exists()  # Reject before launching a server.
 
 
 def test_device_identity_accepts_ascend_lease_in_assigned_order(monkeypatch, bench):
