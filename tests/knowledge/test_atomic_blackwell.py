@@ -27,7 +27,7 @@ PREFIX = f"systems/platforms/cuda/{NAME}/"
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 SPEC_FILE = ATOMS.parent / "compositions" / (NAME + ".json")
 INDEX_ATOM = ATOMS / "skill-library.7ad48dfd.index.json"
-SOURCE_COMMIT = "7ad48dfd939de5df84430aaf3b8f09414941911e"
+SOURCE_COMMIT = "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500"
 EXPECTED_REFS = (
     "references/tcgen05-and-tmem.md",
     "references/clc-and-scheduling.md",
@@ -47,7 +47,10 @@ def installed_blackwell(tmp_path_factory):
     reg_root = source_roots.setdefault(reg_commit, _io_path(root / "registry-snapshot"))
     stage_library_atom(reg_atom, author, reg_root)
     if reg_atom != INDEX_ATOM:
-        stage_library_atom(INDEX_ATOM, author, snapshot)
+        index_root = source_roots.setdefault(
+            "7ad48dfd939de5df84430aaf3b8f09414941911e", _io_path(root / "index-snapshot"),
+        )
+        stage_library_atom(INDEX_ATOM, author, index_root)
     spec = json.loads(SPEC_FILE.read_bytes())
     assert spec["metadata"]["sources"][0]["commit"] == SOURCE_COMMIT
     nodes = spec["metadata"]["composition"]["nodes"]

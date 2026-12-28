@@ -26,7 +26,7 @@ REF = "checkout:" + NAME
 PREFIX = f"systems/platforms/cuda/{NAME}/"
 SPEC_FILE = ATOMS.parent / "compositions" / (NAME + ".json")
 INDEX_ATOM = ATOMS / "skill-library.82037fef.index.json"
-SOURCE_COMMIT = "363c551f4922444c328b2bf4c4805b27dadd5873"
+SOURCE_COMMIT = "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500"
 EXPECTED_REFS = (
     "references/grouped-gemm-layouts-and-scaling.md",
     "references/moe-dispatch-and-ep-overlap.md",

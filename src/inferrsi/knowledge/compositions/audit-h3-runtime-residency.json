@@ -291,13 +291,13 @@
             "original",
             "third-party-notices",
             "minimax-h3-apple",
+            "minimax-h3-profile",
             "minimax-h3-weight-inventory",
             "phase-residency",
             "precision-and-streaming",
             "source-identity",
             "source-notes",
-            "validation",
-            "minimax-h3-profile"
+            "validation"
           ]
         }
       },
