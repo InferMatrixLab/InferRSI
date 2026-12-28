@@ -1085,15 +1085,19 @@ def narrow_continuous_lane_ticket_globs(
                 ticket=ticket,
                 attempt_charged=bool(ticket.get("measure_budget_started")),
             )
-        scope = list(globs) if globs is not None else _ticket_scope_globs(ticket)
+        if globs is not None:
+            scope = list(globs)
+            literal = False
+        elif _ticket_globs_are_literal(ticket):
+            # Already narrowed: current globs are exact paths, not recommended patterns.
+            scope = list(ticket.get("globs") or [])
+            literal = True
+        else:
+            scope = _ticket_scope_globs(ticket)
+            literal = False
         work = Path(ticket["work_tree"])
         base = Path(ticket["base_tree"])
-        owned = _owned_relpaths(
-            work,
-            base,
-            scope,
-            literal=_ticket_globs_are_literal(ticket) and globs is None,
-        )
+        owned = _owned_relpaths(work, base, scope, literal=literal)
         if not owned:
             return _refusal(reason="no_edit", ticket=ticket, attempt_charged=False)
         clash = _ownership_clash(campaign_dir, ticket, owned)

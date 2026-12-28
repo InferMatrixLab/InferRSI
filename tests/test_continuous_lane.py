@@ -444,6 +444,31 @@ class ContinuousLaneAPITests(unittest.TestCase):
             head = Path(drained["head"]["tree"])
             self.assertEqual((head / "lane_b" / "y.txt").read_text(), "from-a\n")
 
+    def test_narrow_without_globs_is_idempotent_after_narrow(self) -> None:
+        """A second narrow with no globs keeps the already narrowed literal paths."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(_spec(), seed, camp)
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            ticket_id = claimed["ticket"]["ticket_id"]
+            work = Path(claimed["ticket"]["work_tree"])
+            (work / "lane_a" / "x.txt").write_text("a2\n")
+            (work / "score.txt").write_text("80\n")
+            first = narrow_continuous_lane_ticket_globs(camp, ticket_id)
+            self.assertTrue(first["ok"], first)
+            self.assertEqual(first["ticket"]["globs"], ["lane_a/x.txt", "score.txt"])
+            second = narrow_continuous_lane_ticket_globs(camp, ticket_id)
+            self.assertTrue(second["ok"], second)
+            self.assertEqual(second["ticket"]["globs"], ["lane_a/x.txt", "score.txt"])
+            served = serve_continuous_lane_ticket(camp, ticket_id)
+            self.assertTrue(served["ok"], served)
+            drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(drained.get("promoted"), drained)
+            head = Path(drained["head"]["tree"])
+            self.assertEqual((head / "lane_a" / "x.txt").read_text(), "a2\n")
+
     def test_open_allows_disjoint_globs(self) -> None:
         """Directory-scoped globs sharing no path remain openable."""
         with tempfile.TemporaryDirectory() as tmp:
