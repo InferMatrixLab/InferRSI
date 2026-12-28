@@ -915,6 +915,15 @@ def test_unconfirmed_billing_fails_closed(loopback_evolver, metadata):
                  True, id="billed-duplicate-proposal-key"),
     pytest.param({**_billed_reply(_with_raw_applicability('{"v":NaN,"v":2}')), "usage": None},
                  False, id="duplicate-proposal-key-no-usage"),
+    *[
+        pytest.param(
+            b'{"id":"resp-1","usage":{"prompt_tokens":17,"completion_tokens":3,'
+            b'"prompt_tokens_details":{"cached_tokens":' + token + b'}},"choices":[]}',
+            False, id=f"outer-{token.decode()}",
+        )
+        for token in (b"NaN", b"Infinity", b"-Infinity")
+    ],
+    pytest.param(_billed_reply(_with_raw_applicability('{"v":NaN}')), True, id="billed-inner-nan"),
     pytest.param([], False, id="non-object"),
     pytest.param(b"not JSON", False, id="invalid-json"),
     pytest.param(None, False, id="lost"),

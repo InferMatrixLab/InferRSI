@@ -9,6 +9,7 @@ import os
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
+from typing import NoReturn
 
 from inferrsi.benchmark.indexer_comparison import (
     DEFAULT_COMPARISON_POLICY,
@@ -217,6 +218,11 @@ def _summarize_dev_baseline(report: Mapping) -> dict:
     }
 
 
+def _reject_json_constant(token: str) -> NoReturn:
+    # The stdlib accepts NaN and infinities even in fields we never inspect.
+    raise ValueError(f"Invalid provider JSON constant: {token}")
+
+
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     # Never let a later value silently replace a receipt or proposal field.
     result = dict(pairs)
@@ -360,7 +366,10 @@ def make_openai_compatible_provider(
         with _open_provider_request(
             request, timeout=timeout_seconds, direct_only=direct_only,
         ) as response:
-            raw = json.loads(response.read().decode("utf-8"), object_pairs_hook=_unique_object)
+            raw = json.loads(
+                response.read().decode("utf-8"), object_pairs_hook=_unique_object,
+                parse_constant=_reject_json_constant,
+            )
         if not isinstance(raw, dict):
             raise ValueError("Expected a provider response object")
         session_id = raw.get("id")
