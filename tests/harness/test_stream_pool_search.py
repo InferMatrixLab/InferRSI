@@ -7,7 +7,10 @@ import time
 import pytest
 
 from inferrsi.harness import manager
+from inferrsi.harness.manager import _service_controller
 from inferrsi.harness.manager.stream_pool import comparison
+from inferrsi.harness.manager.stream_pool import search as paired
+from inferrsi.harness.manager.stream_pool.final_evidence import Conflict
 from inferrsi.harness.manager.stream_pool.search import PairedSearch
 from inferrsi.harness.records.stream_pool.observation import root_id
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
@@ -89,6 +92,95 @@ def submit(search, slot, number, latency, *, quality=1):
 def native(request):
     return manager.run_session(request, ranking_policy_for=managed_ranking_policy,
                                assess_packaged=None)
+
+
+def test_session_aliases_stay_bound_to_the_original_directories(pair, monkeypatch):
+    pool, sessions = pair
+    alias = pool.parent / "slot-a"
+    alias.symlink_to(sessions["A"], target_is_directory=True)
+    monkeypatch.chdir(pool.parent)
+    paths = {"A": alias.relative_to(pool.parent), "B": sessions["B"].relative_to(pool.parent)}
+    search = PairedSearch(pool, paths, run=native)
+    plan = search.start(devices=DEVICES, calibration=calibration(paths))["plan"]
+    assert plan["status"] == "comparable"
+    monkeypatch.chdir(pool)
+    job = submit(search, "A", 1, 70)
+    search.settle(end_search=True)
+    assert search.finalize("A")["source_attempt_id"] == job["attempt_id"]
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_abandon_unused_search_releases_only_its_own_sessions(pair, monkeypatch, interrupt):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    if interrupt:
+        write = _service_controller.durable_write_json
+
+        def stop_after_first_session(path, state):
+            if path.parent == sessions["B"]:
+                raise OSError("interrupted bind")
+            write(path, state)
+
+        with monkeypatch.context() as patch, pytest.raises(OSError, match="interrupted bind"):
+            patch.setattr(_service_controller, "durable_write_json", stop_after_first_session)
+            search.start(devices=DEVICES)
+    else:
+        search.start(devices=DEVICES)
+    reopened = PairedSearch(pool, sessions, run=native)
+    reopened.abandon()
+    with pytest.raises(Conflict, match="search_abandoned"):
+        reopened.start(devices=DEVICES)
+    assert all("service_controller" not in manager.observe_service_records(s)[1]
+               for s in sessions.values())
+    other = pool.with_name("other")
+    other.mkdir()
+    replacement = PairedSearch(other, sessions, run=native)
+    current = replacement.start(devices=DEVICES)
+    with pytest.raises(ValueError, match="controller_active"):
+        manager.unbind_service_sessions(sessions.values(), current["search_id"],
+                                        other / "control/operation.json")
+    reopened.abandon()
+    submit(replacement, "A", 1, 70)
+    with pytest.raises(Conflict, match="search_already_started"):
+        replacement.abandon()
+    with pytest.raises(ValueError, match="controller"):
+        native(manager.FinalizeSession(session=sessions["A"], reason="Outside the search"))
+
+
+def test_unused_sessions_can_be_released_after_losing_the_journal(pair):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    current = search.start(devices=DEVICES)
+    journal = pool / "control/operation.json"
+    journal.unlink()
+    manager.unbind_service_sessions(sessions.values(), current["search_id"], journal)
+    assert all("service_controller" not in manager.observe_service_records(s)[1]
+               for s in sessions.values())
+    replacement = search.start(devices=DEVICES)
+    submit(search, "A", 1, 70)
+    journal.unlink()
+    with pytest.raises(ValueError, match="search_already_started"):
+        manager.unbind_service_sessions(sessions.values(), replacement["search_id"], journal)
+
+
+def test_missing_local_best_blocks_selection_and_final_without_consuming_it(pair, monkeypatch):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    search.start(devices=DEVICES, calibration=calibration(sessions))
+    submit(search, "A", 1, 70)
+    collect = paired.collect_settlement
+    with monkeypatch.context() as patch:
+        patch.setattr(paired, "collect_settlement", lambda root: {**collect(root), "best": None})
+        with pytest.raises(Conflict, match="target_changed"):
+            search.settle()
+    search.settle(end_search=True)
+    status = search._status
+    with monkeypatch.context() as patch:
+        patch.setattr(search, "_status", lambda slot: {**status(slot), "best": None})
+        with pytest.raises(Conflict, match="final_blocked"):
+            search.finalize("A")
+    assert search.settle()["final"] is None
+    assert search.finalize("A")["verdict"] == "PASS"
 
 
 def test_only_original_winner_can_finalize_after_all_rounds(pair):

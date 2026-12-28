@@ -92,7 +92,7 @@ def _calibrate(plan, sessions, devices, calibration):
             and _group(devices[order[0]]).isdisjoint(_group(devices[order[1]])),
             "device_group_changed")
     scope = plan["domain"]
-    pair = {s: _baseline(Path(calibration["baselines"][s]), scope) for s in order}
+    pair = {s: _baseline(Path(calibration["baselines"][s]).resolve(), scope) for s in order}
     left, right = pair.values()
     require(left["session_id"] != right["session_id"] and not _overlap(left, right),
             "missing_serial_baseline")

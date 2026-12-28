@@ -16,6 +16,8 @@ takes a dedicated pool directory, an ordered mapping of two slot names to
 native session directories, and a host runner for typed Manager requests.
 Use the same runner as the [CPU rehearsal](rehearse.py). Start after both
 sessions have established their baselines and before submitting any rounds.
+The host resolves relative session paths and symbolic links when creating
+the search. Each slot keeps its original directory identity.
 
 ```python
 from inferrsi.harness.manager.stream_pool.search import PairedSearch
@@ -38,6 +40,15 @@ claim either session. For a bound session the Manager checks each round
 and Final against the active dispatch in that journal. Standalone sessions
 retain their usual entry points. The CPU driver runs submissions synchronously.
 
+Before any submission, call `search.abandon()` to retire the pool and
+release its sessions. If binding was interrupted, reopen the same pool
+and retry `start()` or call `abandon()`. Both operations can resume after
+a partial write. If the journal was lost, use
+`manager.unbind_service_sessions(sessions.values(), search_id, journal)`
+with the original ID and journal path from the session's `service_controller`.
+The Manager leaves other owners alone and keeps sessions with pending work,
+rounds or Final attempts bound to their original search.
+
 Reuse the operation ID after a lost reply. Recovery matches the dispatch ID
 and original session before waiting for that attempt. An uncertain dispatch
 without a matching native record stays unresolved.
@@ -55,7 +66,9 @@ returns the search to the open state. With no eligible candidate the
 journal records a skipped Final. Otherwise the pool rechecks the frozen
 winner and saves its reservation before dispatch. The original session
 uses that attempt's retained candidate and parent for Final. Its local
-`best` remains unchanged. A retry reads back the original Final. The three-round
+`best` remains unchanged. If the local selection is missing, the pool
+reports a conflict before reserving Final. A retry after dispatch reads
+back the original Final. The three-round
 test loses the winner's reply and checks the actual Manager calls across
 reopening the search. The losing session receives zero Final requests and
 the session holding the second-round winner receives one.

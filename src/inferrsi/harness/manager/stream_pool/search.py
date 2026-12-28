@@ -16,6 +16,7 @@ from .. import (
     WaitSession,
     bind_service_sessions,
     observe_service_records,
+    unbind_service_sessions,
 )
 from .comparison import choose, conditions, domain, freeze
 from .final_evidence import check_final_receipt, require
@@ -27,12 +28,12 @@ class PairedSearch:
 
     def __init__(self, pool: Path, sessions: dict[str, Path], *, run):
         require(len(sessions) == 2, "expected_two_slots")
-        self.pool = pool
-        self.sessions = dict(sessions)
+        self.pool = pool.absolute()
+        self.sessions = {slot: path.resolve() for slot, path in sessions.items()}
         self.run = run
 
     @contextmanager
-    def _operation(self, *, start=False):
+    def _operation(self, *, start=False, abandon=False):
         with operation(self.pool, ()) as (chains, record, _, save):
             if record is None:
                 require(start, "unknown_search")
@@ -41,7 +42,8 @@ class PairedSearch:
                 record = {"roots": chains, "search_id": uuid.uuid4().hex, "slots": slots,
                           "phase": "binding", "operations": {}, "best": None, "final": None}
             require(record["slots"].keys() == self.sessions.keys(), "wrong_search")
-            require(start or record["phase"] != "binding", "search_not_bound")
+            require(start or abandon or record["phase"] != "binding", "search_not_bound")
+            require(abandon or record["phase"] != "abandoned", "search_abandoned")
             record.pop("dispatch", None)
             for slot in {job["slot_id"] for job in record["operations"].values()}:
                 require(root_id(self.sessions[slot]) == record["slots"][slot], "wrong_session")
@@ -76,8 +78,20 @@ class PairedSearch:
                 save(record)
             return record
 
+    def abandon(self):
+        """Retire an unused search, including an interrupted initial binding."""
+        with self._operation(abandon=True) as (record, save):
+            require(not record["operations"], "search_already_started")
+            for slot, session in self.sessions.items():
+                require(root_id(session) == record["slots"][slot], "wrong_session")
+            # A restart may finish releasing sessions but must never dispatch from this pool.
+            record["phase"] = "abandoned"
+            save(record)
+            unbind_service_sessions(self.sessions.values(), record["search_id"],
+                                    self.pool / "control/operation.json")
+
     def _dispatch(self, record, save, request):
-        dispatch = {"session": str(request.session.resolve()), "action": request.action,
+        dispatch = {"session": str(request.session), "action": request.action,
                     "dispatch_id": request.dispatch_id}
         if request.action == "final":
             dispatch["target"] = record["best"]
@@ -90,13 +104,13 @@ class PairedSearch:
     def _status(self, slot):
         root = self.sessions[slot]
         status = self.run(SessionStatus(session=root))
-        require(status["session"] == str(root.resolve()), "wrong_session")
+        require(status["session"] == str(root), "wrong_session")
         return status
 
     def _bind(self, record, job, status):
         row = status["pending"] or status["latest_observation"]
         require(row and row["kind"] == "round" and row["hypothesis"] == job["hypothesis"]
-                and status["session"] == str(self.sessions[job["slot_id"]].resolve())
+                and status["session"] == str(self.sessions[job["slot_id"]])
                 and row.get("dispatch_id") == job["dispatch_id"]
                 and row["reference_epoch"] == job["reference_epoch"]
                 and row.get("retry_of") == job["retry_of"]
@@ -174,7 +188,7 @@ class PairedSearch:
             attempt = job["attempt_id"]
             result = self.run(WaitSession(session=self.sessions[slot], attempt=attempt))
             require(result.get("authoritative") and result.get("reached") == "settled"
-                    and result["session"] == str(self.sessions[slot].resolve())
+                    and result["session"] == str(self.sessions[slot])
                     and result["attempt_id"] == attempt
                     and result["round_number"] == job["round_number"], "round_pending")
             job["verdict"] = result["verdict"]
@@ -204,6 +218,7 @@ class PairedSearch:
             rows = list(multistage_candidates(session, index))
             if not rows:
                 continue
+            require(index["best"] is not None, "target_changed")
             candidates[slot] = [
                 {"slot_id": slot, "search_id": record["search_id"],
                  "holder_attempt_id": index["best"]["attempt_id"], **row} for row in rows
@@ -257,7 +272,7 @@ class PairedSearch:
             if record["final"] is None:
                 require(self._select(record) == target, "target_changed")
                 before = self._status(slot)
-                require(before["can_finalize"] and not before["final_attempts"]
+                require(before["can_finalize"] and not before["final_attempts"] and before["best"]
                         and before["best"]["attempt_id"] == target["holder_attempt_id"]
                         and target["attempt_id"] in before["accepted_attempt_ids"], "final_blocked")
                 dispatch_id = uuid.uuid4().hex
