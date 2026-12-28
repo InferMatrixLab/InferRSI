@@ -7,7 +7,9 @@ import shutil
 import sys
 import time
 import unicodedata
+import uuid
 from collections.abc import Mapping
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -1164,29 +1166,26 @@ def execute_attempt(
         namespace=store.namespace,
         attempt_id=spec["attempt_id"],
         workspace=target.work_root / "workspaces" / spec["output_root"],
-        captures=target.work_root / "captures" / run_store.attempt_hash(spec["attempt_id"]),
+        # Independent stores can claim the same attempt ID under one work root.
+        captures=target.work_root / "captures" / uuid.uuid4().hex,
         claimed_at=claimed_at,
         retained=[],
         observations=[],
     )
-    with claimed as claim:
+    with claimed as claim, ExitStack() as cleanup:
         try:
             try:
-                ctx.captures.mkdir(parents=True)
+                ctx.captures.mkdir(mode=0o700, parents=True)
             except OSError as exc:
                 raise _RetentionFailure("capture directory creation failed") from exc
+            cleanup.callback(shutil.rmtree, ctx.captures, ignore_errors=True)
             payload = _run_claimed(ctx, target, digest, artifact_reader, deadline, cancellation,
                                    evidence_capture)
         except _RetentionFailure as exc:
             # Raised only before any start: no start and no record (figure 6).
-            shutil.rmtree(ctx.captures, ignore_errors=True)
             raise PublicError(
                 "ExecutionPersistenceError", stage="bind", attempt_id=ctx.attempt_id,
                 started=False, message=f"{exc}: {run_store._describe(exc.__cause__)}",
             ) from exc
-        try:
-            committed = claim.commit(payload, ctx.retained)
-        finally:
-            # Snapshots are retained by the commit or reported lost; the copies are scratch.
-            shutil.rmtree(ctx.captures, ignore_errors=True)
+        committed = claim.commit(payload, ctx.retained)
     return run_store.flatten(committed, run_store.utc_now())
