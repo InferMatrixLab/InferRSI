@@ -23,6 +23,7 @@ def atom(ref, *, register=False, authority="package"):
     document = {"metadata": {"id": ref}}
     if authority != "package":
         document["authority"] = authority
+        document["metadata"]["atom"] = {"permissions": {"redistribute": True}}
     if register:
         document["register_skills"] = True
     return document
