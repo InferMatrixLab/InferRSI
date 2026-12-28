@@ -3190,6 +3190,7 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
                 and not execution.get("profiling_error")
                 and ("profile" in plan["evaluation_settings"]["commands"] or plan.get("profiler"))
                 and evaluator.service_profile_eligible(checkpoint["assessment"]["reason"])
+                and ("profile_decision" not in execution or execution["profile_decision"]["kinds"])
             ):
                 execution["profiling_error"] = executor.service_capture_diagnostic(
                     root,

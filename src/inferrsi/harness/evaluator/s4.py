@@ -6,6 +6,7 @@ from pathlib import Path
 from statistics import mean, median
 
 from ..records import service_io
+from . import _s4_isolated as isolated
 from . import _s4_matrix as matrix
 from . import _s4_precision as precision
 from . import median_ci, mixed
@@ -16,7 +17,8 @@ from .service import (
     service_metric_change,
 )
 
-BASELINE_RULE = "paired-service/v1"
+BASELINE_RULE = "paired-service/v2"
+PAIRED_RULES = ("paired-service/v1", BASELINE_RULE)
 
 
 def request_level(sampling):
@@ -24,7 +26,14 @@ def request_level(sampling):
     return "s4" in sampling or "request_profile" in sampling
 
 
+def counted_load(sampling):
+    """Include task-owned isolated streams in Box admission and drain accounting."""
+    return request_level(sampling) or "isolated_mixed" in sampling
+
+
 def request_count(sampling, document):
+    if "isolated_mixed" in sampling:
+        return document.get("physical_requests")
     if "request_profile" in sampling:
         ids = document.get("request_ids")
         return len(ids) if isinstance(ids, list) else None
@@ -37,7 +46,8 @@ def mode(settings, level, *, new_campaign=False):
     sampling = settings["sampling"]
     configured = "s4" in sampling
     if level != "multistage":
-        if request_level(sampling) or "mixed_review" in sampling:
+        if (request_level(sampling) or "mixed_review" in sampling
+                or "isolated_mixed" in sampling):
             raise ValueError("S4 requires --multistage")
         return None
     if new_campaign:
@@ -55,9 +65,9 @@ def mode(settings, level, *, new_campaign=False):
             if "request_profile" not in sampling:
                 raise ValueError("Task KL limits require sampling.request_profile")
             mixed.validate_kl_limits(sampling["kl_limits"])
-        if selected == "task" and "request_profile" not in sampling and any(
-            "bucket_regression_pct" in obj for obj in settings["objectives"]
-        ):
+        if (selected == "task" and "request_profile" not in sampling
+                and "isolated_mixed" not in sampling
+                and any("bucket_regression_pct" in obj for obj in settings["objectives"])):
             raise ValueError("Task bucket limits require sampling.request_profile")
         if ("request_profile" in sampling or sampling.get("s4", {}).get("top_k")) and (
             sampling["baseline"]["repetitions"] < 2
@@ -67,16 +77,20 @@ def mode(settings, level, *, new_campaign=False):
 
 
 def sampling_policy(plan, role, stage_id=None):
-    if "baseline_rule" in plan and plan["baseline_rule"] != BASELINE_RULE:
+    if "baseline_rule" in plan and plan["baseline_rule"] not in PAIRED_RULES:
         raise ValueError("Unknown multistage sampling protocol")
     policy = matrix.frozen_policy(plan, stage_id)
     if not policy or policy["sampling"] == "fixed":
         return None
-    return {
+    result = {
         "ci_half_width_pct": policy["ci_half_width_pct"],
         "max_pilots": plan["evaluation_settings"]["sampling"][role]["repetitions"],
         **({"minimum_waves": policy["minimum_waves"]} if "minimum_waves" in policy else {}),
     }
+
+    if role == "candidate" and "candidate" in policy:
+        result.update(policy["candidate"])
+    return result
 
 
 def controlled(attempt, execution):
@@ -98,11 +112,11 @@ def stop_assessment(summary):
     return service_assessment("FAIL", "s4_early_stop", quality_passed=False)
 
 
-def exhausted(settings, binding, docs, policy):
+def exhausted(settings, binding, docs, policy, *, review=None):
     if len(docs) != policy["max_pilots"]:
         raise ValueError("Adaptive measurement stopped before exhausting its budget")
-    if "s4" in settings["sampling"] and matrix.builtin(settings):
-        quality = quality_result(settings, binding, docs)
+    if ("s4" in settings["sampling"] or review) and matrix.builtin(settings):
+        quality = quality_result(settings, binding, docs, review=review)
         if quality["violations"]:
             return service_assessment(
                 "FAIL", "quality_gate_not_met", performance=None, quality_passed=False,
@@ -147,6 +161,8 @@ def context(
         )),
         "binding": binding,
         "protocol": settings["protocol_id"],
+        **({"isolated_mixed": isolated.options(settings)}
+           if "isolated_mixed" in settings["sampling"] else {}),
         "config": config,
         "repetition": number,
         "scenario": settings["scenarios"][0],
@@ -172,44 +188,6 @@ def _metrics(row):
         "ttft": row["first"] - row["start"],
         "tpot": (row["last"] - row["first"]) / (row["output_tokens"] - 1),
     }
-
-
-def _check_execution(request, row, top_k):
-    times = [row[k] for k in ("start", "first", "last", "end")]
-    if not all(service_io.finite_number(t) and t >= 0 for t in times) or times != sorted(times):
-        raise ValueError("Invalid S4 timing")
-    if any(
-        type(row[k]) is not int or row[k] != expected
-        for k, expected in (
-            ("input_tokens", request.input_tokens),
-            ("output_tokens", request.output_tokens),
-            ("top_k", top_k),
-        )
-    ):
-        raise ValueError("Incompatible S4 work or probability settings")
-    kind = request.kind
-    for key in ("cached_tokens", "media_tokens", "chunks", "overlap_steps", "kv_tokens"):
-        if key in row and (type(row[key]) is not int or row[key] < 0):
-            raise ValueError("Invalid S4 execution evidence")
-    if kind in ("M", "P"):
-        required = request.prefix_tokens if kind == "P" else 0
-        if row.get("cached_tokens") != required:
-            raise ValueError("Unverified S4 prefix reuse")
-    if request.media:
-        if (
-            row.get("media") != request.media
-            or any(type(v) is not int for v in row["media"].values())
-            or row.get("media_tokens", 0) <= 0
-            or type(row.get("media_owner")) is not int
-            or row.get("media_owner") != request.ordinal
-        ):
-            raise ValueError("Unverified S4 media consumption")
-    elif kind == "X" and row.get("chunks", 0) < 2:
-        raise ValueError("Missing S4 chunk boundary")
-    elif kind == "D" and not 4 <= row.get("overlap_steps", 0) <= request.output_tokens:
-        raise ValueError("Missing S4 concurrent decode")
-    elif kind.startswith("H") and row.get("kv_tokens", 0) < request.input_tokens:
-        raise ValueError("Missing S4 long-context evidence")
 
 
 def arrival(config, index):
@@ -388,20 +366,14 @@ class Measurement:
             or ("box_request" in row and row["box_request"]["request_id"] != physical)
         ):
             raise ValueError("Invalid or reused S4 physical request")
-        _check_execution(request, row, self.config["top_k"])
+        matrix.check_execution(request, row, self.config["top_k"])
         if self.config["interval_ms"]:
             lag = row["start"] - arrival(self.config, index - 1)
             if not 0 <= lag <= self.config["max_lag_ms"]:
                 raise ValueError("Invalid S4 arrival time")
         if (index in self.selected) != ("sample" in row):
             raise ValueError("Invalid S4 sample retention")
-        if "probability_error" in row and (
-            "sample" in row
-            or not self.config["top_k"]
-            or row["probability_error"] not in ("invalid", "nonfinite")
-            or (row["probability_error"] == "invalid" and self.scope["binding_quality"])
-        ):
-            raise ValueError("Invalid S4 probability diagnostic")
+        precision.check_error(row, "sample" in row, self.config, self.scope["binding_quality"])
         if "sample" in row:
             sample = row["sample"]
             if len(sample) != request.output_tokens:
@@ -560,6 +532,11 @@ def verify(scope, doc, request_ids):
         ledger[k] != scope[k] for k in ("binding", "protocol", "repetition", "config", "anchor")
     ):
         raise ValueError("S4 receipt mismatch")
+    if "isolated_mixed" in scope:
+        expected = isolated.result(scope, ledger, request_ids)
+        if not service_io.same_json(doc, expected):
+            raise ValueError("Inconsistent isolated mixed matrix")
+        return expected["s4"]
     run = Measurement(scope, ledger["selected"])
     rows = ledger["rows"]
     starts = {row["id"]: row["start"] for row in rows}
@@ -607,8 +584,7 @@ def converged(scope, document, rates, policy):
         return False
     primary = next(obj for obj in scope["objectives"] if obj["id"] == scope["ranking"][0])
     rates.append(service_measurement_metric(primary, document["scenarios"][primary["scenario"]]))
-    return (len(rates) >= policy.get("minimum_waves", median_ci.MIN_WAVES)
-            and median_ci.interval(rates, policy["ci_half_width_pct"])["converged"])
+    return median_ci.stopped(rates, policy) is not None
 
 
 def check_windows(directory, execution, sampling):
@@ -655,6 +631,10 @@ def replay_measurements(root, directory, settings, record, receipt, *, policy=No
             raise ValueError("Missing or reordered S4 measurement")
         verify_client(directory, step, doc, cwd)
         if "s4" not in sampling:
+            if not private and "isolated_mixed" in sampling:
+                scope = isolated.task_context(root, directory, settings, record,
+                                              execution["binding"], i)
+                isolated.verify_task(scope, doc, request_ids)
             docs.append(doc)
             continue
         scope = context(
@@ -692,6 +672,7 @@ def quality_result(settings, binding, documents, *, review=None):
     if "request_profile" in settings["sampling"]:
         if review is None:
             raise ValueError("Missing S4 task review")
+        violations += review.get("probability_errors", {}).get("nonfinite", 0)
     else:
         for doc in documents:
             wave = doc["s4"]

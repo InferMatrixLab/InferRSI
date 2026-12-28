@@ -60,6 +60,8 @@ NEW_H_CLOSURE = {
 OPTIONAL_PROTOCOL_MODULES = {
     "inferrsi.harness.evaluator",
     "inferrsi.harness.evaluator._paired_baseline",
+    "inferrsi.harness.evaluator._s4_diagnostic",
+    "inferrsi.harness.evaluator._s4_isolated",
     "inferrsi.harness.evaluator._s4_matrix",
     "inferrsi.harness.evaluator._s4_review",
     "inferrsi.harness.evaluator._s4_precision",
@@ -88,6 +90,7 @@ OPTIONAL_PROTOCOL_MODULES = {
     "inferrsi.harness.executor.serving._attempt",
     "inferrsi.harness.executor.serving._http",
     "inferrsi.harness.executor.serving._image",
+    "inferrsi.harness.executor.serving._isolated",
     "inferrsi.harness.executor.serving._plan",
     "inferrsi.harness.executor.serving.hardware",
     "inferrsi.harness.executor.serving.profile_receipt",

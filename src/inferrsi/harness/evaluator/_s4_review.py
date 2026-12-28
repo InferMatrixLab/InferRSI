@@ -1,7 +1,10 @@
 """Derive private precision evidence from the same requests that supplied the scores."""
 
+from collections import Counter
+
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
+from . import _s4_isolated as isolated
 from . import _s4_matrix as matrix
 from . import mixed, s4
 
@@ -9,9 +12,13 @@ from . import mixed, s4
 class TaskWindow:
     """Check the same task ledger before dispatching another wave and on offline replay."""
 
-    def __init__(self, root, directory, profile, anchor, *, replay=False):
+    def __init__(self, root, directory, profile, anchor, *, replay=False, load=None):
         self.private = s4.private_directory(root, directory)
         self.profile = profile
+        self.load = load
+        self.physical = set()
+        self.probability_errors = Counter()
+        self.incomplete_sample = False
         self.cases = matrix.matrix(profile)
         self.ids = set()
         self.waves = []
@@ -33,7 +40,9 @@ class TaskWindow:
     @staticmethod
     def _ids(rows):
         return {
-            str(r["ordinal"]): [[i for i, _ in step[1]] for step in r["sample"]]
+            str(r["ordinal"]): [
+                [] if step[1] == "nonfinite" else [i for i, _ in step[1]] for step in r["sample"]
+            ]
             for r in rows if "sample" in r
         }
 
@@ -49,19 +58,28 @@ class TaskWindow:
             "binding": binding, "repetition": len(self.waves) + 1, "profile": self.profile,
             "top_k": 5, "selected": self.selected, "ledger": str(path),
             "anchor_ids": self.anchor_ids,
+            **({"isolated_mixed": self.load} if self.load else {}),
         }
 
     def append(self, doc):
         ledger = service_io.read(self.ledger())
         rows = ledger["requests"]
+        if self.load:
+            scope = {"binding": doc["binding"], "repetition": len(self.waves) + 1,
+                     "isolated_mixed": self.load, "top_k": 5}
+            expected = isolated.result(scope, ledger, self.physical)
+            if not service_io.same_json(expected, doc):
+                raise ValueError("Inconsistent isolated task measurements")
         if (not service_io.same_json(ledger["binding"], doc["binding"])
                 or not service_io.same_json(ledger["repetition"], len(self.waves) + 1)
                 or not service_io.same_json(ledger["scenarios"], doc["scenarios"])
                 or doc["request_ids"] != [r["request_id"] for r in rows]
-                or ("box_requests" in doc
+                or (not self.load and "box_requests" in doc
                     and set(doc["request_ids"]) != {r["request_id"] for r in doc["box_requests"]})):
             raise ValueError("Unbound S4 task wave")
-        sample, errors = mixed.request_samples(self.cases, rows, self.ids, allow_extra=True)
+        sample, errors = mixed.request_samples(
+            self.cases, rows, self.ids, allow_extra=True, allow_nonfinite=bool(self.load),
+        )
         selected = list(map(int, sample))
         if self.selected is None:
             matrix.check_selection(self.cases, selected)
@@ -70,8 +88,25 @@ class TaskWindow:
             raise ValueError("S4 task selection changed")
         if self.anchor_ids is None:
             self.anchor_ids = self._ids(rows)
+        if self.load:
+            for steps in sample.values():
+                if any(top is None for _, top, _ in steps):
+                    self.incomplete_sample = True
+                    self.probability_errors["nonfinite"] += 1
+            physical = (r for stream in ledger["streams"] for r in stream["rows"])
+            self.probability_errors.update(
+                isolated.probability_errors(physical, selected, scope, binding=False)
+            )
         self.waves.append(sample)
         self.excess.append(errors)
+
+
+def probability_review(task, settings):
+    if not task or not task.probability_errors:
+        return None
+    if task.probability_errors["invalid"] and matrix.builtin(settings):
+        raise ValueError("Invalid task probability evidence")
+    return {"probability_errors": dict(task.probability_errors)}
 
 
 def _matrix_window(private, documents):
@@ -86,6 +121,8 @@ def _matrix_window(private, documents):
                 continue
             steps = []
             for token, top in row["sample"]:
+                if top in ("nonfinite", "invalid") and "streams" in ledger:
+                    return None, None
                 if top is not None and not isinstance(top, list):
                     raise ValueError("Missing Top-5 evidence")
                 ranked = sorted(top or (), key=lambda pair: -pair[1])
@@ -123,10 +160,14 @@ def _review(root, anchor, waves, excess, confirmation):
     calibration = service_io.read(service_io.safe_path(private, "review.json"))
     if calibration["binding"] != anchor["binding"]:
         raise ValueError("Unbound S4 calibration")
+    if "review_skipped" in calibration:
+        return {"review_skipped": "invalid_reference"}
     if anchor.get("paired") and not confirmation:
         confirmed = service_io.read(service_io.safe_path(
             s4.private_directory(root, source / "a2"), "review.json",
         ))
+        if "review_skipped" in confirmed:
+            return {"review_skipped": "invalid_reference"}
         calibration["prefixes"] = confirmed["confirmed_prefixes"]
     outputs = [mixed._tokens(w) for w in waves]
     if "reference" in calibration:
@@ -154,16 +195,20 @@ def evaluate(root, directory, settings, job, documents, measured, final_baseline
     """Keep ordinals, reference tokens, differences and overlap details outside public records."""
     private = s4.private_directory(root, directory)
     if task:
-        waves, excess = task.waves, task.excess
+        waves = None if task.incomplete_sample else task.waves
+        excess = task.excess
     else:
         waves, excess = _matrix_window(private, documents)
     anchor = final_baseline or job.get("initial")
-    if anchor:
+    if waves is None:
+        result = {"review_skipped": "invalid_probabilities"}
+    elif anchor:
         result = _review(root, anchor, waves, excess, job.get("reference_kind") == "confirmation")
     else:
         if job["role"] != "baseline":
             raise ValueError("Missing S4 calibration")
         result = _calibrate(waves, excess, settings)
+    result.update(probability_review(task, settings) or {})
     result.update(binding=documents[0]["binding"],
                   rates=measured["samples"][settings["ranking"][0]])
     path = service_io.safe_path(private, "review.json")
@@ -174,5 +219,6 @@ def evaluate(root, directory, settings, job, documents, measured, final_baseline
         atomic_write_json(path, result)
     return {k: result[k] for k in (
         "rates", "threshold", "mean_overlap", "stable_tokens", "retained_tokens",
-        "below_threshold", "top5_alert", "kl_limits", "kl", "review_required",
+        "below_threshold", "top5_alert", "kl_limits", "kl", "review_required", "review_skipped",
+        "probability_errors",
     ) if k in result}
