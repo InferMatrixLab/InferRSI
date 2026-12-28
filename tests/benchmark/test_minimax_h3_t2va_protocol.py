@@ -139,6 +139,7 @@ def engine(tmp_path, monkeypatch):
     write_json(task / "task.json", {**SPEC, "revision": commit})
     monkeypatch.setitem(PROTOCOL.SPEC, "revision", commit)
     monkeypatch.setattr(PROTOCOL, "TASK_DIR", task)
+    monkeypatch.setitem(PROTOCOL.TASK_BYTES, "task.json", (task / "task.json").read_bytes())
     model = tmp_path / "model"
     for name in PROTOCOL.SPEC["model_sha256"]:
         path = model / name
@@ -438,7 +439,7 @@ def test_real_media_replay(engine, bench, monkeypatch):
     write_json(task / "task.json", manifest)
     for key in ("request", "quality"):
         monkeypatch.setitem(PROTOCOL.SPEC, key, manifest[key])
-    monkeypatch.setattr(bench, "TASK_DIR", task)
+    monkeypatch.setitem(PROTOCOL.TASK_BYTES, "task.json", (task / "task.json").read_bytes())
     settings = {"reference": str(reference), "tier": "strict"}
     output = root / "measurement"
     (output / "mp4").mkdir(parents=True)
@@ -827,9 +828,10 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
 
 
 @pytest.mark.parametrize("drift", ["malformed", "candidate", "snapshot/task.json", "engine.patch",
-                                   "reference", "rejected_candidate", "stable_rejection"])
+                                   "reference", "task_seed", "rejected_candidate",
+                                   "stable_rejection"])
 def test_standalone_receipt_requires_the_checked_inputs(engine, bench, monkeypatch, drift):
-    root, repo, _, _, model, reference = engine
+    root, repo, _, task, model, reference = engine
     candidate, output = root / "candidate.py", root / "measurement"
     candidate.write_text("malformed" if drift == "malformed" else "''")
     argv = ["benchmark.py", "--candidate", str(candidate), "--output-dir", str(output),
@@ -842,6 +844,11 @@ def test_standalone_receipt_requires_the_checked_inputs(engine, bench, monkeypat
         doc = json.loads(ref.read_bytes())
         if drift == "reference":
             write_json(ref, {**doc, "host": "changed-host"})
+        elif drift == "task_seed":
+            path = task / "task.json"
+            changed = json.loads(path.read_bytes())
+            changed["request"]["seed"] += 1
+            write_json(path, changed)
         return {k: doc[k] for k in ("host", "devices", "model_revision", "runtime_id",
                                      "workload_sha256", "serve_env")}
 
@@ -879,7 +886,7 @@ def test_standalone_receipt_requires_the_checked_inputs(engine, bench, monkeypat
     assert exc.value.code == 1
     assert not (output / "result.json").exists()
     assert not (output / "diagnostic.json").exists()
-    if drift == "reference":
+    if drift in ("reference", "task_seed"):
         assert not output.exists()  # Reject before launching a server.
 
 

@@ -24,7 +24,9 @@ TASK_DIR = Path(__file__).resolve().parent
 MODEL_ASSETS = "model-assets.json"
 TASK_FILES = ("task.json", "TASK.md", "baseline.py", "benchmark.py", "optimization.py",
               "LICENSE", "NOTICE.md", MODEL_ASSETS)
-SPEC = json.loads((TASK_DIR / "task.json").read_bytes())
+# Parse and retain the same bytes, even if model validation takes minutes.
+TASK_BYTES = {name: (TASK_DIR / name).read_bytes() for name in TASK_FILES}
+SPEC = json.loads(TASK_BYTES["task.json"])
 PATCH_SCOPE = SPEC["scope"]
 SERVE_OVERRIDE = SPEC["serve_override_file"]
 DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info")
@@ -48,7 +50,7 @@ _GPU_RE = re.compile(
 
 
 def _validate_spec():
-    assets = json.loads((TASK_DIR / MODEL_ASSETS).read_bytes())
+    assets = json.loads(TASK_BYTES[MODEL_ASSETS])
     if not isinstance(assets, dict) or not assets:
         raise ValueError("Missing model asset digests")
     for name, digest in assets.items():
@@ -408,6 +410,14 @@ def arguments(candidate, output, settings):
             *(["--target-speedup", str(target)] if target is not None else [])]
 
 
+def verify_task(identity=None):
+    for name, data in TASK_BYTES.items():
+        if (TASK_DIR / name).read_bytes() != data:
+            raise ValueError("Task files changed after loading")
+        if identity is not None and identity[name] != hashlib.sha256(data).hexdigest():
+            raise ValueError("Evaluated task differs from the frozen task")
+
+
 def verify_snapshot(output, candidate, *, expected=None):
     identity = json.loads((output / "identity.json").read_bytes())
     if not isinstance(identity, dict) or set(identity) != {"candidate.py", *TASK_FILES}:
@@ -418,8 +428,7 @@ def verify_snapshot(output, candidate, *, expected=None):
         raise ValueError("Task result is bound to another candidate")
     if collect_tree_hashes(output / "snapshot") != identity:
         raise ValueError("Evaluated source snapshot changed")
-    if any(sha_file(TASK_DIR / name) != identity[name] for name in TASK_FILES):
-        raise ValueError("Evaluated task differs from the frozen task")
+    verify_task(identity)
     return identity["candidate.py"]
 
 

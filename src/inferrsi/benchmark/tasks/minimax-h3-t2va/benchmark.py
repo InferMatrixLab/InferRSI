@@ -24,8 +24,7 @@ from optimization import (
     SCENARIOS,
     SERVE_FLAG_KEYS,
     SPEC,
-    TASK_DIR,
-    TASK_FILES,
+    TASK_BYTES,
     InfrastructureError,
     PatchError,
     audio_digest,
@@ -51,6 +50,7 @@ from optimization import (
     verified_patch,
     verify_reference,
     verify_snapshot,
+    verify_task,
     workload_sha256,
 )
 
@@ -422,8 +422,8 @@ def write_snapshot(output, candidate):
     snapshot = output / "snapshot"
     snapshot.mkdir()
     shutil.copyfile(candidate, snapshot / "candidate.py")
-    for name in TASK_FILES:
-        shutil.copyfile(TASK_DIR / name, snapshot / name)
+    for name, data in TASK_BYTES.items():
+        (snapshot / name).write_bytes(data)
     identity = collect_tree_hashes(snapshot)
     _write_json(output / "identity.json", identity)
     return identity
@@ -502,6 +502,7 @@ def run(args):
     args.model = args.model.resolve(strict=True)
     commit = SPEC["revision"]
     identity = reference_identity(args.model)
+    verify_task()
     backend = validate_devices(identity["devices"])
     if candidate:
         changed = [key for key, value in identity.items() if value != reference.get(key)]
