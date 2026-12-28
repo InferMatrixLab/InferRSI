@@ -230,15 +230,15 @@
           ]
         },
         "reason-hopper-kernels": {
-          "ref": "checkout:reason-hopper-kernels.363c551f.original",
+          "ref": "checkout:reason-hopper-kernels.original",
           "revision": "sha256:b0da08ac12ad8b0bff19154ebf8539798e845724aa3eb1f1d9d5a30862b06276"
         },
         "reason-blackwell-kernels": {
-          "ref": "checkout:reason-blackwell-kernels.363c551f.original",
+          "ref": "checkout:reason-blackwell-kernels.original",
           "revision": "sha256:04d4b4fa0a7dc5e9b9b4c899eea87a63387c095ddad1ae755d25455d26830a67"
         },
         "kernel-writing-guide": {
-          "ref": "checkout:kernel-writing-guide.363c551f.original",
+          "ref": "checkout:kernel-writing-guide.original",
           "revision": "sha256:90dce77e6ee5398f2b1aed3a2e7fc24ea2bb87509e968eef2be15d06c1699622"
         },
         "original": {

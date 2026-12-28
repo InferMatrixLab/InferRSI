@@ -205,15 +205,15 @@
       },
       "nodes": {
         "navigation": {
-          "ref": "checkout:audit-h3-runtime-residency.original.navigation",
+          "ref": "checkout:audit-h3-runtime-residency.directory-original.navigation",
           "revision": "sha256:c551429ff643cd57d01835aa692ea37b32635c006d39051f82452fba7ad2ac07"
         },
         "decision": {
-          "ref": "checkout:audit-h3-runtime-residency.original.decision",
+          "ref": "checkout:audit-h3-runtime-residency.directory-original.decision",
           "revision": "sha256:17b855bd0d477d66f6af4955e9472e95cdb62126c38f8bfb156dce428f810236"
         },
         "procedure": {
-          "ref": "checkout:audit-h3-runtime-residency.original.procedure",
+          "ref": "checkout:audit-h3-runtime-residency.directory-original.procedure",
           "revision": "sha256:486f56bbe5bd73f8b980b88d38c20d007e7cd8361a40e9504ec91651b0ace79f",
           "requires": [
             "decision"
@@ -224,7 +224,7 @@
           "revision": "sha256:a56bddf60226eb9601a4bf7e3952b97c53dcaaefeb6499b3b58286f277988216"
         },
         "original": {
-          "ref": "checkout:audit-h3-runtime-residency.original",
+          "ref": "checkout:audit-h3-runtime-residency.directory-original",
           "revision": "sha256:76304b695b24527ddd6de42258bd7decdb95c545d757c704bf1ae96f94e0ad29"
         },
         "third-party-notices": {

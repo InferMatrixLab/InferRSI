@@ -114,15 +114,15 @@
           ]
         },
         "reason-hopper-kernels": {
-          "ref": "checkout:reason-hopper-kernels.7ad48dfd.original",
+          "ref": "checkout:reason-hopper-kernels.original",
           "revision": "sha256:b1d678b65ba664ed1800473ea6fa7ffcdc34896a1819b4bd605390834de05893"
         },
         "diagnose-attention-bottlenecks": {
-          "ref": "checkout:diagnose-attention-bottlenecks.7ad48dfd.original",
+          "ref": "checkout:diagnose-attention-bottlenecks.original",
           "revision": "sha256:c405cf111ecba0f407c3cd2582c88ac2224091cdacb167db0b4cefc9aa0ee472"
         },
         "kernel-writing-guide": {
-          "ref": "checkout:kernel-writing-guide.7ad48dfd.original",
+          "ref": "checkout:kernel-writing-guide.original",
           "revision": "sha256:6e2cf79ae67ec49933d114022cb796f11f8dca9ecb83cbfa85ff2d11a54b4562"
         },
         "original": {
