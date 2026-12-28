@@ -1411,40 +1411,34 @@ class ContinuousLaneAPITests(unittest.TestCase):
             again = claim_continuous_lane_ticket(camp, "L_a")
             self.assertTrue(again["ok"], again)
 
-    def test_recover_reclaims_stale_bound_claim(self) -> None:
-        """Crash after base_digest write, before return -> recovery frees lane."""
+    def test_recover_keeps_aged_bound_claim(self) -> None:
+        """Bound claimed tickets stay; claim releases the lease when it returns."""
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             seed = _seed(base / "seed", 100.0)
             camp = base / "camp"
             open_continuous_lane(_spec(), seed, camp)
-            tid = "L_a-stalebound"
-            write_json(
-                camp / "tickets" / f"{tid}.json",
-                {
-                    "ticket_id": tid,
-                    "lane_id": "L_a",
-                    "globs": ["lane_a/*", "score.txt"],
-                    "base_digest": "deadbeef",
-                    "baseline_metric": 100.0,
-                    "work_tree": str((camp / "work").resolve() / tid),
-                    "base_tree": str((camp / "work").resolve() / f"{tid}.base"),
-                    "status": "claimed",
-                    "measure_budget_started": False,
-                    "metric": None,
-                    "result": None,
-                    "batch_id": None,
-                    "claimed_at": time.time() - 7200.0,
-                },
-            )
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            tid = claimed["ticket"]["ticket_id"]
+            work = Path(claimed["ticket"]["work_tree"])
+            (work / "score.txt").write_text("80\n")
+            path = camp / "tickets" / f"{tid}.json"
+            ticket = json.loads(path.read_text())
+            ticket["claimed_at"] = time.time() - 7200.0
+            write_json(path, ticket)
             recovered = recover_continuous_lane_head(camp)
             self.assertTrue(recovered["ok"], recovered)
-            self.assertFalse((camp / "tickets" / f"{tid}.json").is_file())
-            again = claim_continuous_lane_ticket(camp, "L_a")
-            self.assertTrue(again["ok"], again)
+            self.assertTrue(path.is_file())
+            status = continuous_lane_ticket_status(camp, tid)["ticket"]
+            self.assertEqual(status["status"], "claimed")
+            busy = claim_continuous_lane_ticket(camp, "L_a")
+            self.assertFalse(busy["ok"], busy)
+            served = serve_continuous_lane_ticket(camp, tid)
+            self.assertTrue(served["ok"], served)
+            self.assertEqual(served["ticket"]["status"], "queued_merge")
 
     def test_recover_keeps_fresh_bound_claim(self) -> None:
-        """A freshly bound claim (lease released, caller alive) is not aged out."""
+        """A freshly bound claim (lease released, caller alive) is not dropped."""
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             seed = _seed(base / "seed", 100.0)

@@ -30,11 +30,6 @@ else:
 DIRECTIONS = {"lower", "higher"}
 # Finite sentinel for zero-baseline deltas (JSON-safe; never ±inf/NaN).
 _ZERO_BASE_DELTA = 1.0e12
-# A bound claimed ticket whose claim lease is gone is stale after this long;
-# recovery drops it so a crash between the base_digest write and claim returning
-# cannot keep the lane busy forever (contract: crash before measure_budget_started
-# means the lane may retry fresh).
-_CLAIM_ORPHAN_TTL_SECONDS = 3600.0
 
 
 class CampaignPlanError(ValueError):
@@ -215,35 +210,24 @@ def _path_is_dir_alias(path: Path) -> bool:
 
 
 def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
-    """Drop claimed tickets with no live owner; requeue nothing.
+    """Drop unbound claim placeholders whose claim lease is gone.
 
-    A ticket is orphaned when its claim lease is no longer held (fork finished or
-    the claiming process died). Placeholders (``base_digest`` unset) are always
-    dropped. A bound ticket (``base_digest`` set) is only dropped once its
-    ``claimed_at`` is older than ``_CLAIM_ORPHAN_TTL_SECONDS``: a crash after the
-    ``base_digest`` write but before ``claim`` returned strands that ticket, and
-    ``_lane_busy`` would otherwise keep the lane busy forever. Fresh bound claims
-    owned by a live caller are left alone.
+    ``claim`` releases the lease when it returns, so a bound ``claimed`` ticket
+    is owned by the live caller even with no lease. Recovery must not drop that
+    ticket by age: a long edit would otherwise lose the work tree. A crash after
+    ``base_digest`` is written leaves the lane busy until the caller cancels.
     """
     tickets_dir = campaign_dir / "tickets"
     if not tickets_dir.is_dir():
         return 0
-    now = time.time()
     reclaimed = 0
     for path in list(tickets_dir.glob("*.json")):
         ticket = _read_json(path)
-        if ticket.get("status") != "claimed":
+        if ticket.get("status") != "claimed" or ticket.get("base_digest"):
             continue
         tid = str(ticket.get("ticket_id") or "")
         if not tid or _claim_lease_live(campaign_dir, tid):
             continue
-        if ticket.get("base_digest"):
-            claimed_at = ticket.get("claimed_at")
-            if (
-                isinstance(claimed_at, (int, float))
-                and (now - float(claimed_at)) < _CLAIM_ORPHAN_TTL_SECONDS
-            ):
-                continue
         expected_ticket = tickets_dir / f"{tid}.json"
         if path.resolve() != expected_ticket.resolve():
             ticket["status"] = "discarded"
@@ -726,6 +710,7 @@ def recover_continuous_lane_head(campaign_dir: Path) -> dict:
     named in any durable receipt (including retain / discard_members) are
     settled to the matching terminal status. Orphan claim placeholders
     (``claimed`` with no ``base_digest`` and no live claim lease) are dropped.
+    Bound ``claimed`` tickets stay until cancel or serve.
     """
     campaign_dir = campaign_dir.resolve()
     plan = _load_plan(campaign_dir)
