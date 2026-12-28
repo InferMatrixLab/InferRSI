@@ -165,6 +165,7 @@ def _async_campaign(
     warmups: int = 1,
     idle_timeout_seconds: float = 60.0,
     fault: str | None = None,
+    pre_check: str | None = None,
     candidate_sources: tuple[tuple[str, str], ...] = (
         ("cand-a", "1 + value, 80"),
         ("cand-b", "value + 0 + 1, 70"),
@@ -255,6 +256,8 @@ def _async_campaign(
         "--evaluation-timeout-seconds", "60", "--final-reserve-seconds", "30",
         "--python", sys.executable, "--box-profile", str(profile_path),
     ]
+    if pre_check:
+        args.extend(["--candidate-pre-check", pre_check])
     assert main(approved_start(args, overrides={"protocol.hot_reload_box": "on"})) == 0
     _op(BaselineSession(session=root))
     _op(DiagnoseSession(
@@ -518,6 +521,11 @@ def test_progress_json_schema_measured_wait_and_perf_fail_skipped_quality(tmp_pa
     )
     (cand_pass, _), (cand_fail, _) = candidates
 
+    from inferrsi.apps.cli.orchestration import guidance
+    from inferrsi.apps.views.agent_trace import agent_trace_report
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     # Hold quality so wait --until measured returns while quality is still blocked!
     (barrier / "hold-quality").write_text("1", encoding="utf-8")
     r_pass = _op(EvaluateSessionRound(
@@ -550,8 +558,11 @@ def test_progress_json_schema_measured_wait_and_perf_fail_skipped_quality(tmp_pa
     assert measured_hint["cpu_observation"]["authoritative"] is False
 
     # While still in quality, state["best"] and state["attempts"] MUST NOT be mutated yet!
-    _, mid_state = _control(root)
+    plan, mid_state = _control(root)
     assert mid_state["pending"]["attempt_id"] == aid_pass
+    hint = guidance(root, "wait", measured_hint, plan, aid_pass)
+    window = hint["before_wait"]["evaluation_window"]
+    assert window["elapsed_seconds"] >= 0 and window["remaining_seconds"] is None
     assert mid_state["best"]["candidate_id"] == "baseline"
     assert all(a["attempt_id"] != aid_pass for a in mid_state["attempts"])
 
@@ -565,6 +576,10 @@ def test_progress_json_schema_measured_wait_and_perf_fail_skipped_quality(tmp_pa
     settled_pass = _op(WaitSession(session=root, until="settled", attempt=aid_pass, timeout=20.0))
     assert settled_pass["verdict"] == "PASS"
     assert settled_pass["best"]["attempt_id"] == aid_pass
+    hint = guidance(root, "wait", settled_pass, plan, aid_pass)
+    forecast = hint["before_wait"]["evaluation_window"]
+    assert forecast["sample_count"] == 1 and forecast["typical_seconds"] > 0
+    assert forecast["elapsed_seconds"] is None
     deadline = time.monotonic() + 2.0
     p_done = None
     while time.monotonic() < deadline:
@@ -576,6 +591,11 @@ def test_progress_json_schema_measured_wait_and_perf_fail_skipped_quality(tmp_pa
     assert p_done["quality"] == "completed"
     assert p_done["authoritative"] is False
     assert p_done["verdict"] is None
+    windows = [w for w in agent_trace_report(root)["experiments"] if w["attempt_id"] == aid_pass]
+    assert windows and all(w["scope"] == "box" for w in windows)
+    assert windows[0]["stage"] == "install_check"
+    assert windows[-1]["stage"] == "settling"
+    assert "quality" in {w["stage"] for w in windows}
 
     # Execution record persists cpu_observation (non-authoritative) and raw measurements.samples
     exec_doc = json.loads(
@@ -832,7 +852,8 @@ def test_cli_async_round_and_wait_exit_codes(tmp_path, monkeypatch, capsys):
     cand_a, _ = candidates[0]
 
     parser = build_parser()
-    capsys.readouterr()  # discard session start stdout
+    started = json.loads(capsys.readouterr().out)
+    assert "agent_guidance" not in started
     (barrier / "hold-measure").write_text("1", encoding="utf-8")
 
     args_submit = parser.parse_args([
@@ -882,7 +903,18 @@ def test_cli_async_round_and_wait_exit_codes(tmp_path, monkeypatch, capsys):
     assert wait_payload["authoritative"] is True
 
 
-def test_async_rejected_on_non_box_service_campaign(tmp_path):
+@pytest.mark.parametrize("level", ["l0", "l1"])
+def test_async_box_keeps_legacy_prechecks_synchronous(tmp_path, monkeypatch, level):
+    root, _, candidates, _ = _async_campaign(tmp_path, monkeypatch, pre_check=level)
+    with pytest.raises(ValueError, match="L0/L1"):
+        _op(EvaluateSessionRound(
+            session=root, candidate=candidates[0][0], hypothesis="legacy", async_round=True,
+        ))
+    assert _control(root)[1]["pending"] is None
+
+
+@pytest.mark.parametrize("multistage", [False, True])
+def test_async_rejected_on_non_box_service_campaign(tmp_path, multistage):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
     protocol.mkdir(parents=True)
@@ -894,6 +926,8 @@ def test_async_rejected_on_non_box_service_campaign(tmp_path):
 
     configuration = settings()
     configuration["reference_guard"] = {"disabled": True, "reason": "non-box fixture"}
+    if multistage:
+        configuration["sampling"]["s4_mode"] = "task"
     configuration["scenarios"] = [
         {"id": "a", "workload": "synthetic", "requests": 2, "required_successes": 2}
     ]
@@ -914,6 +948,7 @@ def test_async_rejected_on_non_box_service_campaign(tmp_path):
         session=root, repo=repo, include=["engine.py"], protocol=protocol,
         instructions=instructions, rounds=2, max_minutes=10,
         evaluation_timeout_seconds=30, final_reserve_seconds=30, condition="non-box",
+        multistage=multistage,
         evaluation_mode="service_reuse", evaluation_config=config_path,
         python=sys.executable, evaluation_prefix="",
     ))

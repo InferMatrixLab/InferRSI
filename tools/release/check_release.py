@@ -321,7 +321,7 @@ def _check_comparison_reads(invoke, generation: str | None) -> None:
     """Exercise the navigation and pinned criteria reads in the host guides."""
     criteria = "references/acceptance-criteria.md"
     if generation is None:
-        if not invoke("knowledge", "list", "--limit", "1", "--json"):
+        if not invoke("knowledge", "find", "--records", "--limit", "1", "--json"):
             raise ValueError("Source plugin inventory is empty")
         body = invoke("read", "inferrsi.common.skills.performance_ceiling_analysis", "--material")
         attachment = invoke("read", body["ref"], "--revision", body["revision"],
@@ -331,7 +331,7 @@ def _check_comparison_reads(invoke, generation: str | None) -> None:
             raise ValueError("Source plugin did not deliver the pinned comparison criteria")
         return
 
-    navigation = invoke("knowledge", "navigation")
+    navigation = invoke("knowledge", "find")
     if navigation.get("knowledge_generation") != generation:
         raise ValueError("Plugin navigation and Collect used different generations")
     ref = "checkout:performance-ceiling-analysis"
@@ -362,18 +362,19 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
         names = _standalone_entries(archive)
         plugin = "inferrsi"
         metadata_file = "plugin.json" if host == "codex" else "manifest.json"
-        allowed = {metadata_file, "skills", "runtime", "LICENSE", "README.md"}
-        allowed.add("assets" if host == "codex" else "tools")
+        allowed = {metadata_file, "skills", "runtime", "LICENSE", "README.md", "assets"}
+        if host == "workswarm":
+            allowed.add("tools")
         if any(len(PurePosixPath(name).parts) > 1
                and PurePosixPath(name).parts[1] not in allowed for name in names):
             raise ValueError("Plugin ZIP includes a marketplace or unrelated wrapper")
         metadata = json.loads(archive.read(f"{plugin}/{metadata_file}"))
         manifest = json.loads(archive.read(f"{plugin}/runtime/manifest.json"))
+        files = {name for name in names if not name.endswith("/")}
         if host == "codex":
             if metadata.get("$schema") != "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json":
                 raise ValueError("Plugin manifest must use the portable plugin schema")
             interface = metadata.get("extensions", {}).get("com.openai", {}).get("interface", {})
-            files = {name for name in names if not name.endswith("/")}
             for field in ("logo", "composerIcon"):
                 icon = interface.get(field)
                 if not isinstance(icon, str) or f"{plugin}/{icon.removeprefix('./')}" not in files:
@@ -403,6 +404,9 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
                 classes = {node.name for node in module.body if isinstance(node, ast.ClassDef)}
                 if not expected_classes <= classes:
                     raise ValueError(f"WorkSwarm tool module {file} lacks a declared tool class")
+            avatar = metadata.get("avatar")
+            if not isinstance(avatar, str) or f"{plugin}/{avatar.removeprefix('./')}" not in files:
+                raise ValueError("WorkSwarm avatar must reference a file in the plugin ZIP")
             identity = metadata["id"]
         archive.getinfo(f"{plugin}/skills/inferrsi/SKILL.md")
         archive.getinfo(f"{plugin}/README.md")
@@ -475,7 +479,7 @@ def check_plugin(path: Path, tag: str, host: str = "codex") -> None:
             check_versions(tag, info["plugin_version"], info["runtime_version"])
             if info["runtime"] != "bundled" or info["content_sha256"] != manifest["content_sha256"]:
                 raise ValueError("Plugin launcher did not select the verified bundled runtime")
-            collected = invoke("collect", "--limit", "1", "--json")
+            collected = invoke("knowledge", "read", "--limit", "1", "--json")
             items = collected["items"]
             if not items:
                 raise ValueError("Plugin has no bundled knowledge")

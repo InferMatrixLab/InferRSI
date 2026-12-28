@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "vllm_ascend_native_build",
+  "name": "vLLM-Ascend native build reuse",
+  "kind": "example",
+  "entrypoint": "native_build.py",
+  "artifacts": []
+}

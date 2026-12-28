@@ -1,0 +1,5 @@
+{
+  "min_improvement_pct": 5,
+  "max_tpot_regression_pct": 0,
+  "min_needle_recall": 1
+}

@@ -13,7 +13,11 @@ from inferrsi.knowledge.atomic_generation import (
 )
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -26,6 +30,8 @@ from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_roo
 from tests.knowledge.test_atomic_reader import allow
 
 RELEASE = json.loads((FIXTURES / "dcp-host-memory-v0.3.4.json").read_bytes())
+RETIRED = frozenset({"checkout:dcp-async-save-performance"})
+REFS = {ref: row for ref, row in RELEASE["refs"].items() if ref not in RETIRED}
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 
 
@@ -35,18 +41,18 @@ def installed_skills(tmp_path_factory):
     author = make_author_root(root)
     pinned = root / "release"
     shutil.copytree(RELEASE_ROOT, pinned)
-    for ref, old in RELEASE["refs"].items():
+    for ref, old in REFS.items():
         name = ref.removeprefix("checkout:") + ".json"
         spec = ATOMS.parent / "compositions" / name
-        shutil.copyfile(spec, author / "compositions" / name)
-        desc = json.loads(spec.read_bytes())
+        desc = stage_historical_composition(spec, author)
         nodes = desc["metadata"]["composition"]["nodes"]
         assert desc["directory_resources"].keys() == old["resources"].keys()
         for path, node in desc["directory_resources"].items():
             atom_name = nodes[node]["ref"].removeprefix("checkout:") + ".json"
             descriptor = ATOMS / atom_name
-            raw = stage_library_atom(descriptor, author, pinned)
+            raw = stage_historical_atom(descriptor, author, pinned)
             assert digest(raw) == old["resources"][path]
+        revise_composition_nodes(author, pinned, desc, spec)
     target = root / "installed"
     seal = build_generation(
         author, target, permits=allow, source_roots={RELEASE["source_commit"]: pinned},
@@ -54,7 +60,7 @@ def installed_skills(tmp_path_factory):
     return filesystem_root(target), InstalledGeneration(target, expected=seal)
 
 
-@pytest.mark.parametrize("ref", sorted(RELEASE["refs"]))
+@pytest.mark.parametrize("ref", sorted(REFS))
 def test_released_checkout_layers_and_receipts(installed_skills, ref):
     _, installed = installed_skills
     old = RELEASE["refs"][ref]
@@ -119,7 +125,7 @@ def test_released_checkout_layers_and_receipts(installed_skills, ref):
     assert layers["L3"] == tuple(files[path] for path in bundle.metadata["required_resources"])
 
 
-@pytest.mark.parametrize("ref", sorted(RELEASE["refs"]))
+@pytest.mark.parametrize("ref", sorted(REFS))
 def test_host_export_keeps_relative_navigation_and_licenses(installed_skills, ref):
     target, installed = installed_skills
     old = RELEASE["refs"][ref]

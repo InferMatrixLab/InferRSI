@@ -19,7 +19,7 @@ reproduces without a plotting dependency. ``spec_from_evaluation`` builds a
 spec from one recorded run, which is what the report generator uses at the end
 of an experiment.
 
-Specification shape (see ``evidence/_template/results/summary-chart.example.json``)::
+Specification shape (see ``trace/evidence/_template/results/summary-chart.example.json``)::
 
     {
       "title": "Engine end-to-end throughput",

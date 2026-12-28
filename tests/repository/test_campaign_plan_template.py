@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PLAN_DIR = REPO_ROOT / "evidence" / "_template" / "plan"
+PLAN_DIR = REPO_ROOT / "trace" / "evidence" / "_template" / "plan"
 MARKDOWN = PLAN_DIR / "campaign-plan.md"
 MACHINE = PLAN_DIR / "campaign-plan.yaml"
 
@@ -53,7 +53,7 @@ CAMPAIGN_FIELDS = (
     "plan_date",
 )
 
-# Field names already in use by evidence/drama3-b300-scale150/plan/plan.json that
+# Field names already in use by trace/evidence/drama3-b300-scale150/plan/plan.json that
 # the template keeps, regrouped under the row each field serves.
 LEGACY_FIELDS = (
     "goal",

@@ -132,7 +132,7 @@ Source: MindIE-SD `dit-parallel-opt` @ 8481d39b, §执行要点 point 3.
 
 ## Step 5: DVFS warmup for operator benchmarks
 
-For any operator-level benchmark (not serving throughput — see `ascend-operator-profiling`), run warmup iterations before collecting measurements.
+For any operator-level benchmark (not serving throughput), run warmup iterations before collecting measurements.
 
 ```bash
 msprof op --warm-up=10 --output=./msprof_output ./demo
@@ -140,7 +140,7 @@ msprof op --warm-up=10 --output=./msprof_output ./demo
 
 DVFS (Dynamic Voltage and Frequency Scaling) causes the first few runs to operate at a lower clock frequency. Without warmup, the first run is slower than steady-state, contaminating the benchmark. `--warm-up=10` is a conservative default; reduce if the operator is expensive and startup cost matters.
 
-Source: `ascend-operator-profiling` @ 75ec89ce.
+Source: awesome-ascend-skills ops-profiling @ 75ec89ce.
 
 ## Card-group change discipline
 

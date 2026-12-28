@@ -1,5 +1,27 @@
 # Skill PR planning and feedback
 
+## Run a manual plan
+
+On GitHub, open **Actions → Skill PR evaluation → Run workflow**. Select
+`main`, choose `plan`, enter the PR number and leave the other fields blank.
+With repository dispatch access, the equivalent command is
+
+```bash
+gh workflow run skill-eval-pr.yml --repo InferMatrixLab/InferRSI --ref main -f action=plan -f pr=123
+```
+
+Replace `123` with the target PR. Check the plan artifact and the revision on
+the PR advisory. The run can update that comment without making model calls
+or reserving budget. Use `publish` only to retry a verified retained report.
+The legacy `execute` option is blocked.
+
+Only `workflow_dispatch` starts this workflow. PR changes and labels no
+longer trigger planning, execution or comment refreshes. Request a fresh
+plan after a revision changes. The [Knowledge declarations](knowledge-model-policy.md)
+workflow has its own triggers and required status.
+
+## Trusted inputs
+
 Use `python -m tools.skill_eval.pr` from a trusted checkout. Version 2 of the
 controller manifest binds the PR and comparison entry points, their supporting
 code, the shared GitHub error parser, `cases.json` and `auto_config.json`.
@@ -21,17 +43,16 @@ It does not add an execution engine or a required efficacy gate. Refs #101; pare
 
 ```mermaid
 flowchart LR
-    A["PR Git objects"] --> B["Trusted mapping → frozen plan"]
-    B --> C["Trusted label actor + exact plan + PR and daily reservations"]
-    C --> D["Existing comparison client; no publication credentials"]
-    D --> E["Retained results: 30 days"]
-    E --> F["Trusted publisher → exact-plan advisory + explicit gaps"]
+    A["Manual plan on main"] --> B["PR Git objects + trusted mapping → frozen plan"]
+    B --> F["Trusted publisher → revision-bound PR advisory"]
+    C["Manual publish + original source run"] --> D["Verify retained evidence and plan identity"]
+    D --> F
     F --> G["Independent review; separate merge authority"]
 ```
 
-## Automatic planning
+## Planning from trusted main
 
-`pull_request_target` uses the workflow implementation on trusted main. It reads
+The manual planner uses the workflow implementation on trusted main. It reads
 PR commits as raw Git objects without checking out PR files, importing PR Python,
 running PR graders, or invoking a model. The small
 [mapping](../tools/skill_eval/pr/cases.json) owns skill/resource paths and the
@@ -48,8 +69,8 @@ case. The latter reserves the path for the bounded fixed-workload audit skill
 proposed for real addition acceptance; it does not add that skill or authorize
 execution. Until a PR adds that path, it selects no comparison. Library
 navigation/index changes are uncovered;
-coverage of one skill is not library-wide qualification. Changes to the mapping,
-cases, workflow or comparison implementation also trigger planning.
+coverage of one skill is not library-wide qualification. Request a new plan
+when the mapping, cases, workflow or comparison implementation changes.
 
 The PR plan contains compared base/head SHAs, trusted implementation SHA, mapping
 and adapter hashes, selected cases/splits, frozen grader/schema/case hashes,
@@ -130,14 +151,14 @@ new metadata or rebinding old evidence. Unsupported snapshot safety is unchanged
 Dispatch **Skill PR evaluation** on **main** with `action=plan` and the PR number
 to rebuild the plan and update its single **PLANNED** summary using the current
 trusted workflow implementation. No execution approval fields or `source_run`
-are needed. This reuses the automatic prepare/publish path; it makes no model
+are needed. This runs preparation and publication. It makes no model
 calls, reserves no execution, and produces no evaluation results. The controller
 also rejects `action=plan` with its authorize, execute or pack CLI modes.
 Supplying execution fields or a `source_run` to this action does not authorize
 execution or import earlier results.
 
-Legacy `action=execute` is now explicitly blocked. Automatic paid execution uses
-the trusted opt-in label controller described below. `action=publish` requires a
+Legacy `action=execute` is explicitly blocked. The label controller described
+below has no active trigger. `action=publish` requires a
 validated original source run and never schedules model execution.
 
 A new trusted implementation or changed PR inputs creates a new plan identity;
@@ -146,14 +167,13 @@ run title, so it does not consume that plan's execution identity. It still adds
 an Actions dispatch-history record, subject to the existing history limit below.
 Re-running an old workflow uses its original implementation; it cannot select
 the newer diagnostic code by refreshing main. An authorized plan dispatch offers
-a repeatable current-main publication recheck without changing the subject PR;
-automatic PR planning can also exercise that publisher. Retain the safe HTTP
-diagnostic or successful summary receipt. Neither entry repairs a permission
-denial. This verifies publication only, not evaluation.
+a repeatable current-main publication recheck without changing the subject PR
+head. Retain the safe HTTP diagnostic or successful summary receipt. Dispatch
+cannot repair a permission denial. This check covers publication only.
 
 ## Execution authorization and environment
 
-Automatic execution requires current trusted deployment configuration, the latest
+The disabled automatic execution path requires trusted deployment configuration, the latest
 authorized label-add event and current actor permission. The controller reserves
 the frozen plan’s complete worst-case cost against both the lifetime USD 200 per-PR
 limit and the repository-wide USD 1,000 limit per Asia/Shanghai day. Free planning
@@ -324,7 +344,7 @@ content or another boundary. The automated report does not invent that decision
 or silently count the gap as passed. Content/source review, authorship admission,
 and merge authority remain independent.
 
-Changes under `src/inferrsi/knowledge/data/skill_library/**` trigger bounded automatic planning. The older pack path patterns remain in the workflow for migration diffs.
+Use a manual plan to check changes under `src/inferrsi/knowledge/data/skill_library/**`.
 Unmapped paths remain uncovered, select no paid work, and publish insufficient
 evidence rather than a pass. Other repository-pack paths can use the existing
 **plan-only dispatch** for an explicit scope report. No unrelated audit grader
@@ -350,14 +370,12 @@ lifecycle/Windows contention work was tracked separately in the now-closed #179.
 
 ## Label-gated cumulative paid execution
 
-The trusted controller extends the existing prepare/execute/pack/publish pipeline;
-it is not another runner. It uses only the existing Yibuapi Messages agent and
-frozen comparisons. Automatic execution is opt-in, advisory and never a merge
-approval. The bounded skill/knowledge path filters remain; label addition,
-removal, closing and revision events are included. A removal or closure stops
-subsequent requests through a live GitHub check, independently of whether a
-path-filtered notification starts another workflow. Already in-flight calls
-cannot be revoked. Closed events never start preparation or paid work.
+This section documents the retained controller and the checks on historical
+evidence. Its execution job still requires `pull_request_target`. The workflow
+no longer subscribes to that event, and manual dispatch cannot satisfy the
+guard. The controller uses the existing Yibuapi Messages agent and frozen
+comparisons. Its live GitHub check blocks further requests after label removal
+or closure. Already in-flight calls cannot be revoked.
 
 The earlier bounded PR 159/160 rollout had owner-reviewed configuration and
 PR ledger anchors. The [checked-in configuration](../tools/skill_eval/pr/auto_config.json)

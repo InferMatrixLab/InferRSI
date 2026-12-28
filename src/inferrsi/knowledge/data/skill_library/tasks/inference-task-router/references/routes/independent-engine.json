@@ -15,8 +15,6 @@
   ],
   "acceptance_evidence": "An independently runnable target-native engine, adapter boundaries and target-device validation results.",
   "candidate_skill_ids": [
-    "mlc-llm",
-    "local-dream",
     "audit-llama-runtime-state",
     "os-process-placement",
     "inference-benchmark-design"

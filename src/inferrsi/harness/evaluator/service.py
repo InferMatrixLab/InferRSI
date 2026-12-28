@@ -2,10 +2,24 @@
 
 from dataclasses import dataclass
 from decimal import Decimal
+from math import isclose
 from statistics import mean, median
 
 from ..records import service_io
+from . import _s4_matrix, median_ci, mixed_task
 from .project import meets_target, quality_score_in_unit
+
+
+def service_client_completed(step, process):
+    """A zero exit code alone cannot establish that the client process group drained."""
+    return (
+        step["execution_status"] == process["status"] == "completed"
+        and process["cleanup_verified"] is True and step["cleanup_verified"] is True
+        and type(process["pid"]) is int and process["pid"] > 0
+        and process["process_exited"] is True and process["termination_requested"] is False
+        and type(process["returncode"]) is int and process["returncode"] == 0
+        and all(step.get(k) == v for k, v in process.items())
+    )
 
 
 def _metric_value(document, key):
@@ -16,8 +30,27 @@ def _metric_value(document, key):
     return document
 
 
-def aggregate_service_measurements(settings, documents, role):
-    if len(documents) != settings["sampling"][role]["repetitions"]:
+def service_measurement_metric(obj, result, *, optimistic=False):
+    """For partial matrices reject only domain violations no completion can repair."""
+    metric = _metric_value(result, obj["key"])
+    if (
+        result.get("units", {}).get(obj["id"]) != obj["unit"]
+        or not service_io.finite_number(metric)
+        or (metric < obj["domain"]["min"] and (not optimistic or obj["direction"] == "maximize"))
+        or (metric > obj["domain"]["max"] and (not optimistic or obj["direction"] == "minimize"))
+    ):
+        raise ValueError(f"Invalid metric domain or unit: {obj['id']}")
+    return metric
+
+
+def aggregate_service_measurements(
+    settings, documents, role, *, screening=False, matrix_policy=None, baseline_launch=False,
+):
+    sampling = settings["sampling"]
+    policy = matrix_policy
+    if not screening and mixed_task.adaptive(sampling):
+        policy = sampling["mixed_review"]["policy"]
+    if not policy and len(documents) != sampling[role]["repetitions"]:
         raise ValueError("Incomplete performance repetitions")
     samples = {obj["id"]: [] for obj in settings["objectives"]}
     for document in documents:
@@ -33,21 +66,52 @@ def aggregate_service_measurements(settings, documents, role):
                 raise ValueError("Incomplete or incompatible scenario requests")
         for obj in settings["objectives"]:
             result = document["scenarios"][obj["scenario"]]
-            metric = _metric_value(result, obj["key"])
-            if (
-                result.get("units", {}).get(obj["id"]) != obj["unit"]
-                or not service_io.finite_number(metric)
-                or not (obj["domain"]["min"] <= metric <= obj["domain"]["max"])
-            ):
-                raise ValueError(f"Invalid metric domain or unit: {obj['id']}")
-            samples[obj["id"]].append(metric)
+            samples[obj["id"]].append(service_measurement_metric(obj, result))
+    if policy:
+        interval = median_ci.verify(samples[settings["ranking"][0]], policy)
     aggregates = {
         obj["id"]: (median if obj["aggregate"] == "median" else mean)(samples[obj["id"]])
         for obj in settings["objectives"]
     }
     if not all(service_io.finite_number(v) for v in aggregates.values()):
         raise ValueError("Nonfinite aggregate")
-    return {"values": aggregates, "samples": samples}
+    result = {"values": aggregates, "samples": samples}
+    matrix = "s4" in sampling
+    if matrix_policy:
+        result["median_ci"] = interval
+    if not screening and (matrix or "mixed_review" in sampling or "request_profile" in sampling):
+        primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
+        reduce_group = median if primary["aggregate"] == "median" else mean
+        if "bucket_regression_pct" in primary:
+            bucket_samples = {k: [] for k in primary["bucket_regression_pct"]}
+            for doc in documents:
+                scenario = doc["scenarios"][primary["scenario"]]
+                latencies = {k: scenario.get(k, {}).get("e2e") for k in bucket_samples}
+                observed = _s4_matrix.geomean_rate(latencies)
+                rate = scenario[primary["key"]]
+                if observed != rate and (matrix or not isclose(observed, rate)):
+                    raise ValueError("Inconsistent S4 bucket measurements")
+                for k, value in latencies.items():
+                    bucket_samples[k].append(value)
+            reduce_bucket = median if "mixed_review" in sampling else reduce_group
+            result["s4_e2e_ms"] = {k: reduce_bucket(v) for k, v in bucket_samples.items()}
+        elif matrix and baseline_launch:
+            kinds = dict.fromkeys(r.kind for r in _s4_matrix.matrix(sampling["s4"]["profile"]))
+            rows = [doc["scenarios"][primary["scenario"]] for doc in documents]
+            result["s4_e2e_ms"] = {k: reduce_group(row[k]["e2e"] for row in rows) for k in kinds}
+        if not matrix:
+            return result
+        if not policy and primary["key"] == _s4_matrix.GEOMEAN_RATE:
+            rate = _s4_matrix.geomean_rate(result["s4_e2e_ms"])
+            if not primary["domain"]["min"] <= rate <= primary["domain"]["max"]:
+                raise ValueError("Aggregate S4 rate outside metric domain")
+            aggregates[primary["id"]] = rate
+        keys = ("e2e", "goodput") if settings["sampling"]["s4"]["slo_ms"] else ("e2e",)
+        result["s4_groups"] = [
+            {key: reduce_group(group[key] for group in cohort) for key in keys}
+            for cohort in zip(*(doc["s4"]["groups"] for doc in documents), strict=True)
+        ]
+    return result
 
 
 def service_metric_change(obj, candidate, reference):
@@ -64,7 +128,7 @@ def service_metric_change(obj, candidate, reference):
     return delta
 
 
-def assess_service_performance(settings, measured, parent, initial, *, screening=False):
+def assess_service_performance(settings, measured, parent, initial, *, screening=False, final=None):
     metrics, limits, gain, actual_gain = {}, True, False, False
     for obj in settings["objectives"]:
         name = obj["id"]
@@ -80,6 +144,12 @@ def assess_service_performance(settings, measured, parent, initial, *, screening
             thresholds["cumulative_regression_limit"] = obj["cumulative_regression_limit"]
             bounded &= change >= -obj["cumulative_regression_limit"]
             cumulative["initial_change"] = change
+        if (not screening and "bucket_regression_pct" in obj
+                and ("s4" in settings["sampling"] or "mixed_review" in settings["sampling"]
+                     or "request_profile" in settings["sampling"])):
+            report = _s4_matrix.compare_buckets(obj, measured, parent, initial, final=final)
+            bounded &= all(row["limits_passed"] for row in report["buckets"].values())
+            cumulative.update(report)
         improved = obj["gain"] and p is not None and p > 0
         metrics[name] = {
             "value": measured["values"][name],
@@ -111,17 +181,28 @@ def service_trial_gate(plan, attempt, measured, *, final_baseline=None):
     settings = plan["evaluation_settings"]
     parent = attempt.get("parent")
     initial = attempt.get("initial")
+    sampling = settings.get("sampling", {})
+    bucket_limits = (
+        "mixed_review" in sampling or _s4_matrix.frozen_policy(plan, attempt.get("stage_id"))
+    ) and any("bucket_regression_pct" in obj for obj in settings["objectives"])
+    final = final_baseline["measurements"] if bucket_limits and final_baseline is not None else None
     gate = {"passed": True, "metrics": {}}
     if parent is not None:
         if not plan.get("stage_parent_only") and initial is None:
             raise ValueError("Missing compatible initial reference")
         gate = assess_service_performance(
             settings, measured, parent["measurements"],
-            initial["measurements"] if initial else None,
+            initial["measurements"] if initial else None, final=final,
         )
-    elif (attempt["role"] == "final" and initial is not None
-          and "reference_guard" in plan.get("comparison", {})):
-        gate = assess_service_performance(settings, measured, None, initial["measurements"])
+    elif attempt["role"] == "final" and (
+        final is not None
+        or initial is not None and (
+            bucket_limits or "reference_guard" in plan.get("comparison", {})
+        )
+    ):
+        gate = assess_service_performance(
+            settings, measured, None, initial["measurements"] if initial else None, final=final
+        )
     if not gate["passed"]:
         return gate
 
@@ -203,8 +284,10 @@ def service_quality_score(settings, document):
     return score
 
 
-def service_quality_passed(settings, score, reference=None):
+def service_quality_passed(settings, score, reference=None, *, mixed_review=None):
     config = settings["quality"]
+    if mixed_task.check(settings, mixed_review, score):
+        return True
     sign = 1 if config["direction"] == "maximize" else -1
     if config["mode"] == "absolute":
         return sign * (score - config["threshold"]) >= 0
@@ -228,9 +311,9 @@ def service_assessment(verdict, reason, **fields):
     }
 
 
-def service_ready(ready, *, revision, pid):
+def service_ready(ready, *, revision, pid, expected=True):
     return (
-        ready.get("ready") is True
+        ready.get("ready") is expected
         and ready.get("ownership") == "local_process_domain"
         and ready.get("owner_pid") == pid
         and ready.get("loaded_revision") == revision
@@ -254,6 +337,14 @@ def service_precheck_passed(receipt):
     return True
 
 
+def quality_reference(role, reference_kind, quality):
+    if role == "baseline" and reference_kind not in (
+        "stage_parent", "stage_baseline", "confirmation",
+    ):
+        return quality.get("reference_path")
+    return None
+
+
 def service_measurement_decision(role, reference_kind, gate, quality, *, require_quality=False):
     if not gate["passed"] and not require_quality:
         skipped = ((("quality",), "performance_gate_not_met"),)
@@ -271,8 +362,7 @@ def service_measurement_decision(role, reference_kind, gate, quality, *, require
             ),
             ((("quality", "profile"), "performance_reference_only"),),
         )
-    retained = role == "baseline" and reference_kind not in ("stage_parent", "stage_baseline")
-    reference = quality.get("reference_path") if retained else None
+    reference = quality_reference(role, reference_kind, quality)
     return ServiceStageDecision(None, quality_reference=reference)
 
 
@@ -287,7 +377,14 @@ def check_service_quality_reference(settings, receipt, revision, conditions):
     service_quality_score(settings, receipt)
 
 
-def service_quality_decision(role, gate, passed):
+def service_quality_decision(role, gate, passed, *, kl=None):
+    if kl is not None and not kl["passed"]:
+        return ServiceStageDecision(
+            service_assessment(
+                "INCONCLUSIVE", "s4_kl_unresolved", quality_passed=False, performance=gate,
+            ),
+            ((("profile",), "s4_kl_unresolved"),),
+        )
     if not passed:
         return ServiceStageDecision(
             service_assessment(

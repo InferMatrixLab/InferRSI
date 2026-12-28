@@ -16,7 +16,7 @@ else:
     import optimization_records as records
 
 BASE_REF = "refs/remotes/inferrsi-record-upstream/main"
-RECORD_ROOT = Path("evidence/records")
+RECORD_ROOT = Path(records.EVIDENCE_ROOT) / "records"
 FORK_URL = re.compile(
     r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
     r"([A-Za-z0-9-]+)/([A-Za-z0-9_.-]+)"
@@ -62,7 +62,7 @@ def clean_changes():
 def stage(prepared):
     _, files = records.load_record(prepared)
     require_branch(prepared.name)
-    records.regular(RECORD_ROOT.parent, directory=True)
+    records.evidence_root(Path("."))
     records.regular(RECORD_ROOT, directory=True)
     destination = RECORD_ROOT / prepared.name
     if destination.exists():
@@ -96,7 +96,7 @@ def push_repository(push_remote):
 
 def pr_text(record_id, acceptance_issue):
     title = f"evidence: submit optimization run record {record_id}"
-    body = f"Submit a user-reviewed redacted run record at `evidence/records/{record_id}/`."
+    body = f"Submit a user-reviewed redacted run record at `{RECORD_ROOT.as_posix()}/{record_id}/`."
     if acceptance_issue is not None:
         body = f"Refs #{acceptance_issue}\n\n{body}"
     return title, body
@@ -153,7 +153,7 @@ def review(record_id, attribution, push_remote="origin"):
         raise SubmissionError("Provide only public agent attribution")
     require_branch(record_id)
     directory = RECORD_ROOT / record_id
-    records.regular(RECORD_ROOT.parent, directory=True)
+    records.evidence_root(Path("."))
     records.regular(RECORD_ROOT, directory=True)
     manifest, files = records.load_record(directory)
     head = git("rev-parse", "HEAD").decode().strip()

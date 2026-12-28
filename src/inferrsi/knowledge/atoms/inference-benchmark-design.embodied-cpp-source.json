@@ -60,7 +60,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/inference-benchmark-design/references/embodied-cpp-source.json",
         "sha256": "056985be689554570a9f12b8e228ce71bdca5be940f9a2d7f6e1963e15a48130"
       },

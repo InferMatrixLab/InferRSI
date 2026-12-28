@@ -392,8 +392,8 @@ Weight changes and development scores show what happened during training and
 selection. The cost of obtaining a checkpoint includes every collection
 search, even one that returned the root without an improvement.
 
-The [Qwen diagnostic plan](../../evidence/qwen-vats-gvo-910b1-20261124/plan/plan.json) fixes one
-worker, the two [allowed edits](../../evidence/qwen-vats-gvo-910b1-20261124/plan/edits.json), the
+The [Qwen diagnostic plan](../../trace/evidence/qwen-vats-gvo-910b1-20261124/plan/plan.json) fixes one
+worker, the two [allowed edits](../../trace/evidence/qwen-vats-gvo-910b1-20261124/plan/edits.json), the
 initial weights, limits, seeds and arm order. Both edits reuse existing
 intermediates in the denoiser. One hoists the invariant text projection out of
 the denoising loop. The other hoists shared scale and gate computations out of
@@ -404,7 +404,7 @@ include the imported root check, leaving room to draft two candidates and
 verify both. The root qualification is physically executed once and shared.
 Each arm can spend up to two new candidate checks and receives a fresh final.
 
-The [experiment driver](../../evidence/qwen-vats-gvo-910b1-20261124/plan/run.py) calls the packaged
+The [experiment driver](../../trace/evidence/qwen-vats-gvo-910b1-20261124/plan/run.py) calls the packaged
 Engine evaluator for all three arms and uses the PR's unmodified `Search`,
 `learn` and `finalize` for VATS. The serial control evaluates the declared
 order directly through the same Engine evaluator. To repeat from the checkout
@@ -412,7 +412,7 @@ in an environment with one allocated Ascend NPU, the frozen runtime dependencies
 and an unused output path, run the driver from the repository root.
 
 ```bash
-PYTHONPATH=src python evidence/qwen-vats-gvo-910b1-20261124/plan/run.py ./qwen-gvo-run
+PYTHONPATH=src python trace/evidence/qwen-vats-gvo-910b1-20261124/plan/run.py ./qwen-gvo-run
 ```
 
 The output contains the shared RunStore, checkpoints, all task snapshots,
@@ -465,7 +465,7 @@ compute calls) and the earlier device-initialization failure. An offline audit
 of the archived RunStore also confirmed that all six VATS deployments promoted
 their selected candidate and bound its final receipt to the measured files.
 The three serial controls have direct independent task finals. Overall search
-efficacy remains **INCONCLUSIVE**. The [evidence bundle](../../evidence/qwen-vats-gvo-910b1-20261124/README.md)
+efficacy remains **INCONCLUSIVE**. The [evidence bundle](../../trace/evidence/qwen-vats-gvo-910b1-20261124/README.md)
 links the frozen inputs, checkpoint, per-trial index, archive availability and
 raw-data verification instructions.
 

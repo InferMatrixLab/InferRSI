@@ -18,6 +18,7 @@ from inferrsi.knowledge.ranking_policy import (
     RankingSpace,
 )
 from inferrsi.knowledge.ranking_replay import verify_replay
+from tests.fixtures.skill_catalog import reuse_checkout_catalog
 from tests.fixtures.skill_yaml import reuse_comparison_yaml as reuse_comparison_yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -39,7 +40,7 @@ def test_cli_indexer_compare_runs_on_dev_fixture_and_replays_cleanly(tmp_path, c
     )
     output_file = tmp_path / "report.json"
 
-    exit_code = main([
+    args = [
         "benchmarks",
         "indexer-compare",
         "--queries", str(DEV_FIXTURE),
@@ -49,7 +50,9 @@ def test_cli_indexer_compare_runs_on_dev_fixture_and_replays_cleanly(tmp_path, c
         "--allowed-split", "development",
         "--installed-library",
         "--output", str(output_file),
-    ])
+    ]
+    with reuse_checkout_catalog():
+        exit_code = main(args)
     assert exit_code == 0
     stdout_doc = json.loads(capsys.readouterr().out)
     written_doc = json.loads(output_file.read_text(encoding="utf-8"))

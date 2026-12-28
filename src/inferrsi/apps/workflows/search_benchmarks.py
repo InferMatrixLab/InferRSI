@@ -12,7 +12,7 @@ from pathlib import Path
 
 from inferrsi.apps.workflows.improvement import assessment
 from inferrsi.benchmark.improvement import SelectionPolicy, holdout_accepts
-from inferrsi.benchmark.registry import task_resources
+from inferrsi.benchmark.registry import protocol_resources, task_resources
 from inferrsi.harness.executor import (
     TaskProtocolError,
     benchmark_command,
@@ -32,7 +32,8 @@ class EngineEvaluator:
     def __init__(self, package, frozen, *, arguments, python=sys.executable, prefix=()):
         self.frozen = Path(frozen).resolve()
         self.plan = prepare_task_protocol(
-            Path(str(task_resources(package))), self.frozen, arguments
+            Path(str(task_resources(package))), self.frozen, arguments,
+            shared_resources=protocol_resources(package),
         )
         self.python, self.prefix = python, tuple(prefix)
         self.identity = digest(

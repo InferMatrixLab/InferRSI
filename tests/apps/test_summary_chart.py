@@ -10,7 +10,7 @@ from inferrsi.apps.legacy.reporting import write_report
 from inferrsi.apps.views import summary_chart
 
 PROJECT = Path(__file__).resolve().parents[2]
-EXAMPLES = PROJECT / "evidence" / "_template" / "results"
+EXAMPLES = PROJECT / "trace" / "evidence" / "_template" / "results"
 NS = "{http://www.w3.org/2000/svg}"
 
 

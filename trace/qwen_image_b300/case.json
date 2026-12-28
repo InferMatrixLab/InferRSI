@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "qwen_image_b300",
+  "name": "Qwen-Image 2.1 Turbo on B300",
+  "kind": "protocol",
+  "entrypoint": "qwen21_turbo_b300.py",
+  "artifacts": []
+}

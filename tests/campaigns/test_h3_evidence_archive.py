@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-MODULE = Path(__file__).resolve().parents[2] / "evidence/h3-image-ascend/validator/archive.py"
+MODULE = Path(__file__).resolve().parents[2] / "trace/evidence/h3-image-ascend/validator/archive.py"
 spec = importlib.util.spec_from_file_location("h3_evidence_archive", MODULE)
 archive = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(archive)

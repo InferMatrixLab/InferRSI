@@ -77,6 +77,10 @@ def invocation(argv):
         return None
     length = {"knowledge": 2, "cannbot": 2, "campaign": 2, "benchmarks": 3}.get(args[0], 1)
     tool = " ".join(args[:length])
+    if tool in {"knowledge find", "knowledge read"}:
+        from ..cli.knowledge_commands import route
+
+        tool, _ = route(args)
     if tool in (*_SEARCHES, *_READS, *_CAPTURE_SEARCHES, "collect"):
         return tool, args
     return None

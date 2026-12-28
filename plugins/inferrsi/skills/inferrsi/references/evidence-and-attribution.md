@@ -2,10 +2,12 @@
 
 When contributing a finding from another project, keep the raw run there.
 For example, correct the affected Record's scope and cite the fixed upstream
-comparison. An ordinary contribution needs no campaign or `evidence/` PR.
+comparison. An ordinary contribution needs no campaign or `trace/evidence/` PR.
 Keep dashboard capture local. Sharing a selected round or redacted run
 requires specific consent and review. A formal archive needs its own
 authorization and complete trial index, including unsuccessful attempts.
+For this checkout, use `trace/evidence/` where a retained Skill names the
+repository's former `evidence/` tree. Use historical paths at their pinned revision.
 
 When the requested deliverable includes an optimization dashboard or a
 replayable campaign trace, record the research as the work happens. Preserve
@@ -58,6 +60,14 @@ identifiers intact; a translation is not the original evidence. Explicitly leave
 unsupported or unavailable translations in their original language.
 
 #### For managed rounds
+
+For project and benchmark sessions, share the local `trace/dashboard.html`
+link with the user when the CLI reports it at start or final. If a refresh
+failed, say that the snapshot may be stale. Record actual choices with
+`--strategy`, `--alternative` and `--selection-reason` when the round command
+supports those flags. A search hit alone does not establish use. Keep the
+trace private and obtain approval before sharing even the counts in
+`trace/feedback.json`.
 
 Use `find "<question>" --session <dir>` when the frozen knowledge condition
 allows retrieval. Find records the returned hits. Follow the selected hit's

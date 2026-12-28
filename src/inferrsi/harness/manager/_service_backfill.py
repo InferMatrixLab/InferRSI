@@ -7,6 +7,7 @@ import uuid
 from .. import executor
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
+from . import _service_stages as stages
 from . import _state as optimization
 
 
@@ -291,7 +292,7 @@ def run(root, args):
         timeout = capture_plan.get("profiler", {}).get("timeout_seconds") or sampling.get(
             "profile_timeout_seconds", sampling["stage_timeout_seconds"]
         )
-        execution = executor.execute_service_attempt(
+        execution = stages.execute_attempt(
             root, directory, capture_plan, pending, time.time() + timeout
         )
     except (Exception, KeyboardInterrupt) as error:

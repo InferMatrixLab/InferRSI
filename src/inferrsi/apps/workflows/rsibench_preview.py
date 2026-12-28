@@ -1,4 +1,4 @@
-"""Offline-only RSIBench-Infra command routing and isolated Harbor config compilation."""
+"""RSIBench-Infra routing and offline-only Harbor config compilation."""
 
 from __future__ import annotations
 
@@ -44,20 +44,27 @@ def _inspect(root: Path) -> dict:
 
 
 def _validate(args) -> None:
+    live = getattr(args, "live", False)
     for key in (
         "executor", "gpus", "reasoning_effort", "agent_auth", "proot", "python", "python_env",
         "runner_arg", "candidate_patch", "agent_command", "agent_env", "inferrsi_plugin",
         "oracle_tolerance",
     ):
+        if live and key == "inferrsi_plugin":
+            continue
         if getattr(args, key, None) is not None:
             raise ValueError(f"RSIBench-Infra does not support --{key.replace('_', '-')}")
-    if args.external_action == "list":
+    if args.external_action == "list" and not live:
         return
-    if args.external_action != "run" or not getattr(args, "print_config", False):
-        raise ValueError("RSIBench-Infra supports only list and run --print-config")
+    if args.external_action != "run" or live == getattr(args, "print_config", False):
+        raise ValueError("RSIBench-Infra run requires exactly one of --print-config or --live")
     if args.task not in lite.TASKS:
         raise ValueError("Unknown RSIBench-Infra Lite task")
-    if args.mode == "oracle":
+    if live:
+        if (args.mode != "agent" or args.agent != "codex" or not args.inferrsi_plugin
+                or not re.fullmatch(r"(?:openai/)?[A-Za-z0-9][A-Za-z0-9_.-]*", args.model or "")):
+            raise ValueError("--live requires agent mode, codex, a model ID and --inferrsi-plugin")
+    elif args.mode == "oracle":
         if args.agent is not None or args.model is not None:
             raise ValueError("Oracle does not accept --agent or --model")
     elif args.mode == "agent":
@@ -127,7 +134,11 @@ def command(args) -> tuple[dict, int]:
         return report, 0
     output = Path(args.output).resolve()
     if output.exists() or output.is_relative_to(root):
-        raise ValueError("Preview requires a new output directory outside the suite")
+        raise ValueError("RSIBench-Infra requires a new output directory outside the suite")
+    if getattr(args, "live", False):
+        from .rsibench_live import run
+
+        return run(args, root, output, report, _compile)
     try:
         with tempfile.TemporaryDirectory(prefix="rsibench-") as directory:
             _compile(root, Path(directory), args)

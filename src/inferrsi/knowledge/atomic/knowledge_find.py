@@ -2,8 +2,8 @@
 
 This is the discovery half of the knowledge interface. It answers "what is
 already known about this problem" and returns corpus-relative paths, so the
-caller can read, grep around, or stop. The audit half lives in ``read`` /
-``resource``: exact identities, pinned revisions and content hashes.
+caller can read, grep around, or stop. Follow the returned ``read_args`` for the pinned
+revision. For a file, use ``knowledge read`` with ``--resource``.
 
 Catalog search, model research and Collect reuse these documents and ranking
 over the corpus eligible for their operation.
@@ -1190,6 +1190,7 @@ class FindSource(NamedTuple):
 
     rank: Callable[[], RankedMatches]
     project: Callable[[list[str], dict[str, tuple[str, ...]], int, list[RankedMatch]], dict]
+    ripgrep: Callable[[Callable[[], float]], dict] | None = None
 
 
 def rank(
@@ -1299,6 +1300,7 @@ def _complete_find(result, warnings):
 def _project_hits(
     corpus, scored, query_tokens, *, explain, pin_material, render,
     decision_cards=False, query_backend=None, unreadable_hits=None, coordinates=None,
+    match_offsets=None,
 ):
     readers: dict = {}
     for value, _, position, detail in scored:
@@ -1333,6 +1335,19 @@ def _project_hits(
                     view.update(id=document.package_record["id"], authority="package")
                 if pin_material:
                     view.update(preview.session_pin())
+                    if match_offsets is not None:
+                        from ._ripgrep import match_read_start
+
+                        # An unmappable offset only drops the read hint; the hit stays.
+                        try:
+                            path = preview.body_resource
+                            material, _ = skill_procedure(path, preview.bundle.content[path])
+                            start = match_read_start(document.fields["body"], material,
+                                                     match_offsets[position])
+                        except (ValueError, KeyError, OSError, TypeError):
+                            start = None
+                        if start is not None:
+                            view["match_read_start"] = start
             if decision_cards:
                 try:
                     reason = mismatch or _decision_links(
@@ -1374,7 +1389,7 @@ def _find_result(query, corpus, query_tokens, applied, matched, items, *,
             "and bodies; not a learned ranking or a claim that material applies.",
             "A match is textual. Read the cited state, applicability and "
             "limitations before relying on an entry.",
-            "Paths are corpus-relative. Use read/resource for a pinned revision.",
+            "Paths are corpus-relative. Use read_args as given for pinned reads.",
         ],
     }
     if applied:
@@ -1406,14 +1421,30 @@ def _ranked_find_source(query, corpus, limit, ranking_policy, project) -> FindSo
 
 
 def pinned_find_source(query, corpus, *, limit, explain, ranking_policy, render=None) -> FindSource:
-    def project(query_tokens, applied, matched, selected, warnings):
+    def project(query_tokens, applied, matched, selected, warnings, *, match_offsets=None):
         items = list(_project_hits(corpus, selected, query_tokens, explain=explain,
-                                   pin_material=True, render=render))
+                                   pin_material=True, render=render, match_offsets=match_offsets))
         result = _find_result(query, corpus, query_tokens, applied, matched, items,
                               pin_material=True, ranking_policy=ranking_policy)
         return _complete_find(result, warnings)
 
-    return _ranked_find_source(query, corpus, limit, ranking_policy, project)
+    def ripgrep(remaining_time):
+        from ._ripgrep import matching_positions
+
+        positions = matching_positions(query, corpus.documents, remaining_time)
+        offsets = dict(positions[:limit])
+        rows = [(0, 0, index, {}) for index in offsets]
+        result = project([], {}, len(positions), rows, [], match_offsets=offsets)
+        for item in result["items"]:
+            item.pop("score", None)
+        result["truncated"] = len(positions) > limit
+        result["limitations"][0] = (
+            "Case-insensitive literal matches in searchable body fields, in corpus order."
+        )
+        return result
+
+    source = _ranked_find_source(query, corpus, limit, ranking_policy, project)
+    return source._replace(ripgrep=ripgrep)
 
 
 def find(

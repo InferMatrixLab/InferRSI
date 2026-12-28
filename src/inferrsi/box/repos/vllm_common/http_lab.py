@@ -112,6 +112,7 @@ _COUNTED_INFERENCE_PATHS = frozenset(
 )
 _FORBIDDEN_BODY = b'{"error":"privileged control route blocked on inference endpoint"}'
 _ISOLATED_BODY = b'{"error":"native HTTP Box control plane is isolated"}'
+_CHECK_WINDOW_BODY = b'{"error":"native HTTP Box check window is active"}'
 _MAX_PROXY_BODY_BYTES = 32 * 1024 * 1024
 
 
@@ -442,8 +443,10 @@ class _InferenceProxy:
         self._active_upstreams: set[socket.socket] = set()
         self._in_flight: set[_ProxyRequestState] = set()
         self._active_stage_id: str | None = None
-        self._stage_completed: dict[str, int] = {}
+        self._stage_admitted = self._stage_completed = self._stage_failed = 0
         self._completed_requests = 0
+        self._check_window_depth = 0
+        self._active_dispatches = 0
         self._closed = False
         proxy = self
 
@@ -454,27 +457,32 @@ class _InferenceProxy:
                 return
 
             def _send_local_error(self, status: int, body: bytes) -> None:
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Connection", "close")
-                self.end_headers()
-                if self.command != "HEAD":
-                    self.wfile.write(body)
                 self.close_connection = True
+                self._headers_sent = True
+                with suppress(OSError):
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(body)
 
             def _handle(self) -> None:
+                self._headers_sent = False
                 if not _is_allowed_inference_route(self.command, self.path):
                     self._send_local_error(403, _FORBIDDEN_BODY)
                     return
-                if proxy._is_isolated():
-                    self._send_local_error(503, _ISOLATED_BODY)
+                rejection = proxy._gate_rejection()
+                if rejection is not None:
+                    self._send_local_error(503, rejection)
                     return
                 route_path = urlsplit(self.path).path
                 count_request = self.command == "POST" and route_path in _COUNTED_INFERENCE_PATHS
                 conn: _UnixHTTPConnection | None = None
                 upstream_sock: socket.socket | None = None
                 req_state: _ProxyRequestState | None = None
+                dispatched = False
                 try:
                     if count_request:
                         # Capture stage ownership at route admission, before _read_request_body
@@ -496,15 +504,20 @@ class _InferenceProxy:
                     if self.command == "POST":
                         headers["Content-Length"] = str(len(body))
 
+                    rejection = proxy._begin_upstream_dispatch()
+                    if rejection is not None:
+                        self._send_local_error(503, rejection)
+                        return
+                    dispatched = True
                     conn = _UnixHTTPConnection(proxy._uds_path, timeout=None)
                     conn.connect()
                     upstream_sock = conn.sock
-                    with proxy._lock:
-                        if proxy._closed:
-                            self._send_local_error(503, _ISOLATED_BODY)
-                            return
-                        if upstream_sock is not None:
-                            proxy._active_upstreams.add(upstream_sock)
+                    rejection = proxy._register_upstream(upstream_sock)
+                    if rejection is not None:
+                        proxy._finish_upstream_dispatch()
+                        dispatched = False
+                        self._send_local_error(503, rejection)
+                        return
                     conn.request(
                         self.command,
                         self.path,
@@ -512,6 +525,8 @@ class _InferenceProxy:
                         headers=headers,
                     )
                     resp = conn.getresponse()
+                    proxy._finish_upstream_dispatch()
+                    dispatched = False
                     content_type = (resp.getheader("Content-Type") or "").lower()
                     content_length = resp.getheader("Content-Length")
                     is_sse = "text/event-stream" in content_type
@@ -534,6 +549,7 @@ class _InferenceProxy:
                     if stream_chunked:
                         self.send_header("Transfer-Encoding", "chunked")
                     self.send_header("Connection", "close")
+                    self._headers_sent = True
                     self.end_headers()
                     self.close_connection = True
                     if self.command == "HEAD":
@@ -665,12 +681,13 @@ class _InferenceProxy:
                                 recorded = True
                                 if req_state is not None:
                                     proxy._record_completed(req_state)
-                except (BrokenPipeError, ConnectionResetError):
-                    self.close_connection = True
                 except (OSError, http.client.HTTPException):
-                    with suppress(OSError):
+                    self.close_connection = True
+                    if not self._headers_sent:
                         self._send_local_error(502, b'{"error":"upstream unavailable"}')
                 finally:
+                    if dispatched:
+                        proxy._finish_upstream_dispatch()
                     if req_state is not None:
                         proxy._exit_counted_request(req_state)
                     if upstream_sock is not None:
@@ -703,10 +720,73 @@ class _InferenceProxy:
         )
         self._thread.start()
 
+    def _gate_rejection_locked(self) -> bytes | None:
+        if self._closed or self._is_isolated():
+            return _ISOLATED_BODY
+        if self._check_window_depth > 0:
+            return _CHECK_WINDOW_BODY
+        return None
+
+    def _gate_rejection(self) -> bytes | None:
+        with self._lock:
+            return self._gate_rejection_locked()
+
+    def _begin_upstream_dispatch(self) -> bytes | None:
+        with self._lock:
+            rejection = self._gate_rejection_locked()
+            if rejection is not None:
+                return rejection
+            self._active_dispatches += 1
+            return None
+
+    def _register_upstream(self, upstream_sock: socket.socket | None) -> bytes | None:
+        with self._lock:
+            rejection = self._gate_rejection_locked()
+            if rejection is not None:
+                return rejection
+            if upstream_sock is not None:
+                self._active_upstreams.add(upstream_sock)
+            return None
+
+    def _finish_upstream_dispatch(self) -> None:
+        with self._lock:
+            if self._active_dispatches > 0:
+                self._active_dispatches -= 1
+                if self._active_dispatches == 0:
+                    self._cond.notify_all()
+
+    @property
+    def check_window_active(self) -> bool:
+        with self._lock:
+            return self._check_window_depth > 0
+
+    def enter_check_window(self) -> None:
+        with self._lock:
+            self._check_window_depth += 1
+
+    def exit_check_window(self) -> None:
+        with self._lock:
+            if self._check_window_depth > 0:
+                self._check_window_depth -= 1
+            self._cond.notify_all()
+
+    def wait_for_dispatches(
+        self, deadline: float, cancellation: Event | None = None
+    ) -> None:
+        with self._lock:
+            while not self._closed and self._active_dispatches > 0:
+                remaining = _remaining(deadline, cancellation)
+                self._cond.wait(timeout=min(0.05, remaining))
+            if self._closed:
+                raise BoxError("in_doubt", "native HTTP inference proxy closed during check")
+            _remaining(deadline, cancellation)
+
     def _enter_counted_request(self) -> _ProxyRequestState:
         with self._lock:
             state = _ProxyRequestState(stage_id=self._active_stage_id)
             self._in_flight.add(state)
+            if state.stage_id is not None:
+                self._stage_admitted += 1
             return state
 
     def _mark_delivering_terminal(self, state: _ProxyRequestState) -> None:
@@ -724,18 +804,19 @@ class _InferenceProxy:
             if not state.counted:
                 state.counted = True
                 self._completed_requests += 1
-                if (
-                    state.stage_id is not None
-                    and state.stage_id == self._active_stage_id
-                    and state.stage_id in self._stage_completed
-                ):
-                    self._stage_completed[state.stage_id] += 1
+                if state.stage_id is not None and state.stage_id == self._active_stage_id:
+                    self._stage_completed += 1
             self._cond.notify_all()
 
     def _exit_counted_request(self, state: _ProxyRequestState) -> None:
         with self._lock:
             state.delivering_terminal = False
             self._in_flight.discard(state)
+            if (
+                not state.counted and state.stage_id is not None
+                and state.stage_id == self._active_stage_id
+            ):
+                self._stage_failed += 1
             self._cond.notify_all()
 
     def begin_stage(self, stage_id: str) -> bool:
@@ -743,23 +824,34 @@ class _InferenceProxy:
             if self._closed:
                 return False
             self._active_stage_id = stage_id
-            self._stage_completed = {stage_id: 0}
+            self._stage_admitted = self._stage_completed = self._stage_failed = 0
             return True
 
-    def finish_stage(self, stage_id: str, deadline: float | None = None) -> int | None:
+    def finish_stage(
+        self, stage_id: str, deadline: float | None = None, *, audit: dict[str, int] | None = None
+    ) -> int | None:
+        # A terminal frame can precede EOF. Audited windows require every admission to exit,
+        # including failed requests that never reached terminal delivery.
         end = monotonic() + 2.0 if deadline is None else deadline
         with self._lock:
             while not self._closed and any(
-                req.stage_id == stage_id and req.delivering_terminal for req in self._in_flight
+                req.stage_id == stage_id and (audit is not None or req.delivering_terminal)
+                for req in self._in_flight
             ):
                 remaining = end - monotonic()
                 if remaining <= 0:
                     break
                 self._cond.wait(timeout=remaining)
-            count = self._stage_completed.pop(stage_id, None)
-            if self._active_stage_id == stage_id:
-                self._active_stage_id = None
-            return count
+            if self._active_stage_id != stage_id:
+                return None
+            self._active_stage_id = None
+            if audit is not None:
+                audit.update(
+                    admitted_requests_delta=self._stage_admitted,
+                    failed_requests_delta=self._stage_failed,
+                    in_flight=sum(req.stage_id == stage_id for req in self._in_flight),
+                )
+            return self._stage_completed
 
     def settled_completed_requests(self, deadline: float | None = None) -> int:
         end = monotonic() + 2.0 if deadline is None else deadline
@@ -781,7 +873,6 @@ class _InferenceProxy:
                 return
             self._closed = True
             self._active_stage_id = None
-            self._stage_completed.clear()
             sockets = list(self._active_upstreams)
             self._cond.notify_all()
         for sock in sockets:
@@ -1493,12 +1584,12 @@ class NativeHttpVllmLab(OwnedLab):
         return self._proxy.begin_stage(stage_id)
 
     def finish_inference_stage(
-        self, stage_id: str, deadline: float | None = None
+        self, stage_id: str, deadline: float | None = None, *, audit: dict[str, int] | None = None
     ) -> int | None:
-        """Settle and return completed HTTP 200 inference requests attributed to ``stage_id``."""
+        """Return stage completions and optionally audit all admissions through handler exit."""
         if self._isolated or self._proxy is None:
             return None
-        return self._proxy.finish_stage(stage_id, deadline=deadline)
+        return self._proxy.finish_stage(stage_id, deadline=deadline, audit=audit)
 
     def completed_inference_requests(self, deadline: float | None = None) -> int | None:
         """Return settled monotonic count of completed HTTP 200 inference responses on base_url."""
@@ -1885,13 +1976,19 @@ class NativeHttpVllmLab(OwnedLab):
             return rejected
 
         self._active_cancellation = cancellation
+        check_proxy = self._proxy if command.operation == "check" else None
+        check_settled = False
+        if check_proxy is not None:
+            check_proxy.enter_check_window()
         try:
             if command.operation == "source":
                 return self._run_source(command, deadline, cancellation)
             if command.operation in MUTATIONS:
                 return self._run_mutation(command, deadline, cancellation)
             if command.operation == "check":
-                return self._run_check(command, deadline, cancellation)
+                reply = self._run_check(command, deadline, cancellation)
+                check_settled = True
+                return reply
             return self._error_receipt(
                 command, "invalid_request", f"unsupported Box operation {command.operation!r}"
             )
@@ -1905,6 +2002,10 @@ class NativeHttpVllmLab(OwnedLab):
             raise BoxError("in_doubt", f"native HTTP control did not settle: {exc}") from exc
         finally:
             self._active_cancellation = None
+            if check_proxy is not None:
+                if not check_settled:
+                    self._isolated = True
+                check_proxy.exit_check_window()
 
     def _run_source(
         self, command: Command, deadline: float, cancellation: Event | None
@@ -1992,34 +2093,63 @@ class NativeHttpVllmLab(OwnedLab):
     ) -> bytes:
         assert self._participants is not None
         name, options = parse_workload(command, native_http=True)
-        self._pause_and_quiesce(deadline, cancellation, allow_abort_escalation=True)
-        external_ids = tuple(f"box-{uuid4().hex}" for _ in options["prompts"])
-        rejected = self._participants.arm(command, external_ids)
-        if rejected is not None:
-            self._resume(deadline, cancellation)
-            return rejected
-        self._resume(deadline, cancellation)
-        failed = False
+        proxy = self._proxy
+        entered = False
+        resumed = False
+        if proxy is not None and not proxy.check_window_active:
+            proxy.enter_check_window()
+            entered = True
         try:
-            output = self._workload(name, options, external_ids, deadline, cancellation)
-        except TimeoutError:
-            raise
-        except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError):
-            output = None
-            failed = True
-        if cancellation is not None and cancellation.is_set():
-            raise TimeoutError("Box check was cancelled")
-        # Pause again before collecting witnesses so SSE [DONE] tails and device sync settle.
-        self._pause_and_quiesce(deadline, cancellation, allow_abort_escalation=failed)
-        if failed:
-            reply, next_identity = self._participants.abort(command)
-        else:
-            reply, next_identity = self._participants.finish(
-                command, output, options["witness_policy"]
+            residual_aborted = self._pause_and_quiesce(
+                deadline, cancellation, allow_abort_escalation=True
             )
-        self._identity = next_identity
-        self._resume(deadline, cancellation)
-        return reply
+            if proxy is not None:
+                proxy.wait_for_dispatches(deadline, cancellation)
+            if residual_aborted:
+                _require(
+                    self._reset_prefix_cache(deadline, cancellation) is True,
+                    "engine did not reset the prefix cache after aborted drain",
+                )
+            external_ids = tuple(f"box-{uuid4().hex}" for _ in options["prompts"])
+            rejected = self._participants.arm(command, external_ids)
+            if rejected is not None:
+                self._resume(deadline, cancellation)
+                resumed = True
+                return rejected
+            self._resume(deadline, cancellation)
+            failed = False
+            try:
+                output = self._workload(name, options, external_ids, deadline, cancellation)
+            except TimeoutError:
+                raise
+            except (OSError, http.client.HTTPException, KeyError, TypeError, ValueError):
+                output = None
+                failed = True
+            if cancellation is not None and cancellation.is_set():
+                raise TimeoutError("Box check was cancelled")
+            post_residual_aborted = self._pause_and_quiesce(
+                deadline, cancellation, allow_abort_escalation=failed
+            )
+            if post_residual_aborted:
+                _require(
+                    self._reset_prefix_cache(deadline, cancellation) is True,
+                    "engine did not reset the prefix cache after aborted drain",
+                )
+            if failed:
+                reply, next_identity = self._participants.abort(command)
+            else:
+                reply, next_identity = self._participants.finish(
+                    command, output, options["witness_policy"]
+                )
+            self._identity = next_identity
+            self._resume(deadline, cancellation)
+            resumed = True
+            return reply
+        finally:
+            if entered and proxy is not None:
+                if not resumed:
+                    self._isolated = True
+                proxy.exit_check_window()
 
     def _workload(
         self,

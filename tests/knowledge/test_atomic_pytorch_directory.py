@@ -7,7 +7,11 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem_root
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -30,20 +34,20 @@ def test_pytorch_replays_original_directory_and_declared_references(tmp_path):
     pinned = root / "release"
     shutil.copytree(RELEASE_ROOT, pinned)
     composition = ATOMS.parent / "compositions/pytorch.json"
-    shutil.copyfile(composition, author / "compositions" / composition.name)
-    descriptor = json.loads(composition.read_bytes())
+    descriptor = stage_historical_composition(composition, author)
     bindings = descriptor["directory_resources"]
     nodes = descriptor["metadata"]["composition"]["nodes"]
     assert bindings.keys() == RELEASE["resources"].keys()
     for logical, node in bindings.items():
         atom_path = ATOMS / (nodes[node]["ref"].removeprefix("checkout:") + ".json")
-        raw = stage_library_atom(atom_path, author, pinned)
-        atom = json.loads(atom_path.read_bytes())
+        raw = stage_historical_atom(atom_path, author, pinned)
+        atom = json.loads((author / "atoms" / atom_path.name).read_bytes())
         assert digest(raw) == RELEASE["resources"][logical]
         if logical in RELEASE["license_scope"]:
             scope = RELEASE["license_scope"][logical]
             assert atom["metadata"]["atom"]["license"] == scope["license"]
             assert scope["source"] in atom["metadata"]["sources"]
+    revise_composition_nodes(author, pinned, descriptor, composition)
 
     destination = root / "installed"
     seal = build_generation(

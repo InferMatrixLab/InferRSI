@@ -662,14 +662,21 @@ class WorkerService:
             **teardown_info,
         }
 
-    def _commit_uninstall_recapture(self, command, details):
-        extra = self._collect_discarded_uninstall_graphs()
-        self._graphs_torn_down = True
-        targets = tuple(
+    def _managed_graph_targets(self) -> tuple[str, ...]:
+        targets = dict.fromkeys(
             f"{change.module.module.__name__}:{target}"
             for change in self.plan[0]
             for target in (*change.plan.codes, *change.plan.additions)
         )
+        for mod_name, managed in self.endpoint.log.modules.items():
+            for target in managed.registered_bindings:
+                targets.setdefault(f"{mod_name}:{target}", None)
+        return tuple(targets)
+
+    def _commit_uninstall_recapture(self, command, details):
+        extra = self._collect_discarded_uninstall_graphs()
+        self._graphs_torn_down = True
+        targets = self._managed_graph_targets()
         native = self._jit_mutation_bindings()
         site_keys = tuple(
             site
@@ -690,11 +697,7 @@ class WorkerService:
             details["graphs"]["triton"] = self._jit_mutation_proof(native, counts)
 
     def _commit_graphs(self, command, details):
-        targets = tuple(
-            f"{change.module.module.__name__}:{target}"
-            for change in self.plan[0]
-            for target in (*change.plan.codes, *change.plan.additions)
-        )
+        targets = self._managed_graph_targets()
         native = self._jit_mutation_bindings()
         site_keys = tuple(
             site
@@ -988,7 +991,12 @@ class WorkerExtension:
                 raise BoxError("restart_required", "native Box requires one DP/PP/context group")
         graph_factory = getattr(self.box_backend, "graph_recapture", None)
         graphs = graph_factory(self, config) if native_http and graph_factory is not None else None
-        if config.auto_bind_modules and (graphs is not None or not native_http):
+        allow_pd_decode_graphs = (
+            graphs is not None and getattr(config, "pd_role", None) == "kv_consumer"
+        )
+        if config.auto_bind_modules and (
+            not native_http or (graphs is not None and not allow_pd_decode_graphs)
+        ):
             raise BoxError("restart_required", "runtime Box binding requires native eager serving")
         if graphs is None:
             self.box_backend.validate_worker(self, config)
@@ -1085,7 +1093,10 @@ class WorkerExtension:
         if (
             not service.native_http
             or not service.config.auto_bind_modules
-            or service.graphs is not None
+            or (
+                service.graphs is not None
+                and getattr(service.config, "pd_role", None) != "kv_consumer"
+            )
             or service.endpoint._isolated
             or service.observation is not None
             or service.prepared is not None

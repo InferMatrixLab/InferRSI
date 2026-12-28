@@ -3,7 +3,9 @@
 from .decoders import decode_profile
 from .decoders.kineto import summarize
 from .summary import (
+    MAX_EXPECTED_RANKS,
     CrossRankArchiveSummary,
+    CrossRankRankSet,
     ProfileSummary,
     project,
     select_trace,
@@ -12,6 +14,8 @@ from .summary import (
 
 __all__ = [
     "CrossRankArchiveSummary",
+    "CrossRankRankSet",
+    "MAX_EXPECTED_RANKS",
     "ProfileSummary",
     "decode_profile",
     "project",

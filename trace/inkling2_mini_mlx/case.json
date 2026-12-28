@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "case_id": "inkling2_mini_mlx",
+  "name": "Inkling 2 Mini on MLX",
+  "kind": "exploratory",
+  "entrypoint": "rsi_mlx.py",
+  "artifacts": [
+    "rounds/r1/score-evolve.json",
+    "rounds/r2/score-evolve.json",
+    "rounds/r2/score-holdout.json",
+    "rounds/r3/score-evolve.json",
+    "rounds/r3/score-holdout.json",
+    "rounds/r4/score-evolve.json",
+    "rounds/r4/score-holdout.json"
+  ]
+}

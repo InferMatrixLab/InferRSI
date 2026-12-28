@@ -154,7 +154,7 @@ def test_reject_published_source_outside_default_history(release_repo):
 
 @pytest.mark.parametrize("name,allowed", [
     ("src/inferrsi/knowledge/data/example.json", True), ("README.md", True),
-    ("evidence/run/results.json", False), (".github/workflows/release.yml", False),
+    ("trace/evidence/run/results.json", False), (".github/workflows/release.yml", False),
     ("../outside", False),
 ])
 def test_sdist_boundary(tmp_path, name, allowed):

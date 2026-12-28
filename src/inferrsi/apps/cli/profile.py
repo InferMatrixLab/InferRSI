@@ -1,6 +1,38 @@
 """Read-only offline profiling operations."""
 
+import argparse
 from pathlib import Path
+
+
+class _SingleExpectedRanksAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            raise argparse.ArgumentError(self, "may only be specified once")
+        setattr(namespace, self.dest, values)
+
+
+def _parse_expected_ranks(raw: str) -> list[int]:
+    from ...harness.profiler.summary import MAX_EXPECTED_RANKS
+
+    if not isinstance(raw, str):
+        raise ValueError("--expected-ranks must be a comma-separated list of rank IDs")
+    tokens = raw.split(",")
+    if len(tokens) > MAX_EXPECTED_RANKS:
+        raise ValueError(f"--expected-ranks accepts at most {MAX_EXPECTED_RANKS} entries")
+    ranks: list[int] = []
+    seen: set[int] = set()
+    for part in tokens:
+        token = part.strip(" ")
+        if not token or not (token.isascii() and token.isdigit()):
+            raise ValueError(
+                f"invalid --expected-ranks entry {part!r}: expected non-negative ASCII integer"
+            )
+        value = int(token, 10)
+        if value in seen:
+            raise ValueError(f"duplicate expected rank {value} in --expected-ranks")
+        seen.add(value)
+        ranks.append(value)
+    return ranks
 
 
 def add_parser(commands):
@@ -25,6 +57,15 @@ def add_parser(commands):
         "--cross-rank",
         action="store_true",
         help="Include clock-safe cross-rank summary for multi-trace archive captures",
+    )
+    summarize.add_argument(
+        "--expected-ranks",
+        action=_SingleExpectedRanksAction,
+        default=None,
+        help=(
+            "Comma-separated expected rank IDs for --cross-rank using the exact IDs recorded "
+            "in the traces (no global/subgroup rank conversion; e.g. 0,1)"
+        ),
     )
     compare = actions.add_parser("compare", help="Compare two planned sets of retained repeats")
     compare.add_argument("--directory", type=Path, required=True)
@@ -152,8 +193,16 @@ def report(args):
     from ...harness.records.profile_evidence import DecoderVersion, raw_limit
 
     cross_rank = bool(getattr(args, "cross_rank", False))
+    raw_expected_ranks = getattr(args, "expected_ranks", None)
+    if raw_expected_ranks is not None and args.diagnosis_draft:
+        raise ValueError("--expected-ranks cannot be combined with --diagnosis-draft")
     if cross_rank and args.diagnosis_draft:
         raise ValueError("--cross-rank cannot be combined with --diagnosis-draft")
+    if raw_expected_ranks is not None and not cross_rank:
+        raise ValueError("--expected-ranks requires --cross-rank")
+    expected_ranks = (
+        _parse_expected_ranks(raw_expected_ranks) if raw_expected_ranks is not None else None
+    )
 
     if args.source:
         import hashlib
@@ -176,7 +225,7 @@ def report(args):
     if cross_rank:
         from ...harness.profiler.summary import summarize_archive
 
-        cross_rank_summary = summarize_archive(summary)
+        cross_rank_summary = summarize_archive(summary, expected_ranks=expected_ranks)
     ledger = bounded_json(args.ledger, 16 << 20) if args.ledger else None
     # Legacy Chrome overviews omit the decoder version. Add it only for attribution.
     attribution_summary = summary

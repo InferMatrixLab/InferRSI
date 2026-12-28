@@ -817,7 +817,7 @@ def test_profile_first_round_chart_uses_paired_speedup(tmp_path):
     assert chart["references"][0]["value"] == 200
     page = write_dashboard(tmp_path).read_text(encoding="utf-8")
     assert 'id="baseline-title"' in page and 'id="temporal-chart"' not in page
-    assert page.count("<svg") == 1
+    assert page.split('id="native-evidence"', 1)[1].count("<svg") == 1
 
 
 @pytest.mark.parametrize("gain,target", [
@@ -892,7 +892,8 @@ def test_dashboard_can_be_regenerated(tmp_path):
 def test_performance_charts_precede_story_and_candidate_details(tmp_path):
     write_json(tmp_path / "run.lock.json", {})
     html = write_dashboard(tmp_path).read_text(encoding="utf-8")
-    main = html.split("<main>", 1)[1].split("</main>", 1)[0]
+    native = html.split('id="native-evidence"', 1)[1]
+    main = native.split("<main>", 1)[1].split("</main>", 1)[0]
     sections = ["Performance trend · all candidates",
                 "Results and stages over time · all candidates", "Optimization story",
                 "Candidate details"]

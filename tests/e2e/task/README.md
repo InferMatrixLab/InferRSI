@@ -8,12 +8,19 @@ The agent submits `round` and `final` requests through a local relay. The pytest
 process runs those InferRSI commands with access to the NPU, while Codex edits
 the candidate in its workspace sandbox.
 
-Use the checked-in `qwen-image-21-turbo-agent.json` directly. Pytest looks for
+Each Omni job selects its checked-in task JSON. Pytest looks for
 vLLM-Omni at `/workspace/vllm-omni`, under the working directory or InferRSI
 repository, then next to the InferRSI repository. For other locations, set
 `INFERRSI_E2E_PROJECT`. Pytest creates a temporary run directory and generates
 `intake.json`, `acceptance.yaml`, the protocol, and the reference guard in that
 directory. The local acceptance file supplies the gates without a GitHub Issue.
+
+Each Omni job streams redacted service stdout and stderr to Buildkite and
+appends them to `buildkite-artifacts/*_server.log` across baseline, profiling,
+candidate and final measurements. Each section identifies the attempt and
+scenario. If startup fails, the log includes available device memory counters
+and recent CANN errors from that scenario. Memory is sampled after the failure
+and may already reflect worker cleanup. Pytest output stays in the console.
 
 | Key | Value |
 |---|---|
@@ -24,9 +31,10 @@ directory. The local acceptance file supplies the gates without a GitHub Issue.
 | `session` | Managed campaign source includes, instructions, workload, sampling and budget. The driver supplies the Omni Bench metric and quality contract, plus the checkout, intake, protocol and commands. |
 | `intake` | Task objective, framework, optimization plane and backend. The driver supplies shared intake fields from the session and benchmark settings. |
 | `agent_command` | Argv for a real agent that reads the prompt from stdin and runs in the editable checkout. |
-| `agent_timeout_seconds` | Optional override for the agent process timeout. Managed runs default to `session.max_minutes` converted to seconds. |
+| `agent_timeout_seconds` | Optional additional timeout for the agent. It cannot extend the remaining session budget. |
 | `model` | Hugging Face `repo_id` and optional `revision`. The test reuses or downloads one snapshot and supplies it as `INFERRSI_E2E_MODEL_SNAPSHOT`. |
 | `device` | Device `model` and positive integer `count` for managed runs. The test derives the RSI device scope from these fields. The runner allocates the devices. |
+| `final_accuracy` | Optional independent image regression on the verified final candidate. A skipped or incomplete test blocks delivery. |
 
 ## Qwen-Image 2.1 Turbo on one Ascend A2 card
 
@@ -55,13 +63,28 @@ The task freezes `--enable-cpu-offload` for both the baseline and candidate
 servers on A2.
 
 Each performance evaluation compares the measured mean end-to-end latency
-and request throughput with the verified local baseline. Both drivers read
+and request throughput with the verified local baseline. The project driver reads
 the primary metric, final improvement floor and regression tolerance from
 `omni_bench.performance_gate`. Every scenario must meet the primary floor
 and every metric must stay within the regression tolerance.
-The quality phase checks that the frozen pytest cases collect. The
-measurement phase requires complete, successful requests at both scenarios.
-Image quality requires a separately approved evaluation.
+The sequential session uses `--quality-order after_performance`. The
+`quality.requests_complete` check reads the current attempt's measured
+receipts and requires all requests to succeed in both scenarios. It makes
+no claim about the generated images.
+After a verified candidate completes the independent performance retest,
+including when it misses the performance target, the project driver runs the pinned A2 Turbo
+`run_ci.sh ... accuracy` against the selected source before CI acceptance
+or publication. The rolling image also uses the pinned tests, while the
+engine comes from the rolling candidate. The reference worker alone uses Diffusers
+0.42.0. The upstream test compares a seeded T2I RGBA render with an independent
+reference. It does not verify image editing. The prefixed `accuracy.json`
+records the thresholds, metrics and verdict. On failure or timeout the job
+also uploads the redacted native server log as `*_accuracy-server.log` when
+available. The JSON references this artifact or reports why it is missing.
+A skipped test, missing evidence or timeout blocks delivery. The raw campaign
+export covers performance and request completion. The final retest and
+optimization metrics JSON files record the performance and accuracy verdicts
+separately. Both must pass for delivery.
 
 The exploratory session requires a zero per-step floor. A candidate must
 strictly improve the retained score. The score is one plus the smallest
@@ -69,86 +92,229 @@ positive fractional primary gain when all scenarios improve within the
 guardrails, and one otherwise. The frozen `protocol.target_value` applies
 the configured floor to the independent final retest against the original
 baseline. Diagnostic profiles are collected separately before each edit.
-Both drivers collect diagnostic traces one scenario at a time. If pytest fails,
+The project driver collects diagnostic traces one scenario at a time. If pytest fails,
 a report is incomplete or the kernel timings are unusable, only the affected
 scenario gets one replay within the original deadline. A second failure
 stops the run. The profile log includes profiler warnings and errors plus
 redacted pytest output from the retry. Timed measurements never use this retry.
 
-Both drivers ask the agent to evaluate multiple approaches before editing.
+The project driver uses the Harness deadline from session start. Baseline
+measurement, agent work and all profile attempts share the search window.
+When only `session.final_reserve_seconds` remains, pytest stops the search
+and checks whether the retained candidate can be independently retested.
+
+The project driver asks the agent to evaluate multiple approaches before editing.
 When pytest restarts Codex in an InferRSI session, it includes the latest
 session feedback and bounded, redacted summaries from previous calls.
 Repeated profile requests reuse evidence only for the same round, reference
 epoch and retained source. A submission consumes that evidence even if the
-candidate is rejected. Both image variants fetch full revision history.
+candidate is rejected.
 
-Direct Codex can use up to three agent calls per retained snapshot if the
-agent returns no new patch. Retries start from a clean copy of that snapshot
-and reuse its profile. Only measured candidates consume round slots.
-The driver passes the last eight attempts with redacted summaries and
-measured outcomes to subsequent calls. Empty attempts still spend wall time
-and tokens. Compare agent costs separately from measured candidate counts.
-After three empty attempts, it stops searching and retests the best available patch, if any.
+### Candidate errors in both test groups
 
-### Nightly comparison
+Before requesting a measurement, both drivers check changed Python files
+with Ruff in isolated mode. Syntax errors, new undefined names and new
+references to unbound locals go back to the agent without using a round.
+Both drivers check new top-level imports of vLLM submodules against the
+installed package layout without loading the engine.
+Optional imports and imports already present in the retained source are exempt.
+Omni can reuse the current profile for these corrections. The packaged
+driver gives each retry a fresh workspace containing the retained edits.
 
-The rolling group uses the current upstream main by default with the 0.35
-image. The three RSI Test jobs share a pinned checkout and the compatible
-0.31.0 image matching the baseline's NPU CI Dockerfile. The pinned jobs
-share the dependency constraints in `tests/e2e/direct-codex-constraints.txt`.
-Each job requests one card. The runner reserves distinct cards
-and waits when none are available. The four jobs may run concurrently.
+The drivers share traceback attribution and feedback. A measured candidate
+failure uses one round and cannot replace the retained version. A Python
+programming error or tensor input error must trace back to an edited line.
+For failures inside `torch.nn`, the drivers track the nearest model call
+site across PyTorch frames. A missing module or symbol must be named by the
+failing import on the edited line.
 
-The pinned fork is a common starting point for the three RSI Test jobs.
-Compare each candidate only against its own measured baseline. Results from
-this fork cannot establish a gain on current upstream main. Record the approved
-reference, its owner and the measured revision before publishing any claim.
+An edit can also break an unchanged consumer in the same file. Qwen-Image
+HTTP requires the same caller, failing frame, exception type and message
+in both performance and accuracy startup logs for this case. It compares
+message hashes locally and returns only the error type and source location.
+The task binds both logs and the patch to the attempt. A single failed
+launch at an unchanged line cannot establish this attribution.
 
-| Job | CI rule |
-| --- | --- |
-| Rolling image build and agent | `qwen-a2-nightly` |
-| Pinned image build and both InferRSI agents | `qwen-a2-baseline` |
-| Direct Codex | `qwen-a2-direct-codex` |
+Unrelated dependencies, out-of-memory errors and ambiguous runtime failures
+still block the run. Omni also recognizes tensor device mismatches.
+Its relay requires the agent
+to restore the exact comparison parent and record a reason before resuming.
+The next round profiles the retained version again. Missing evidence alone,
+timeouts, unconfirmed cleanup and reference drift never authorize a retry.
 
-Both CPU image builds and all four tests read the same `INFERRSI_E2E_CI_POLICY_JSON` secret (schema version 1).
-The CPU builds require Python 3 and access to this secret. They read `upstream_repository` and
-`upstream_ref` (default `refs/heads/main`) from the selected rule and pass only
-the public HTTPS URL and branch name from that rule to Docker. Include the mirror prefix in that URL when using a mirror.
-Direct Codex selects `rules.qwen-a2-direct-codex` via `INFERRSI_E2E_CI_RULE`.
-Set `enabled` and `expires_at` on that rule.
-Choose exactly one of `inferrsi_branch` (all commits on that trusted branch)
-or `inferrsi_commit` (one revision). Restrict build sources and creators
-through Buildkite Secret access policies. The RSI Test jobs share the full
-vLLM-Omni SHA in `INFERRSI_E2E_OMNI_COMMIT`. Direct Codex verifies that the
-image checkout matches this SHA and that it is reachable from the selected
-branch recorded in the image. All three jobs share the image source declared
-in `qwen-a2-baseline`. Direct Codex checks the checkout's origin and branch
-against that rule. Optional source fields on the direct rule must also match.
-Use the launch scope from the pinned baseline's own preflight, set `upstream_repository` to the
-exact RSI Test Git URL and `upstream_ref` to
-`refs/heads/baseline/qwen-image-2.1-turbo-basic-1024`. Rules without
-`upstream_ref` continue to require upstream main. Branch authorization trusts pipeline
-changes on that branch, including changes to the selected upstream SHA.
+If a packaged session is blocked with no pending work or unconfirmed cleanup,
+the driver attempts to export the recorded steps before reporting the failure.
+Step acceptance stays null when there are no assessed steps. The export
+does not run a final retest or change the verdict.
 
-Direct Codex caps each baseline, candidate and retest measurement at the
-smaller of `session.evaluation_timeout_seconds` and the remaining phase budget.
-Profiling and agent edits share the search deadline.
+### MiniCPM-o 4.5 on two Ascend 910B2 devices
 
-Direct Codex runs three independent baseline/candidate pairs in AB/BA/AB
-order. It compares the median per-sweep metrics. Baseline spread is the range
-divided by the median for each scenario's primary metric. If the largest
-spread exceeds the improvement floor, every scenario must beat that spread
-or the verdict is INCONCLUSIVE. See `*_direct-final.json` for the samples or
-interruption reason and `*_optimization-metrics.json` for the shared summary.
+With `NIGHTLY=1`, the real-agent group runs `minicpmo-4-5-agent-a2` by default.
+It uses the rolling Omni image and the `910B2_2` queue.
+The deployment hook owns allocation. The repository hook forwards its
+comma-separated physical IDs. The upstream Turn configuration places the Thinker on device 1
+and a Talker and Code2Wav replica on each device.
 
-```bash
-export INFERRSI_TEST_AGENT_TASK=tests/e2e/task/qwen-image-21-turbo-agent.json
-export INFERRSI_E2E_PROJECT=/work/vllm-omni
-INFERRSI_E2E_PREPARE_INTAKE=1 python -m pytest -sv --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
-# Supply a trusted policy containing the prepared launch digest.
-INFERRSI_E2E_CI_RULE=qwen-a2-nightly INFERRSI_E2E_CI_POLICY_JSON="$(cat /path/to/ci-policy.json)" \
-  python -m pytest -sv --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
-```
+The Omni image installs `step-audio2==1.0.0` for the `cosyvoice2` classes loaded
+from MiniCPM's `flow.yaml`. Do not install `stepaudio2-minicpmo` alongside it.
+The offline build check imports the four flow classes, CAMPPlus, Whisper and
+WavLM and runs a small English WER check. The dataset and scoring weights
+use the shared Hugging Face cache at runtime.
+
+The upstream two-card Turn case uses 1,088 English Seed-TTS requests at C64.
+Keep speculative decoding and measure TTFT at the first streamed text delta.
+Use the upstream two-device Turn deployment, including the benchmark's
+KV cache settings and per-stage batch limits. The runner freezes these
+settings for the local baseline, all candidates and the independent retest.
+The `a3` in the upstream case name identifies the source workload.
+The reference is measured on the same 910B2 pair as the candidates.
+The agent aims to halve mean audio RTF.
+The independent retest must reduce mean audio RTF by at least 5% against the
+local baseline. Mean audio TTFP must not increase. Audio throughput and request
+throughput must not decrease. Per-round profiling runs separately from timing.
+The C64 runner scores all requests with Whisper large-v3 and WavLM base-plus
+on logical NPU 0. After measurement, `quality.seed_tts_passed` checks every
+scored sample against the committed initial baseline. Mean WER must not
+increase and mean speaker similarity must not decrease. Missing scores or
+incomplete request coverage block acceptance. This check reuses the same
+receipts without launching the model again.
+Each diagnostic replay disables scoring and skips the assertion
+that the model accepted speculative tokens. Speculative decoding stays enabled.
+The full C64 measurement requires token acceptance on the configured stage.
+The driver profiles Thinker, Talker and Code2Wav one stage at a time on one
+running service. Each stage receives the same eight-request replay
+(`profiling.requests` per stage). Stopping a stage saves raw traces before
+the next stage starts. Once upstream pytest exits and all stage reports
+pass validation, the driver parses each worker separately with torch_npu.
+`profiling.replicas` sets the expected worker count per stage and defaults
+to one. All five workers must provide positive kernel time in the same
+attempt. A collection or parsing failure retries the affected scenario once
+within the original deadline. `profile-<evidence-id>.log` includes stage and
+worker labels and bounded parser error excerpts. Timed runs omit profiling.
+When `INFERRSI_E2E_PR_FORK`
+is set, `minicpmo-4-5-agent-a2-publish` downloads only this experiment's
+manifest and patch and publishes a draft independently of Qwen-Image.
+
+### Packaged benchmarks in RSI Test
+
+Both groups run pytest. The rolling project entry is `test_agent_optimization.py`.
+The packaged entry is `test_benchmark_optimization.py`. For Qwen4 it invokes
+`inferrsi benchmarks run qwen4-35b-ttft-npu prepare-baseline` and passes
+the verified trial and service identity to the optimization session.
+
+With `NIGHTLY=1`, both tasks below run by default. Set `BENCHMARK_TASKS`
+to one task name to run only its four jobs, or to an empty string to skip
+the packaged group. The Qwen4 search measures its own baseline.
+
+Each task has four jobs. Strong uses the pipeline's `INFERRSI_CODEX_MODEL`,
+weak uses the shared weak model in `test-nightly.yml`. Set different models.
+Both need `INFERRSI_CODEX_BASE_URL` and access to the `YIBU_API_KEY` secret.
+The controller owns the packaged session, up to four rounds and independent final.
+Direct Codex gets the task, retained source and measurement feedback with
+managed knowledge off. The RSI arm also retrieves guidance with Find and Read.
+Both use the same task evaluator. Neither publishes an upstream PR.
+
+Before measuring the baseline, both arms check that the read-only Codex shell
+can find Git, Python and basic system tools by name. Only the image's Python
+and system tool directories are added to the shell's search path.
+The RSI arm also runs an offline `inferrsi find` against the mounted checkout
+before loading the model. This checks Git 2.45+ and knowledge catalog access.
+The probe discards the results and runs outside the optimization session.
+Each round replays the retained source separately under Ascend msprof.
+The replay covers startup as well as inference. Its summed operator durations
+may overlap and are diagnostic only. The agent must cite the current evidence
+ID before proposing a cumulative patch. Each job uploads a redacted agent log,
+metrics with a stop reason, and a prefixed `round-profile-<round>.json` per replay.
+The runner retries missing operator timings once and streams measurement logs.
+A target hit does not stop search. All four rounds run before independent
+retesting of the best retained candidate when the budget and execution permit.
+If search is interrupted, only a session eligible for finalization with a
+retained candidate can fall back to retesting. Pending work goes through
+session recovery before continuing. Unconfirmed cleanup blocks further work.
+
+The agent first returns a plain-text diagnosis of at most 4096 characters.
+For each proposal the driver gives Codex a writable, disposable copy of
+the retained source, with Git metadata outside the writable directory.
+Codex edits the engine and supplies its hypothesis and strategy. The driver
+generates the cumulative Git diff and encodes it as a Python string literal
+in `candidate.py`. Each stage gets up to three attempts
+within its original deadline. Overlong diagnoses, embedded patches, invalid
+JSON, missing or blank fields and unchanged proposals trigger corrective
+feedback before a round is submitted. The driver applies each proposed diff
+to the original commit in a temporary Git index. A malformed diff or a tree
+identical to the baseline or retained candidate goes back to the agent
+without consuming a measurement round.
+
+After three consecutive unchanged proposals the agent reanalyzes the current
+profile and chooses a different optimization direction. The source has not
+changed, so this uses the same trace. Each new measurement round still starts
+with a fresh profile. Only RSI repeats the knowledge search and, when it finds
+a match, reads guidance for the new diagnosis. The driver submits only the
+references from the diagnosis that produced the edit.
+
+Each round allows up to three directions with three edits attempted per
+direction. Reanalysis and further edits share the first edit's one-hour
+deadline and preserve the final retest reserve. The metrics record exhausted
+directions in `empty_proposals`. If all directions produce no change, the
+stop reason is `no_engine_changes`. The driver independently retests an
+eligible retained candidate or leaves the run inconclusive if none exists.
+Each job uploads a redacted `*_agent.log` alongside
+its metrics, including rejected response diagnostics.
+
+| Task | Queue | Preparation |
+| --- | --- | --- |
+| `vllm-omni-qwen-image-npu` | 910B4_1 | The CPU build prepares the packaged HTTP image. Each job loads the pinned snapshot from the shared HF cache and uses CPU offload. |
+| `qwen4-35b-ttft-npu` | 910B4_2 | The image build resolves the installed vLLM-Ascend revision. Each job measures its own reference with the gates in `tests/e2e/qwen4_ttft/acceptance.json`. |
+
+Each task has an independent CPU image build and SWR cache. Qwen4 uses the
+dedicated A2 `qwen4-35b-a3b` image. The build checks the Qwen4 tool and
+reasoning parsers and MoE config registration without allocating NPUs.
+The Qwen4 build
+records the pushed digest in Buildkite metadata. Its four jobs pull by digest
+and pass the same immutable image identifier to the benchmark.
+Each job saves benchmark metrics and observed Codex usage in
+`buildkite-artifacts/<task>_<date>_<step>_optimization-metrics.json`.
+For both RSI and Direct Codex, `rounds` is the count of settled rounds.
+Each entry in `attempts` identifies the round, candidate, diagnostic profile,
+selection outcome and evaluator verdict. Selection describes the decision at
+that round and does not imply independent acceptance. Inspect
+`attempts[].measurements[].benchmark_metrics` for the measured values.
+
+- Qwen-Image records median `baseline_s` and `candidate_s`, percentage
+  reduction, speedup, SSIM and PSNR.
+- Qwen4 records `cases[]` by concurrency. Each case compares `baseline` and
+  `candidate` TTFT, TPOT, end-to-end latency and Needle recall and includes
+  `observed_speedup` and `ttft_improvement_pct`.
+
+Rejected candidates retain their measurements. If the evaluator obtained no
+measurements, the list is empty. The separate `final` object contains the
+independent retest. Settled rounds remain in the report on handled failures.
+When `session final` returns exit code 2 with a structured `blocked` status,
+the driver still records the final assessment and exports the session before
+failing the job. Check `session_state`, `final.reason` and the measured
+values to distinguish a guardrail rejection from a missed performance target.
+
+### Rolling vLLM-Omni group
+
+The image uses vLLM-Omni main unless a reachable commit is supplied. Both
+image builds read the Turbo suite repository and revision from the packaged
+HTTP manifest. No Buildkite policy JSON or separate preparation run is needed.
+
+The repository pre-command hook requests a Buildkite OIDC token for the
+Omni project step. The mounted Git checkout must contain the exact commit
+in the signed build claims. Pytest verifies the signature using Buildkite's
+public keys, checks the job identity, and reads the step and its task from
+that commit. Only trusted jobs on the infermatrixlab/inferrsi pipeline should
+have access to the required secrets. The job must reach
+`https://agent.buildkite.com/.well-known/jwks` and start the InferRSI session
+before the two-hour token expires. Image pulls and model downloads count
+toward this window. Missing or invalid identity stops automatic launch.
+
+The driver prepares the intake and creates a temporary launch rule for that
+job and scope. InferRSI checks the clean upstream main checkout, frozen
+runner and launch scope. The rule file is removed after startup. The
+authorization artifact records job provenance and digests without the token.
+Local interactive sessions still use the regular project approval workflow.
 
 After the independent retest passes, the test writes
 `delivery/vllm-omni-optimization.patch`. Apply it with
@@ -203,50 +369,10 @@ docker build --build-arg ASCEND_BASE_IMAGE=<a2-runtime-image> \
 If the runner's PyPI downloads time out, pass an approved mirror via
 `--build-arg PIP_INDEX_URL=<mirror-url>`.
 
-Run on an Ascend A2 host with a compatible driver and one reserved NPU.
-Set `A2_DEVICE_IDS` to the reserved device ID. The device and driver
-mounts follow the [vLLM-Omni NPU container guide](https://docs.vllm.ai/projects/vllm-omni/en/latest/getting_started/installation/npu/).
-Mount the InferRSI checkout and a persistent Hugging Face cache. Use a writable
-vLLM-Omni checkout in the image or mount one for local testing.
-Provide agent authentication through the runner environment without storing
-credentials in the image or task JSON.
-The per-container seccomp and AppArmor options below allow Bubblewrap to create
-its user and mount namespaces on the trusted A2 runner. Codex still applies its
-workspace sandbox to agent commands.
-
-```bash
-: "${A2_DEVICE_IDS:?Set the reserved Ascend A2 device IDs}"
-IFS=, read -r -a ids <<< "$A2_DEVICE_IDS"
-devices=()
-for id in "${ids[@]}"; do
-  devices+=(--device "/dev/davinci$id")
-done
-docker run --rm --shm-size=64g "${devices[@]}" \
-  --security-opt seccomp=unconfined \
-  --security-opt apparmor=unconfined \
-  -e CANHAZGPU_HOST_SOCKET=/run/canhazgpu/host.sock \
-  --mount type=bind,src=/run/canhazgpu,dst=/run/canhazgpu \
-  --device /dev/davinci_manager --device /dev/devmm_svm --device /dev/hisi_hdc \
-  -v /usr/local/dcmi:/usr/local/dcmi:ro \
-  -v /usr/local/bin/npu-smi:/usr/local/bin/npu-smi:ro \
-  -v /usr/local/Ascend/driver/lib64:/usr/local/Ascend/driver/lib64:ro \
-  -v /usr/local/Ascend/driver/version.info:/usr/local/Ascend/driver/version.info:ro \
-  -v /etc/ascend_install.info:/etc/ascend_install.info:ro \
-  --mount "type=bind,src=$PWD,dst=/workspace/inferrsi,readonly" \
-  --mount "type=volume,src=inferrsi-hf-cache,dst=/opt/hf-cache" \
-  -e HF_HOME=/opt/hf-cache \
-  -e HF_TOKEN \
-  -e YIBU_API_KEY -e INFERRSI_CODEX_BASE_URL -e INFERRSI_CODEX_MODEL \
-  -e INFERRSI_TEST_AGENT_TASK=/workspace/inferrsi/tests/e2e/task/qwen-image-21-turbo-agent.json \
-  -e INFERRSI_E2E_PREPARE_INTAKE \
-  -e INFERRSI_E2E_CI_POLICY_JSON -e INFERRSI_E2E_CI_RULE \
-  inferrsi-agent-e2e:a2 \
-  python3 -m pytest -sv --basetemp=/tmp/inferrsi-e2e tests/e2e/test_agent_optimization.py
-```
-
-CI can execute the same command against a prebuilt image. The image uses the
-mounted InferRSI source so each job tests its own checkout. Task model weights
-are resolved at runtime and reused through the mounted cache.
+Run the automated project driver through the trusted Buildkite steps.
+The checkout and shared model cache are mounted by the queue presets.
+For local optimization follow the project intake and approval instructions
+in [the task intake guide](../../../docs/guides/task-intake.md).
 
 ## Buildkite Nightly
 
@@ -262,21 +388,35 @@ with the Buildkite build ID. The test step waits for that push and pulls the
 same tag through the Docker plugin and executes pytest directly.
 After the test container exits, the A2 job removes its local build tag if no
 container references the image. This leaves the registry tags and shared cache intact.
-The build also publishes an inline layer cache under the shared
-`build-cache-arm64` tag in the same repository. Subsequent CPU runners can
-reuse matching layers from that tag. Keep it available for future builds.
+Each build imports and publishes an inline layer cache in the same SWR
+repository. Keep the following tags available across builds.
+
+| Job | Runtime or toolchain cache | Final image cache |
+| --- | --- | --- |
+| Omni | Included in the final image | `build-cache-arm64` |
+| Qwen-Image HTTP | `build-cache-arm64-rsi-test-base` | `build-cache-arm64-rsi-test` |
+| Qwen4 TTFT | `build-cache-arm64-qwen4-ttft-base` | `build-cache-arm64-qwen4-ttft` |
+
+Each job uses its own intermediate image tag. The HTTP job caches verified
+downloads and installs them offline. The standalone HTTP Dockerfile still
+accepts pre-staged inputs by default. BuildKit also keeps pip downloads on
+each builder. These downloads stay local even when image layers are shared
+through SWR. A new builder can reuse published layers but needs to download
+packages for a changed layer. If configured, `PIP_INDEX_URL` is passed as a
+BuildKit secret. The Git upgrade runs after the expensive dependency steps.
+
 Configure registry authentication on the agents. For Huawei Cloud SWR, inject
-`SWR_USERNAME` and `SWR_PASSWORD` as host-side runner secrets. The `cpu` and
-`910B4_1` presets run the repository's SWR login plugin before their commands,
-including the CPU publication step. Set these secrets
+`SWR_USERNAME` and `SWR_PASSWORD` as host-side runner secrets. The `cpu`
+preset includes SWR login. All A2 queue presets include Docker, SWR login
+and local image cleanup. Set these secrets
 with permissions appropriate for each job. Existing runner registry logins
 also work when both secrets are unset. Set the image repository in the build
-environment so it is available when the pipeline is uploaded. Device and mount paths must match
-the assigned `910B4_1` test agent.
-The agent hook reserves one Ascend device. The repository pre-command hook
-exports the reserved ID as `ASCEND_VISIBLE_DEVICES` so Ascend Docker Runtime
-mounts that device. The A2 job lets CANN enumerate the single mounted NPU
-using its container-local device ID.
+environment so it is available when the pipeline is uploaded. Device and
+mount paths must match the assigned test agent.
+The agent hook reserves one device for `910B4_1` and two devices for
+`910B4_2` (Qwen4) or `910B2_2` (MiniCPM). The repository pre-command hook
+exports the reserved IDs as `ASCEND_VISIBLE_DEVICES` so Ascend Docker Runtime
+mounts those devices. CANN enumerates them using container-local IDs.
 The hardware preset mounts the shared A2 model cache `/data/nvme1/models`
 at `/opt/hf-cache`
 and sets `HF_HOME` inside the container. All agents in the queue must expose the
@@ -287,7 +427,6 @@ same host cache path.
 | `INFERRSI_E2E_IMAGE_REPOSITORY` | Writable registry repository without a tag, such as `registry.example.com/inference/inferrsi-a2-e2e`. |
 | `ASCEND_BASE_IMAGE` | Optional approved base image override. The Buildkite build defaults to `quay.io/atlas-ci/vllm-ascend:v0.35.0`. |
 | `INFERRSI_E2E_OMNI_COMMIT` | Optional full 40-character vLLM-Omni commit SHA. If unset, the build resolves the latest upstream `main`. For a pinned commit the build also fetches upstream main's commit history for authorization. |
-| `INFERRSI_E2E_CI_POLICY_JSON` | Rule collection shared by all four Qwen jobs. Grant access through Buildkite Secret access policies. |
 | `INFERRSI_CODEX_BASE_URL`, `INFERRSI_CODEX_MODEL` | API base URL and model ID for a custom Responses API provider. Set both to select the provider at runtime. |
 | `HF_TOKEN` | Buildkite Secret for Hugging Face model downloads when the shared cache misses. |
 | `YIBU_API_KEY` | Buildkite Secret used by the Codex agent's Yibu provider. |
@@ -295,7 +434,7 @@ same host cache path.
 | `GH_TOKEN`, `INFERRSI_PR_GIT_NAME`, `INFERRSI_PR_GIT_EMAIL` | Buildkite Secrets declared only by the publishing job selected when `INFERRSI_E2E_PR_FORK` is set. The identity supplies Author, Committer and DCO sign-off in the resulting commit. |
 
 The project session calls `inferrsi benchmarks run omni-http-e2e` for snapshot
-measurement, upstream pytest collection and the diagnostic replay. The task
+measurement, measured request and quality checks, and the diagnostic replay. The task
 keeps its upstream case selection and per-scenario acceptance in the frozen protocol.
 
 Metric JSON filenames use `<task>_<YYYYMMDD>_<step>_<report>.json`. The task
@@ -303,42 +442,33 @@ is the JSON filename without its extension. The date is fixed at test start
 in Beijing time (UTC+8). Local runs without a Buildkite step key omit the
 step segment. The publication manifest keeps its fixed name `publication.json`.
 
-The Buildkite test job uploads `*_optimization-metrics.json` after campaign export.
-It contains hash-verified upstream scalar measurements from the baseline, rounds
+Both job types write `timing` in `*_optimization-metrics.json`, including on
+handled failures. `total_seconds` covers the test run, excluding image build
+and artifact upload. `optimization_seconds` covers agent work and orchestration
+outside timed measurement calls. `performance_seconds` is the sum of
+`baseline_seconds`, `round_seconds`, `resume_seconds` and `final_seconds`,
+including service startup and cleanup. Do not add this subtotal twice.
+Separate fields cover profiling, standalone accuracy, export and other work.
+The ordered `events` list records exclusive seconds per call. Accuracy performed
+inside a packaged evaluator is included in its measurement time.
+The Omni report contains hash-verified upstream scalar measurements from the baseline, rounds
 and final retest, along with per-scenario percentage changes and ratios. The final
 speedup is the smallest primary metric ratio across verified accepted retest
 samples. A latency ratio divides baseline time by candidate time. The report
 also includes the Benchmark step-acceptance summary.
 `*_agent-usage.json` records observed Codex input, cached input and output tokens
 across completed turns. It reports partial coverage and leaves the complete
-session total unset when a started turn has no usage. The raw agent log still
-goes through the existing redaction path.
+session total unset when a started turn has no usage. Both Omni and RSI Test
+upload redacted logs as `<task>_<YYYYMMDD>_<step>_agent.log` using the same
+prefix as the corresponding optimization metrics.
 
 A task's optional `profiling` section enables a separate baseline diagnostic run.
 Its `requests` field caps diagnostic requests per load point. The diagnostic
 runner sets warmups to zero so these are the only captured requests. Profile summaries
-are passed to the agent before the first candidate. Changing this section changes
-the frozen launch inputs, so prepare and review the launch digest again.
-
-Prepare the launch with `INFERRSI_E2E_PREPARE_INTAKE=1` in an A2 container using
-the job's paths and options. The job selects a named rule from the appropriate
-Buildkite Secret. Use `schema_version: 1` and a `rules` mapping. Each rule
-specifies `enabled` and `expires_at` as a UTC timestamp or explicit `null`.
-Set `enabled: false` to revoke a rule.
-
-- **Rolling rule.** Set `qwen-a2-nightly.launch_scope_sha256` to the reviewed
-  `ci_launch_scope_sha256` and set `upstream_repository` to the trusted Git
-  repository URL. Leave `INFERRSI_E2E_OMNI_COMMIT` unset to use the current
-  upstream main commit, or set it to a specific commit reachable from upstream
-  main. Both use the same rule. RSI checks the clean checkout against the
-  build-time main history and freezes the actual source and runner. The selected
-  case configuration and the rest of the launch constraints stay bound.
-  Refresh the authorization when those constraints change.
-- **Fixed rule.** To review a single resolved launch, use `launch_sha256` with
-  the reviewed `ci_launch_sha256` and pin `INFERRSI_E2E_OMNI_COMMIT`.
+are passed to the agent before the first candidate. Each run freezes the selected profile settings.
 
 Buildkite Secret access policies control access for the scheduled and manual
-jobs. Grant scheduled builds from protected `main` access to the policy, HF,
+jobs. Grant scheduled builds from protected `main` access to HF,
 Yibu and SWR Secrets. To test a trusted PR, temporarily add its exact
 `refs/pull/<number>/head` branch, the `ui` build source and an authorized
 creator or team to those Secrets. Start the manual build with `NIGHTLY=1`

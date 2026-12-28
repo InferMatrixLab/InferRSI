@@ -10,7 +10,11 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -37,19 +41,19 @@ def vllm_rlt_finalization_installation(tmp_path_factory):
     release = _io_path(root / "release")
     shutil.copytree(RELEASE_ROOT, release)
     spec_file = ATOMS.parent / "compositions" / f"{NAME}.json"
-    shutil.copyfile(spec_file, author / "compositions" / spec_file.name)
-    spec = json.loads(spec_file.read_bytes())
+    spec = stage_historical_composition(spec_file, author)
     nodes = spec["metadata"]["composition"]["nodes"]
     assert spec["directory_resources"].keys() == RELEASE["resources"].keys()
 
     for logical, label in spec["directory_resources"].items():
         ref = nodes[label]["ref"]
         atom = ATOMS / f"{ref.removeprefix('checkout:')}.json"
-        raw = stage_library_atom(atom, author, release)
+        raw = stage_historical_atom(atom, author, release)
         assert digest(raw) == RELEASE["resources"][logical]
 
     guide_atom = ATOMS / f"{NAME}.guide.json"
-    stage_library_atom(guide_atom, author, release)
+    stage_historical_atom(guide_atom, author, release)
+    revise_composition_nodes(author, release, spec, spec_file)
 
     target = root / "installed"
     generation = build_generation(

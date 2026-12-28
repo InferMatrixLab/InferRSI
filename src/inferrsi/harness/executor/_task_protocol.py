@@ -183,7 +183,10 @@ def run_task_protocol(
     raise TaskProtocolError(error["kind"], f"{error['type']}: {error['message']}")
 
 
-def prepare_task_protocol(source: Path, destination: Path, arguments: list[str]) -> dict:
+def prepare_task_protocol(
+    source: Path, destination: Path, arguments: list[str], *,
+    shared_resources: tuple[Path, ...] = (),
+) -> dict:
     """Validate task arguments and freeze the resources used by subsequent operations."""
     path = source / "optimization.py"
     if not path.is_file():
@@ -193,6 +196,15 @@ def prepare_task_protocol(source: Path, destination: Path, arguments: list[str])
     if any(path.is_symlink() for path in source.rglob("*")):
         raise ValueError("Task resources must be regular files")
     shutil.copytree(source, destination, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    # Apps supplies shared dependencies. Keep them inside the same frozen manifest
+    # as task-owned files without allowing either source to shadow the other.
+    for resource in shared_resources:
+        if resource.is_symlink() or not resource.is_file():
+            raise ValueError("Shared task resources must be regular files")
+        target = destination / resource.name
+        if target.exists():
+            raise ValueError(f"Duplicate task resource: {resource.name}")
+        shutil.copyfile(resource, target)
     frozen = {path.relative_to(destination).as_posix(): sha256(path)
               for path in destination.rglob("*") if path.is_file()}
     # The validated bytes are the frozen bytes that every later operation must match.

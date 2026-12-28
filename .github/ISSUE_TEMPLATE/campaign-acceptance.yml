@@ -8,7 +8,7 @@ body:
     attributes:
       value: |
         Pattern: acceptance issue **before** feature work. Verdicts: `PASS` / `FAIL` / `INCONCLUSIVE` only.
-        Evidence tree: `evidence/<campaign-id>/` with `plan/`, `results/`, `patch/`, `validator/`.
+        Evidence tree: `trace/evidence/<campaign-id>/` with `plan/`, `results/`, `patch/`, `validator/`.
   - type: textarea
     id: progress
     attributes:
@@ -78,7 +78,7 @@ body:
       label: Gate checklist (frozen before runs)
       description: Validators, e2e scenarios, numeric bars
       value: |
-        - [ ] Validators frozen under evidence/.../validator/
+        - [ ] Validators frozen under trace/evidence/.../validator/
         - [ ] E2E scenario defined (not microbench-only for latency claims)
         - [ ] ...
     validations:
@@ -88,10 +88,10 @@ body:
     attributes:
       label: Evidence paths
       value: |
-        plan: evidence/<campaign-id>/plan/
-        results: evidence/<campaign-id>/results/
-        patch: evidence/<campaign-id>/patch/
-        validator: evidence/<campaign-id>/validator/
+        plan: trace/evidence/<campaign-id>/plan/
+        results: trace/evidence/<campaign-id>/results/
+        patch: trace/evidence/<campaign-id>/patch/
+        validator: trace/evidence/<campaign-id>/validator/
     validations:
       required: true
   - type: dropdown
@@ -112,4 +112,4 @@ body:
       description: Text external PRs should copy (issue link + SHAs + artifact paths)
       placeholder: |
         Acceptance: this issue. Baseline <baseline-sha>, candidate <candidate-sha>.
-        Artifacts: evidence/<campaign-id>/results/
+        Artifacts: trace/evidence/<campaign-id>/results/

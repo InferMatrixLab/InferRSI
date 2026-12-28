@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/planning/assess-serving-preemption/SKILL.md",
         "sha256": "7167ef93338f5acdf2eab867372748259bfd7cfc8480ea7ddefe166882e04570"
       },
@@ -61,26 +61,26 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:assess-serving-preemption.original.navigation",
-          "revision": "sha256:4373a627ad5a6ca50506c4d8b731e624543aac0c6c106228d8cba2ea699d9b0a"
+          "revision": "sha256:2f256b46592e96faafea06c2821e97212171a98d71dd465a0810b2cdfb9ae087"
         },
         "decision": {
           "ref": "checkout:assess-serving-preemption.original.decision",
-          "revision": "sha256:427226a886f7339d2ae0215507b5694382456ec88f4d669950687b0641f2a8a3"
+          "revision": "sha256:b862a65ab3aaa586485eb7c96d29687a61ed8c11b98627abc6a945334e06f32c"
         },
         "procedure": {
           "ref": "checkout:assess-serving-preemption.original.procedure",
-          "revision": "sha256:e076afd927c4ad4cf5cd13fd5c91e43159d6365cd4b53e8f2c3985fdc68289c7",
+          "revision": "sha256:5cae62e1db073bcd2f972bce142bedb0895a93c2af29dc7eb374cab9e82d01c1",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:assess-serving-preemption.original",
-          "revision": "sha256:7dc6795afb74eeb849ecce8966c39ca020bc9a519aab7ff1f5e6e6971d7cebb0"
+          "revision": "sha256:5b45605e7dabfac03ffac893808c0765b74d8d9ec2c4a76a265e0f1c09b62da8"
         },
         "source-notes": {
           "ref": "checkout:assess-serving-preemption.source-notes",
-          "revision": "sha256:66201e830d69ce537cd060f7b782c7e2149e1f177edc399704de0bab0e1ed8af"
+          "revision": "sha256:efc9068f38e6a083a7a31403ef0fc30e7b03ae2841f9099bed7aa650f69c268f"
         }
       },
       "routes": {

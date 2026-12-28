@@ -134,22 +134,6 @@ def test_profiling_method_needs_no_claim_of_device_performance():
     assert all(row["evidence"] for row in actions["split-traces"]["requires"])
 
 
-def test_upstream_review_keeps_trial_payloads_with_the_source_project():
-    review = "vllm_omni.common.diffusion.upstream_review_gates"
-    body, actions = _read(review, "action", backend="cuda")
-    assert b"campaign" not in body.lower()
-    item = actions["link-evidence"]
-    assert "with the source project" in item["text"] and "digest" in item["text"]
-    assert {r["id"] for r in item["requires"]} == {
-        "source-identity", "output-ownership", "final-checks", "revision-pair",
-    }
-    refs = [source for row in item["requires"] for source in row["evidence"]]
-    assert refs and all(len(source["content_sha256"]) == 64 for source in refs)
-    assert {r["id"] for r in actions["freeze-evaluator"]["requires"]} == {
-        "independent-evaluator", "revision-pair",
-    }
-
-
 def test_mxfp8_conversion_advice_is_bound_to_the_reviewed_engine():
     target = dict(model="MiniMax-H3", backend="cuda")
     for version in ("0.29.0", "0.30.0"):
@@ -197,29 +181,6 @@ def test_qwen_tts_visible_only_for_the_reviewed_model_and_backend(record, action
         for dtype in ("BF16", "FP16"):
             _, items = _read(identity, "mechanism", dtype=dtype, **target)
             assert set(items) == requirements | ({"snake-dispatch"} if dtype == "BF16" else set())
-
-
-def test_audio_diagnostics_keep_archived_failures_scoped_to_fish_guidance():
-    identity = "vllm_omni.cuda.audio.concurrency_scaling_state_and_overlap"
-    target = dict(model="fishaudio/drama-3", backend="cuda")
-    _, actions = _read(identity, "action", **target)
-    assert len(actions) == 42
-    for action in actions.values():
-        report, = (source for source in action["evidence"]
-                   if source["url"].endswith("/diagnostic-lessons.md"))
-        assert "INCONCLUSIVE" in report["locator"]
-        assert report["commit"] in report["url"]
-        assert report["content_sha256"] == (
-            "e102d4f08ad6d67dee5c061c6cc1685e70b097fb936b81dbf0ec6d50abbc68e7"
-        )
-        assert any("B300 diagnostics, lines " in limit for limit in action["limitations"])
-    assert "652–662" in actions["align-padding-history"]["limitations"][0]
-    assert "zero replacements" in actions["count-replacements"]["limitations"][0]
-    assert len(actions["check-mixed-state"]["evidence"]) == 3
-    for purpose in ("effect", "quality"):
-        _read(identity, purpose, expect_absent=True, **target)
-    _, other = _read(identity, "action", model="MiniMax-H3", backend="cuda")
-    assert not other
 
 
 @pytest.mark.parametrize(("identity", "action", "basis"), [
@@ -278,10 +239,6 @@ def test_mlx_action_keeps_its_backend_and_both_implementation_constraints(slug, 
 
 
 @pytest.mark.parametrize(("slug", "action", "basis", "invariant"), [
-    ("bounded_windowed_replay", "check-keep", {"retention", "guards", "ring-size"},
-     b"keep_tokens >= window_size + max_backtracking_tokens"),
-    ("speculative_verification_budget", "sweep-cost", {"prefix", "objective", "minimum"},
-     b"empty curve"),
     ("zero_overhead_deferred_scheduling", "audit-overlap", {"order", "stale", "default"},
      b"EngineArgs"),
 ])

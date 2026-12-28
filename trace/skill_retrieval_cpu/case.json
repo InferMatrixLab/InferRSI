@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "skill_retrieval_cpu",
+  "name": "CPU skill retrieval profile",
+  "kind": "diagnostic",
+  "entrypoint": "capture_cpu.py",
+  "artifacts": []
+}

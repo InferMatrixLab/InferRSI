@@ -17,10 +17,10 @@ git show v0.1.4:tests/fixtures/kv_reclamation/candidate.py
 
 ## What was kept
 
-- [CPU contract and replay qualification](../evidence/kv-reclamation-20261030/README.md)
-- [October 30 actor qualification](../evidence/kv-actor-qualification-20261030/README.md)
-- [October 31 actor qualification](../evidence/kv-actor-qualification-20261031/README.md)
-- [Live pilot inputs and results record](../evidence/kv-live-pilot-20261031/results/README.md)
+- [CPU contract and replay qualification](../trace/evidence/kv-reclamation-20261030/README.md)
+- [October 30 actor qualification](../trace/evidence/kv-actor-qualification-20261030/README.md)
+- [October 31 actor qualification](../trace/evidence/kv-actor-qualification-20261031/README.md)
+- [Live pilot inputs and results record](../trace/evidence/kv-live-pilot-20261031/results/README.md)
 
 The bundles retain eleven references to removed paths. Resolve those paths at
 `v0.1.4`. To verify the retained hashes, run `python -m tools.evidence.validate_evidence`.
@@ -30,7 +30,7 @@ The bundles retain eleven references to removed paths. Resolve those paths at
 The qualification receipts cover software and scripted controls. The frozen
 live pilot records inputs and an unexecuted pair. It contains no completed arm,
 per-arm outcome, A/A variance or efficacy verdict. The
-[budget record](../evidence/kv-live-pilot-20261031/plan/second-attempt-budget.json)
+[budget record](../trace/evidence/kv-live-pilot-20261031/plan/second-attempt-budget.json)
 records reserved upper bounds and contains no observed spend.
 
 Both authorized live attempts on 2026-10-31 ended `INCONCLUSIVE`. The second

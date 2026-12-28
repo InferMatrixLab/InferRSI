@@ -4,11 +4,11 @@ Skill evaluation measures discovery, correct application and task outcomes for a
 exact knowledge revision. It is separate from the numeric engine-performance
 evaluator and from InferRSI's L0–L4 system-validation ladder.
 
-The first [real-client pilot report](../../../evidence/skill-eval-v1-20261021/README.md)
+The first [real-client pilot report](../../../trace/evidence/skill-eval-v1-20261021/README.md)
 includes per-trial answers, retained development failures, discovery observations
 and CPU-only replay of the frozen verifier. Its conclusions apply to that
 selected task family, skill revisions and client/model configuration.
-Its [order corrigendum](../../../evidence/skill-eval-v1-20261021/README.md#order-corrigendum--2026-10-22)
+Its [order corrigendum](../../../trace/evidence/skill-eval-v1-20261021/README.md#order-corrigendum--2026-10-22)
 records the historical 4/2/0 first-position imbalance. Recorded elapsed differences
 are observations with order/cache/provider-drift confounding, not causal skill
 effects; a time-effect study needs a separately authorized frozen plan and budget.
@@ -30,6 +30,7 @@ unchanged.
 - **Local evaluators:** Choose a [configured comparison](skill-eval-comparison.md) or a [local engineering run](local-skill-evaluation.md).
 - **Independent reviewers:** Use the [reviewer qualification](skill-eval-reviewer-qualification.md) and [cloud replay](skill-eval-cloud-replay.md) procedures.
 - **Paid-run operators:** Follow the [budget rules](skill-eval-budget-core.md) and [full-context controls](skill-eval-full-context.md). The [#215 deployment](skill-eval-deployment-215.md) and [expired #253 authorization](skill-eval-historical-job.md) record historical runs.
+- **Direct Yibuapi evaluations:** Follow the [direct Yibuapi preflight](skill-eval-yibuapi-preflight.md) for read-agent provider setup, and use [incident quarantine](skill-eval-quarantine.md) for a verified stop.
 
 ## Conditions and outcomes
 

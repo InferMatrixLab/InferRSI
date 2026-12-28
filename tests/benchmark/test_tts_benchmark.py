@@ -66,7 +66,7 @@ def events(pcm=None, terminal="stop"):
     return result
 
 
-def prepared(tmp_path, concurrencies=(1,)):
+def prepared(tmp_path, concurrencies=(1,), **gate_overrides):
     root = tmp_path / "prepared"
     tts.prepare(
         root,
@@ -79,6 +79,7 @@ def prepared(tmp_path, concurrencies=(1,)):
             "max_speaker_drop": 0.02,
             "max_duration_change_pct": 5,
             "max_ttfa_regression_pct": 10,
+            **gate_overrides,
         },
     )
     return root
@@ -270,6 +271,10 @@ def make_comparison(tmp_path, concurrencies):
         cohort["wall_seconds"] *= 0.5
         cohort["metrics"] = tts.summarize(cohort["requests"], cohort["wall_seconds"])
     tts.write(after / "result.json", document)
+    return scored_comparison(tmp_path, plan, before, after)
+
+
+def scored_comparison(tmp_path, plan, before, after):
     quality = {"scorer_id": "synthetic-fixture-v1"}
     for side, directory in (("baseline", before), ("candidate", after)):
         quality[side] = [
@@ -287,10 +292,106 @@ def make_comparison(tmp_path, concurrencies):
     return plan, before, after, path
 
 
+def _audio_trial(plan, directory, frames, elapsed, ttfa):
+    # Collect real WAV files, then set deterministic client timings.
+    pcm = (struct.pack("<hh", 1000, -1000) * ((frames + 1) // 2))[: 2 * frames]
+    with service(events(pcm)) as url:
+        doc = tts.collect(plan, directory, endpoint=url, model="synthetic-model", timeout=2)
+    assert doc["status"] == "collected"
+    cohort, = doc["cohorts"]
+    for row in cohort["warmups"] + cohort["requests"]:
+        row["elapsed_seconds"] = elapsed
+        row["chunks"][0]["seconds"] = 0.01
+        row["chunks"][1]["seconds"] = row["ttfa_seconds"] = ttfa
+        tts.write(directory / (row["id"] + ".json"), row)
+    cohort["wall_seconds"] = len(cohort["requests"]) * (elapsed + 0.01)
+    cohort["metrics"] = tts.summarize(cohort["requests"], cohort["wall_seconds"])
+    tts.write(directory / "result.json", doc)
+
+
+@pytest.mark.parametrize(
+    ("frames", "elapsed", "minimum", "expected"),
+    [
+        # A 5% duration limit permits 22,800 through 25,200 samples.
+        (22799, 0.5, 10, "FAIL"),
+        (22800, 0.5, 10, "PASS"),
+        (22801, 0.5, 10, "PASS"),
+        (25199, 0.5, 10, "PASS"),
+        (25200, 0.5, 10, "PASS"),
+        (25201, 0.5, 10, "FAIL"),
+        # One second of audio keeps RTF numerically equal to elapsed time.
+        (24000, 0.899999999, 10, "PASS"),
+        (24000, 0.9, 10, "PASS"),
+        (24000, 0.900000001, 10, "FAIL"),
+        (24000, 0.999989999, 0.001, "PASS"),
+        (24000, 0.999990000, 0.001, "PASS"),
+        (24000, 0.999990001, 0.001, "FAIL"),
+        (24000, math.nextafter(1.0, 0.0), 1e-13, "PASS"),
+        (24000, 1.0, 1e-13, "FAIL"),
+        (24000, 1.0, 0, "FAIL"),
+    ],
+)
+def test_duration_and_rtf_limits(tmp_path, capsys, frames, elapsed, minimum, expected):
+    plan = prepared(tmp_path, min_improvement_pct=minimum)
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    _audio_trial(plan, base, 24000, 1.0, 0.04)
+    _audio_trial(plan, cand, frames, elapsed, 0.04)
+    trials = scored_comparison(tmp_path, plan, base, cand)
+    result = tts.assess(*trials)
+    assert result["verdict"] == expected, result["reasons"]
+    assert (result["speedup"] is None) == (expected == "FAIL")
+    assert_cli_assessment(trials, capsys, result, 0 if expected == "PASS" else 1)
+
+
+@pytest.mark.parametrize("gate", ["error_rate", "speaker_similarity", "ttfa"])
+@pytest.mark.parametrize("outside", [False, True])
+def test_quality_and_first_audio_limits(tmp_path, capsys, gate, outside):
+    plan = prepared(
+        tmp_path, max_error_rate_increase=0.076, max_speaker_drop=0.174, max_ttfa_regression_pct=20
+    )
+    base, cand = tmp_path / "base", tmp_path / "cand"
+    # In milliseconds, 12 * 1.2 rounds below the exact 14.4 ms limit.
+    _audio_trial(plan, base, 24000, 1.0, 0.012)
+    ttfa = 0.0144 if gate == "ttfa" else 0.012
+    if outside and gate == "ttfa":
+        ttfa += 1e-9
+    _audio_trial(plan, cand, 24000, 0.5, ttfa)
+    trials = scored_comparison(tmp_path, plan, base, cand)
+    if gate != "ttfa":
+        scores = tts.read(trials[-1])
+        delta = 1e-9 if outside else 0
+        before, after = (0.141, 0.217 + delta) if gate == "error_rate" else (0.325, 0.151 - delta)
+        scores["baseline"][0][gate] = before
+        scores["candidate"][0][gate] = after
+        tts.write(trials[-1], scores)
+    result = tts.assess(*trials)
+    assert result["verdict"] == ("FAIL" if outside else "PASS"), result["reasons"]
+    assert_cli_assessment(trials, capsys, result, 1 if outside else 0)
+
+
 def test_offline_assessment_recomputes_ratio(comparison):
     result = tts.assess(*comparison)
     assert result["verdict"] == "PASS"
     assert result["speedup"] == pytest.approx(2)
+
+
+@pytest.mark.parametrize("side", ["baseline", "candidate"])
+@pytest.mark.parametrize("name", ["c1-r0.wav", "c1-w0.wav"])
+def test_truncated_wav_is_inconclusive(comparison, capsys, side, name):
+    directory = comparison[1] if side == "baseline" else comparison[2]
+    wav = directory / name
+    original = wav.read_bytes()
+    # Cover the RIFF header, the fmt chunk and the start of the PCM body.
+    for size in range(49):
+        wav.write_bytes(original[:size])
+        report = tts.assess(*comparison)
+        assert (report["verdict"], report["speedup"]) == ("INCONCLUSIVE", None), size
+        assert_cli_assessment(comparison, capsys, report, 2)
+
+    wav.write_bytes(original)
+    report = tts.assess(*comparison)
+    assert report["verdict"] == "PASS"
+    assert_cli_assessment(comparison, capsys, report, 0)
 
 
 def test_missing_audio_quality_is_inconclusive(comparison):

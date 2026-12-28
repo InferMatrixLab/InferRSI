@@ -47,12 +47,12 @@ weights, logos or upstream code.
    local organization mark and provenance following [branding](branding.md); the InferRSI banner
    identifies InferRSI and is not a shared engine logo.
 4. For each acceptance campaign, copy the existing
-   [four-segment evidence template](../../evidence/_template/) into the engine.
+   [four-segment evidence template](../../trace/evidence/_template/) into the engine.
    Preserve the segment names and describe the engine's own runners/validators.
 
    ```bash
    mkdir -p <engine-checkout>/evidence/<campaign-id>
-   cp -R <inferrsi-checkout>/evidence/_template/. <engine-checkout>/evidence/<campaign-id>/
+   cp -R <inferrsi-checkout>/trace/evidence/_template/. <engine-checkout>/evidence/<campaign-id>/
    ```
 
    Baseline/candidate pins, frozen gates, workload and numeric thresholds belong
@@ -129,7 +129,7 @@ The canonical contract is
 [InferMatrixLab/recipe, schema version 1](https://github.com/InferMatrixLab/recipe/blob/main/schemas/recipe.schema.json).
 Update that schema, its documentation and this template together when changing
 the interface. For Workbench experiments, follow the
-[quickstart](../quickstart.md) and [evidence template](../../evidence/_template/).
+[quickstart](../quickstart.md) and [evidence template](../../trace/evidence/_template/).
 
 - Keep every top-level and nested key from this template. Use a snake_case task
   name and the actual backend string; backend names are not a closed enum.
