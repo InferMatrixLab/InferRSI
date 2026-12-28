@@ -1148,6 +1148,22 @@ def unsettled_s4_window(plan, record):
             or execution.get("failed_stage") == "median_ci")
 
 
+def service_final_source(root, plan, state, attempt_id, target, *, operator=None):
+    """Recheck a retained acceptance without making it the session's local parent."""
+    source = next((row for row in state["attempts"] if row["attempt_id"] == attempt_id), None)
+    if (not source or source["kind"] != "round" or source["role"] != "candidate"
+            or attempt_id not in state["accepted_attempt_ids"]
+            or source["assessment"]["verdict"] != "PASS"
+            or source["reference_epoch"] != state["reference_epoch"]
+            or source["conditions"] != state["conditions"]
+            or source["protocol_path"] != state["protocol_path"]
+            or any(source[key] != target[key] for key in (
+                "revision", "candidate_id", "protocol_path", "reference_epoch"))
+            or service_settlement_reason(root, plan, state, source, operator=operator)):
+        return None
+    return service_choice(source, source["execution"])
+
+
 def service_settlement_reason(root, plan, state, record, *, operator=None, task_checks=None):
     """Recheck the evidence needed to settle this attempt's verdict."""
     kind = record["kind"]
@@ -1183,6 +1199,14 @@ def service_settlement_reason(root, plan, state, record, *, operator=None, task_
     if kind == "baseline":
         return None
     selected = state["best"] if kind == "final" else None
+    if kind == "final" and "source_attempt_id" in record:
+        source = service_final_source(
+            root, plan, state, record["source_attempt_id"], record, operator=operator,
+        )
+        if (not source or source["parent_reference_at_acceptance"] != record["parent"]
+                or source != record.get("selected_at_final")):
+            return "unverifiable_selected_attempt_binding"
+        selected = None
     reason = service_references_reason(
         root, plan, state, record["parent"], record["initial"], selected, operator=operator,
     )

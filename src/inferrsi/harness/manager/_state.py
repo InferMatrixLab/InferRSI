@@ -20,7 +20,7 @@ from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _l1_timing as timing
 from ..evaluator import _screening, reference_guard
-from ..evaluator.service_evidence import service_round_choice
+from ..evaluator.service_evidence import service_final_source, service_round_choice
 from ..executor import TaskProtocolError, _service_snapshot_git, candidates
 from ..executor._ordinary import validate_frozen_files
 from ..indexer import find as indexer_find
@@ -37,7 +37,7 @@ from . import _async_round as async_round
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
 from . import _direction_policy as direction_policy
-from . import _l1_manifest, _round_worker
+from . import _l1_manifest, _round_worker, _service_controller
 from . import _l1_round as l1_round
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
@@ -3077,7 +3077,7 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
         **{k: plan[k] for k in ("baseline_rule", "s4_policy") if k in plan},
         "planned_rounds": plan["round_limit"],
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
-        "selected_candidate": state["best"],
+        "selected_candidate": (state["final"] or {}).get("selected_at_final", state["best"]),
         "selection": plan["selection"],
         **_service_final_view(state, stage),
         "final_attempts": _service_final_attempts(state),
@@ -3783,6 +3783,7 @@ def service_command(root, request, *, ranking_policy_for=None):
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
         _, live_control = _control(root)
+        target = _service_controller.admission(root, live_control, request)
         live_pending = async_round.live_async_pending(root, live_control)
         if live_pending and not (
             getattr(request, "cancel_static_check", None)
@@ -4149,6 +4150,13 @@ def service_command(root, request, *, ranking_policy_for=None):
             if end_search:
                 admission = admission or "search_ended"
             selected = state["best"]
+            if target is not None:
+                selected = service_final_source(
+                    root, plan, state, target["attempt_id"], target,
+                    operator=stages.operator_verifier(plan),
+                )
+                if not selected:
+                    raise ValueError("target_changed")
             source = (
                 service_io.safe_path(root, selected["path"])
                 if selected
@@ -4174,8 +4182,8 @@ def service_command(root, request, *, ranking_policy_for=None):
         )
         prepared.mkdir(parents=True)
         protocol_path = "frozen/protocol" if transition else state["protocol_path"]
-        if kind == "final" and state["best"] is not None:
-            protocol_path = state["best"]["protocol_path"]
+        if kind == "final" and selected is not None:
+            protocol_path = selected["protocol_path"]
         if repaired_protocol:
             candidates.retain(repaired_protocol, prepared / "protocol", fingerprint=False)
             protocol_path = relative + "/protocol"
@@ -4235,6 +4243,11 @@ def service_command(root, request, *, ranking_policy_for=None):
             "contexts": list(state["contexts"]),
             "admission_failure": admission,
         }
+        if getattr(request, "dispatch_id", None) is not None:
+            pending["dispatch_id"] = request.dispatch_id
+        if kind == "final" and target is not None:
+            pending["source_attempt_id"] = selected["attempt_id"]
+            pending["selected_at_final"] = selected
         if refs is not None:
             pending["knowledge_refs"] = refs
         pending.update(stages.binding(state, plan))
