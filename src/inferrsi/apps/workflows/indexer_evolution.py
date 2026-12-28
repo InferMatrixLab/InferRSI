@@ -217,6 +217,14 @@ def _summarize_dev_baseline(report: Mapping) -> dict:
     }
 
 
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    # Never let a later value silently replace a receipt or proposal field.
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate provider JSON key")
+    return result
+
+
 def _evolver_usage(usage: object) -> dict[str, int] | None:
     if usage is None:
         return None
@@ -352,7 +360,7 @@ def make_openai_compatible_provider(
         with _open_provider_request(
             request, timeout=timeout_seconds, direct_only=direct_only,
         ) as response:
-            raw = json.loads(response.read().decode("utf-8"))
+            raw = json.loads(response.read().decode("utf-8"), object_pairs_hook=_unique_object)
         if not isinstance(raw, dict):
             raise ValueError("Expected a provider response object")
         session_id = raw.get("id")
@@ -365,7 +373,9 @@ def make_openai_compatible_provider(
         # A confirmed, billed completion can still contain an unusable proposal.
         native_receipt = receipt.copy()
         try:
-            proposal = json.loads(raw["choices"][0]["message"]["content"])
+            proposal = json.loads(
+                raw["choices"][0]["message"]["content"], object_pairs_hook=_unique_object,
+            )
             _check_evolver_envelope(proposal)
         except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
             if usage is None:
