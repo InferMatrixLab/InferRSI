@@ -578,6 +578,13 @@ def _ticket_owned_relpaths(ticket: dict) -> list[str]:
     )
 
 
+def _ticket_reserved_relpaths(ticket: dict) -> list[str]:
+    """Frozen literal globs stay reserved even if the work tree later reverts."""
+    if _ticket_globs_are_literal(ticket):
+        return list(ticket.get("globs") or [])
+    return _ticket_owned_relpaths(ticket)
+
+
 def _freeze_ticket_globs(ticket: dict, owned: list[str]) -> bool:
     """Persist exact owned paths so later in-glob writes cannot join drain."""
     if not owned or _ticket_globs_are_literal(ticket):
@@ -610,7 +617,7 @@ def _ownership_clash(campaign_dir: Path, ticket: dict, owned: list[str]) -> list
     for other in _live_tickets(campaign_dir):
         if other.get("ticket_id") == ticket.get("ticket_id"):
             continue
-        other_owned = set(_ticket_owned_relpaths(other))
+        other_owned = set(_ticket_reserved_relpaths(other))
         clash.update(mine & other_owned)
     return sorted(clash)
 

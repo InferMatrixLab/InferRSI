@@ -522,6 +522,39 @@ class ContinuousLaneAPITests(unittest.TestCase):
                 served = serve_continuous_lane_ticket(camp, a["ticket"]["ticket_id"])
             self.assertIn("ok", served, served)
 
+    def test_charged_literal_globs_stay_reserved_after_revert(self) -> None:
+        """A charged ticket keeps frozen path ownership even if the file reverts."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(
+                    lanes=[
+                        {"id": "L_a", "globs": ["*"]},
+                        {"id": "L_b", "globs": ["*"]},
+                    ]
+                ),
+                seed,
+                camp,
+            )
+            a = claim_continuous_lane_ticket(camp, "L_a")
+            b = claim_continuous_lane_ticket(camp, "L_b")
+            work_a = Path(a["ticket"]["work_tree"])
+            work_b = Path(b["ticket"]["work_tree"])
+            (work_a / "score.txt").write_text("80\n")
+            charged = mark_measure_budget_started(camp, a["ticket"]["ticket_id"])
+            self.assertTrue(charged["ok"], charged)
+            self.assertEqual(charged["ticket"]["globs"], ["score.txt"])
+            (work_a / "score.txt").write_text("100\n")
+            (work_b / "score.txt").write_text("70\n")
+            served_b = serve_continuous_lane_ticket(camp, b["ticket"]["ticket_id"])
+            self.assertFalse(served_b["ok"], served_b)
+            self.assertEqual(served_b.get("reason"), "overlapping live ticket paths")
+            self.assertFalse(served_b.get("attempt_charged"))
+            budget = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget["attempt_count"], 1)
+
     def test_narrow_refuses_durable_charge_without_ticket_flag(self) -> None:
         """Crash after budget write must not let narrow expand frozen ownership."""
         with tempfile.TemporaryDirectory() as tmp:
