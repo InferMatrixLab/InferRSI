@@ -477,6 +477,46 @@ def test_directory_entry_source_wins_over_shared_path_atom(repo, atom_id):
     assert plan(applied)["status"] == "empty"
 
 
+def test_forced_directory_atom_does_not_rewrite_shared_path_composition(repo):
+    origin, base = setup_directory_repo()
+    reader = file_atom_descriptor("sample-reader", SKILL_SOURCE, SKILL_OLD, origin)
+    revisions = atom_revisions([reader], {SKILL_SOURCE: SKILL_OLD}, origin)
+    put(ATOMS + "sample-reader.json", reader)
+    put(COMPOSITIONS + "sample-reader-use.json", {
+        "metadata": {
+            "id": "sample-reader-use", "kind": "knowledge", "state": "candidate",
+            "applicability": {}, "limitations": [], "attribution": "fixture",
+            "sources": [{
+                "type": "git", "repo": REPOSITORY, "commit": origin,
+                "path": SKILL_SOURCE, "sha256": digest(SKILL_OLD),
+            }],
+            "composition": {
+                "when": {}, "license": "Apache-2.0",
+                "permissions": {"read": True, "retain": True, "redistribute": True},
+                "nodes": {
+                    "reader": {
+                        "ref": "checkout:sample-reader",
+                        "revision": revisions["checkout:sample-reader"],
+                    },
+                },
+                "routes": {"reader": {"layer": "L3", "required": ["reader"]}},
+            },
+        },
+    })
+    base = commit(base)
+    put(EXTRA_SOURCE, EXTRA_NEW)
+    head = commit(base)
+    report = plan(head)
+    assert report["status"] == "planned" and report["blocked"] == []
+    assert [row["ref"] for row in report["composition_changes"]] == [
+        "checkout:sample-skill",
+    ]
+    git("update-ref", "HEAD", head)
+    assert plan(head, apply=True)["applied"] is True
+    applied = commit(head)
+    assert plan(applied)["status"] == "empty"
+
+
 def test_propagated_directory_group_with_frozen_member_is_blocked(repo):
     origin, base = setup_shared_directory_repo()
     put(FROZEN_PINS, {

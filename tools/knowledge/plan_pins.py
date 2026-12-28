@@ -516,8 +516,6 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
                     }
                     if len(linked) == 1:
                         new_pin = next(iter(linked))
-                    elif not linked and len(path_updates.get(path_source, ())) == 1:
-                        new_pin = next(iter(path_updates[path_source]))
                 if new_pin is None:
                     continue
                 new_commit, new_sha = new_pin
