@@ -8,8 +8,8 @@ All packages live directly under
 For a complete optimization benchmark driven by the current Agent, use the
 [iterative session workflow](optimization-benchmarks.md) with
 `qwen21-denoise-npu`, `vllm-omni-qwen-image-npu`, `vllm-omni-minicpmo-duplex-npu`,
-`moe-forward-npu`,
-`qwen4-35b-ttft-npu`, or `qwen4-35b-pd-decode-npu`. It binds knowledge delivery, candidate
+`moe-forward-npu`, `qwen4-35b-ttft-npu`, `qwen4-35b-pd-decode-npu`, or
+`vllm-gr-onerec-npu`. It binds knowledge delivery, candidate
 snapshots, round feedback, selection, independent final evaluation and cumulative
 usage exports. For `minimax-h3-t2va`, see the [four-device walkthrough](minimax-h3-t2va-benchmark.md).
 The entries in the table below are the individual task measurement operations.
@@ -25,6 +25,7 @@ the [public benchmark adapter](public-benchmarks.md).
 | `qwen3-tts-npu` | Real 1.7B CustomVoice text-to-audio generation and service scheduling on one NPU | `inferrsi benchmarks run qwen3-tts-npu` |
 | `qwen4-35b-pd-decode-npu` | Real Qwen4-35B-A3B W4A8 1P1D disaggregated Decode output throughput optimization on vLLM-Ascend (4 NPUs on A2) | `inferrsi benchmarks run qwen4-35b-pd-decode-npu` |
 | `qwen4-35b-ttft-npu` | Real Qwen4-35B-A3B W4A8 128K cold-prefill TTFT serving optimization on vLLM-Ascend (TP2 on A2) | `inferrsi benchmarks run qwen4-35b-ttft-npu` |
+| `vllm-gr-onerec-npu` | Offline OneRec-1.7B constrained beam search on one Ascend NPU | `inferrsi benchmarks run vllm-gr-onerec-npu` |
 | `vllm-omni-minicpmo-duplex-npu` | MiniCPM-o 4.5 full-duplex speech over a realtime WebSocket on one A2 | `inferrsi benchmarks run vllm-omni-minicpmo-duplex-npu` |
 | `vllm-omni-qwen-image-npu` | Full Qwen-Image 2.1 Turbo HTTP generation and independent image accuracy on one A2 | `inferrsi benchmarks run vllm-omni-qwen-image-npu` |
 
@@ -42,6 +43,7 @@ inferrsi benchmarks show qwen21-denoise-npu
 inferrsi benchmarks show qwen3-tts-npu
 inferrsi benchmarks show qwen4-35b-pd-decode-npu
 inferrsi benchmarks show qwen4-35b-ttft-npu
+inferrsi benchmarks show vllm-gr-onerec-npu
 inferrsi benchmarks show vllm-omni-minicpmo-duplex-npu
 inferrsi benchmarks show vllm-omni-qwen-image-npu
 ```
@@ -71,6 +73,7 @@ inferrsi benchmarks run qwen21-denoise-npu --help
 inferrsi benchmarks run qwen3-tts-npu --help
 inferrsi benchmarks run qwen4-35b-pd-decode-npu --help
 inferrsi benchmarks run qwen4-35b-ttft-npu --help
+inferrsi benchmarks run vllm-gr-onerec-npu --help
 inferrsi benchmarks run vllm-omni-minicpmo-duplex-npu --help
 inferrsi benchmarks run vllm-omni-qwen-image-npu --help
 ```
@@ -93,6 +96,11 @@ inputs and supplies the executor to entries that use it.
   existing external executor. The worker performs two-rank validation and
   interleaved baseline/candidate measurement, then the parent verifies samples,
   source identity and cleanup.
+- [OneRec offline inference](../../src/inferrsi/benchmark/tasks/vllm-gr-onerec-npu/TASK.md)
+  compares two vLLM-GR checkouts across six batch and prompt shapes. It checks
+  ranked semantic IDs, scores, decoded text and graph replays for each measured
+  batch. Use `evaluate` for paired runs, `assess` to recheck saved results on CPU,
+  or a native session to evaluate cumulative Ascend backend patches.
 - [Qwen-Image denoising](qwen21-denoise-benchmark.md) can be copied out of the
   package and run directly. It checks every latent step against an independent
   FP32 reference and measures complete requests with paired samples. Its model
