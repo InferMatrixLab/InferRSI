@@ -18,13 +18,13 @@ QWEN = "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
 METHOD = "vllm_omni.common.diffusion.measurement_and_profiling"
 
 
-def _read(identity, purpose, *, expect_absent=False, **target):
+def _read(identity, purpose, *, expect_absent=False, expected_measurements=0, **target):
     path = RECORDS / (identity + ".json")
     raw = path.read_bytes()
     doc = decode_record(path.name, raw)
     ref = "package:" + identity
     pin = RecordPin.from_reviewed(ref, "candidate", sha256(raw).hexdigest(), doc)
-    assert pin.verified and not pin.measured
+    assert pin.verified and len(pin.measured) == expected_measurements
     last = max(row["review"]["checked_through"] for group in ("claims", "recommendations")
                for row in doc.get(group, []))
     now = datetime.fromisoformat(last.replace("Z", "+00:00"))
@@ -89,6 +89,32 @@ def test_qwen_action_cannot_generalize_a_reported_oom_to_another_device():
         assert "compare-pairs" in items and b"2425.5" not in body
         assert ("budget-residency" in items) == (hardware == "910B1")
         assert ("qualify-vae" in items) == (hardware == "910B1")
+
+
+@pytest.mark.parametrize(("purpose", "expected"), [
+    ("effect", {"launch-candidates", "chunking-off"}),
+    ("action", {"choose-a-limit", "test-prefill-interference"}),
+])
+def test_qwen3_vl_serving_decisions_require_the_measured_replay(purpose, expected):
+    identity = "inferrsi.ascend.llm.qwen3vl_serving_knob_boundaries"
+    target = dict(
+        backend="ascend", model="Qwen3-VL-32B-Instruct", hardware="4x910B2-TP4",
+        engine="vllm", engine_version="0.35.0", dependency_version="0.35.0rc1",
+        workload="T-90a04886b45e-3600-1qps-max512-timeout120s", measurement="all-request-e2e-p99",
+    )
+    _, items = _read(identity, purpose, expected_measurements=2, **target)
+    assert set(items) == expected
+    assert all(item["evidence"] for item in items.values())
+    mismatches = {
+        "model": "Qwen3-VL-8B-Instruct", "workload": "L2", "hardware": "4x910B3-TP4",
+        "measurement": "ok-only-p99", "engine": "sglang", "engine_version": "0.34.0",
+        "dependency_version": "0.34.0rc1", "backend": "cuda",
+    }
+    for field, other in mismatches.items():
+        missing = {k: v for k, v in target.items() if k != field}
+        for facts, reason in [({**target, field: other}, "conflict"), (missing, "unknown")]:
+            warning, items = _read(identity, purpose, expected_measurements=2, **facts)
+            assert not items and f"{reason}.{field}".encode() in warning
 
 
 def test_compression_regression_stays_historical_and_separate_from_capacity_checks():
