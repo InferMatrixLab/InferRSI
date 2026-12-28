@@ -3,12 +3,18 @@
 和 Qwen-Image HTTP 一样，先生成一次干净基线，再用累计补丁进行 `round`，最后独立复测。
 [任务规则](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/TASK.md)和
 [请求配置](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/task.json)随会话冻结。
-8 步和 50 步的 HTTP 耗时中位数都不得超过各自的初始参考；音画校验通过后，取两个加速比中较小的一个。
+v2 固定 vLLM-Omni v0.34.0，保留 `minimax-h3-t2va` 入口。8 步和 50 步的 HTTP 中位数都不得
+超过各自的初始参考，`gate_ratio` 仅用于检查最差场景是否退化。音画校验通过后，非空补丁
+得分为 `sqrt((ref8 / time8) * (ref50 / time50))`。空补丁最多计作基线，不利用测量波动晋级。
+在候选评测参数中可另设 `--target-speedup`（有限且大于 1）。低于该目标的有效提升仍可晋级；
+`target_met=false` 与候选无效不同。最终是否达标只看独立终测。未配置目标时不推断达标率。
 
-**升级时请重建 Ascend 参考。** 题包在基线、候选计时、质量验证和独立复测的服务进程中
+**迁移：** 两种后端都需要按新引擎和配置重建参考。v1 仍使用原会话冻结的题包、原始参考和
+最小加速比回放，不以 v2 给旧候选重新计分。
+
+在 Ascend 上，题包在基线、候选计时、质量验证和独立复测的服务进程中
 统一设置 `HCCL_DETERMINISTIC=true`，无需在宿主导出。即使种子相同，跨卡求和顺序也可能
-改变音画输出。新参考将该设置写入 `serve_env` 并计入工作负载指纹；旧会话仍用原冻结题包回放。
-CUDA 参考不受此项变更影响。
+改变音画输出。新参考将该设置写入 `serve_env` 并计入工作负载指纹；该设置不适用于 CUDA。
 
 ## 最短路径：Ascend A2 容器
 
@@ -57,14 +63,13 @@ bash "$runner" "$work/run" --session "$work/base/result"   # 进入已初始化�
 ## 原生 Ascend 或 CUDA（可选）
 
 环境需能导入 InferRSI 和引擎依赖，并有 Git、curl、ffprobe 及支持 `psnr`、`ssim`、`pcm_f64le` 的 FFmpeg。
-以下是 canhazgpu 示例。CUDA 将 `npu` 换为 `gpu` 或等价调度器；官方参考镜像为
-`vllm/vllm-omni:v0.35.0rc1@sha256:96edb2085619e274ea1453e9b6b20ddbb728cee306fe1a49e510e20ba2aa4caf`。
+以下是 canhazgpu 示例。CUDA 将 `npu` 换为 `gpu` 或等价调度器，并自行验证与 v0.34.0 匹配的环境。
 
 ```bash
 work=$(mktemp -d)
 export H3_MODEL=/path/to/MiniMax-H3 H3_REPO="$work/source"
 git clone https://github.com/vllm-project/vllm-omni.git "$H3_REPO"
-git -C "$H3_REPO" switch --detach ddb644a2d157af48fbddad33ca4e112cd8918763
+git -C "$H3_REPO" switch --detach 06a28821a7f72bdb436c3df656b10f67fded0846
 source="$H3_REPO" model="$H3_MODEL" reference="$work/base-native" engine="$work/engine"
 gpu_ids=0,1,2,3  # 替换为调度器允许申请的物理卡号
 lease=(npu run --gpus 4 --gpu-ids "$gpu_ids" --timeout 90m --wait 60m --)
@@ -91,7 +96,7 @@ eval_args=$(python3 -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' \
   --max-minutes 540 --evaluation-timeout-seconds 9300 --final-reserve-seconds 9300 \
   --evaluation-prefix "$eval_prefix" --evaluation-args "$eval_args"
 git clone --quiet --no-local "$source" "$engine"
-git -C "$engine" switch --detach ddb644a2d157af48fbddad33ca4e112cd8918763
+git -C "$engine" switch --detach 06a28821a7f72bdb436c3df656b10f67fded0846
 ```
 
 ## 诊断与提交
@@ -137,8 +142,13 @@ python3 -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' \
   --candidate "$session/work/candidate.py" --output-dir "$work/retest-native"
 ```
 
-查看输出的 `result.json` 和 `raw/`。只有进入质量阶段才会生成 `quality.json`。
+要冻结达标目标，将 `--target-speedup <倍数>` 加到会话的 `eval_args` 中；独立重测时使用同一目标。
+只做分析时，在上述独立重测命令中加 `--diagnostic-only`，指定新的输出目录。每场景只发一次
+请求，检查音频、布局和解码，并将候选与参考摘要写入 `diagnostic.json`。它不生成评测结果，
+不能替代正式计时或质量复测。
+
+正式评测查看输出的 `result.json` 和 `raw/`。只有进入质量阶段才会生成 `quality.json`。
 完整候选需保留 `mp4/` 中两组预热、计时和质量复测共 12 份输出。离线评估也需要 FFmpeg 和
 ffprobe：它校验每份摘要，重新解码音画并复算 PSNR、SSIM 和重复一致性。媒体缺失、指标不符，
 或无明确失败响应且计时样本不全时，返回 `INCONCLUSIVE`，不给分，也不计为候选失败。
-评测进程退出码：0 完成、2 候选被拒、1 基础设施或参考失败。
+评测进程退出码：0 完成（含有效但未达目标的结果）、2 候选被拒、1 基础设施或参考失败。

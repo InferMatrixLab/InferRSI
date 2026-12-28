@@ -23,7 +23,7 @@ SCENARIOS = [item["id"] for item in SPEC["scenarios"]]
 AUDIO = {name: hashlib.sha256(("pcm-" + name).encode()).hexdigest() for name in SCENARIOS}
 NPU_DEVICES = ["npu:0", "npu:1", "npu:2", "npu:3"]
 GPU_DEVICES = [f"GPU-abcdef{index:02d}-0000-0000-0000-000000000000" for index in range(4)]
-FIXED_REVISION = "ddb644a2d157af48fbddad33ca4e112cd8918763"
+FIXED_REVISION = "06a28821a7f72bdb436c3df656b10f67fded0846"
 FIXED_MODEL_REVISION = "12253298adb81e36757eabebb81d2ba1c0cc70cc"
 
 
@@ -209,7 +209,8 @@ def test_validate_devices_requires_four_unique_same_backend_identities():
 
 def test_validate_arguments_freezes_the_reference_and_arguments(engine):
     tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
+    settings = settings_for(task, reference, repo, model, "--target-speedup", "1.2")
+    assert settings["target_speedup"] == 1.2
     assert settings["reference"] == str(reference.resolve())
     assert settings["reference_files"]["reference.json"] == sha(reference / "reference.json")
     for name in SCENARIOS:
@@ -220,6 +221,16 @@ def test_validate_arguments_freezes_the_reference_and_arguments(engine):
         output=tmp_path / "attempt" / "measurement", settings=settings)
     assert argv[:2] == ["--candidate", str(tmp_path / "candidate.py")]
     assert "--output-dir" in argv and "--reference" in argv and "--tier" in argv
+    assert argv[argv.index("--target-speedup") + 1] == "1.2"
+
+
+@pytest.mark.parametrize("value", ["1", "0.5", "nan", "inf"])
+def test_target_must_be_a_finite_speedup(engine, value):
+    _, repo, _, _, model, reference = engine
+    args = PROTOCOL.parser().parse_args(["--repo", str(repo), "--model", str(model),
+                                         "--reference", str(reference), "--target-speedup", value])
+    with pytest.raises(ValueError, match="target-speedup"):
+        PROTOCOL.check_inputs(args)
 
 
 @pytest.mark.parametrize("key,value,message", [
@@ -468,7 +479,7 @@ def test_real_media_replay(engine, bench, monkeypatch):
             execution={"status": "completed", "returncode": 0})
 
     accepted = replay()
-    assert accepted["eligible"] and accepted["score"] == 10
+    assert accepted["eligible"] and accepted["score"] == pytest.approx((10 * 20) ** 0.5)
     target = output / "mp4/quality2_50step_run1.mp4"
     target.unlink()
     assert_inconclusive(replay())
@@ -510,16 +521,27 @@ def test_real_media_replay(engine, bench, monkeypatch):
         assert_inconclusive(replay())
 
 
+def test_exact_geometric_target_is_inclusive(measured, engine):
+    make, _, _, _ = measured
+    root, repo, _, task, model, reference = engine
+    settings = settings_for(task, reference, repo, model, "--target-speedup", "5")
+    candidate = make(medians=(100., 8.))  # sqrt(1 * 25) is exactly 5.
+    result = PROTOCOL.evaluate(root / "attempt/measurement", candidate, settings)
+    assert result["score"] == 5 and result["target_met"] and result["verdict"] == "PASS"
+
+
 @pytest.mark.parametrize("patch,medians,ratio,eligible", [
     ("change", (90, 180), .9, True), ("change", (65, 190), .95, True),
-    ("change", (100, 180), 1., False), ("", (95, 190), .95, False)])
+    ("change", (100, 180), 1., True), ("", (95, 190), .95, False)])
 def test_scoring_replay(measured, patch, medians, ratio, eligible):
     make, evaluate, assess, commit = measured
     options = {} if patch else {"patch": ""}
     result = evaluate(make(medians=medians, **options))
     assert result["status"] == "completed" and result["verdict"] == "PASS"
     assert result["revision"] == commit and result["gate_ratio"] == pytest.approx(ratio)
-    assert result["score"] == result["speedup"] == pytest.approx(1 / ratio)
+    geometric = ((100 / medians[0]) * (200 / medians[1])) ** 0.5
+    assert result["score"] == result["speedup"] == pytest.approx(geometric if patch else 1.)
+    assert "target_met" not in result
     assert result["quality_passed"] is True and result["eligible"] is eligible
     checked = assess(result)
     assert checked["status"] == "completed" and checked["score"] == result["score"]
@@ -532,7 +554,7 @@ def test_either_slow_scenario_rejects_the_patch(measured, medians, failed):
     make, evaluate, assess, _ = measured
     result = evaluate(make(medians=medians))
     assert result["violations"] == [failed] and result["gate_ratio"] == pytest.approx(1.01)
-    assert result["score"] is None and result["quality_passed"] is None
+    assert result["score"] is result["speedup"] is result["quality_passed"] is None
     checked = assess(result)
     assert checked["status"] == "candidate_failure"
     assert checked["reason"] == "cap_exceeded_" + failed
@@ -754,19 +776,55 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
                   "50step": [10.0, 180.0, 180.0, 180.0, 180.0, 180.0]})
     sys.argv = ["benchmark.py", "--candidate", str(candidate), "--output-dir", str(output),
                 "--repo", str(repo), "--model", str(model), "--reference", str(reference_dir),
-                "--python", sys.executable]
+                "--python", sys.executable, "--target-speedup", "1.2"]
     assert bench.main() == 0
     # Reference, candidate timing and quality must all receive the device backend.
     assert [call.kwargs["backend"] for call in start.call_args_list] == ["ascend"] * 3
     result = json.loads((output / "result.json").read_bytes())
-    assert result["status"] == "completed" and result["verdict"] == "PASS"
+    # The independent goal must not prevent adopting a valid, smaller improvement.
+    assert result["status"] == "completed" and result["verdict"] == "FAIL"
+    assert result["target_met"] is False and result["eligible"] is True
     assert result["gate_ratio"] == pytest.approx(0.9)
     assert result["score"] == pytest.approx(1 / 0.9)
 
-    settings = settings_for(task, reference_dir, repo, model)
+    settings = settings_for(task, reference_dir, repo, model, "--target-speedup", "1.2")
     assessed = PROTOCOL.assess(tmp_path, settings, {"status": "completed", "returncode": 0})
     assert assessed["status"] == "completed"
     assert assessed["score"] == pytest.approx(1 / 0.9)
+    settings["target_speedup"] = 1.05
+    execution = {"status": "completed", "returncode": 0}
+    assert_inconclusive(PROTOCOL.assess(tmp_path, settings, execution))
+    assert PROTOCOL.evaluate(output, candidate, settings)["target_met"] is True
+
+    # A diagnostic uses both real request shapes but is never a reference or an assessment.
+    separate = tmp_path / "diagnostic"
+    sys.argv[sys.argv.index("--output-dir") + 1] = str(separate)
+    sys.argv.append("--diagnostic-only")
+    times.update({name: [5.] for name in SCENARIOS})
+    assert bench.main() == 0 and not any(times.values())
+    assert not (separate / "result.json").exists()
+    assert not (separate / "reference.json").exists()
+    assert json.loads((separate / "diagnostic.json").read_bytes()) == {
+        "candidate_sha256": sha(candidate),
+        "reference_sha256": sha(reference_dir / "reference.json"),
+        "scenarios": SCENARIOS,
+    }
+
+    # Keep both invalid inputs and mid-run source drift out of the scoring path.
+    for failure in ("malformed", "drift"):
+        bad = tmp_path / failure
+        sys.argv[sys.argv.index("--output-dir") + 1] = str(bad)
+        if failure == "malformed":
+            candidate.write_text("invalid", encoding="utf-8")
+        else:
+            candidate.write_text(repr(patch), encoding="utf-8")
+            times.update({name: [5.] for name in SCENARIOS})
+            monkeypatch.setattr(bench, "stop_server", lambda proc: candidate.write_text("''"))
+        with pytest.raises(SystemExit) as exc:
+            bench.main()
+        assert exc.value.code == 1
+        assert not (bad / "result.json").exists()
+        assert not (bad / "diagnostic.json").exists()
 
 
 def test_device_identity_accepts_ascend_lease_in_assigned_order(monkeypatch, bench):

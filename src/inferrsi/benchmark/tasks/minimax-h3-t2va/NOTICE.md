@@ -9,7 +9,7 @@ as an iterative benchmark task.
   `LICENSE` are distributed under Apache-2.0. Copyright InferRSI contributors
   for the task, workload and evaluator.
 - Engine: vLLM-Omni, pinned to upstream commit
-  `ddb644a2d157af48fbddad33ca4e112cd8918763`, is Apache-2.0 software; Copyright
+  `06a28821a7f72bdb436c3df656b10f67fded0846`, is Apache-2.0 software; Copyright
   contributors to the vLLM-Omni project. The engine is not redistributed here;
   the evaluator clones the pinned commit from the supplied repository.
 - Model weights: `MiniMaxAI/MiniMax-H3` at revision
@@ -28,7 +28,8 @@ as an iterative benchmark task.
   `gate_ratio = max_i(e2e_i / reference_i / cap_i)` with `cap_i = 1.0`, and the
   video/audio quality tiers (`strict`, `parity`). Both scenarios must not
   regress against the fixed initial reference, quality must pass before
-  scoring, and the score is the smaller speedup across scenarios.
+  scoring, and v2 ranks qualified patches by the geometric mean of the two
+  speedups. The original nightly protocol is unchanged.
 - Candidate form: a cumulative Git patch relative to the pinned baseline
   revision, encoded as one Python string literal in `candidate.py`, following
   the `vllm-omni-qwen-image-npu` benchmark package.

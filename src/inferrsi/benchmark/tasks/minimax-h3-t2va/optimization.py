@@ -102,7 +102,7 @@ def fixed_serve_env(backend):
 
 
 def workload_sha256(backend):
-    """Fingerprint the measured contract; preserve the original CUDA fingerprint."""
+    """Fingerprint the measured contract, including backend-specific server settings."""
     measured = {key: SPEC[key]
                 for key in ("request", "scenarios", "serve_defaults", "serve_by_backend")
                 if key in SPEC}
@@ -349,12 +349,19 @@ def parser(*, require_reference=True):
                      help="Frozen reference directory with reference.json and retained videos")
     cli.add_argument("--tier", default=SPEC["quality"]["default_tier"],
                      choices=sorted(SPEC["quality"]["tiers"]))
+    cli.add_argument("--target-speedup", type=float,
+                     help="Independent geometric-mean speedup goal (>1), not a promotion threshold")
     cli.add_argument("--port", type=int, default=19700)
     cli.add_argument("--health-timeout", type=int, default=1800)
     return cli
 
 
 def check_inputs(args):
+    if args.target_speedup is not None:
+        if not math.isfinite(args.target_speedup) or args.target_speedup <= 1:
+            raise ValueError("--target-speedup must be finite and greater than 1")
+        if not args.reference:
+            raise ValueError("--target-speedup requires a candidate and a reference")
     if not 1 <= args.port <= 65534 or args.health_timeout <= 0:
         raise ValueError("--port must be in 1..65534 and --health-timeout must be positive")
     for key in ("repo", "model", "reference"):
@@ -378,16 +385,18 @@ def validate_arguments(arguments):
             raise ValueError(f"--model lacks pinned asset {name}")
     return {"repo": str(args.repo.resolve()), "model": str(args.model.resolve()),
             "reference": str(args.reference.resolve()), "tier": args.tier, "port": args.port,
-            "health_timeout": args.health_timeout,
+            "health_timeout": args.health_timeout, "target_speedup": args.target_speedup,
             "reference_files": collect_tree_hashes(args.reference)}
 
 
 def arguments(candidate, output, settings):
+    target = settings.get("target_speedup")
     return ["--candidate", str(candidate), "--output-dir", str(output),
             "--repo", settings["repo"], "--model", settings["model"],
             "--reference", settings["reference"], "--tier", settings["tier"],
             "--port", str(settings["port"]),
-            "--health-timeout", str(settings["health_timeout"])]
+            "--health-timeout", str(settings["health_timeout"]),
+            *(["--target-speedup", str(target)] if target is not None else [])]
 
 
 def _verify_snapshot(output, candidate):
@@ -774,15 +783,19 @@ def timing_gate(output, reference, clips=None):
             failed.append(name)
             scenarios[name] = sample
             continue
-        ratio = sample["median_s"] / reference["e2e"][name]
-        scenarios[name] = {**sample, "ratio": ratio, "over_cap": ratio / SPEC["measurement"]["cap"]}
+        baseline = reference["e2e"][name]
+        ratio = sample["median_s"] / baseline
+        if not math.isfinite(ratio) or ratio <= 0:
+            raise ValueError(f"Invalid timing ratio for {name}")
+        scenarios[name] = {**sample, "baseline_s": baseline, "ratio": ratio,
+                           "over_cap": ratio / SPEC["measurement"]["cap"]}
     violations = sorted(n for n, entry in scenarios.items()
                         if "failure" not in entry and entry["over_cap"] > 1)
     if failed:
         return {"scenarios": scenarios, "reason": "invalid_output_" + ",".join(sorted(failed)),
                 "speedup": None, "gate_ratio": None, "violations": violations}
     gate = max(s["over_cap"] for s in scenarios.values())
-    return {"scenarios": scenarios, "gate_ratio": gate, "speedup": 1 / gate,
+    return {"scenarios": scenarios, "gate_ratio": gate, "speedup": None,
             "violations": violations,
             "reason": "cap_exceeded_" + ",".join(violations) if violations else None}
 
@@ -807,6 +820,11 @@ def evaluate(output, candidate, settings, *, replay=False):
               "patch_sha256": hashlib.sha256(patch).hexdigest(),
               "reference_sha256": reference_files["reference.json"], "quality_passed": None,
               **timing_gate(output, reference_doc, clips)}
+    target = settings.get("target_speedup")
+    if target is not None:
+        if metric_value(target) <= 1:
+            raise ValueError("Invalid target speedup")
+        result.update(target_speedup=target, target_met=False)
     if not result["reason"]:
         quality = _evaluate_quality(output, settings["tier"], reference_doc, clips,
                                     reference if replay else None)
@@ -818,8 +836,20 @@ def evaluate(output, candidate, settings, *, replay=False):
     if result["reason"]:
         return {**result, "status": "candidate_failure", "verdict": "FAIL",
                 "score": None, "eligible": False}
-    return {**result, "status": "completed", "verdict": "PASS", "reason": "completed",
-            "score": result["speedup"], "eligible": bool(patch) and result["speedup"] > 1}
+    # Keep an improvement eligible independently of the final delivery target.
+    # Use the published two-scenario formula: log/exp can round an exact hit down.
+    raw = math.sqrt(math.prod(s["baseline_s"] / s["median_s"]
+                              for s in result["scenarios"].values()))
+    if not math.isfinite(raw):
+        raise ValueError("Invalid geometric mean")
+    score = raw if patch else 1.0
+    reason = "completed"
+    if target is not None:
+        result["target_met"] = score >= target
+        reason = "target_reached" if result["target_met"] else "target_not_reached"
+    return {**result, "status": "completed", "reason": reason,
+            "verdict": "PASS" if result.get("target_met", True) else "FAIL",
+            "raw_speedup": raw, "score": score, "speedup": score, "eligible": score > 1}
 
 
 def _reproduce_static_failure(candidate, settings):

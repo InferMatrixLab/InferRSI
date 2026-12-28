@@ -462,6 +462,29 @@ def serving(args, engine, backend, overrides, *, quality=False):
         stop_server(proc)
 
 
+def diagnostic(args, engine, backend, overrides, reference, reference_files):
+    # Replay the real requests in a separate process. Do not create scorable raw files.
+    output = args.output_dir
+    with serving(args, engine, backend, overrides) as (port, _):
+        for name, spec in SCENARIOS.items():
+            clip = output / "mp4" / f"diagnostic_{name}.mp4"
+            row = run_request(port, clip, spec)
+            media = row["mp4"]
+            if (row["http_code"] != 200 or not media["valid_decode"]
+                    or media.get("layout") != reference["layouts"][name]
+                    or audio_digest(media) != reference["audio_sha256"][name]):
+                raise InfrastructureError(f"Unusable diagnostic response for {name}")
+    candidate_sha = sha_file(output / "snapshot/candidate.py")
+    if (sha_file(args.candidate) != candidate_sha
+            or collect_tree_hashes(args.reference) != reference_files):
+        raise InfrastructureError("Diagnostic inputs changed during replay")
+    _write_json(output / "diagnostic.json", {
+        "candidate_sha256": candidate_sha, "scenarios": list(SCENARIOS),
+        "reference_sha256": reference_files["reference.json"],
+    })
+    return 0
+
+
 def run(args):
     output = args.output_dir = args.output_dir.resolve()
     candidate = args.candidate
@@ -479,6 +502,7 @@ def run(args):
         if changed:
             fail(f"reference provenance mismatch: {', '.join(changed)}")
         settings = {"reference": str(args.reference.resolve()), "tier": args.tier,
+                    "target_speedup": args.target_speedup,
                     "reference_files": collect_tree_hashes(args.reference)}
     output.mkdir(parents=True, exist_ok=not candidate)
     with tempfile.TemporaryDirectory(prefix="h3-engine-") as temporary:
@@ -487,17 +511,20 @@ def run(args):
             patch = b""
             if candidate:
                 write_snapshot(output, candidate)
-                patch = read_patch(candidate)
+                patch = read_patch(output / "snapshot/candidate.py")
                 (output / "engine.patch").write_bytes(patch)
             checkout_engine(repo, commit, patch, engine)
             overrides = serve_overrides(engine)
         except PatchError as error:
-            if not candidate:
+            if not candidate or args.diagnostic_only:
                 raise
             _write_json(output / "result.json", static_patch_result(candidate, error.reason))
             print(error, file=sys.stderr)
             return 2
         (output / "mp4").mkdir()
+        if args.diagnostic_only:
+            return diagnostic(args, engine, backend, overrides, reference,
+                              settings["reference_files"])
         with serving(args, engine, backend, overrides) as (port, options):
             for name in SCENARIOS:
                 data = run_scenario(name, port, output / "mp4")
@@ -524,7 +551,11 @@ def main():
     cli.add_argument("--candidate", type=Path, help="Encoded cumulative patch with --reference")
     cli.add_argument("--output-dir", type=Path, required=True)
     cli.add_argument("--python", default=sys.executable)
+    cli.add_argument("--diagnostic-only", action="store_true",
+                     help="Profile one request per scenario without producing a score")
     args = cli.parse_args()
+    if args.diagnostic_only and not args.candidate:
+        cli.error("--diagnostic-only requires --candidate and --reference")
     if bool(args.candidate) != bool(args.reference):
         cli.error("Supply both --candidate and --reference, or omit both to measure a reference")
     try:
