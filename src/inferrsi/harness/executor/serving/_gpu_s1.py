@@ -19,7 +19,7 @@ from .. import artifact_sandbox
 from ._screening_window import window_ms
 from .gpu_s1 import _sched_sandbox, des_screening
 from .gpu_s1 import worker as _gpu_worker
-from .gpu_s1.adaptive import AdaptiveS1Engine
+from .gpu_s1.adaptive import AdaptiveS1Engine, BoundAnchors
 from .gpu_s1.base_model import BackendUnavailableError, backend_available
 from .gpu_s1.compiler_audit import compare_artifacts
 from .gpu_s1.contracts import (
@@ -35,7 +35,7 @@ from .gpu_s1.graph_diff import diff_graph_sources
 from .gpu_s1.hotspots import profile_binding, profile_shares
 from .gpu_s1.pipeline import S1Estimator
 from .gpu_s1.policy import INPUT_ERRORS, resolve_paths, resolve_policy
-from .gpu_s1.specs import get_model_spec
+from .gpu_s1.specs import get_model_spec, needs_genz_model
 from .gpu_s1.step_oracle import StepCostOracle
 from .gpu_s1.workload import matrix_steps, scheduler_latency
 
@@ -188,7 +188,6 @@ def _extract_anchors_from_record(
     policy: dict[str, Any],
     settings: dict[str, Any],
 ) -> list[AnchorSample]:
-    """Extract empirical step anchors from InferRSI service measurements."""
     if not isinstance(record, dict):
         return []
     measurements = record.get("measurements")
@@ -253,7 +252,6 @@ def _extract_anchors_from_record(
             return float(val)
         return None
 
-    # Explicit metric-to-step map in policy if supplied
     metric_steps = policy.get("metric_steps")
     if isinstance(metric_steps, dict):
         for metric_id, step_dict in metric_steps.items():
@@ -306,7 +304,7 @@ def _actual_relative_change(
         return None
 
     if direction == "maximize":
-        # Throughput / rate: higher is better -> equivalent latency ratio is parent / candidate
+        # Invert a rate ratio to keep negative changes favorable on the latency scale.
         change = float(p_val) / float(c_val) - 1.0
     else:
         change = float(c_val) / float(p_val) - 1.0
@@ -327,8 +325,7 @@ def _budget(
     ).get(mode, [])
     costs = samples or group.get("steady", []) or policy.get("history", {}).get("cold", [])
     if not costs or not all(map(io.positive_number, costs)):
-        # Auto-resolved pure-Python GPU S1 has zero offline prep cost; cap to a small CPU budget
-        # until baseline timing populates history.
+        # Only automatic policies without preparation costs can bootstrap without history.
         return (
             2.0
             if policy.get("auto_resolved") and policy.get("preparation_seconds", 0.0) == 0.0
@@ -381,8 +378,7 @@ def _graph_sources(parent, candidate, policy, file_buckets, deadline, *, baselin
         yield rel, before.decode(), after.decode()
 
 
-def _graph(sources, graph, deployment, hf, deadline):
-    model = get_model_spec(deployment.model, hf_config_path=hf)
+def _graph(sources, graph, deployment, model, deadline):
     merged, reports = None, []
     for rel, before, after in sources:
         diff = diff_graph_sources(
@@ -780,9 +776,20 @@ def _prediction(
     before = _gpu_worker.parse_deployment(parent_id, custom_hw_path=hw)
     after = _gpu_worker.parse_deployment(candidate_id, custom_hw_path=hw)
     overlay, reports = None, []
+    model = None
     if first_graph is not None:
+        if needs_genz_model(before.model, hf):
+            model = _gpu_worker.step_oracle(
+                before,
+                [s for s in steps if not pd or s.phase != "decode"],
+                deadline,
+                custom_hw_path=hw,
+                cache_path=cache_path,
+            ).model
+        else:
+            model = get_model_spec(before.model, hf_config_path=hf)
         overlay, reports = _graph(
-            chain((first_graph,), changes), policy.get("graph", {}), before, hf, deadline
+            chain((first_graph,), changes), policy.get("graph", {}), before, model, deadline
         )
         modes = {row["analysis_mode"] for row in reports}
         result.update(
@@ -796,7 +803,7 @@ def _prediction(
         workload = matrix_steps(matrix)
         steps = list(dict.fromkeys(step for group in workload.values() for step in group))
     report = S1Estimator(
-        custom_hw_path=hw, hf_config_path=hf, cache_path=cache_path
+        custom_hw_path=hw, hf_config_path=hf, cache_path=cache_path, model=model
     ).evaluate_round(
         parent_deployment=before,
         candidate_deployment=after,
@@ -859,12 +866,6 @@ def predict(
     try:
         start = time.monotonic()
         import_start = genz_import_seconds()
-        settings = _settings(plan, pending)
-        policy = resolve_policy(settings, plan=plan)
-        if not policy:
-            return
-        if freeze_calibration:
-            policy["freeze_calibration"] = True
         aid = pending["attempt_id"]
         admission = _l1_timing.read_evidence(root, aid, "admission", optional=True) or {}
         if not admission and plan.get("candidate_pre_check") == "multistage":
@@ -914,7 +915,7 @@ def predict(
             deadline=deadline,
             box=box,
             hot=hot,
-            policy=policy,
+            freeze_calibration=freeze_calibration,
             start=start,
             import_start=import_start,
             prepared=prepared,
@@ -935,7 +936,7 @@ def begin(
     deadline=None,
     box=False,
     hot=False,
-    policy=None,
+    freeze_calibration=False,
     start=None,
     import_start=None,
     prepared=None,
@@ -962,20 +963,27 @@ def begin(
     settings = _settings(plan, pending)
     if not pending.get("protocol_id"):
         pending = dict(pending, protocol_id=settings["protocol_id"])
-    policy = policy or resolve_policy(settings, plan=plan)
-    if not policy:
-        return
-    mode = "hot" if hot else startup(root, box)
-    _, _, group = _series(root, pending)
-    prep = group.get("preparation_seconds", policy["preparation_seconds"])
-    policy = dict(policy, preparation_seconds=prep)
-    budget = _budget(root, pending, policy, mode, group)
     preparation = prepared.seconds if prepared else 0.0
-    available = budget - fallback_cost - preparation
-    for limit in (pending.get("evaluation_deadline"), deadline):
-        if limit is not None:
-            available = min(available, limit - time.time())
-    stop = start + available - min(0.05, available * 0.1)
+    if hot:
+        mode = "hot"
+        prep = charge = budget = 0.0
+    else:
+        policy = resolve_policy(settings, plan=plan)
+        if not policy:
+            return
+        if freeze_calibration:
+            policy["freeze_calibration"] = True
+        mode = startup(root, box)
+        _, _, group = _series(root, pending)
+        prep = group.get("preparation_seconds", policy["preparation_seconds"])
+        policy["preparation_seconds"] = prep
+        charge = prep / policy["reuse"]
+        budget = _budget(root, pending, policy, mode, group)
+        available = budget - fallback_cost - preparation
+        for limit in (pending.get("evaluation_deadline"), deadline):
+            if limit is not None:
+                available = min(available, limit - time.time())
+        stop = start + available - min(0.05, available * 0.1)
     conditions = pending["conditions"]
     if hot:
         result = _skip("hot_switch")
@@ -990,13 +998,15 @@ def begin(
     elif time.monotonic() >= stop:
         result = _skip("insufficient_budget")
     else:
-        # Keep routing evidence even if analysis or the native price of a single step expires.
         result = dict(buckets=list(buckets))
         try:
             with ExitStack() as stack:
                 prepared = prepared or _sched_sandbox.Prepared(stack)
                 prepared.begin(start)
-                engine = _load_or_create_engine(_adaptive_path(root, pending), pending, policy)
+                checkpoint = _adaptive_path(root, pending)
+                engine = _load_or_create_engine(checkpoint, pending, policy)
+                if _fit_anchors(root, pending, policy, engine, stop, cache_only=False):
+                    _publish_anchors(root, checkpoint, pending, engine, stop)
                 result = _prediction(
                     root,
                     plan,
@@ -1014,7 +1024,9 @@ def begin(
             if time.monotonic() >= stop and result.get("status") == "completed":
                 raise TimeoutError
         except BackendUnavailableError:
-            result = _skip("missing_gpu_s1_extra")
+            result.update(_skip("unavailable_gpu_s1_backend"))
+        except ColdPhysics:
+            result = _inconclusive(result, "unavailable_input")
         except artifact_sandbox.SandboxUnavailable:
             result = _inconclusive(result, "cpu_isolation_unavailable")
         except TimeoutError:
@@ -1058,7 +1070,7 @@ def begin(
             startup=mode,
             budget_seconds=budget,
             preparation_seconds=prep,
-            charge_seconds=prep / policy["reuse"],
+            charge_seconds=charge,
             elapsed_seconds=elapsed,
             total_elapsed_seconds=total,
             driver_preparation_seconds=preparation,
@@ -1094,7 +1106,7 @@ def _timing(execution, mode):
     return timing
 
 
-def _feedback(record, settings, engine, oracle, anchors, hotspots, s1):
+def _feedback(record, settings, engine, anchors, hotspots, s1):
     aid = record["attempt_id"]
     parent = record["parent"]
     execution = record["execution"]
@@ -1123,18 +1135,14 @@ def _feedback(record, settings, engine, oracle, anchors, hotspots, s1):
                 exec_mode=s1.get("exec_mode", "mixed"),
                 layer_edits=s1.get("layer_edits"),
                 parent_ms=s1.get("parent_ms"),
-                num_layers=oracle.model.num_hidden_layers,
                 is_cliff=s1.get("tier") == "tier_a_cliff",
                 promoted=promoted,
                 measured_anchors=anchors,
                 kineto_hotspots=hotspots,
-                base_oracle=oracle,
             )
         )
     elif promoted:
-        engine.promote_parent(
-            aid, measured_anchors=anchors, kineto_hotspots=hotspots, base_oracle=oracle
-        )
+        engine.promote_parent(aid, measured_anchors=anchors, kineto_hotspots=hotspots)
     return dict(
         attempt_id=aid,
         parent_id=parent["attempt_id"],
@@ -1142,14 +1150,48 @@ def _feedback(record, settings, engine, oracle, anchors, hotspots, s1):
         promotable=record["assessment"]["verdict"] == "PASS",
         actual_relative_change=actual,
         updates=updates,
-        calibration_status=engine.live_calibration.status,
         regime_epoch=engine.regime_epoch,
         active_expert=engine.active_expert,
         aci_quantile=engine.aci_quantile,
     )
 
 
-def _apply(root, record, settings, policy, engine, candidate_name):
+def _fit_anchors(root, record, policy, engine, deadline, *, cache_only):
+    hw, hf = resolve_paths(policy)
+
+    def oracle_for(dep, steps):
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        paths = dict(
+            custom_hw_path=hw, hf_config_path=hf, cache_path=_physics_cache_path(root, record)
+        )
+        if not cache_only:
+            return _gpu_worker.step_oracle(dep, steps, deadline, **paths)
+        if needs_genz_model(dep.model, hf):
+            raise ColdPhysics
+        oracle = StepCostOracle(dep, **paths)
+        oracle.backend.cache_only = True
+        return oracle
+
+    return engine.fit_pending(oracle_for, deadline)
+
+
+def _publish_anchors(root, checkpoint, pending, engine, deadline):
+    # A later settlement may already have bound new anchors to another deployment.
+    with suppress(BlockingIOError), des_screening.checkpoint_lock(root, checkpoint):
+        current = io.read(checkpoint)
+        if (
+            current["scope"] == _scope_dict(pending)
+            and current["last_settlement"] == engine.last_settlement
+            and time.monotonic() < deadline
+        ):
+            fitted = engine.to_dict()
+            for key in ("anchors", "live_calibration", "baseline_calibration"):
+                current[key] = fitted[key]
+            atomic_write_json(checkpoint, current, indent=None)
+
+
+def _apply(root, record, settings, policy, engine, candidate_name, start):
     aid = record["attempt_id"]
     execution = record["execution"]
     reference = record
@@ -1199,64 +1241,60 @@ def _apply(root, record, settings, policy, engine, candidate_name):
         )
     if matrix:
         return entry
-    hw, hf = resolve_paths(policy)
-    cache_path = _physics_cache_path(root, record)
-    identity = policy["identity"]
-    entry = (policy.get("deployment") or {}).get("entry")
-    if entry:
-        directory = io.safe_path(root, reference["path"])
-        if record["kind"] != "refresh":
-            directory = io.safe_path(directory, candidate_name)
-        identity = _deployment_override(directory, entry, identity)
-    oracle = StepCostOracle(
-        _gpu_worker.parse_deployment(identity, custom_hw_path=hw),
-        custom_hw_path=hw,
-        hf_config_path=hf,
-        cache_path=cache_path,
-    )
-    if _gpu_worker.is_pd(identity):
-        oracle.decode_oracle = StepCostOracle(
-            _gpu_worker.parse_deployment(identity, phase="decode", custom_hw_path=hw),
-            custom_hw_path=hw,
-            hf_config_path=hf,
-            cache_path=cache_path,
-        )
-    if record["kind"] != "round":
-        # Charge the initial shape evaluation to baseline or refresh settlement.
-        for step in _policy_steps(policy):
-            oracle.predict_step_components(step)
-        if oracle.hardware.sku != "generic":
-            oracle.kv_capacity_blocks()
-            if oracle.decode_oracle is not None:
-                oracle.decode_oracle.kv_capacity_blocks()
     anchors = _extract_anchors_from_record(execution, policy, settings)
     hotspots = None if mapped else _hotspots(root, execution, reference)
-    mode = "cold"
+    if record["kind"] != "round" and not policy["calibrate_on_baseline"]:
+        anchors, hotspots = [], None
+    if anchors:
+        hw, _ = resolve_paths(policy)
+        identity = policy["identity"]
+        source = (policy.get("deployment") or {}).get("entry")
+        if source:
+            directory = io.safe_path(root, reference["path"])
+            if record["kind"] != "refresh":
+                directory = io.safe_path(directory, candidate_name)
+            identity = _deployment_override(directory, source, identity)
+        dep = _gpu_worker.parse_deployment(identity, custom_hw_path=hw)
+        decode = None
+        if _gpu_worker.is_pd(identity):
+            decode = _gpu_worker.parse_deployment(identity, phase="decode", custom_hw_path=hw)
+        anchors = BoundAnchors(anchors, dep, decode)
     entry = {"attempt_id": aid}
+    head = reference["attempt_id"]
     if record["kind"] == "round":
         path = _path(root, record, "s1")
         doc = io.read(path) if path.is_file() else {}
-        mode = doc.get("startup", "cold")
+        entry["timing"] = _timing(execution, doc.get("startup", "cold"))
+        budget = doc.get("budget_seconds", 0) - doc.get("total_elapsed_seconds", 0)
         entry["feedback"] = _feedback(
-            record, settings, engine, oracle, anchors, hotspots, doc.get("s1", {})
+            record, settings, engine, anchors, hotspots, doc.get("s1", {})
         )
     else:
-        head = reference["attempt_id"]
-        if not policy["calibrate_on_baseline"]:
-            anchors, hotspots = [], None
+        entry["timing"] = _timing(execution, "cold")
+        budget = (
+            entry["timing"].get("seconds", 0) / 10 - policy["preparation_seconds"] / policy["reuse"]
+        )
         if engine.lineage_head_id:
-            cal = engine.promote_parent(
-                head, measured_anchors=anchors, kineto_hotspots=hotspots, base_oracle=oracle
-            )
+            engine.promote_parent(head, measured_anchors=anchors, kineto_hotspots=hotspots)
         else:
-            cal = engine.calibrate_baseline(
-                oracle, anchors, baseline_attempt_id=head, kineto_hotspots=hotspots
+            engine.calibrate_baseline(
+                None, anchors, baseline_attempt_id=head, kineto_hotspots=hotspots
             )
+    try:
+        _fit_anchors(root, record, policy, engine, start + budget, cache_only=True)
+        status = engine.live_calibration.status
+    except (ColdPhysics, TimeoutError):
+        status = "pending"
+    if "feedback" in entry:
+        entry["feedback"]["calibration_status"] = status
+    else:
+        cal = engine.live_calibration
         entry["baseline_calibration"] = dict(
             attempt_id=aid,
             reference_id=head,
             kind=record["kind"],
-            status=cal.status,
+            status=status,
+            settlement_seconds=time.monotonic() - start,
             anchor_count=cal.anchor_count,
             fit_mape=cal.fit_mape,
             loo_mape=cal.loo_mape,
@@ -1264,7 +1302,6 @@ def _apply(root, record, settings, policy, engine, candidate_name):
             has_kineto_hotspots=bool(cal.hotspot_shares),
             regime_epoch=engine.regime_epoch,
         )
-    entry["timing"] = _timing(execution, mode)
     return entry
 
 
@@ -1273,9 +1310,7 @@ def _settle(root, plan, record):
     settings = _settings(plan, record)
     if not record.get("protocol_id"):
         record = dict(record, protocol_id=settings["protocol_id"])
-    policy = resolve_policy(
-        settings, plan=plan, settlement=bool(settings.get("sampling", {}).get("s4"))
-    )
+    policy = resolve_policy(settings, plan=plan, settlement=True)
     if policy is None or policy["identity"]["conditions"] != record["conditions"]:
         return
     history, groups, group = _series(root, record)
@@ -1300,7 +1335,7 @@ def _settle(root, plan, record):
             _publish(root, history, groups, group, previous)
             if previous["attempt_id"] == aid:
                 return
-        entry = _apply(root, record, settings, policy, engine, plan["candidate_name"])
+        entry = _apply(root, record, settings, policy, engine, plan["candidate_name"], start)
         engine.last_settlement = entry
         snapshot = dict(engine.to_dict(), scope=group["scope"])
         writing = time.monotonic()
@@ -1325,7 +1360,11 @@ def _publish(root, history, groups, group, entry, *, start=None):
     # DES receipts can be replayed from the last atomically published checkpoint.
     write = atomic_write_json if entry.get("des") else durable_write_json
     if "baseline_calibration" in entry:
-        group["baseline_calibration"] = entry["baseline_calibration"]
+        calibration = group["baseline_calibration"] = entry["baseline_calibration"]
+        if "settlement_seconds" in calibration:
+            group["preparation_seconds"] += calibration["settlement_seconds"]
+            if timing:
+                timing["settlement_seconds"] = calibration["settlement_seconds"]
     if "driver_workers" in entry:
         count = str(entry["driver_workers"])
         lower = group.setdefault("driver_start_lower_bound_seconds", {})
@@ -1392,7 +1431,6 @@ def record_settlement(root, plan, record):
     ):
         return
     try:
-        # Give an in-flight atomic publication time to finish without stalling the manager.
         stop = time.monotonic() + 0.010
         while True:
             try:
@@ -1405,5 +1443,5 @@ def record_settlement(root, plan, record):
             except InterruptedError:
                 # The last round may have no later settlement to replay its checkpoint.
                 return _settle(root, plan, record)
-    except INPUT_ERRORS as exc:
+    except (BackendUnavailableError, *INPUT_ERRORS) as exc:
         _LOG.warning("GPU S1 settlement unavailable (%s)", type(exc).__name__)

@@ -16,9 +16,10 @@ with InferRSI calibration.
 pip install 'inferrsi[gpu-s1]'
 ```
 
-If the `gpu-s1` extra is not installed, GPU S1 checks the environment and skips
-cleanly (`status: "skipped"`, `reason: "missing_gpu_s1_extra"`), matching MindIE
-NPU S1 behavior without blocking the campaign.
+A missing extra yields `skipped / missing_gpu_s1_extra`. If the package is
+discoverable but a required module or native dependency fails to load,
+S1 reports `skipped / unavailable_gpu_s1_backend`. Both outcomes allow
+the service attempt and its settlement to continue.
 
 C2 policy and scheduler replay also require Linux, bubblewrap (`bwrap` on
 `PATH`) and permission to create the isolated namespaces. If the preflight
@@ -330,7 +331,16 @@ construction (`build_seconds`). Both count toward the S1 budget.
 Prediction precedes all candidate feedback. The evaluator alone decides
 promotion. Inconclusive results, failed quality checks, unverified cleanup and
 final verification are excluded from calibration. Non-matrix and disaggregated
-workloads use the step estimator with anchor calibration. Service predictions
+workloads use the step estimator with anchor calibration. Under the session
+lock, only cached step costs can enter the fit. Settlement retains unpriced
+anchors with their original prefill or decode deployment. The next prediction
+prices them within its deadline. A cold step or KV cache miss runs in a
+time-limited worker. The reference receipt and `history.json` record
+`settlement_seconds` through calibration, before checkpoint publication.
+This cost enters the scope's amortized preparation total once. Work deferred
+to prediction is already included in `s1.json` elapsed time.
+
+Service predictions
 keep the physical step cost, including for graph edits and scheduler windows.
 The service disables online edit-cost learning for new and resumed sessions.
 
@@ -443,11 +453,12 @@ percentage error of 48.41%. The report includes `bucket_mdae_ms` alongside
 
 ### M0 replay
 
-The measurements below used `genz-llm==0.0.16`. Pin this version to reproduce
-the estimates. The optional extra specifies the minimum supported version.
-Each GenZ release uses a separate cost cache, and a new release may change the
-estimated latencies. Recheck the retained sessions before comparing results
-across releases.
+The `gpu-s1` extra pins `genz-llm==0.0.16` for local runs and CI. Each release
+uses a separate cost cache and can change estimated latencies. Before updating
+the pin, rerun both retained sessions with `--attempts` and repeat the parent
+holdouts with `--holdout-parent 10` for C1 and `--holdout-parent 41` for C2.
+The table reports local observations. The original session inputs are outside
+this repository.
 
 The sequential replay preserves reference order and refits physical parameters
 on verified references. `--holdout-parent ROUND` freezes calibration before

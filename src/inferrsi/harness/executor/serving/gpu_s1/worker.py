@@ -10,6 +10,7 @@ from dataclasses import fields
 from pathlib import Path
 
 from ..hardware import GPU_RUNTIMES, launch_parallelism
+from .base_model import BackendUnavailableError, backend_available
 from .contracts import (
     CalibrationProfile,
     DeploymentSpec,
@@ -18,7 +19,8 @@ from .contracts import (
     is_positive_finite,
     normalize_dtype,
 )
-from .specs import get_hardware_spec
+from .genz_adapter import ColdPhysics
+from .specs import get_hardware_spec, needs_genz_model
 from .step_oracle import StepCostOracle
 from .surrogate import AdaptiveStepSurrogate
 
@@ -216,21 +218,27 @@ def is_pd(identity):
     return "prefill" in identity["conditions"]["effective_config"].get("hardware_profile", {})
 
 
-def warm_physics(dep, hw, hf, cache_path, deadline):
+def warm_physics(dep, hw, hf, cache_path, deadline, *, steps=None):
     """Bound native imports by running only the frozen physics job in a killable process."""
     from .contracts import ModelSpec
 
     job = dict(deployment=dep.to_dict(), hardware=hw, config=hf, cache=cache_path)
+    if steps is not None:
+        job["steps"] = [step.to_dict() for step in steps]
     bootstrap = (
         "import sys; sys.path.insert(0,sys.argv[1]); "
         "from inferrsi.harness.executor.serving.gpu_s1.worker import _warm_job; _warm_job()"
     )
+    payload = json.dumps(job, default=str).encode()
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError
     try:
         output = subprocess.run(
             [sys.executable, "-I", "-c", bootstrap, str(Path(__file__).resolve().parents[5])],
-            input=json.dumps(job, default=str).encode(),
+            input=payload,
             stdout=subprocess.PIPE,
-            timeout=max(0, deadline - time.monotonic()),
+            timeout=remaining,
             check=True,
         )
     except subprocess.TimeoutExpired as exc:
@@ -238,6 +246,8 @@ def warm_physics(dep, hw, hf, cache_path, deadline):
     except subprocess.CalledProcessError as exc:
         raise ValueError("Cannot prepare GenZ physics") from exc
     result = json.loads(output.stdout)
+    if result.get("unavailable"):
+        raise BackendUnavailableError("Cannot load the GenZ backend")
     return ModelSpec.from_dict(result["model"]), result["import_seconds"]
 
 
@@ -248,17 +258,51 @@ def _warm_job():
 
     job = json.load(sys.stdin)
     dep = DeploymentSpec.from_dict(job["deployment"])
-    with redirect_stdout(sys.stderr):
-        oracle = StepCostOracle(
-            dep,
-            custom_hw_path=Path(job["hardware"]) if job["hardware"] else None,
-            hf_config_path=Path(job["config"]) if job["config"] else None,
-            cache_path=Path(job["cache"]),
-        )
+    try:
+        if not backend_available():
+            raise BackendUnavailableError("GenZ is absent from the isolated interpreter")
+        with redirect_stdout(sys.stderr):
+            oracle = StepCostOracle(
+                dep,
+                custom_hw_path=Path(job["hardware"]) if job["hardware"] else None,
+                hf_config_path=Path(job["config"]) if job["config"] else None,
+                cache_path=Path(job["cache"]),
+            )
+            if dep.sku != "generic":
+                oracle.kv_capacity_blocks()
+            if "steps" in job:
+                for step in job["steps"]:
+                    oracle.predict_step_components(StepSpec.from_dict(step))
+            else:
+                AdaptiveStepSurrogate(oracle.backend)
+    except BackendUnavailableError:
+        json.dump({"unavailable": True}, sys.stdout)
+        return
+    json.dump(dict(model=oracle.model.to_dict(), import_seconds=genz_import_seconds()), sys.stdout)
+
+
+def step_oracle(dep, steps, deadline, **options):
+    """A cache miss must not import native code in a process that owns the round deadline."""
+    cache = options.get("cache_path")
+    if not cache or deadline is None or options.get("backend") or "GenZ" in sys.modules:
+        return StepCostOracle(dep, **options)
+    hw, hf = options.get("custom_hw_path"), options.get("hf_config_path")
+    try:
+        if options.get("model") is None and needs_genz_model(dep.model, hf):
+            raise ColdPhysics
+        oracle = StepCostOracle(dep, **options)
+        oracle.backend.cache_only = True
         if dep.sku != "generic":
             oracle.kv_capacity_blocks()
-        AdaptiveStepSurrogate(oracle.backend)
-    json.dump(dict(model=oracle.model.to_dict(), import_seconds=genz_import_seconds()), sys.stdout)
+        for step in steps:
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            oracle.predict_step_components(step)
+    except ColdPhysics:
+        model, _ = warm_physics(dep, hw, hf, cache, deadline, steps=steps)
+        oracle = StepCostOracle(dep, **dict(options, model=model))
+        oracle.backend.cache_only = True
+    return oracle
 
 
 def predict_job(case):
@@ -268,12 +312,14 @@ def predict_job(case):
     cache = Path(case["physics_cache_path"]) if case.get("physics_cache_path") else None
     rows = []
     oracles = {}
-    for raw in case["steps"]:
-        step = StepSpec.from_dict(raw)
+    steps = [StepSpec.from_dict(raw) for raw in case["steps"]]
+    for step in steps:
         if step.phase not in oracles:
             dep = parse_deployment(identity, phase=step.phase, custom_hw_path=hw)
-            oracle = StepCostOracle(
+            oracle = step_oracle(
                 dep,
+                [s for s in steps if s.phase == step.phase],
+                case.get("deadline"),
                 calibration=CalibrationProfile.from_dict(case.get("calibration") or {}),
                 custom_hw_path=hw,
                 hf_config_path=Path(case["hf_config_path"]) if case.get("hf_config_path") else None,

@@ -184,13 +184,11 @@ class ModelSpec:
     vocab_size: int = 152064
     max_position_embeddings: int = 32768
     is_gated_mlp: bool = True  # SwiGLU/GeGLU (3 GEMMs vs 2)
-    # MoE fields
     num_experts: int = 1
     num_experts_per_tok: int = 1
     moe_intermediate_size: int = 0
     num_shared_experts: int = 0
     moe_layer_freq: int = 1  # 1 = every layer is MoE when num_experts > 1
-    # MLA (DeepSeek-V2/V3 style) optional fields
     is_mla: bool = False
     kv_lora_rank: int = 0
     qk_rope_head_dim: int = 0
@@ -281,7 +279,6 @@ class StepSpec:
     phase: Phase
     lengths: tuple[int, ...] = ()
     prefix: int = 0
-    # Extended fields for chunked prefill / mixed batches
     prefill_tokens: tuple[int, ...] = ()
     prefill_prefixes: tuple[int, ...] = ()
     decode_contexts: tuple[int, ...] = ()
@@ -386,9 +383,7 @@ class OpDeltaOverlay:
     # A hotspot share is diagnostic metadata and must never rescale a device-time ratio.
     hotspot_family: str | None = None
     hotspot_share: float | None = None
-    # Hard cliff alerts (Tier A) that warrant high-confidence regression advice
     cliff_reasons: tuple[str, ...] = ()
-    # Numeric feature vector for online residual calibration
     features: dict[str, float] = field(default_factory=dict)
 
     # Affine costs retain the sampled value for diagnostics and the slope for replay.
@@ -509,7 +504,6 @@ class CalibrationProfile:
     anchor_count: int = 0
     loo_mape: float | None = None
     fit_mape: float | None = None
-    # Optional Kineto-extracted hotspot shares: {"attention": 0.42, "gemm": 0.38, ...}
     hotspot_shares: dict[str, float] = field(default_factory=dict)
     # Measured minimum baseline step time for this model and eager execution environment.
     eager_baseline_floor_ms: float = 0.0
@@ -671,7 +665,6 @@ class StepCostRow:
         str  # "compute" | "memory_bandwidth" | "communication" | "launch_overhead" | "mixed"
     )
     calibration: CalibrationStatus
-    # Detailed breakdown for standalone analysis & residual calibration
     compute_ms: float = 0.0
     memory_ms: float = 0.0
     comm_ms: float = 0.0

@@ -4,13 +4,17 @@ from dataclasses import replace
 from time import monotonic
 
 from .contracts import S1Report
-from .step_oracle import StepCostOracle, capacity_failure, compare_oracle_steps
+from .step_oracle import capacity_failure, compare_oracle_steps
+from .worker import step_oracle
 from .workload import cost_features, step_costs
 
 
 class S1Estimator:
-    def __init__(self, *, custom_hw_path=None, hf_config_path=None, backend=None, cache_path=None):
+    def __init__(
+        self, *, custom_hw_path=None, hf_config_path=None, backend=None, cache_path=None, model=None
+    ):
         self.paths = dict(
+            model=model,
             custom_hw_path=custom_hw_path,
             hf_config_path=hf_config_path,
             backend=backend,
@@ -36,9 +40,17 @@ class S1Estimator:
         deadline=None,
     ):
         cal = calibration or (adaptive_engine.live_calibration if adaptive_engine else None)
+        hazard = (
+            overlay
+            and overlay.source == "graph_diff"
+            and (overlay.cliff_reasons or conditional_risk)
+        )
 
-        def oracle(deployment):
-            return StepCostOracle(deployment, calibration=cal, **self.paths)
+        def oracle(deployment, *, decode=False):
+            shapes = [] if hazard else steps
+            if decode_deployment:
+                shapes = [step for step in shapes if (step.phase == "decode") == decode]
+            return step_oracle(deployment, shapes, deadline, calibration=cal, **self.paths)
 
         if deadline is not None and monotonic() >= deadline:
             raise TimeoutError
@@ -51,16 +63,15 @@ class S1Estimator:
             return failure
         decode_pair = None
         if decode_deployment:
-            decode_pair = oracle(decode_deployment), oracle(candidate_decode or decode_deployment)
+            decode_pair = (
+                oracle(decode_deployment, decode=True),
+                oracle(candidate_decode or decode_deployment, decode=True),
+            )
             failure = capacity_failure(*decode_pair, noise)
             if failure is not None:
                 return failure
         # A conditional path has no measured frequency. A confirmed cliff needs no point estimate.
-        if (
-            overlay
-            and overlay.source == "graph_diff"
-            and (overlay.cliff_reasons or conditional_risk)
-        ):
+        if hazard:
             cliffs = overlay.cliff_reasons
             config_changed = candidate is not parent or (
                 decode_pair and decode_pair[0].deployment != decode_pair[1].deployment

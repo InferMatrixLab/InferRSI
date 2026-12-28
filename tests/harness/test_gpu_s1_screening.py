@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from gpu_screening import account, prepare
@@ -17,7 +19,11 @@ from gpu_screening import account, prepare
 from inferrsi.harness.executor import artifact_sandbox
 from inferrsi.harness.executor.serving import _gpu_s1 as screening
 from inferrsi.harness.executor.serving import _plan
-from inferrsi.harness.executor.serving.gpu_s1 import AdaptiveS1Engine, get_hardware_spec
+from inferrsi.harness.executor.serving.gpu_s1 import (
+    AdaptiveS1Engine,
+    genz_adapter,
+    get_hardware_spec,
+)
 from inferrsi.harness.executor.serving.gpu_s1 import _sched_sandbox as sandbox
 from inferrsi.harness.executor.serving.gpu_s1 import worker as gpu_worker
 from inferrsi.harness.executor.serving.gpu_s1.policy import validate_gpu_screening
@@ -79,7 +85,6 @@ def gpu_task(tmp_path):
     policy = settings["gpu_screening"] = prepare.prepare(settings, case)
     validate_gpu_screening(settings)
 
-    # Create retained baseline and candidate workspaces
     base_dir = tmp_path / "attempts/base/candidate"
     base_dir.mkdir(parents=True)
     parent_src = (
@@ -132,12 +137,10 @@ def test_prepare_and_validate_generic_gpu_screening(gpu_task, monkeypatch):
     assert policy["calibrate_on_baseline"] is True
     assert policy["calibration"]["status"] == "uncalibrated_roofline"
 
-    # Cache hit reuses table without invoking worker again
     monkeypatch.setattr(prepare, "predict", lambda *_: pytest.fail("should reuse cache"))
     reused = prepare.prepare(settings, case, cached=policy)
     assert reused["table"] == policy["table"]
 
-    # Ascend SKU must be rejected by GPU screening prepare and validator
     bad_case = dict(case, sku="Ascend910_9362")
     with pytest.raises(ValueError, match="non-Ascend GPU"):
         prepare.prepare(settings, bad_case)
@@ -321,7 +324,6 @@ def test_scheduler_window_replay_and_skip_guards(gpu_task, tmp_path, monkeypatch
     assert s1["relative_change"] == s1["phys_relative_change"] < 0.0
     assert not s1["cost_features"]
 
-    # Deployment mismatch skips cleanly
     bad_pending = dict(
         pending, attempt_id="r02", conditions=dict(pending["conditions"], model="other")
     )
@@ -396,6 +398,78 @@ def _unexpected_gpu_s1(*args, **kwargs):
     pytest.fail("Ordinary service entered GPU S1")
 
 
+@pytest.mark.parametrize(
+    "model, failure",
+    [
+        ("qwen3-8b", "raise ImportError('missing System')"),
+        ("outside-presets", "import missing_genz_dependency"),
+    ],
+)
+def test_unloadable_genz_does_not_block_baseline_hot_switch_or_retry(
+    tmp_path, capsys, monkeypatch, model, failure
+):
+    from inferrsi.harness.evaluator import _l1_timing
+    from inferrsi.harness.manager import _service_stages as stages
+
+    package = tmp_path / "GenZ"
+    package.mkdir()
+    marker = package / "imported"
+    (package / "__init__.py").write_text("")
+    module = "system" if model == "qwen3-8b" else "Models"
+    (package / f"{module}.py").write_text(
+        "from pathlib import Path\nPath(__file__).with_name('imported').touch()\n" + failure
+    )
+    spec = importlib.util.spec_from_file_location("GenZ", package / "__init__.py")
+    monkeypatch.setitem(sys.modules, "GenZ", importlib.util.module_from_spec(spec))
+    monkeypatch.delitem(sys.modules, f"GenZ.{module}", raising=False)
+    monkeypatch.setattr(genz_adapter, "_RAW_STEP_CACHE", {})
+    assert screening.backend_available()
+
+    task = _make_service_campaign(tmp_path, capsys, "service", multistage=True)
+    config = json.loads(task["config"].read_bytes())
+    config["conditions"] = dict(_gpu_settings()["conditions"], model=model)
+    config["gpu_screening"] = {
+        "history": {"cold": [100.0]},
+        "metric_steps": {"a": {"phase": "prefill", "lengths": [17]}},
+    }
+    task["config"].write_text(json.dumps(config))
+    begin(task)
+    root = task["root"]
+    state = json.loads((root / "state.json").read_bytes())
+    (base,) = state["attempts"]
+    assert base["assessment"]["verdict"] == "PASS" and state["pending"] is None
+    assert account.report(root)["baseline_calibrations"][0]["status"] == "pending"
+    assert not marker.exists()
+
+    plan = json.loads((root / "plan.json").read_bytes())
+    pending = dict(base, attempt_id="retry", kind="round", parent=state["best"])
+    _l1_timing.evidence_path(root, "retry", "admission").write_text(
+        json.dumps({"snapshot_id": "snap", "l1_plan": {"matched_buckets": ["R3_model_graph"]}})
+    )
+    monkeypatch.setattr(
+        stages.executor, "execute_service_attempt", lambda *args, **kwargs: "executed"
+    )
+    for reused in (True, False):
+        result = stages.execute_attempt(
+            root,
+            root,
+            plan,
+            pending,
+            time.time() + 30,
+            managed_search=SimpleNamespace(reused=reused),
+        )
+        assert result == "executed"
+        receipt = _read_private(root, "retry", "s1")
+        assert receipt["s1"]["status"] == "skipped"
+        if reused:
+            assert receipt["s1"]["reason"] == "hot_switch" and not marker.exists()
+            hot_seconds = receipt["total_elapsed_seconds"]
+        else:
+            assert receipt["s1"]["reason"] == "unavailable_gpu_s1_backend" and marker.exists()
+            assert receipt["s1"]["buckets"] == ["R3_model_graph"]
+            assert receipt["total_elapsed_seconds"] >= hot_seconds
+
+
 @pytest.mark.parametrize("level", [None, "l0", "l1"])
 def test_explicit_gpu_settings_cannot_enable_multistage(tmp_path, monkeypatch, level):
     from inferrsi.harness.manager import _service_stages as stages
@@ -413,6 +487,7 @@ def test_real_session_only_screens_multistage_model_changes(tmp_path, capsys, mo
     task = _make_service_campaign(tmp_path, capsys, "service", multistage=mode == "multistage")
     config = json.loads(task["config"].read_bytes())
     config["conditions"] = _gpu_settings()["conditions"]
+    config["gpu_screening"] = {"history": {"cold": [300.0]}}
     task["config"].write_text(json.dumps(config))
     if mode == "l0":
         task["start"].extend(["--candidate-pre-check", mode])
@@ -526,6 +601,19 @@ def test_refresh_uses_current_deployment_and_reference(campaign, mode):
         _read_private(root, refresh["attempt_id"], "reference")["seconds"]
         < refresh["elapsed_seconds"]
     )
+    # The synthetic service is too short to cover a cold GenZ import.
+    plan = json.loads((root / "plan.json").read_bytes())
+    if staged:
+        plan["evaluation_settings"] = json.loads((root / refresh["stage_protocol"]).read_bytes())
+    policy = screening.resolve_policy(screening._settings(plan, refresh))
+    cache = screening._physics_cache_path(root, refresh)
+    assert not cache.exists()
+    oracle = screening.StepCostOracle(
+        gpu_worker.parse_deployment(policy["identity"]), cache_path=cache
+    )
+    oracle.kv_capacity_blocks()
+    for step in screening._policy_steps(policy):
+        oracle.predict_step_components(step)
     diagnose(campaign)
     submit(campaign, a=80)
     row = json.loads((root / "state.json").read_bytes())["attempts"][-1]
@@ -535,7 +623,8 @@ def test_refresh_uses_current_deployment_and_reference(campaign, mode):
     if staged:
         assert doc["protocol_id"] == "formal" and doc["s1"]["aci_quantile"] == 0.08
     if mode == "prepared":
-        assert doc["charge_seconds"] == 0
+        ref = _read_private(root, refresh["attempt_id"], "reference")
+        assert doc["charge_seconds"] == ref["settlement_seconds"] / policy["reuse"]
         assert doc["budget_seconds"] < 10
 
 
@@ -579,8 +668,101 @@ def test_recovery_after_publication_interruption(gpu_task, tmp_path, monkeypatch
         screening.record_settlement(tmp_path, plan, record)
     (group,) = json.loads((tmp_path / ".private/gpu_s1/history.json").read_bytes())["groups"]
     assert group["attempts"] == ["base", "r01"]
+    elapsed = _read_private(tmp_path, "base", "reference")["settlement_seconds"]
+    assert elapsed == group["baseline_calibration"]["settlement_seconds"] > 0
+    assert (
+        group["preparation_seconds"]
+        == plan["evaluation_settings"]["gpu_screening"]["preparation_seconds"] + elapsed
+    )
     engine = AdaptiveS1Engine.load(screening._adaptive_path(tmp_path, pending))
     assert engine.round_counter == 1 and engine.live_calibration.anchor_count == 4
+
+
+@requires_genz
+@pytest.mark.parametrize("kind", ["baseline", "refresh"])
+def test_reference_defers_uncached_anchor_prices_and_charges_once(
+    gpu_task, tmp_path, monkeypatch, kind
+):
+    plan, base, pending, policy, _ = gpu_task
+    monkeypatch.setattr(genz_adapter, "_RAW_STEP_CACHE", {})
+    if kind == "refresh":
+        record = _settled(
+            dict(base, kind=kind, attempt_id="refresh"),
+            references=[pending["parent"]],
+            runs=[_settled(base)["execution"]],
+        )
+    else:
+        record = _settled(base)
+    with monkeypatch.context() as m:
+
+        def unexpected(*args):
+            pytest.fail("Settlement cannot run native physics or size the KV cache")
+
+        m.setattr(genz_adapter.GenZStepBackend, "_ensure_genz", unexpected)
+        m.setattr(screening.StepCostOracle, "kv_capacity_blocks", unexpected)
+        screening.record_settlement(tmp_path, plan, record)
+        screening.record_settlement(tmp_path, plan, record)
+    (cal,) = account.report(tmp_path)["baseline_calibrations"]
+    assert cal["kind"] == kind and cal["status"] == "pending"
+    assert cal["settlement_seconds"] > 0
+    screening.predict(tmp_path, plan, pending)
+    receipt = _read_private(tmp_path, "r01", "s1")
+    assert receipt["s1"]["calibration_status"] == "baseline_anchored"
+    fitted = AdaptiveS1Engine.load(screening._adaptive_path(tmp_path, pending))
+    assert fitted.live_calibration.anchor_count == 2
+    assert all("deployment" not in row for row in fitted.to_dict()["anchors"])
+    assert (
+        receipt["preparation_seconds"] == policy["preparation_seconds"] + cal["settlement_seconds"]
+    )
+    assert receipt["charge_seconds"] == receipt["preparation_seconds"] / policy["reuse"]
+
+
+@requires_genz
+@pytest.mark.parametrize("failure", ["deadline", "unavailable_gpu_s1_backend"])
+def test_cold_anchor_worker_obeys_prediction_deadline(gpu_task, tmp_path, monkeypatch, failure):
+    plan, base, pending, _, _ = gpu_task
+    monkeypatch.setattr(genz_adapter, "_RAW_STEP_CACHE", {})
+    monkeypatch.setattr(gpu_worker, "sys", SimpleNamespace(modules={}, executable=sys.executable))
+    screening.record_settlement(tmp_path, plan, _settled(base))
+
+    def run(cmd, *, timeout, **kwargs):
+        assert 0 < timeout <= 1.0
+        if failure == "deadline":
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(cmd, 0, stdout=b'{"unavailable":true}')
+
+    monkeypatch.setattr(subprocess, "run", run)
+    screening.predict(tmp_path, plan, pending, deadline=time.time() + 1.0)
+    result = _read_private(tmp_path, "r01", "s1")["s1"]
+    assert result["reason"] == failure and "relative_change" not in result
+    engine = AdaptiveS1Engine.load(screening._adaptive_path(tmp_path, pending))
+    assert all("deployment" in row for row in engine.to_dict()["anchors"])
+
+
+@requires_genz
+def test_reference_budget_expires_between_roles_without_partial_fit(
+    gpu_task, tmp_path, monkeypatch
+):
+    from inferrsi.harness.executor.serving.gpu_s1 import adaptive
+
+    plan, base, pending, _, _ = gpu_task
+    settings = plan["evaluation_settings"]
+    del settings["gpu_screening"]
+    config = base["conditions"]["effective_config"]
+    config["hardware_profile"] = dict(
+        devices=3,
+        model="qwen3-8b",
+        prefill=dict(devices=1, parallelism={"tp": 1}),
+        decode=dict(devices=2, parallelism={"tp": 2}),
+    )
+    with monkeypatch.context() as m:
+        m.setattr(adaptive, "monotonic", iter([0, math.inf]).__next__)
+        screening.record_settlement(tmp_path, plan, _settled(base))
+    engine = AdaptiveS1Engine.load(screening._adaptive_path(tmp_path, base))
+    assert [row["deployment"]["tp"] for row in engine.to_dict()["anchors"]] == [1, 2]
+    assert engine.live_calibration.anchor_count == 0
+    screening.predict(tmp_path, plan, pending)
+    assert _read_private(tmp_path, "r01", "s1")["s1"]["calibration_status"] == "baseline_anchored"
 
 
 @pytest.mark.parametrize("persistent", [False, True])
@@ -674,7 +856,6 @@ def test_scheduler_reprices_promoted_parent_and_charges_full_cost(gpu_task, tmp_
     screening.begin(tmp_path, plan, pending, ["R2_scheduler"])
     promoted = _settled(pending, selected=True, measurements=base["measurements"])
     screening.record_settlement(tmp_path, plan, promoted)
-    # Both schedulers now split the requests under the updated cost table.
     batches = [[0], [1]]
     later = dict(
         pending,
@@ -1019,8 +1200,6 @@ def test_multistage_box_keeps_scheduler_feedback_out_of_static_calibration(tmp_p
 
 
 def test_missing_gpu_s1_extra_skips_cleanly_like_mindie(gpu_task, tmp_path, monkeypatch):
-    import importlib.util
-
     plan, base, pending, _, case = gpu_task
     real_find_spec = importlib.util.find_spec
     monkeypatch.setattr(
@@ -1029,11 +1208,9 @@ def test_missing_gpu_s1_extra_skips_cleanly_like_mindie(gpu_task, tmp_path, monk
         lambda name, *a, **kw: None if name == "GenZ" else real_find_spec(name, *a, **kw),
     )
 
-    # Plan validation still works in pure Python without genz-llm installed.
     settings = json.loads(json.dumps(plan["evaluation_settings"]))
     validate_gpu_screening(settings)
 
-    # prepare.py marks unavailable instead of failing when gpu-s1 extra is absent.
     prepared = prepare.prepare(settings, case)
     assert prepared["unavailable"] == "missing_gpu_s1_extra"
     assert prepared["table"] == []
@@ -1043,17 +1220,14 @@ def test_missing_gpu_s1_extra_skips_cleanly_like_mindie(gpu_task, tmp_path, monk
     assert anchored["unavailable"] == "missing_gpu_s1_extra"
     assert anchored["step_anchors"][0]["observed_ms"] == 10
 
-    # Settlement skips cleanly without creating adaptive state.
     screening.record_settlement(tmp_path, plan, _settled(base))
     assert not (tmp_path / ".private/gpu_s1/adaptive").exists()
 
-    # Round prediction records a clean skip and account.report records zero S1 consumers.
     screening.predict(tmp_path, plan, pending)
     doc = _read_private(tmp_path, "r01", "s1")
     assert doc["s1"] == {"status": "skipped", "reason": "missing_gpu_s1_extra"}
     assert all(row.get("consumers") == 0 for row in account.report(tmp_path)["attempts"])
 
-    # Auto-resolved campaign without pre-preparation also skips cleanly with zero accounting rows.
     auto_root = tmp_path / "auto"
     auto_plan = json.loads(json.dumps(plan))
     auto_plan["evaluation_settings"].pop("gpu_screening", None)

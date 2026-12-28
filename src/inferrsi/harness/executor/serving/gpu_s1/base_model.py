@@ -1,8 +1,4 @@
-"""Pluggable open-source base physics backend protocol for GPU S1.
-
-Pure Python standard library only. Checks optional extra availability without
-importing heavy numerical or plotting packages until an estimate is needed.
-"""
+"""GPU S1 physics backend protocol and lazy selection."""
 
 from __future__ import annotations
 
@@ -27,7 +23,7 @@ DEFAULT_BACKEND = "genz"
 
 
 class BackendUnavailableError(RuntimeError):
-    """Raised when the configured open-source GPU S1 base model extra is not installed."""
+    """The optional physics backend is absent or cannot load its dependencies."""
 
 
 class StepPhysicsBackend(Protocol):
@@ -45,7 +41,7 @@ class StepPhysicsBackend(Protocol):
 
 
 def backend_available(backend: str = DEFAULT_BACKEND) -> bool:
-    """Fast, import-free check for whether the optional base estimator extra is installed."""
+    """Check discoverability only. Loading native dependencies belongs to prediction."""
     key = (backend or DEFAULT_BACKEND).strip().casefold()
     if key == "genz":
         return importlib.util.find_spec("GenZ") is not None
@@ -60,14 +56,8 @@ def create_backend(
     backend: str = DEFAULT_BACKEND,
     cache_path: Path | None = None,
 ) -> StepPhysicsBackend:
-    """Instantiate the configured open-source theoretical base model backend."""
     key = (backend or DEFAULT_BACKEND).strip().casefold()
     if key == "genz":
-        if not backend_available("genz"):
-            raise BackendUnavailableError(
-                "GPU S1 requires the optional 'gpu-s1' extra (genz-llm). "
-                "Install with: pip install 'inferrsi[gpu-s1]'"
-            )
         from .genz_adapter import GenZStepBackend
 
         return GenZStepBackend(

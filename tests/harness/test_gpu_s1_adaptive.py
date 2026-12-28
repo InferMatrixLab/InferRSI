@@ -417,7 +417,6 @@ def test_calibration_validates_whole_shapes_and_normalizes_hotspots():
 
 def test_lcb_aci_and_tier_a_precedence():
     engine = AdaptiveS1Engine(noise=0.03, lcb_z=1.0)
-    # High initial uncertainty should keep a borderline regression undecided.
     borderline = engine.predict(
         phys_delta=0.05,
         track="config",
@@ -425,7 +424,6 @@ def test_lcb_aci_and_tier_a_precedence():
     )
     assert borderline.advice == "unknown"
 
-    # Tier A hard cliff ALWAYS stays regression regardless of uncertainty
     cliff = engine.predict(
         phys_delta=0.04,
         track="graph",
@@ -434,7 +432,6 @@ def test_lcb_aci_and_tier_a_precedence():
     )
     assert cliff.advice == "regression"
 
-    # A surprising improvement widens the interval immediately.
     q_before = engine.aci_quantile
     engine.observe(
         attempt_id="surprise_1",
@@ -445,7 +442,6 @@ def test_lcb_aci_and_tier_a_precedence():
     )
     assert engine.aci_quantile > q_before
 
-    # Consecutive accurate rounds smoothly tighten ACI quantile
     q_after_spike = engine.aci_quantile
     for i in range(15):
         engine.observe(
@@ -532,7 +528,6 @@ def test_closed_loop_36_round_rsi_trajectory_improves_across_regime_shift(tmp_pa
         assert report.status == "completed" and report.relative_change is not None
         assert report.parent_ms is not None
 
-        # True ground truth from current bottleneck regime
         regime_idx = 0 if r <= 18 else 1
         costs = regime_costs[regime_idx]
         layers = base_oracle.model.num_hidden_layers
@@ -585,7 +580,6 @@ def test_closed_loop_36_round_rsi_trajectory_improves_across_regime_shift(tmp_pa
         and summary["late_half"]["spearman_rho"] >= 0.85
     )
 
-    # Verify JSON persistence round-trip reproduces identical predictions
     state_file = tmp_path / "adaptive_state.json"
     engine.save(state_file)
     reloaded = AdaptiveS1Engine.load(state_file)
@@ -694,11 +688,9 @@ def test_genz_upstream_models_chunked_and_moe_decomposition():
     )
 
     assert backend_available("genz") is True
-    # Resolved directly from upstream GenZ MODEL_DICT (not hardcoded in InferRSI)
     llama70 = get_model_spec("meta-llama/Llama-3.1-70B")
     assert llama70.num_hidden_layers == 80 and llama70.hidden_size == 8192
 
-    # Dense + mixed chunked prefill & heterogeneous decode
     dep_dense = DeploymentSpec(model="Qwen/Qwen2.5-7B", sku="H100_SXM", tp=1, precision="bf16")
     oracle_dense = StepCostOracle(dep_dense)
     assert oracle_dense.backend.name == "genz"
@@ -712,7 +704,6 @@ def test_genz_upstream_models_chunked_and_moe_decomposition():
     assert row.ms > 0.0 and row.compute_ms > 0.0 and row.memory_ms > 0.0
     assert row.op_breakdown_ms["gemm"] > 0.0 and row.op_breakdown_ms["attention"] > 0.0
 
-    # MoE with TP + EP communication from GenZ
     dep_moe = DeploymentSpec(
         model="Qwen/Qwen1.5-MoE-A2.7B", sku="H100_SXM", tp=2, ep=2, precision="bf16"
     )

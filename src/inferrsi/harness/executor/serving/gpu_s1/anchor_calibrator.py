@@ -82,8 +82,8 @@ def _solve_bounded_ridge_nnls(
     w_total = sum(r[5] for r in rows)
     min_obs = min(r[4] for r in rows)
 
-    # Scale alpha ridge inversely with min_obs^2 so regularization stays scale-invariant;
-    # for single-anchor calibration, prefer multiplicative beta adjustment over additive alpha.
+    # Normalize the host penalty by the shortest observation to preserve scale invariance.
+    # A single anchor favors multiplicative correction over a fixed host delay.
     alpha_ridge_mult = 10.0 if n == 1 else 1.0
     lambdas = (
         (alpha_ridge_mult * ridge) / max(1e-6, min_obs * min_obs),
@@ -92,7 +92,6 @@ def _solve_bounded_ridge_nnls(
         ridge,
     )
 
-    # Build 4x4 normal equations A * theta = b
     a = [[0.0] * 4 for _ in range(4)]
     b = [0.0] * 4
 
@@ -222,7 +221,6 @@ def fit_calibration(
     if not is_nonnegative_finite(ridge):
         raise ValueError(f"ridge must be finite and >= 0, got {ridge!r}")
 
-    # Extract raw uncalibrated components via an uncalibrated view of the oracle's physics
     rows: list[tuple[float, float, float, float, float, float]] = []
     meta: list[tuple[bool, bool]] = []  # (is_short_eager_prefill, cuda_graph_hit)
     for idx, anchor in enumerate(anchors):
@@ -329,6 +327,15 @@ def fit_calibration(
     )
 
 
+def blend_hotspot_shares(prior, observed, weight):
+    if not observed or not prior:
+        return _normalize_hotspot_shares(observed or prior)
+    current = _normalize_hotspot_shares(observed)
+    previous = _normalize_hotspot_shares(prior)
+    alpha = max(0.0, min(1.0, float(weight)))
+    return {fam: alpha * current[fam] + (1.0 - alpha) * previous[fam] for fam in OP_FAMILIES}
+
+
 def reanchor_calibration(
     oracle: StepCostOracle,
     anchors: Sequence[AnchorSample],
@@ -341,20 +348,9 @@ def reanchor_calibration(
     auto_eager_floor: bool = True,
 ) -> CalibrationProfile:
     """Re-fit calibration profile online from weighted anchors, preserving compatible metadata."""
-    merged_hotspots: dict[str, float] | None = None
-    if hotspot_shares and prior_profile and prior_profile.hotspot_shares:
-        norm_new = _normalize_hotspot_shares(hotspot_shares)
-        norm_old = _normalize_hotspot_shares(prior_profile.hotspot_shares)
-        alpha = max(0.0, min(1.0, float(hotspot_blend)))
-        merged_hotspots = {
-            fam: alpha * norm_new.get(fam, 0.0) + (1.0 - alpha) * norm_old.get(fam, 0.0)
-            for fam in OP_FAMILIES
-        }
-    elif hotspot_shares:
-        merged_hotspots = hotspot_shares
-    elif prior_profile is not None and prior_profile.hotspot_shares:
-        merged_hotspots = dict(prior_profile.hotspot_shares)
-
+    merged_hotspots = blend_hotspot_shares(
+        prior_profile.hotspot_shares if prior_profile else None, hotspot_shares, hotspot_blend
+    )
     inc_costs = (
         dict(prior_profile.incremental_costs_us)
         if prior_profile is not None and prior_profile.incremental_costs_us
@@ -554,7 +550,6 @@ def extract_kineto_hotspots(kineto_summary: dict[str, Any]) -> dict[str, float]:
     if not isinstance(kineto_summary, dict):
         return buckets
 
-    # Unwrap optional nesting (e.g. {"summary": {...}} or {"kineto": {...}})
     root = kineto_summary
     for wrapper_key in ("summary", "kineto", "profile"):
         nested = root.get(wrapper_key)
@@ -632,7 +627,6 @@ def extract_kineto_hotspots(kineto_summary: dict[str, Any]) -> dict[str, float]:
             fam = _classify_op_name(name)
             buckets[fam] += weight
     else:
-        # Fallback: direct dict mapping operator/family names -> numeric durations or shares
         for key, val in root.items():
             if (
                 isinstance(val, (int, float))

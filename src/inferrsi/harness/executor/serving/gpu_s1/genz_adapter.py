@@ -50,15 +50,16 @@ def genz_import_seconds() -> float:
 
 
 @contextmanager
-def _measure_import():
-    """Attribute the initial GenZ import to whichever lazy entry point triggers it."""
+def _backend_import(*, measure=False):
     global _GENZ_IMPORT_SECONDS
-    if "GenZ" in sys.modules:
+    start = monotonic() if measure and "GenZ" not in sys.modules else None
+    try:
         yield
-        return
-    start = monotonic()
-    yield
-    _GENZ_IMPORT_SECONDS += monotonic() - start
+    except (ImportError, OSError, RuntimeError) as exc:
+        raise BackendUnavailableError("Cannot load the GenZ backend") from exc
+    finally:
+        if start is not None:
+            _GENZ_IMPORT_SECONDS += monotonic() - start
 
 
 def dtype_bytes(dtype: str) -> float:
@@ -158,7 +159,8 @@ def _resolve_quant_rates(
 
 
 def _to_genz_model_config(model: ModelSpec) -> Any:
-    from GenZ.Models import ModelConfig
+    with _backend_import():
+        from GenZ.Models import ModelConfig
 
     num_experts = max(1, int(model.num_experts))
     num_kv_heads = int(model.num_key_value_heads)
@@ -193,11 +195,8 @@ def _to_genz_model_config(model: ModelSpec) -> Any:
 
 
 def resolve_genz_hardware(canonical_sku: str) -> HardwareSpec | None:
-    """Resolve an upstream GenZ Systems.system_configs entry if GenZ is installed."""
     if not backend_available("genz"):
         return None
-    from Systems.system_configs import system_configs
-
     genz_key_map = {
         "A100_40G": ("A100_40GB_GPU", 80, 108, 40.0),
         "A100_80G": ("A100_80GB_GPU", 80, 108, 40.0),
@@ -209,6 +208,9 @@ def resolve_genz_hardware(canonical_sku: str) -> HardwareSpec | None:
     entry = genz_key_map.get(canonical_sku)
     if entry is None:
         return None
+    with _backend_import():
+        from Systems.system_configs import system_configs
+
     gz_name, sm_arch, num_sms, l2_mb = entry
     cfg = system_configs.get(gz_name)
     if not isinstance(cfg, dict):
@@ -233,10 +235,9 @@ def resolve_genz_hardware(canonical_sku: str) -> HardwareSpec | None:
 
 
 def resolve_genz_model(model_name: str) -> ModelSpec | None:
-    """Resolve any of GenZ's 80+ upstream built-in models by exact or normalized name."""
     if not backend_available("genz"):
         return None
-    with _measure_import():
+    with _backend_import(measure=True):
         from GenZ.Models import MODEL_DICT
 
     raw = model_name.strip()
@@ -357,9 +358,7 @@ class GenZStepBackend:
     def _ensure_genz(self) -> None:
         if self._system is not None:
             return
-        if self.cache_only:
-            raise ColdPhysics
-        with _measure_import():
+        with _backend_import(measure=True):
             from GenZ.system import System
             from GenZ.unit import Unit
 
@@ -471,16 +470,18 @@ class GenZStepBackend:
         return step.capture_width(self._captures)
 
     def _run_genz_df(self, step: StepSpec) -> tuple[Any, int]:
-        """Use GenZ's in-memory operator API for heterogeneous prefill and decode."""
+        if self.cache_only:
+            raise ColdPhysics
         self.native_calls += 1
         self._ensure_genz()
-        from GenZ.analyse_model import analysis_model
-        from GenZ.Models.attention import mha_flash_attention_chunked
-        from GenZ.Models.embedding import input_embedding, output_embedding
-        from GenZ.Models.ffn import ffn_prefill
-        from GenZ.Models.get_language_model import end_repeat_layers, repeat_layers
-        from GenZ.Models.utils import CollectiveType, OpType
-        from GenZ.parallelism import ParallelismConfig
+        with _backend_import():
+            from GenZ.analyse_model import analysis_model
+            from GenZ.Models.attention import mha_flash_attention_chunked
+            from GenZ.Models.embedding import input_embedding, output_embedding
+            from GenZ.Models.ffn import ffn_prefill
+            from GenZ.Models.get_language_model import end_repeat_layers, repeat_layers
+            from GenZ.Models.utils import CollectiveType, OpType
+            from GenZ.parallelism import ParallelismConfig
 
         prefill, decode, active = self._step_to_genz_workload(step)
         # GenZ separates the dense QKV/projection width from the per-request
@@ -605,7 +606,6 @@ class GenZStepBackend:
         op_kernels = 0
         seen_attn_in_repeat = False
 
-        # Single-pass iteration over column arrays avoids slow pandas .loc indexing.
         rows = zip(
             df["Op Type"].tolist(),
             df["Layer Name"].tolist(),

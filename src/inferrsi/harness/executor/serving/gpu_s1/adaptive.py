@@ -7,15 +7,17 @@ import math
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from statistics import correlation, mean
+from time import monotonic
 from typing import Any
 
 from ....records.atomic_json import atomic_write_json
 from ...artifact_sandbox import read_regular
-from .anchor_calibrator import _normalize_hotspot_shares, _solve_linear_system, reanchor_calibration
+from .anchor_calibrator import _solve_linear_system, blend_hotspot_shares, reanchor_calibration
 from .contracts import (
     SCHEMA_VERSION,
     AnchorSample,
     CalibrationProfile,
+    DeploymentSpec,
     edit_scale,
     is_finite_number,
     is_nonnegative_finite,
@@ -123,7 +125,6 @@ class OnlineMicroCostRLS:
             val = float(prior_us[key]) if (prior_us and key in prior_us) else float(defaults[key])
             val = max(0.0, val)
             mu0.append(val)
-            # Tighter prior variance when seeded from actual pre-measured micro-probes
             if tight_prior and prior_us and key in prior_us:
                 std0 = max(0.5, 0.15 * val)
             else:
@@ -144,7 +145,6 @@ class OnlineMicroCostRLS:
         for mode, rows in profile.incremental_costs_us.items():
             if mode not in self._modes or not rows:
                 continue
-            # Use median knot value across measured token shapes as initial prior center
             merged: dict[str, float] = {}
             for key in _EDIT_KEYS:
                 vals = [float(r[key]) for r in rows if key in r and is_nonnegative_finite(r[key])]
@@ -258,6 +258,30 @@ class AdaptivePrediction:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class BoundAnchors:
+    """The serving deployment is immutable even if calibration waits for a later round."""
+
+    samples: list[AnchorSample]
+    prefill: DeploymentSpec
+    decode: DeploymentSpec | None = None
+
+
+def _components(oracle, step):
+    raw = oracle.predict_step_components(step)
+    return {
+        key: raw[key]
+        for key in (
+            "compute_ms",
+            "memory_ms",
+            "comm_ms",
+            "overhead_ms",
+            "active_tokens",
+            "cuda_graph_hit",
+        )
+    }
+
+
 class AdaptiveS1Engine:
     """Fit physical anchors and uncertainty, with optional standalone edit-cost learning."""
 
@@ -302,40 +326,69 @@ class AdaptiveS1Engine:
     def _anchor(
         self, oracle, attempt_id, anchors, hotspots, *, promoted=False, auto_eager_floor=True
     ):
-        if not oracle:
-            return
-        if not anchors:
-            if hotspots:
-                self.live_calibration = replace(
-                    self.live_calibration, hotspot_shares=_normalize_hotspot_shares(hotspots)
-                )
-            return
-        if any(row["id"] == attempt_id for row in self._anchors):
-            return
-        for a in anchors:
-            # A shape alone cannot identify the launch mode or the deployment that ran it.
-            raw = oracle.predict_step_components(a.step)
-            self._anchors.append(
-                dict(
-                    id=attempt_id,
-                    anchor=a.to_dict(),
-                    components={
-                        key: raw[key]
-                        for key in (
-                            "compute_ms",
-                            "memory_ms",
-                            "comm_ms",
-                            "overhead_ms",
-                            "active_tokens",
-                            "cuda_graph_hit",
-                        )
-                    },
-                    epoch=self.regime_epoch,
-                    round=self.round_counter,
-                )
+        if hotspots:
+            shares = blend_hotspot_shares(
+                self.live_calibration.hotspot_shares if anchors else None,
+                hotspots,
+                0.80 if promoted else 0.25,
             )
-        self._anchors = self._anchors[-64:]
-        # Discount stale references and observations off the selected lineage.
+            self.live_calibration = replace(self.live_calibration, hotspot_shares=shares)
+        if not anchors or any(row["id"] == attempt_id for row in self._anchors):
+            return
+        if isinstance(anchors, BoundAnchors):
+            for a in anchors.samples:
+                dep = (
+                    anchors.decode
+                    if anchors.decode and a.step.phase == "decode"
+                    else anchors.prefill
+                )
+                self._remember(attempt_id, a, deployment=dep.to_dict())
+            return
+        if oracle:
+            for a in anchors:
+                self._remember(attempt_id, a, components=_components(oracle, a.step))
+            self._fit(oracle, auto_eager_floor)
+
+    def _remember(self, attempt_id, anchor, **evidence):
+        self._anchors.append(
+            dict(
+                id=attempt_id,
+                anchor=anchor.to_dict(),
+                epoch=self.regime_epoch,
+                round=self.round_counter,
+                **evidence,
+            )
+        )
+        del self._anchors[:-64]
+
+    def fit_pending(self, oracle_for, deadline):
+        groups = {}
+        for row in self._anchors:
+            if "deployment" in row:
+                dep = DeploymentSpec.from_dict(row["deployment"])
+                groups.setdefault(dep, []).append(row)
+        if not groups:
+            return False
+        # A timeout must leave the entire batch available for the next prediction.
+        priced = []
+        for dep, rows in groups.items():
+            steps = [AnchorSample.from_dict(row["anchor"]).step for row in rows]
+            oracle = oracle_for(dep, steps)
+            for row, step in zip(rows, steps, strict=True):
+                if monotonic() >= deadline:
+                    raise TimeoutError
+                priced.append((row, _components(oracle, step)))
+        if monotonic() >= deadline:
+            raise TimeoutError
+        for row, cost in priced:
+            row["components"] = cost
+            del row["deployment"]
+        self._fit(oracle)
+        if not self.regime_epoch and not self.round_counter:
+            self.baseline_calibration = self.live_calibration
+        return True
+
+    def _fit(self, oracle, auto_eager_floor=True):
         lineage = set()
         head = self.lineage_head_id
         while head and head not in lineage:
@@ -357,8 +410,6 @@ class AdaptiveS1Engine:
             weighted,
             components=components,
             prior_profile=self.live_calibration,
-            hotspot_shares=hotspots,
-            hotspot_blend=0.80 if promoted else 0.25,
             auto_eager_floor=auto_eager_floor,
         )
 
@@ -687,7 +738,9 @@ class AdaptiveS1Engine:
             engine.rls._modes = data["modes"]
             engine.active_expert = data["active_expert"]
         # Older checkpoints retain their fit, but their raw deployment cannot be reconstructed.
-        engine._anchors = [row for row in data["anchors"] if "components" in row]
+        engine._anchors = [
+            row for row in data["anchors"] if "components" in row or "deployment" in row
+        ]
         engine._parents = data["parents"]
         engine._observations = {r["attempt_id"]: r for r in data["observations"]}
         engine._previews = data["previews"]

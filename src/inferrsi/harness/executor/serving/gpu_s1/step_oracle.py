@@ -1,9 +1,4 @@
-"""Calibrated step cost oracle backed by a pluggable open-source theoretical engine (GenZ).
-
-InferRSI owns ONLY empirical calibration (baseline NNLS, eager floor, Kineto hotspots,
-incremental micro-costs) and code-mutation overlays (AST graph diff, compiler audit).
-All base hardware/model/operator Roofline physics are delegated to ``StepPhysicsBackend``.
-"""
+"""Apply empirical calibration and code edits to the backend's unmodified device costs."""
 
 from __future__ import annotations
 
@@ -32,8 +27,6 @@ from .workload import matrix_latency
 
 
 class StepCostOracle:
-    """Calibration + code-overlay wrapper around an open-source base step-physics backend."""
-
     def __init__(
         self,
         deployment: DeploymentSpec,
@@ -58,7 +51,6 @@ class StepCostOracle:
                 f"gpu_memory_utilization must be in (0, 1], got {deployment.gpu_memory_utilization}"
             )
 
-        self.decode_oracle: StepCostOracle | None = None
         self.deployment = deployment
         self.hardware = (
             hardware
@@ -88,9 +80,6 @@ class StepCostOracle:
         return self.backend.kv_capacity_blocks()
 
     def predict_step_components(self, step: StepSpec) -> dict[str, Any]:
-        """Return raw uncalibrated physics breakdown from the open-source base backend."""
-        if step.phase == "decode" and self.decode_oracle is not None:
-            return self.decode_oracle.predict_step_components(step)
         raw = self.backend.predict_raw_step(step)
         return {
             "compute_ms": raw["compute_ms"],
@@ -171,7 +160,6 @@ class StepCostOracle:
         }
 
     def predict_step(self, step: StepSpec, *, overlay: OpDeltaOverlay | None = None) -> StepCostRow:
-        """Predict calibrated step latency with optional code-mutation deltas."""
         return self._predict_step(step, overlay, "delta")
 
     def _predict_step(
@@ -355,7 +343,6 @@ def compare_deployments(
     custom_hw_path: Path | None = None,
     hf_config_path: Path | None = None,
 ) -> S1Report:
-    """Compare parent vs candidate deployments across a weighted suite of inference steps."""
     parent_oracle = StepCostOracle(
         parent,
         calibration=calibration,

@@ -2,18 +2,17 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
 
 from ....records import service_io
 from ..hardware import supports_gpu_screening
 from . import _sched_sandbox, worker
-from .base_model import OP_FAMILIES, backend_available
+from .base_model import OP_FAMILIES, BackendUnavailableError
 from .contracts import SCHEMA_VERSION, CalibrationProfile, StepSpec
 from .graph_diff import validate_trace
 from .micro_probe import anchor_modes, probe_deployment
-from .specs import get_hardware_spec, get_model_spec, needs_genz_model
+from .specs import get_hardware_spec, get_model_spec
 from .workload import matrix_steps
 
 _DEFAULT_AUTO_STEPS: tuple[dict[str, Any], ...] = (
@@ -66,12 +65,9 @@ def resolve_policy(settings, *, plan=None, settlement=False):
             worker.parse_deployment(identity, phase="decode", custom_hw_path=hw)
         identity = {**identity, **{k: getattr(dep, k) for k in ("tp", "pp", "dp", "ep")}}
         policy["identity"] = identity
-        if not settlement:
+        if not settlement or hw is not None:
             get_hardware_spec(dep.sku, custom_path=hw)
-        defer_model = (raw.get("window") or raw.get("vllm_driver")) and (
-            "GenZ" not in sys.modules and needs_genz_model(dep.model, hf)
-        )
-        if not settlement and not defer_model and (hf is not None or backend_available()):
+        if hf is not None:
             get_model_spec(dep.model, hf_config_path=hf)
         policy.setdefault("history", {})
         policy.setdefault("preparation_seconds", 0.0)
@@ -99,7 +95,7 @@ def resolve_policy(settings, *, plan=None, settlement=False):
         )
         policy.setdefault("calibrate_on_baseline", True)
         return policy
-    except INPUT_ERRORS:
+    except (BackendUnavailableError, *INPUT_ERRORS):
         return None
 
 
@@ -124,7 +120,6 @@ def validate_gpu_screening(settings):
 
     if "mindie_screening" in settings:
         raise ValueError("Cannot combine GPU and MindIE screening")
-    # Support both lightweight override dicts (no manual prepare.py needed) and full prepared dicts.
     policy = resolve_policy(settings)
     if policy is None:
         raise ValueError("Invalid or incompatible GPU screening deployment")

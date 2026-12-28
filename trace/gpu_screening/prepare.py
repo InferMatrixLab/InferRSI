@@ -41,12 +41,7 @@ def prepare(
     custom_hw_path: Path | None = None,
     hf_config_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Build a portable ``gpu_screening`` extension backed by the generic base GPU S1 model.
-
-    Optional helper: standard GPU/CUDA vLLM campaigns auto-resolve GPU S1 directly from
-    ``evaluation.json`` with zero manual preparation. Use this CLI only when freezing an
-    external calibration profile, custom hardware spec, or precomputed step table.
-    """
+    """Freeze optional deployment settings, measured anchors and affordable step costs."""
     from inferrsi.harness.executor.serving.gpu_s1 import (
         CalibrationProfile,
         StepSpec,
@@ -158,8 +153,7 @@ def prepare(
         prepared["step_anchors"] = anchors
         prepared["calibration_prior"] = prior.to_dict()
 
-    # Without timing history, retain the shapes. A round prices them within its
-    # own deadline, using the latest calibration without launching a second worker.
+    # A missing timing history defers pricing to the round's budget.
     if not available and (anchors or (missing and times)):
         prepared["unavailable"] = "missing_gpu_s1_extra"
     elif missing and times:

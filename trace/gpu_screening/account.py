@@ -489,7 +489,6 @@ def report(root: Path, *, settings=None, attempt_ids=None) -> dict[str, Any]:
                 }
             )
 
-    # Load persisted AdaptiveS1Engine progress summaries across deployment scopes
     adaptive_summaries: list[dict[str, Any]] = []
     adaptive_dir = io.safe_path(directory, "adaptive")
     if adaptive_dir.is_dir():
