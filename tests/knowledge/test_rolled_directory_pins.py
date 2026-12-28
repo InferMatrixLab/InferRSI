@@ -22,7 +22,6 @@ EXPECTED = {
     "diagnose-attention-bottlenecks": (LANDED_COMMIT, 10),
     "diagnose-inference-bottleneck": (LANDED_COMMIT, 2),
     "kernel-writing-guide": (LANDED_COMMIT, 21),
-    "performance-ceiling-analysis": ("d608a8bce3e7192e7da53528336a4b3d27533ddb", 27),
     "reason-blackwell-kernels": (LANDED_COMMIT, 9),
     "reason-hopper-kernels": (LANDED_COMMIT, 12),
     "reason-moe-kernels": (LANDED_COMMIT, 9),

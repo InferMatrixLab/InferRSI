@@ -2,6 +2,13 @@
   "schema_version": 1,
   "retained": [
     {
+      "ref": "checkout:performance-ceiling-analysis.acceptance-criteria",
+      "reason": "v0.3.4 Playbook replay resolves this resource atom dynamically from its released navigation target",
+      "consumers": [
+        "tests/knowledge/test_atomic_playbook_resources.py"
+      ]
+    },
+    {
       "ref": "package:engine-directory.sglang.architecture-and-memory",
       "reason": "v0.3.4 SGLang engine replay stages the package resource listed by its release fixture",
       "consumers": [
@@ -230,20 +237,6 @@
     {
       "ref": "checkout:reason-hopper-kernels.363c551f.original",
       "reason": "Historical directory snapshot removed from active directory_resources bindings; retained as a frozen grant-pinned original",
-      "consumers": [
-        ".github/release-knowledge/grant.json"
-      ]
-    },
-    {
-      "ref": "checkout:performance-ceiling-analysis.17939c60.acceptance-criteria",
-      "reason": "Historical 17939c60 snapshot retained for the release grant",
-      "consumers": [
-        ".github/release-knowledge/grant.json"
-      ]
-    },
-    {
-      "ref": "checkout:performance-ceiling-analysis.17939c60.original",
-      "reason": "Historical 17939c60 snapshot retained for the release grant",
       "consumers": [
         ".github/release-knowledge/grant.json"
       ]

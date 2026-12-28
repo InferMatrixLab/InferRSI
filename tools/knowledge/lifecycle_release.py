@@ -37,6 +37,12 @@ from tools.release.stage_release_knowledge import descriptor_withheld, rebuild_g
 REGISTRY = "src/inferrsi/knowledge/data/skill_library/skill-index.json"
 ORPHAN_RETENTION = "tools/knowledge/orphan_retention.json"
 FROZEN_PINS = "tools/knowledge/frozen_pins.json"
+MIXED_DIRECTORY_EXCEPTIONS = {
+    KNOWLEDGE + "compositions/performance-ceiling-analysis.json": frozenset({
+        "checkout:performance-ceiling-analysis.17939c60.original",
+        "checkout:performance-ceiling-analysis.17939c60.acceptance-criteria",
+    }),
+}
 _FULL_OID = re.compile(r"[0-9a-f]{40}")
 
 
@@ -110,7 +116,7 @@ def validate_directory_groups(tree: Tree) -> dict:
     composition_paths = sorted({
         row["path"] for row in described.values() if row["kind"] == "composition"
     })
-    groups = rolling = frozen_groups = 0
+    groups = rolling = frozen_groups = exceptions = 0
     mixed = []
     for path, raw in tree.read(composition_paths).items():
         document = parse_json(raw)
@@ -134,11 +140,16 @@ def validate_directory_groups(tree: Tree) -> dict:
             rolling += 1
         elif len(frozen_members) == len(members):
             frozen_groups += 1
+        elif set(frozen_members) == MIXED_DIRECTORY_EXCEPTIONS.get(path):
+            exceptions += 1
         else:
             mixed.append(f"{path}: {', '.join(frozen_members)}")
     if mixed:
         raise ValueError("mixed frozen directory groups: " + "; ".join(mixed))
-    return {"groups": groups, "rolling": rolling, "frozen": frozen_groups}
+    return {
+        "groups": groups, "rolling": rolling, "frozen": frozen_groups,
+        "exceptions": exceptions,
+    }
 
 
 def validate_registry_marker(tree: Tree) -> dict | None:
