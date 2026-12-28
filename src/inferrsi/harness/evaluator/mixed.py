@@ -216,7 +216,7 @@ def _wave(document, ids, binding, workload, *, allow_extra):
     return rate, samples, excess
 
 
-def request_samples(cases, rows, ids, *, allow_extra):
+def request_samples(cases, rows, ids, *, allow_extra, allow_nonfinite=False):
     """Validate task rows before comparing the selected outputs across activations."""
     samples, excess = {}, 0
     for case, row in zip(cases, rows, strict=True):
@@ -237,10 +237,16 @@ def request_samples(cases, rows, ids, *, allow_extra):
         if "sample" in row:
             if len(row["sample"]) != case.output_tokens:
                 raise ValueError("Incomplete mixed sample")
-            predictions = (prediction(step, allow_extra=allow_extra) for step in row["sample"])
-            steps, errors = zip(*predictions, strict=True)
-            samples[str(case.ordinal)] = list(steps)
-            excess += sum(errors)
+            steps = []
+            for step in row["sample"]:
+                if (allow_nonfinite and isinstance(step, list) and len(step) == 2
+                        and step[1] == "nonfinite"):
+                    steps.append((_token(step[0]), None, {}))
+                else:
+                    parsed, error = prediction(step, allow_extra=allow_extra)
+                    steps.append(parsed)
+                    excess += error
+            samples[str(case.ordinal)] = steps
     if len(samples) != len(cases):
         check_selection(cases, list(map(int, samples)))
     return samples, excess

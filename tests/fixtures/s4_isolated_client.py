@@ -7,6 +7,7 @@ import sys
 import time
 from http.client import HTTPConnection
 from pathlib import Path
+from threading import Lock
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -17,6 +18,7 @@ endpoint = urlsplit(json.loads(Path(sys.argv[-2]).read_text())["endpoint"])
 result = Path(sys.argv[-1])
 profile = sys.argv[1] == "profile"
 clock = 0
+clock_lock = Lock()
 scale = 1
 
 
@@ -59,8 +61,9 @@ def send(request, top_k=0, emit=None):
 
 def tick():
     global clock
-    clock += int(400000 * scale)
-    return clock
+    with clock_lock:
+        clock += int(400000 * scale)
+        return clock
 
 
 if profile:

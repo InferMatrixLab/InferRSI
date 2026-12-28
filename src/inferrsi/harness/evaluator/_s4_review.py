@@ -18,6 +18,7 @@ class TaskWindow:
         self.load = load
         self.physical = set()
         self.probability_errors = Counter()
+        self.incomplete_sample = False
         self.cases = matrix.matrix(profile)
         self.ids = set()
         self.waves = []
@@ -39,7 +40,9 @@ class TaskWindow:
     @staticmethod
     def _ids(rows):
         return {
-            str(r["ordinal"]): [[i for i, _ in step[1]] for step in r["sample"]]
+            str(r["ordinal"]): [
+                [] if step[1] == "nonfinite" else [i for i, _ in step[1]] for step in r["sample"]
+            ]
             for r in rows if "sample" in r
         }
 
@@ -74,7 +77,9 @@ class TaskWindow:
                 or (not self.load and "box_requests" in doc
                     and set(doc["request_ids"]) != {r["request_id"] for r in doc["box_requests"]})):
             raise ValueError("Unbound S4 task wave")
-        sample, errors = mixed.request_samples(self.cases, rows, self.ids, allow_extra=True)
+        sample, errors = mixed.request_samples(
+            self.cases, rows, self.ids, allow_extra=True, allow_nonfinite=bool(self.load),
+        )
         selected = list(map(int, sample))
         if self.selected is None:
             matrix.check_selection(self.cases, selected)
@@ -84,12 +89,24 @@ class TaskWindow:
         if self.anchor_ids is None:
             self.anchor_ids = self._ids(rows)
         if self.load:
+            for steps in sample.values():
+                if any(top is None for _, top, _ in steps):
+                    self.incomplete_sample = True
+                    self.probability_errors["nonfinite"] += 1
             physical = (r for stream in ledger["streams"] for r in stream["rows"])
             self.probability_errors.update(
                 isolated.probability_errors(physical, selected, scope, binding=False)
             )
         self.waves.append(sample)
         self.excess.append(errors)
+
+
+def probability_review(task, settings):
+    if not task or not task.probability_errors:
+        return None
+    if task.probability_errors["invalid"] and matrix.builtin(settings):
+        raise ValueError("Invalid task probability evidence")
+    return {"probability_errors": dict(task.probability_errors)}
 
 
 def _matrix_window(private, documents):
@@ -143,10 +160,14 @@ def _review(root, anchor, waves, excess, confirmation):
     calibration = service_io.read(service_io.safe_path(private, "review.json"))
     if calibration["binding"] != anchor["binding"]:
         raise ValueError("Unbound S4 calibration")
+    if "review_skipped" in calibration:
+        return {"review_skipped": "invalid_reference"}
     if anchor.get("paired") and not confirmation:
         confirmed = service_io.read(service_io.safe_path(
             s4.private_directory(root, source / "a2"), "review.json",
         ))
+        if "review_skipped" in confirmed:
+            return {"review_skipped": "invalid_reference"}
         calibration["prefixes"] = confirmed["confirmed_prefixes"]
     outputs = [mixed._tokens(w) for w in waves]
     if "reference" in calibration:
@@ -174,7 +195,8 @@ def evaluate(root, directory, settings, job, documents, measured, final_baseline
     """Keep ordinals, reference tokens, differences and overlap details outside public records."""
     private = s4.private_directory(root, directory)
     if task:
-        waves, excess = task.waves, task.excess
+        waves = None if task.incomplete_sample else task.waves
+        excess = task.excess
     else:
         waves, excess = _matrix_window(private, documents)
     anchor = final_baseline or job.get("initial")
@@ -186,10 +208,7 @@ def evaluate(root, directory, settings, job, documents, measured, final_baseline
         if job["role"] != "baseline":
             raise ValueError("Missing S4 calibration")
         result = _calibrate(waves, excess, settings)
-    if task and task.probability_errors:
-        if task.probability_errors["invalid"] and matrix.builtin(settings):
-            raise ValueError("Invalid task probability evidence")
-        result["probability_errors"] = dict(task.probability_errors)
+    result.update(probability_review(task, settings) or {})
     result.update(binding=documents[0]["binding"],
                   rates=measured["samples"][settings["ranking"][0]])
     path = service_io.safe_path(private, "review.json")

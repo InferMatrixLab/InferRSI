@@ -569,6 +569,7 @@ def _execute_stages(
             progress.enter("measuring", window_started_at=measure_started)
         if s4_mode:
             record["s4_mode"] = s4_mode
+        task = None
         if s4_mode == "matrix" or plan.get("baseline_rule"):
             if plan.get("baseline_rule") and role == "baseline" and not initial:
                 record["s4_calibration"] = True
@@ -592,7 +593,10 @@ def _execute_stages(
         except median_ci.Unconverged as error:
             if not policy:
                 raise
-            assessment, quality = s4.exhausted(settings, expected, docs, policy)
+            review = _s4_review.probability_review(task, settings)
+            if review:
+                record["s4_review"] = review
+            assessment, quality = s4.exhausted(settings, expected, docs, policy, review=review)
             if quality:
                 if progress is not None:
                     progress.enter_quality()

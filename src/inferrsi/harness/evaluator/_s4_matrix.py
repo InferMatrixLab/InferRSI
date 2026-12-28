@@ -199,7 +199,7 @@ def geomean_rate(latencies):
     return 1000 / geometric_mean(latencies.values())
 
 
-def compare_buckets(obj, measured, parent, initial, *, final=None):
+def compare_buckets(obj, measured, parent, initial, *, final=None, legacy=False):
     """Apply the latency cap independently to each reference before admitting a gain."""
     name = obj["id"]
     report = {"buckets": {}}
@@ -207,13 +207,17 @@ def compare_buckets(obj, measured, parent, initial, *, final=None):
     for kind, limit in obj["bucket_regression_pct"].items():
         value = measured["s4_e2e_ms"][kind]
         row = {"e2e_ms": value, "regression_limit_pct": limit, "limits_passed": True}
-        factor = 1 + Decimal(str(limit)) / 100
+        if not legacy:
+            factor = 1 + Decimal(str(limit)) / 100
         for label, ref in references:
             if ref is None:
                 continue
             base = ref["s4_e2e_ms"][kind]
             row[f"{label}_speedup"] = base / value
-            row["limits_passed"] &= Decimal(str(value)) <= factor * Decimal(str(base))
+            if legacy:
+                row["limits_passed"] &= 100 * (value - base) <= limit * base
+            else:
+                row["limits_passed"] &= Decimal(str(value)) <= factor * Decimal(str(base))
         report["buckets"][kind] = row
     for label, ref in references:
         if ref is not None:

@@ -170,18 +170,16 @@ def test_private_unselected_errors_retain_only_the_strongest_marker():
     assert row == {"probability_error": "nonfinite"} and sample == []
 
 
-def test_private_task_nonfinite_outside_selection_survives_replay(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sampled", [True, False])
+def test_private_task_nonfinite_survives_replay(tmp_path, monkeypatch, sampled):
     cfg = configuration()
     del cfg["sampling"]["s4"]
     driver.configure_task(cfg, "mixed")
     driver.configure_isolated(cfg, concurrency=2)
     load = isolated.options(cfg)
-    directory = tmp_path / "baseline"
-    directory.mkdir()
     driver.prepare_inputs(tmp_path, range(20000), range(30000, 50000))
     monkeypatch.chdir(tmp_path)
-    task = _s4_review.TaskWindow(tmp_path, directory, "mixed", None, load=load)
-    target = next(r.ordinal for r in isolated.CASES if r.ordinal not in task.selected)
+    target = None
     top = [[i, -2.0] for i in range(5)]
     ids = count()
 
@@ -199,39 +197,76 @@ def test_private_task_nonfinite_outside_selection_survives_replay(tmp_path, monk
                 "cached_tokens": request.prefix_tokens if request.kind == "P" else 0,
                 "chunks": 2, "kv_tokens": request.input_tokens, "overlap_steps": 4}
 
-    docs = []
-    for _ in range(7):
-        context = task.context({})
-        result = directory / "result.json"
-        client.measure(context, result, send, prepare)
-        docs.append(json.loads(result.read_text()))
-        task.append(docs[-1])
-    path = Path(context["ledger"])
+    result = tmp_path / "result.json"
+
+    def collect(window, waves):
+        docs = []
+        for _ in range(waves):
+            context = window.context({})
+            client.measure(context, result, send, prepare)
+            docs.append(json.loads(result.read_text()))
+            window.append(docs[-1])
+        return docs, Path(context["ledger"])
+
+    baseline = tmp_path / "baseline"
+    initial = _s4_review.TaskWindow(tmp_path, baseline, "mixed", None, load=load)
+    clean, _ = collect(initial, 2)
+    _s4_review.evaluate(tmp_path, baseline, cfg, {"role": "baseline"}, clean,
+                        {"samples": {"a": [100, 100]}}, None, initial, replay=False)
+    anchor = {"binding": {}, "path": "baseline/attempt.json"}
+    directory = tmp_path / "candidate"
+    task = _s4_review.TaskWindow(tmp_path, directory, "mixed", anchor, load=load)
+    target = next(r.ordinal for r in isolated.CASES if (r.ordinal in task.selected) == sampled)
+    docs, path = collect(task, 7)
     ledger = json.loads(path.read_text())
     row = next(r for s in ledger["streams"] for r in s["rows"] if r["ordinal"] == target)
-    assert row["probability_error"] == "nonfinite"
-    assert "sample" not in row and "sample" not in ledger["requests"][target - 1]
+    logical = ledger["requests"][target - 1]
+    assert "sample" not in row
+    if sampled:
+        assert logical["sample"][-1] == [0, "nonfinite"]
+        assert "probability_error" not in row
+    else:
+        assert row["probability_error"] == "nonfinite" and "sample" not in logical
     assert "NaN" not in path.read_text() and "probability_error" not in result.read_text()
 
     def review(window, replaying):
         return _s4_review.evaluate(
-            tmp_path, directory, cfg, {"role": "baseline"}, docs,
+            tmp_path, directory, cfg, {"role": "candidate", "initial": anchor}, docs,
             {"samples": {"a": [100] * 7}}, None, window, replay=replaying,
         )
 
     def replay_window():
-        window = _s4_review.TaskWindow(tmp_path, directory, "mixed", None, load=load, replay=True)
+        window = _s4_review.TaskWindow(
+            tmp_path, directory, "mixed", anchor, load=load, replay=True,
+        )
         for doc in docs:
             window.append(doc)
         return window
 
     live = review(task, False)
     assert s4.quality_result(cfg, {}, docs, review=live)["violations"] == 7
-    assert review(replay_window(), True) == live
-    del row["probability_error"]
+    replayed = replay_window()
+    assert review(replayed, True) == live
+    for window in (task, replayed):
+        diagnostics = _s4_review.probability_review(window, cfg)
+        assessment, quality = s4.exhausted(cfg, {}, docs, {"max_pilots": 7}, review=diagnostics)
+        assert quality["violations"] == 7 and assessment["reason"] == "quality_gate_not_met"
+    if sampled:
+        assert live["review_skipped"] == "invalid_probabilities"
+        logical["sample"][-1] = [0, top]
+    else:
+        del row["probability_error"]
     path.write_text(json.dumps(ledger))
     with pytest.raises(ValueError, match="evidence changed"):
         review(replay_window(), True)
+    if sampled:
+        cfg["commands"]["quality"] = ["business"]
+        diagnostics = review(replay_window(), False)
+        assert diagnostics["probability_errors"] == {"nonfinite": 6}
+        assert review(replay_window(), True) == diagnostics
+        assessment, quality = s4.exhausted(cfg, {}, docs, {"max_pilots": 7}, review=diagnostics)
+        assert quality is None and assessment["verdict"] == "INCONCLUSIVE"
+        return
     row["probability_error"] = "invalid"
     path.write_text(json.dumps(ledger))
     with pytest.raises(ValueError, match="Invalid task probability"):
@@ -240,6 +275,27 @@ def test_private_task_nonfinite_outside_selection_survives_replay(tmp_path, monk
     diagnostics = review(replay_window(), False)
     assert diagnostics["probability_errors"] == {"nonfinite": 6, "invalid": 1}
     assert review(replay_window(), True) == diagnostics
+
+
+def test_frozen_task_replays_recorded_v1_bucket_gate_and_v2_includes_boundary():
+    fixture = Path(__file__).parents[1] / "fixtures/s4_v1_gate.json"
+    recorded = json.loads(fixture.read_text())
+    cfg = configuration()
+    del cfg["sampling"]["s4"]
+    driver.configure_task(cfg, "mixed")
+    cfg["objectives"][0].update(
+        gain_threshold=1, bucket_regression_pct=dict.fromkeys(isolated.KINDS, 5),
+    )
+    plan = {"baseline_rule": "paired-service/v1", "evaluation_settings": cfg,
+            "s4_policy": {"initial": {"sampling": "fixed"}}}
+    ref = {"measurements": recorded["parent"]}
+    attempt = {"kind": "round", "role": "candidate", "parent": ref, "initial": ref}
+    gate = service.service_trial_gate(plan, attempt, recorded["candidate"])
+    assert gate == recorded["gate"]
+    assert gate["metrics"]["a"]["gain_passed"] and not gate["passed"]
+    plan["baseline_rule"] = s4.BASELINE_RULE
+    current = service.service_trial_gate(plan, attempt, recorded["candidate"])
+    assert current["passed"] and current["metrics"]["a"]["buckets"]["S"]["limits_passed"]
 
 
 @pytest.mark.parametrize("reference", ["parent", "initial", "final"])

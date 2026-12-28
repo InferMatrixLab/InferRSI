@@ -931,7 +931,10 @@ def evaluation_reason(root, plan, record, *, operator=None):
         except median_ci.Unconverged as error:
             if not policy:
                 raise
-            assessment, quality = s4.exhausted(settings, expected, docs, policy)
+            diagnostics = _s4_review.probability_review(task, settings)
+            if not service_io.same_json(execution.get("s4_review"), diagnostics):
+                return "unverifiable_evaluation_evidence"
+            assessment, quality = s4.exhausted(settings, expected, docs, policy, review=diagnostics)
             step, = (s for s in execution["steps"] if s["id"] == "quality")
             if (execution.get("failed_stage") != "median_ci"
                     or not service_io.same_json(execution["median_ci"], error.result)

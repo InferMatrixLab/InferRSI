@@ -112,11 +112,11 @@ def stop_assessment(summary):
     return service_assessment("FAIL", "s4_early_stop", quality_passed=False)
 
 
-def exhausted(settings, binding, docs, policy):
+def exhausted(settings, binding, docs, policy, *, review=None):
     if len(docs) != policy["max_pilots"]:
         raise ValueError("Adaptive measurement stopped before exhausting its budget")
-    if "s4" in settings["sampling"] and matrix.builtin(settings):
-        quality = quality_result(settings, binding, docs)
+    if ("s4" in settings["sampling"] or review) and matrix.builtin(settings):
+        quality = quality_result(settings, binding, docs, review=review)
         if quality["violations"]:
             return service_assessment(
                 "FAIL", "quality_gate_not_met", performance=None, quality_passed=False,

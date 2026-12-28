@@ -38,13 +38,16 @@ def _input(tokens, prefix, offset, case, slot, ordinal):
 def _task_step(row, sample, selected, step):
     try:
         _, excess = mixed.prediction(step, allow_extra=True)
-    except (TypeError, ValueError) as error:
+    except mixed.NonfinitePrediction:
+        if selected:
+            sample.append([step[0], "nonfinite"])
+        else:
+            row["probability_error"] = "nonfinite"
+        return
+    except (TypeError, ValueError):
         if selected:
             raise
-        if isinstance(error, mixed.NonfinitePrediction):
-            row["probability_error"] = "nonfinite"
-        else:
-            row.setdefault("probability_error", "invalid")
+        row.setdefault("probability_error", "invalid")
         return
     if selected:
         sample.append(deepcopy(step))

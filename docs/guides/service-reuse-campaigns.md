@@ -293,6 +293,8 @@ are required at start. Omit `baseline_samples` for this rule. The plan records
 even if the input supplied older samples. Each launch has equal weight. For a balanced rate,
 average corresponding bucket latencies across launches before recomputing the
 rate. Frozen v1 task plans keep the arithmetic mean of the two launch rates.
+Bucket comparisons use inclusive decimal limits in v2. Earlier plans replay
+the original floating-point calculation at the boundary.
 The merged matrix reference retains `values`, `s4_e2e_ms` and `s4_groups`
 for scoring, bucket comparisons and online observation.
 The absolute difference of the two aggregates gives noise in the objective's
@@ -425,8 +427,10 @@ Implement these two callbacks.
   plus X chunk, D overlap and H context evidence. For a request-profile task,
   `emit(token, top, extra)` accepts the supplementary log probabilities for
   KL review. Validate each projection before discarding unselected output.
-  For unselected requests, store only a probability error marker on the physical
-  row. Live review and replay count each affected request once. The built-in
+  For an unselected request, store only an error marker on the physical row.
+  For a selected request, record the chosen token and `"nonfinite"` in place
+  of the affected projection. Skip comparisons that require the missing scores.
+  Live review and replay count each affected request once. The built-in
   scorer counts nonfinite responses as violations and rejects malformed evidence.
   A business scorer retains its own quality gate. Plain task clients receive
   `top_k=0`. Keep local ordinals and sample selection off the wire.
