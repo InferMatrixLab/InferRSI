@@ -564,7 +564,7 @@ def _execute_stages(
                 record["steps"][-1].update(status="failed", reason=str(error))
                 save()
         measure_started = time.time()
-        policy = s4.sampling_policy(plan, role, pending.get("stage_id"), attempt=pending)
+        policy = s4.sampling_policy(plan, role, pending.get("stage_id"))
         if progress is not None:
             progress.enter("measuring", window_started_at=measure_started)
         if s4_mode:

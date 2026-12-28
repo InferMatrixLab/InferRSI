@@ -221,17 +221,11 @@ def compare_buckets(obj, measured, parent, initial, *, final=None):
     return report
 
 
-def _validate_gain(settings, obj):
+def validate_rate(settings, obj):
     if (settings["ranking"][0] != obj["id"] or not obj["gain"]
             or any(other["gain"] for other in settings["objectives"] if other is not obj)
             or obj["threshold_type"] != "relative_percent"
-            or obj["direction"] != "maximize"):
-        raise ValueError("Expected a sole relative-percent maximizing primary gain")
-
-
-def validate_rate(settings, obj):
-    _validate_gain(settings, obj)
-    if obj["unit"] != "1/s":
+            or obj["unit"] != "1/s" or obj["direction"] != "maximize"):
         raise ValueError("Use the S4 geometric mean rate as the sole primary gain")
 
 
@@ -262,9 +256,8 @@ def sampling_policy(settings, *, legacy=False):
     enabled = sampling.get("adaptive", False)
     if type(enabled) is not bool:
         raise ValueError("sampling.adaptive must be a boolean")
-    reject = sampling.get("early_reject", False)
-    if type(reject) is not bool or (reject and (not enabled or legacy)):
-        raise ValueError("sampling.early_reject requires adaptive sampling")
+    if "early_reject" in sampling:
+        raise ValueError("sampling.early_reject is unsupported. Require a converged S4 window.")
     minimum = 1
     for scenario in settings["scenarios"]:
         count = scenario.get("minimum_waves", 1)
@@ -293,10 +286,7 @@ def sampling_policy(settings, *, legacy=False):
     primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
     if primary["aggregate"] != "median" or primary["domain"]["min"] < 0 or not primary["gain"]:
         raise ValueError("Adaptive sampling requires a positive median primary gain metric")
-    if reject:
-        _validate_gain(settings, primary)
-    candidate = {"confidence": 0.90, "minimum_waves": max(minimum, median_ci.CANDIDATE_MIN),
-                 "early_reject": reject}
+    candidate = {"confidence": 0.90, "minimum_waves": max(minimum, median_ci.CANDIDATE_MIN)}
     return {"sampling": "adaptive", "ci_half_width_pct": width,
             **({} if legacy else {"candidate": candidate}),
             **({"minimum_waves": minimum} if minimum > median_ci.MIN_WAVES else {})}

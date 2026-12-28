@@ -68,7 +68,6 @@ def verify_task(scope, doc, ids):
 
 
 def capacity(config):
-    # Reserve room for warmup, stragglers and drain guards. Never drop evidence on overflow.
     return 3 * config["window_requests"] + 16 * config["concurrency"]
 
 
@@ -177,7 +176,6 @@ def _stream(config, segment, top_k, last, logical, all_rows):
         row = rows[count]
         count += 1
         window, ordinal, _ = state.issue()
-        # Tail guards can complete after their last decode peer has drained.
         matrix.check_execution(state.cases[0], row, top_k, scored=bool(window))
         if (row["cached_tokens"] != segment["primed_tokens"]
                 or not service_io.same_json([row["lane"], row["window"], row["ordinal"]],
@@ -212,7 +210,6 @@ def _stream(config, segment, top_k, last, logical, all_rows):
 
 
 def _check_overlap(rows):
-    # Workers may start out of reservation order. Only actual sends can overlap.
     ordered = sorted(rows, key=lambda r: r["start"])
     prior_end = 0
     for i, row in enumerate(ordered):
@@ -263,6 +260,15 @@ def result(scope, ledger, ids):
     return document
 
 
+def probability_errors(rows, selected, config, binding):
+    errors = []
+    for row in rows:
+        if "probability_error" in row:
+            precision.check_error(row, row.get("ordinal") in selected, config, binding)
+            errors.append(row["probability_error"])
+    return errors
+
+
 def _quality(scope, ledger, physical, last):
     config = scope["config"]
     selected = ledger["selected"]
@@ -283,12 +289,7 @@ def _quality(scope, ledger, physical, last):
                 config, sample, None if scope.get("calibration") else base,
                 binding=scope["binding_quality"],
             )
-    errors = []
-    for row in physical:
-        if "probability_error" in row:
-            sampled = row.get("ordinal") in selected
-            precision.check_error(row, sampled, config, scope["binding_quality"])
-            errors.append(row["probability_error"])
+    errors = probability_errors(physical, selected, config, scope["binding_quality"])
     score = precision.score(config, CASES, selected, comparisons, complete=True,
                             binding=scope["binding_quality"], unsampled_errors=errors)
     remaining = scope["repetitions"] - scope["repetition"]

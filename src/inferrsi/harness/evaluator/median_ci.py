@@ -13,7 +13,7 @@ CANDIDATE_MIN = 5
 
 @lru_cache(maxsize=256)
 def _candidate_rank(n):
-    """Simultaneous sign boundaries, not repeated fixed-time intervals.
+    """Simultaneous sign boundaries for candidate waves.
 
     Through wave 16, 59280/65536 fair sign paths stay inside all four
     boundaries. Holding rank 3 afterwards cannot lose a surviving path.
@@ -93,11 +93,6 @@ class Unconverged(ValueError):
 
 
 def stopped(rates, policy):
-    """Return the first eligible decision, keeping futility distinct from convergence."""
-    cutoff = policy.get("reject_below")
-    if (len(rates) == 3 and cutoff is not None and finite_number(cutoff)
-            and all(finite_number(r) and 0 < r < cutoff for r in rates)):
-        return {"n": 3, "reject_below": cutoff}
     if len(rates) < policy.get("minimum_waves", MIN_WAVES):
         return None
     result = _interval(rates, policy)
@@ -112,11 +107,12 @@ def verify(rates, policy):
     """Require the first qualifying prefix, including on offline replay."""
     if len(rates) > policy["max_pilots"]:
         raise ValueError("Measurement budget exceeded")
-    if any(stopped(rates[:n], policy) for n in range(3, len(rates))):
-        raise ValueError("Extra measurements after convergence or rejection")
-    decision = stopped(rates, policy)
-    if decision:
-        return decision
-    if len(rates) < policy.get("minimum_waves", 0):
+    minimum = policy.get("minimum_waves", MIN_WAVES)
+    if len(rates) < minimum and "minimum_waves" in policy:
         raise ValueError("Missing required measurement waves")
-    raise Unconverged(_interval(rates, policy))
+    if any(stopped(rates[:n], policy) for n in range(minimum, len(rates))):
+        raise ValueError("Extra measurements after convergence")
+    result = _interval(rates, policy)
+    if not result["converged"]:
+        raise Unconverged(result)
+    return result

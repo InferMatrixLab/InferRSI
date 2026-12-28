@@ -45,7 +45,7 @@ def configure_task(settings, profile):
 
 
 def configure_isolated(settings, *, concurrency=4, window_requests=None,
-                       early_reject=False, profile_after_failures=3):
+                       profile_after_failures=3):
     """Opt a mixed matrix or request-profile client into the homogeneous protocol."""
     sampling = settings["sampling"]
     if "s4" in sampling:
@@ -53,7 +53,7 @@ def configure_isolated(settings, *, concurrency=4, window_requests=None,
     cfg = {"concurrency": concurrency, "profile_after_failures": profile_after_failures}
     if window_requests is not None:
         cfg["window_requests"] = window_requests
-    sampling.update(adaptive=True, early_reject=early_reject, isolated_mixed=cfg)
+    sampling.update(adaptive=True, isolated_mixed=cfg)
     primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
     limit = primary.get("bucket_regression_pct", 5)
     if not isinstance(limit, dict):

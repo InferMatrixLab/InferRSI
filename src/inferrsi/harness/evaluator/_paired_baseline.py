@@ -65,7 +65,7 @@ def verify_launch(directory, record, owner, commands, settings, protocol, *, ope
             raise ValueError("Unverified baseline cleanup")
 
 
-def merge(settings, first, second):
+def merge(settings, first, second, *, legacy=False):
     def average(left, right):
         if left.keys() != right.keys():
             raise ValueError("Incompatible baseline metrics")
@@ -83,7 +83,7 @@ def merge(settings, first, second):
             average(left, right)
             for left, right in zip(first["s4_groups"], second["s4_groups"], strict=True)
         ]
-    if "s4" in settings["sampling"] or "isolated_mixed" in settings["sampling"]:
+    if "s4_e2e_ms" in result and (not legacy or "s4" in settings["sampling"]):
         for obj in settings["objectives"]:
             if obj["key"] == _s4_matrix.GEOMEAN_RATE:
                 rate = _s4_matrix.geomean_rate(result["s4_e2e_ms"])
@@ -138,7 +138,8 @@ def result(plan, first, second):
         raise ValueError("Unknown paired baseline rule")
     verify_pair(first, second)
     settings = plan["evaluation_settings"]
-    measurements = merge(settings, first["measurements"], second["measurements"])
+    measurements = merge(settings, first["measurements"], second["measurements"],
+                         legacy=plan["baseline_rule"] == "paired-service/v1")
     targets = project_objectives.measured_targets(settings, plan["target_review"], measurements)
     supported = any(row["decision"] == "supported" for row in targets.values())
     assessment = (first["assessment"] if supported

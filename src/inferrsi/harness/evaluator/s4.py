@@ -11,7 +11,6 @@ from . import _s4_matrix as matrix
 from . import _s4_precision as precision
 from . import median_ci, mixed
 from .service import (
-    gain_cutoff,
     service_assessment,
     service_client_completed,
     service_measurement_metric,
@@ -48,7 +47,7 @@ def mode(settings, level, *, new_campaign=False):
     configured = "s4" in sampling
     if level != "multistage":
         if (request_level(sampling) or "mixed_review" in sampling
-                or "isolated_mixed" in sampling or "early_reject" in sampling):
+                or "isolated_mixed" in sampling):
             raise ValueError("S4 requires --multistage")
         return None
     if new_campaign:
@@ -77,7 +76,7 @@ def mode(settings, level, *, new_campaign=False):
     return "matrix" if configured else "task"
 
 
-def sampling_policy(plan, role, stage_id=None, *, attempt=None):
+def sampling_policy(plan, role, stage_id=None):
     if "baseline_rule" in plan and plan["baseline_rule"] not in PAIRED_RULES:
         raise ValueError("Unknown multistage sampling protocol")
     policy = matrix.frozen_policy(plan, stage_id)
@@ -90,15 +89,7 @@ def sampling_policy(plan, role, stage_id=None, *, attempt=None):
     }
 
     if role == "candidate" and "candidate" in policy:
-        params = policy["candidate"]
-        result.update(confidence=params["confidence"], minimum_waves=params["minimum_waves"])
-        if (params["early_reject"] and attempt and attempt["kind"] == "round"
-                and attempt.get("parent")):
-            settings = plan["evaluation_settings"]
-            key = settings["ranking"][0]
-            obj = next(o for o in settings["objectives"] if o["id"] == key)
-            parent = attempt["parent"]["measurements"]["values"][key]
-            result["reject_below"] = gain_cutoff(obj, parent)
+        result.update(policy["candidate"])
     return result
 
 
@@ -681,6 +672,7 @@ def quality_result(settings, binding, documents, *, review=None):
     if "request_profile" in settings["sampling"]:
         if review is None:
             raise ValueError("Missing S4 task review")
+        violations += review.get("probability_errors", {}).get("nonfinite", 0)
     else:
         for doc in documents:
             wave = doc["s4"]

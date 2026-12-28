@@ -32,7 +32,7 @@ def test_explicit_sampling_independent_of_client_and_profile(profile):
     policy = _s4_matrix.sampling_policy(config)
     assert policy == {
         "sampling": "adaptive", "ci_half_width_pct": 4, "minimum_waves": 9,
-        "candidate": {"confidence": 0.9, "minimum_waves": 9, "early_reject": False},
+        "candidate": {"confidence": 0.9, "minimum_waves": 9},
     }
     for role in ("baseline", "candidate", "final"):
         config["sampling"][role]["repetitions"] = 8
@@ -58,6 +58,20 @@ def test_merged_reference_reduces_buckets_before_scoring_and_preserves_group_met
     assert merged["samples"]["a"] == [100, 100]
     assert merged["s4_e2e_ms"] == {"M": 12.5, "P": 12.5}
     assert merged["s4_groups"] == [{"e2e": 10, "goodput": 3}]
+
+
+def test_task_baseline_uses_merged_latencies_and_replays_legacy_rates():
+    cfg = configuration()
+    del cfg["sampling"]["s4"]
+    cfg["sampling"].update(s4_mode="task", request_profile="mixed")
+    one = {"values": {"a": 100}, "s4_e2e_ms": {"M": 5, "P": 20}}
+    two = {"values": {"a": 100}, "s4_e2e_ms": {"M": 20, "P": 5}}
+    merged = _paired_baseline.merge(cfg, one, two)
+    assert merged["values"]["a"] == pytest.approx(80)
+    assert merged["samples"]["a"] == [100, 100]
+    assert merged["s4_e2e_ms"] == {"M": 12.5, "P": 12.5}
+    assert "s4_groups" not in merged
+    assert _paired_baseline.merge(cfg, one, two, legacy=True)["values"]["a"] == 100
 
 
 def test_no_agreement_and_no_self_calibration():

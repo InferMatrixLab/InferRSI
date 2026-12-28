@@ -1,5 +1,7 @@
 """Derive private precision evidence from the same requests that supplied the scores."""
 
+from collections import Counter
+
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
 from . import _s4_isolated as isolated
@@ -15,6 +17,7 @@ class TaskWindow:
         self.profile = profile
         self.load = load
         self.physical = set()
+        self.probability_errors = Counter()
         self.cases = matrix.matrix(profile)
         self.ids = set()
         self.waves = []
@@ -80,6 +83,11 @@ class TaskWindow:
             raise ValueError("S4 task selection changed")
         if self.anchor_ids is None:
             self.anchor_ids = self._ids(rows)
+        if self.load:
+            physical = (r for stream in ledger["streams"] for r in stream["rows"])
+            self.probability_errors.update(
+                isolated.probability_errors(physical, selected, scope, binding=False)
+            )
         self.waves.append(sample)
         self.excess.append(errors)
 
@@ -97,7 +105,6 @@ def _matrix_window(private, documents):
             steps = []
             for token, top in row["sample"]:
                 if top in ("nonfinite", "invalid") and "streams" in ledger:
-                    # The verified matrix already recorded this anomaly. No ranks exist.
                     return None, None
                 if top is not None and not isinstance(top, list):
                     raise ValueError("Missing Top-5 evidence")
@@ -179,6 +186,10 @@ def evaluate(root, directory, settings, job, documents, measured, final_baseline
         if job["role"] != "baseline":
             raise ValueError("Missing S4 calibration")
         result = _calibrate(waves, excess, settings)
+    if task and task.probability_errors:
+        if task.probability_errors["invalid"] and matrix.builtin(settings):
+            raise ValueError("Invalid task probability evidence")
+        result["probability_errors"] = dict(task.probability_errors)
     result.update(binding=documents[0]["binding"],
                   rates=measured["samples"][settings["ranking"][0]])
     path = service_io.safe_path(private, "review.json")
@@ -190,4 +201,5 @@ def evaluate(root, directory, settings, job, documents, measured, final_baseline
     return {k: result[k] for k in (
         "rates", "threshold", "mean_overlap", "stable_tokens", "retained_tokens",
         "below_threshold", "top5_alert", "kl_limits", "kl", "review_required", "review_skipped",
+        "probability_errors",
     ) if k in result}

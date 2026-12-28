@@ -107,7 +107,6 @@ def run(receipt, result, workload):
     if profile is not None and workload["model"] != profile["served_model_name"]:
         raise ValueError("Workload model differs from the frozen hardware profile")
     telemetry = Path(os.environ["S4_VLLM_TELEMETRY"])
-    # Only intended prefix hits share a salt.
     salt = uuid4().hex
 
     def send(request, top_k, emit):

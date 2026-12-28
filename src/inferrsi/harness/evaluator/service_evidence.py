@@ -871,7 +871,7 @@ def evaluation_reason(root, plan, record, *, operator=None):
             return None
         if assessed["reason"] == "cold_operator_mismatch":
             return "unverifiable_evaluation_evidence"
-        policy = s4.sampling_policy(plan, role, record.get("stage_id"), attempt=record)
+        policy = s4.sampling_policy(plan, role, record.get("stage_id"))
         if cold:
             if policy:
                 count = sum(s["id"].startswith("measure-") for s in execution["steps"])

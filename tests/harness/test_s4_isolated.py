@@ -2,7 +2,9 @@
 
 import json
 import shutil
+import time
 from collections import Counter
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -10,7 +12,7 @@ import pytest
 
 from inferrsi.harness.evaluator import _s4_diagnostic as diagnostic
 from inferrsi.harness.evaluator import _s4_isolated as isolated
-from inferrsi.harness.evaluator import _s4_matrix, _s4_review, median_ci, s4
+from inferrsi.harness.evaluator import _s4_matrix, _s4_review, median_ci, s4, service
 from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence as replay
 from inferrsi.harness.evaluator.service import assess_service_performance
 from inferrsi.harness.evaluator.service_evidence import evaluation_reason
@@ -32,26 +34,54 @@ def test_candidate_simultaneous_coverage_and_tail():
             assert sum(paths.values()) == 59280
 
 
-def test_early_rejection_only_under_strict_parent_cutoff_and_first_stop():
-    cfg = configuration()
-    repetitions(cfg, 8)
-    cfg["sampling"]["candidate"]["repetitions"] = 5
-    cfg["sampling"]["adaptive"] = True
-    attempt = {"kind": "round", "parent": {"measurements": {"values": {"a": 100}}}}
+def test_candidate_coverage_controls_driver_and_replay_after_slow_start(tmp_path):
+    cfg = configuration(builtin=False)
+    repetitions(cfg, 9)
+    cfg["scenarios"][0]["minimum_waves"] = 8
+    del cfg["sampling"]["s4"]
+    cfg["sampling"].update(adaptive=True, s4_mode="task", early_reject=True)
+    objective = cfg["objectives"][0]
+    del objective["bucket_regression_pct"]
+    objective.update(key="throughput", unit="tokens/s", gain_threshold=4)
+    with pytest.raises(ValueError, match="early_reject"):
+        _s4_matrix.sampling_policy(cfg)
+    del cfg["sampling"]["early_reject"]
     plan = {"baseline_rule": s4.BASELINE_RULE, "evaluation_settings": cfg,
             "s4_policy": {"initial": _s4_matrix.sampling_policy(cfg)}}
-    default = s4.sampling_policy(plan, "candidate", attempt=attempt)
-    assert median_ci.stopped([80] * 3, default) is None
-    cfg["sampling"]["early_reject"] = True
-    plan["s4_policy"]["initial"] = _s4_matrix.sampling_policy(cfg)
-    policy = s4.sampling_policy(plan, "candidate", attempt=attempt)
-    assert median_ci.verify([83, 84, 103], policy) == {"n": 3, "reject_below": 104}
-    assert median_ci.stopped([103, 104, 102], policy) is None
-    assert median_ci.verify([103, 104, 102, 103, 102], policy)["confidence"] == 0.9
+    policy = s4.sampling_policy(plan, "candidate")
+    ref = {"measurements": {"values": {"a": 100}}}
+    attempt = {"kind": "round", "role": "candidate", "parent": ref, "initial": ref}
+    rates = iter([103] * 3 + [105] * 6)
+
+    def stage(name):
+        return {"scenarios": {"text": {"workload": "mixed", "requests": 32, "successes": 32,
+                                       "units": {"a": "tokens/s"}, "throughput": next(rates)}}}
+
+    docs, stop, _ = driver.evaluate(tmp_path, tmp_path, cfg, attempt, {}, stage, policy=policy)
+    assert stop is None and len(docs) == 8
+    for n in (3, 5, 7):
+        with pytest.raises(ValueError, match="Missing required"):
+            service.aggregate_service_measurements(cfg, docs[:n], "candidate", matrix_policy=policy)
+    measured = service.aggregate_service_measurements(cfg, docs, "candidate", matrix_policy=policy)
+    assert measured["median_ci"]["n"] == 8 and measured["median_ci"]["confidence"] == 0.9
+    assert service.service_trial_gate(plan, attempt, measured)["passed"]
     with pytest.raises(ValueError, match="Extra"):
-        median_ci.verify([80] * 5, policy)
+        service.aggregate_service_measurements(cfg, docs + [stage("measure-009")], "candidate",
+                                               matrix_policy=policy)
+
+
+def test_role_specific_minima_and_budget():
+    cfg = configuration()
+    repetitions(cfg, 7)
+    cfg["sampling"]["candidate"]["repetitions"] = 5
+    cfg["sampling"]["adaptive"] = True
+    plan = {"baseline_rule": s4.BASELINE_RULE, "evaluation_settings": cfg,
+            "s4_policy": {"initial": _s4_matrix.sampling_policy(cfg)}}
+    policy = s4.sampling_policy(plan, "candidate")
+    assert median_ci.stopped([80] * 3, policy) is None
+    assert median_ci.verify([80] * 5, policy)["confidence"] == 0.9
     for role in ("baseline", "final"):
-        strict = s4.sampling_policy(plan, role, attempt=attempt)
+        strict = s4.sampling_policy(plan, role)
         assert median_ci.stopped([80] * 5, strict) is None
         assert median_ci.verify([80] * 7, strict)["confidence"] == 0.95
     cfg["sampling"]["candidate"]["repetitions"] = 4
@@ -60,22 +90,12 @@ def test_early_rejection_only_under_strict_parent_cutoff_and_first_stop():
 
 
 @pytest.mark.parametrize("parent,gain,score", [(100, 10, 110), (0.1, 3, 0.103)])
-def test_exact_gain_boundary_continues_then_passes(parent, gain, score):
-    cfg = configuration()
-    repetitions(cfg, 7)
-    cfg["sampling"].update(adaptive=True, early_reject=True, s4_mode="task")
-    del cfg["sampling"]["s4"]
-    objective = cfg["objectives"][0]
-    del objective["bucket_regression_pct"]
-    objective.update(gain_threshold=gain, key="throughput", unit="tokens/s")
-    ref = {"values": {"a": parent}}
-    attempt = {"kind": "round", "parent": {"measurements": ref}}
-    plan = {"baseline_rule": s4.BASELINE_RULE, "evaluation_settings": cfg,
-            "s4_policy": {"initial": _s4_matrix.sampling_policy(cfg)}}
-    policy = s4.sampling_policy(plan, "candidate", attempt=attempt)
-    assert median_ci.stopped([score] * 3, policy) is None
-    assert median_ci.verify([score] * 5, policy)["converged"]
-    assert assess_service_performance(cfg, {"values": {"a": score}}, ref, ref)["passed"]
+def test_isolated_gain_boundary_passes(parent, gain, score):
+    cfg = driver.configure_isolated(configuration())
+    cfg["objectives"][0]["gain_threshold"] = gain
+    ref = {"values": {"a": parent}, "s4_e2e_ms": dict.fromkeys(isolated.KINDS, 1000 / parent)}
+    measured = {"values": {"a": score}, "s4_e2e_ms": dict.fromkeys(isolated.KINDS, 1000 / score)}
+    assert assess_service_performance(cfg, measured, ref, ref)["passed"]
 
 
 def test_legacy_adaptive_candidate_still_needs_seven():
@@ -138,6 +158,90 @@ def test_nonfinite_probability_is_a_replayable_violation(tmp_path, sampled, rema
         assert s4.quality_result(settings, {}, docs, review=review)["violations"] == 1
 
 
+def test_private_unselected_errors_retain_only_the_strongest_marker():
+    row, sample = {}, []
+    top = [[i, -2.0] for i in range(5)]
+    client._task_step(row, sample, False, [0, top, [[5, -4.0]]])
+    assert row == {}
+    client._task_step(row, sample, False, [0, top[:-1]])
+    assert row == {"probability_error": "invalid"}
+    client._task_step(row, sample, False, [0, top, [[5, float("-inf")]]])
+    client._task_step(row, sample, False, [0, None])
+    assert row == {"probability_error": "nonfinite"} and sample == []
+
+
+def test_private_task_nonfinite_outside_selection_survives_replay(tmp_path, monkeypatch):
+    cfg = configuration()
+    del cfg["sampling"]["s4"]
+    driver.configure_task(cfg, "mixed")
+    driver.configure_isolated(cfg, concurrency=2)
+    load = isolated.options(cfg)
+    directory = tmp_path / "baseline"
+    directory.mkdir()
+    driver.prepare_inputs(tmp_path, range(20000), range(30000, 50000))
+    monkeypatch.chdir(tmp_path)
+    task = _s4_review.TaskWindow(tmp_path, directory, "mixed", None, load=load)
+    target = next(r.ordinal for r in isolated.CASES if r.ordinal not in task.selected)
+    top = [[i, -2.0] for i in range(5)]
+    ids = count()
+
+    def prepare(kind, prefix):
+        return {"binding": {}, "reset": True, "primed_tokens": len(prefix),
+                "request_id": str(next(ids))}
+
+    def send(request, top_k, emit):
+        time.sleep(0.001)
+        for _ in range(request.output_tokens - 1):
+            emit(0, top)
+        emit(0, [[0, float("nan")], *top[1:]] if request.ordinal == target else top)
+        return {"binding": {}, "request_id": str(next(ids)), "input_tokens": request.input_tokens,
+                "top_k": top_k,
+                "cached_tokens": request.prefix_tokens if request.kind == "P" else 0,
+                "chunks": 2, "kv_tokens": request.input_tokens, "overlap_steps": 4}
+
+    docs = []
+    for _ in range(7):
+        context = task.context({})
+        result = directory / "result.json"
+        client.measure(context, result, send, prepare)
+        docs.append(json.loads(result.read_text()))
+        task.append(docs[-1])
+    path = Path(context["ledger"])
+    ledger = json.loads(path.read_text())
+    row = next(r for s in ledger["streams"] for r in s["rows"] if r["ordinal"] == target)
+    assert row["probability_error"] == "nonfinite"
+    assert "sample" not in row and "sample" not in ledger["requests"][target - 1]
+    assert "NaN" not in path.read_text() and "probability_error" not in result.read_text()
+
+    def review(window, replaying):
+        return _s4_review.evaluate(
+            tmp_path, directory, cfg, {"role": "baseline"}, docs,
+            {"samples": {"a": [100] * 7}}, None, window, replay=replaying,
+        )
+
+    def replay_window():
+        window = _s4_review.TaskWindow(tmp_path, directory, "mixed", None, load=load, replay=True)
+        for doc in docs:
+            window.append(doc)
+        return window
+
+    live = review(task, False)
+    assert s4.quality_result(cfg, {}, docs, review=live)["violations"] == 7
+    assert review(replay_window(), True) == live
+    del row["probability_error"]
+    path.write_text(json.dumps(ledger))
+    with pytest.raises(ValueError, match="evidence changed"):
+        review(replay_window(), True)
+    row["probability_error"] = "invalid"
+    path.write_text(json.dumps(ledger))
+    with pytest.raises(ValueError, match="Invalid task probability"):
+        review(replay_window(), False)
+    cfg["commands"]["quality"] = ["business"]
+    diagnostics = review(replay_window(), False)
+    assert diagnostics["probability_errors"] == {"nonfinite": 6, "invalid": 1}
+    assert review(replay_window(), True) == diagnostics
+
+
 @pytest.mark.parametrize("reference", ["parent", "initial", "final"])
 def test_decimal_bucket_limit_is_inclusive_for_each_reference(reference):
     obj = {"id": "a", "bucket_regression_pct": {"S": 5}}
@@ -179,7 +283,7 @@ def test_campaign_isolates_streams_replays_and_profiles_only_due_failures(campai
             del cfg["sampling"]["s4"]
             cfg["sampling"]["s4_mode"] = "task"
     repetitions(cfg, 7)
-    driver.configure_isolated(cfg, concurrency=2, early_reject=True, profile_after_failures=2)
+    driver.configure_isolated(cfg, concurrency=2, profile_after_failures=2)
     cfg["sampling"]["ci_half_width_pct"] = 10000
     campaign["start"][campaign["start"].index("25")] = "80"
     protocol = campaign["repo"].parent / "protocol"
@@ -195,8 +299,8 @@ def test_campaign_isolates_streams_replays_and_profiles_only_due_failures(campai
         record = submit(campaign, a=110 + i)["latest_observation"]
         assert record["assessment"]["reason"] == "performance_gate_not_met"
         execution = record["execution"]
-        assert execution["measurements"]["early_rejection"]["n"] == 3
-        assert "median_ci" not in execution["measurements"]
+        ci = execution["measurements"]["median_ci"]
+        assert ci["converged"] and ci["n"] == 5
         assert not record["selected"]
         assert execution["profile_decision"] == {
             "failures": i, "kinds": [] if i == 1 else ["X", "S"],

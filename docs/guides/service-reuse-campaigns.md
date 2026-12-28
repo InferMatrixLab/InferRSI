@@ -50,7 +50,6 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `sampling` | Positive `stage_timeout_seconds` and optional positive `profile_timeout_seconds`. Each of `baseline`, `candidate` and `final` declares positive integer `repetitions` and nonnegative integer `warmups`. Zero warmups require `warmup_reason` |
 | `sampling.adaptive` | Multistage only. Explicit boolean, default `false`. See [paired baseline](#paired-multistage-baseline) |
 | `sampling.ci_half_width_pct` | Positive target for adaptive sampling, default 4 percent |
-| `sampling.early_reject` | Optional three-wave candidate rejection, default `false` |
 | `sampling.isolated_mixed` | Optional [homogeneous mixed streams](#isolated-mixed-load) and on-demand profiling |
 | `sampling.request_profile` | Optional [task request evidence](#task-request-evidence) for a trusted task client |
 | `sampling.kl_limits` | Optional preapproved `mean` and `max` in nats for a task with `request_profile`. Otherwise A1 calibrates them |
@@ -274,14 +273,8 @@ simultaneously. Later looks retain at least the fourth rank and spend at most
 0.004 additional crossing probability using exact binomial tails.
 Baseline and final keep the original beta-mixture sign sequence.
 
-To enable optional rejection set `sampling.early_reject` to `true` on an adaptive
-plan with one relative-percent maximizing gain objective. If **all three**
-initial candidate scores are strictly below
-`comparison_parent × (1 + gain_threshold / 100)`, the round fails. Equality
-continues sampling. The receipt records `measurements.early_rejection` in place
-of a converged interval. Three waves cannot promote a candidate. This heuristic
-can reject a candidate whose true median is at the cutoff with probability
-1/8 under independent continuous sampling. It is off by default.
+A low initial rate never settles a candidate. Complete the required waves
+for every scenario and reach convergence before applying the performance gate.
 
 A1 establishes the reference output. With Top-5 evidence, budget at least two
 baseline waves. Compare later waves against the first on common histories,
@@ -297,9 +290,10 @@ cannot be replaced by a consistency score.
 The target declaration, calibration method, evidence and `attainable_value`
 are required at start. Omit `baseline_samples` for this rule. The plan records
 `pending_baseline`. The baseline review uses the two real launch aggregates,
-even if the input supplied older samples. Each launch has equal weight. For
-matrix rates, average corresponding bucket latencies before recomputing the
-rate. The merged matrix reference retains `values`, `s4_e2e_ms` and `s4_groups`
+even if the input supplied older samples. Each launch has equal weight. For a balanced rate,
+average corresponding bucket latencies across launches before recomputing the
+rate. Frozen v1 task plans keep the arithmetic mean of the two launch rates.
+The merged matrix reference retains `values`, `s4_e2e_ms` and `s4_groups`
 for scoring, bucket comparisons and online observation.
 The absolute difference of the two aggregates gives noise in the objective's
 gain units, including for media. A relative gain uses the merged reference
@@ -403,7 +397,7 @@ from inferrsi.harness.executor.serving import s4
 for role in ("baseline", "candidate", "final"):
     settings["sampling"][role]["repetitions"] = 16
 s4.configure_isolated(settings, concurrency=4, window_requests=8,
-                      early_reject=False, profile_after_failures=3)
+                      profile_after_failures=3)
 s4.prepare_inputs(protocol, measurement_token_ids, diagnostic_token_ids)
 ```
 
@@ -430,8 +424,12 @@ Implement these two callbacks.
   with the declared output budget. Report `cached_tokens` for every response,
   plus X chunk, D overlap and H context evidence. For a request-profile task,
   `emit(token, top, extra)` accepts the supplementary log probabilities for
-  KL review. Plain task clients receive `top_k=0`. Keep local ordinals and
-  sample selection off the wire.
+  KL review. Validate each projection before discarding unselected output.
+  For unselected requests, store only a probability error marker on the physical
+  row. Live review and replay count each affected request once. The built-in
+  scorer counts nonfinite responses as violations and rejects malformed evidence.
+  A business scorer retains its own quality gate. Plain task clients receive
+  `top_k=0`. Keep local ordinals and sample selection off the wire.
 
 One wave runs S, M, P, X, D, H1 and H2 sequentially. Each slot must finish
 a fill request before the class starts scoring. A completed slot immediately

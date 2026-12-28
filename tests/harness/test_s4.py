@@ -210,7 +210,7 @@ def test_adaptive_matrix_replays_first_complete_prefix_and_retests_independently
     status = start(campaign, config)
     assert status["s4_policy"] == {"initial": {
         "sampling": "adaptive", "ci_half_width_pct": 10000,
-        "candidate": {"confidence": 0.9, "minimum_waves": 5, "early_reject": False},
+        "candidate": {"confidence": 0.9, "minimum_waves": 5},
     }}
     root = campaign["root"]
     record = submit(campaign, a=80)["latest_observation"]

@@ -251,14 +251,9 @@ def project(root: Path, plan: dict, state: dict, row: dict, *, unrun: bool) -> d
                 check_measurements or execution.get("measurements")
             ):
                 field = "measurements" if adaptive else "mixed_review"
-                measurements = execution.get(field) or {}
-                ci = measurements.get("median_ci", {})
-                early = measurements.get("early_rejection", {})
-                rejected = (kind == "round" and sampling.get("early_reject") is True
-                            and row["assessment"]["verdict"] == "FAIL" and not ci
-                            and early.get("n") == 3)
-                count = 3 if rejected else ci.get("n")
-                if (not (rejected or ci.get("converged") is True) or type(count) is not int
+                ci = (execution.get(field) or {}).get("median_ci", {})
+                count = ci.get("n")
+                if (ci.get("converged") is not True or type(count) is not int
                         or not 0 < count <= result["sampling"]["repetitions"]):
                     gaps.append(gap(f"{field}.median_ci", "invalid", "invalid_window",
                                     row["path"]))

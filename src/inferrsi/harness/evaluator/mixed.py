@@ -151,7 +151,21 @@ def _token(value):
     return value
 
 
-def _prediction(step, *, allow_extra=False):
+class NonfinitePrediction(ValueError):
+    """A task response contained a nonfinite log probability."""
+
+
+def _scores(pairs, *, supplemental=False):
+    values = {}
+    for token, score in pairs:
+        if isinstance(score, float) and not math.isfinite(score):
+            source = "supplemental" if supplemental else "Top-5"
+            raise NonfinitePrediction(f"Nonfinite {source} log probability")
+        values[_token(token)] = score
+    return values
+
+
+def prediction(step, *, allow_extra=False):
     if not isinstance(step, (list, tuple)) or not (
         len(step) == 2 or (allow_extra and len(step) == 3)
     ):
@@ -159,7 +173,7 @@ def _prediction(step, *, allow_extra=False):
     chosen, top = step[:2]
     if not isinstance(top, list) or len(top) != 5:
         raise ValueError("Expected five raw predictions")
-    scores = {_token(i): score for i, score in top}
+    scores = _scores(top)
     if (
         len(scores) != 5
         or not all(finite_number(x) and x <= 0 for x in scores.values())
@@ -171,7 +185,7 @@ def _prediction(step, *, allow_extra=False):
         pairs = step[2]
         if not isinstance(pairs, list) or len(pairs) > 5:
             raise ValueError("Invalid supplemental mixed logprobs")
-        extra = {_token(i): score for i, score in pairs}
+        extra = _scores(pairs, supplemental=True)
         if (len(extra) != len(pairs) or scores.keys() & extra.keys()
                 or any(not finite_number(x) or x > min(scores.values()) for x in extra.values())):
             raise ValueError("Invalid supplemental mixed logprobs")
@@ -223,7 +237,7 @@ def request_samples(cases, rows, ids, *, allow_extra):
         if "sample" in row:
             if len(row["sample"]) != case.output_tokens:
                 raise ValueError("Incomplete mixed sample")
-            predictions = (_prediction(step, allow_extra=allow_extra) for step in row["sample"])
+            predictions = (prediction(step, allow_extra=allow_extra) for step in row["sample"])
             steps, errors = zip(*predictions, strict=True)
             samples[str(case.ordinal)] = list(steps)
             excess += sum(errors)
@@ -415,7 +429,7 @@ def calibrate_outputs(waves, coefficient, *, kl=False, kl_limits=None):
 
 
 def kl_reference(reference):
-    return {k: [_prediction(step)[0] for step in steps] for k, steps in reference.items()}
+    return {k: [prediction(step)[0] for step in steps] for k, steps in reference.items()}
 
 
 def review_prefixes(prefixes, outputs):

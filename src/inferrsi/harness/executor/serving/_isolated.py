@@ -13,6 +13,7 @@ from ...evaluator import _s4_diagnostic as diagnostic
 from ...evaluator import _s4_isolated as isolated
 from ...evaluator import _s4_matrix as matrix
 from ...evaluator import _s4_precision as precision
+from ...evaluator import mixed
 from ...records.atomic_json import atomic_write_json
 
 
@@ -32,6 +33,23 @@ def _input(tokens, prefix, offset, case, slot, ordinal):
     prompt = prefix + tokens[start:start + case.input_tokens - len(prefix)]
     return Input(ordinal, case.group, case.kind, case.input_tokens, case.output_tokens,
                  case.prefix_tokens, prompt)
+
+
+def _task_step(row, sample, selected, step):
+    try:
+        _, excess = mixed.prediction(step, allow_extra=True)
+    except (TypeError, ValueError) as error:
+        if selected:
+            raise
+        if isinstance(error, mixed.NonfinitePrediction):
+            row["probability_error"] = "nonfinite"
+        else:
+            row.setdefault("probability_error", "invalid")
+        return
+    if selected:
+        sample.append(deepcopy(step))
+    elif excess:
+        row.setdefault("probability_error", "invalid")
 
 
 def _send(scope, row, request, top_k, selected, send, elapsed):
@@ -56,9 +74,10 @@ def _send(scope, row, request, top_k, selected, send, elapsed):
                 sample.append([token, top])
             elif isinstance(top, str) and row.get("probability_error") != "nonfinite":
                 row["probability_error"] = top
-        elif selected:
-            sample.append(deepcopy([token, top] if extra is None else [token, top, extra]))
-        elif not top_k and (top is not None or extra is not None):
+        elif top_k:
+            step = [token, top] if extra is None else [token, top, extra]
+            _task_step(row, sample, selected, step)
+        elif top is not None or extra is not None:
             raise ValueError("Unexpected S4 probability evidence")
 
     row["start"] = elapsed()
