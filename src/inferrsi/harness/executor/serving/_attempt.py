@@ -12,7 +12,7 @@ from pathlib import Path
 from subprocess import SubprocessError
 
 from ... import evaluator
-from ...evaluator import _s4_matrix, median_ci, mixed, mixed_task, s4, service_evidence
+from ...evaluator import _s4_matrix, _s4_review, median_ci, mixed, mixed_task, s4, service_evidence
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from ..candidates import members, private_git_environment, retain
@@ -86,7 +86,7 @@ def execute_service_attempt(
         )
         if proof is not None and result["cleanup_verified"] is True:
             proof.confirm_cleanup()
-    if advisory:
+    if advisory and pending["kind"] != "baseline_launch":
         advisory.finish(result, deadline)
     return result
 
@@ -143,7 +143,8 @@ def _execute_stages(
     environment.pop("INFERRSI_BOX_STAGE", None)
     environment.pop("INFERRSI_S4_CONTEXT", None)
     environment.pop("INFERRSI_S4_PRIVATE", None)
-    if s4_mode == "matrix":
+    private_s4 = s4.request_level(settings["sampling"])
+    if private_s4:
         from .._private import require_isolation
 
         private = service_io.safe_path(root, ".private/s4")
@@ -329,6 +330,8 @@ def _execute_stages(
             trial_started = True
 
         verify_client = (s4_context is not None or searching or managed_search or device
+                         or pending["kind"] == "baseline_launch"
+                         or (plan.get("baseline_rule") and name.startswith("measure-"))
                          or (coverage and name == "precheck"))
         options = {
             "include_cleanup": True,
@@ -505,6 +508,7 @@ def _execute_stages(
     def builtin_quality(repetitions, expected_result):
         quality = stage("quality", s4_context={
             "binding": expected, "quality": settings["quality"], "repetitions": repetitions,
+            "sampling": sampling, "review": record.get("s4_review"),
         })
         if not service_io.same_json(quality, expected_result):
             raise ValueError("Incompatible S4 quality evidence")
@@ -544,12 +548,13 @@ def _execute_stages(
         policy = s4.sampling_policy(plan, role, pending.get("stage_id"))
         if progress is not None:
             progress.enter("measuring", window_started_at=measure_started)
-        if s4_mode is None:
-            docs = task_measurements()
-        else:
+        if s4_mode:
             record["s4_mode"] = s4_mode
-            docs, stop = s4_driver.evaluate(
-                root, directory, settings, pending, record, stage, task_measurements, policy=policy,
+        if s4_mode == "matrix" or plan.get("baseline_rule"):
+            if plan.get("baseline_rule") and role == "baseline" and not initial:
+                record["s4_calibration"] = True
+            docs, stop, task = s4_driver.evaluate(
+                root, directory, settings, pending, record, stage, policy=policy,
             )
             if stop is not None:
                 if progress is not None:
@@ -558,9 +563,12 @@ def _execute_stages(
                 record["assessment"] = s4.stop_assessment(stop)
                 skipped(("quality", "profile"), "s4_early_stop")
                 return
+        else:
+            docs = task_measurements()
         try:
             measured = evaluator.aggregate_service_measurements(
                 settings, docs, role, matrix_policy=policy,
+                baseline_launch=pending["kind"] == "baseline_launch",
             )
         except median_ci.Unconverged as error:
             if not policy:
@@ -578,6 +586,11 @@ def _execute_stages(
                 progress.fail_early(quality_state="completed" if quality else "skipped")
             return
         measure_ended = time.time()
+        if private_s4 and plan.get("baseline_rule"):
+            record["s4_review"] = _s4_review.evaluate(
+                root, directory, settings, pending, docs, measured, final_baseline, task,
+                replay=False,
+            )
         if "mixed_review" in sampling:
             record["mixed_review"] = mixed_task.evaluate(
                 settings, Path(values["protocol"]), directory, docs,
@@ -587,7 +600,7 @@ def _execute_stages(
             role, pending.get("reference_kind"), gate, settings["quality"],
             require_quality=(
                 "stage_id" in pending or (searching and managed_search is not None)
-                or (s4_mode == "matrix" and _s4_matrix.builtin(settings))
+                or (private_s4 and _s4_matrix.builtin(settings))
             ),
         )
         if progress is not None:
@@ -630,8 +643,10 @@ def _execute_stages(
                     status="completed", ended_at=time.time(), result=quality
                 )
                 save()
-            elif s4_mode == "matrix" and _s4_matrix.builtin(settings):
-                quality = builtin_quality(len(docs), s4.quality_result(settings, expected, docs))
+            elif private_s4 and _s4_matrix.builtin(settings):
+                quality = builtin_quality(len(docs), s4.quality_result(
+                    settings, expected, docs, review=record.get("s4_review"),
+                ))
                 if (not quality["violations"]
                         and (pending.get("pre_check") or {}).get("task_checks")
                         and "screening_checks" in settings["commands"]):
@@ -649,7 +664,10 @@ def _execute_stages(
                     ((initial or parent)["quality_score"] if initial or parent else score),
                     mixed_review=record.get("mixed_review"),
                 )
-            decision = evaluator.service_quality_decision(role, gate, quality_ok)
+            decision = evaluator.service_quality_decision(
+                role, gate, quality_ok,
+                kl=record.get("s4_review", {}).get("kl") if _s4_matrix.builtin(settings) else None,
+            )
             if progress is not None:
                 progress.finish_quality()
         for stages, reason in decision.skipped:
@@ -982,7 +1000,7 @@ def _execute_stages(
         }
 
     try:
-        if s4_mode == "matrix":
+        if private_s4:
             try:
                 require_isolation(environment, private)
             except (OSError, ValueError):
@@ -1261,7 +1279,8 @@ def _execute_stages(
         finish_capture()
     if owner is not None and managed_search:
         if "failed_stage" not in record or (
-            s4_mode == "matrix" and record["failed_stage"] == "median_ci"
+            (s4_mode == "matrix" or plan.get("baseline_rule"))
+            and record["failed_stage"] == "median_ci"
         ):
             service_step.update(status="completed", ended_at=time.time())
     elif owner is not None:

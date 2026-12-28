@@ -2996,7 +2996,7 @@ def _service_status(root, plan, state):
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
         "allocated_rounds": len(state["rounds"]),
         "round_limit": plan["round_limit"],
-        **({"s4_policy": plan["s4_policy"]} if "s4_policy" in plan else {}),
+        **{k: plan[k] for k in ("baseline_rule", "s4_policy") if k in plan},
         **stages.report(plan, state, remaining),
         "remaining_seconds": remaining,
         "remaining_search_seconds": max(0, remaining - plan["final_reserve_seconds"]),
@@ -3072,7 +3072,7 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
         **service_io.execution_plan_view(plan),
         **_service_guard_view(state),
         **stage,
-        **({"s4_policy": plan["s4_policy"]} if "s4_policy" in plan else {}),
+        **{k: plan[k] for k in ("baseline_rule", "s4_policy") if k in plan},
         "planned_rounds": plan["round_limit"],
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
         "selected_candidate": state["best"],
@@ -3428,6 +3428,8 @@ def _service_execute(
             root, directory, plan, pending, deadline,
             final_baseline=evaluator.service_choice(job, run),
         )
+    if pending["kind"] == "baseline" and plan.get("baseline_rule"):
+        return stages.paired_baseline(root, directory, plan, pending, deadline)
     if pending["kind"] != "refresh":
         return stages.execute_attempt(root, directory, plan, pending, deadline)
     from ..records import service_observations
@@ -3464,7 +3466,8 @@ def _service_execute(
             "reference_kind": reference_kind,
             "parent": None,
             "initial": (references[0] if reference_kind == "parent"
-                        and "s4" in plan["evaluation_settings"]["sampling"] else None),
+                        and ("s4" in plan["evaluation_settings"]["sampling"]
+                             or "s4_review" in runs[0]) else None),
         }
         result = stages.execute_attempt(root, subdir, plan, job, deadline)
         runs.append(result)
@@ -3523,7 +3526,7 @@ def _service_short_check_domains(root, attempt, execution=None):
     from ..executor.serving._attempt import command_domain
 
     domains = {}
-    for suffix in ("", "/baseline", "/parent"):
+    for suffix in ("", "/baseline", "/parent", "/a2"):
         directory = service_io.safe_path(root, attempt["path"] + suffix)
         domain = command_domain(directory, "execution", "short-check")
         if domain is None:
@@ -3590,6 +3593,7 @@ def _service_validate_cleanup(root, attempt, proof, *, stage="runtime"):
             "service/owner.json",
             "baseline/service/owner.json",
             "parent/service/owner.json",
+            "a2/service/owner.json",
         )
         if service_io.safe_path(directory, name).is_file()
     ]
@@ -3928,6 +3932,8 @@ def service_command(root, request, *, ranking_policy_for=None):
         retry = getattr(request, "retry_of", None)
         repair = getattr(request, "repair_reason", None)
         repaired_protocol = getattr(request, "repair_protocol", None)
+        if repaired_protocol and plan.get("baseline_rule") and action == "baseline":
+            raise ValueError("Paired baseline retries must use the original frozen protocol")
         if "stage_id" in state and repaired_protocol:
             raise ValueError("Staged retries must use the frozen protocol scripts and inputs")
         if repaired_protocol and not retry:

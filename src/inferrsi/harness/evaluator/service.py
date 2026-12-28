@@ -44,7 +44,7 @@ def service_measurement_metric(obj, result, *, optimistic=False):
 
 
 def aggregate_service_measurements(
-    settings, documents, role, *, screening=False, matrix_policy=None,
+    settings, documents, role, *, screening=False, matrix_policy=None, baseline_launch=False,
 ):
     sampling = settings["sampling"]
     policy = matrix_policy
@@ -76,8 +76,10 @@ def aggregate_service_measurements(
     if not all(service_io.finite_number(v) for v in aggregates.values()):
         raise ValueError("Nonfinite aggregate")
     result = {"values": aggregates, "samples": samples}
-    matrix = "s4" in settings["sampling"]
-    if not screening and (matrix or "mixed_review" in settings["sampling"]):
+    matrix = "s4" in sampling
+    if matrix_policy:
+        result["median_ci"] = interval
+    if not screening and (matrix or "mixed_review" in sampling or "request_profile" in sampling):
         primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
         reduce_group = median if primary["aggregate"] == "median" else mean
         if "bucket_regression_pct" in primary:
@@ -91,13 +93,15 @@ def aggregate_service_measurements(
                     raise ValueError("Inconsistent S4 bucket measurements")
                 for k, value in latencies.items():
                     bucket_samples[k].append(value)
-            reduce_bucket = reduce_group if matrix else median
+            reduce_bucket = median if "mixed_review" in sampling else reduce_group
             result["s4_e2e_ms"] = {k: reduce_bucket(v) for k, v in bucket_samples.items()}
+        elif matrix and baseline_launch:
+            kinds = dict.fromkeys(r.kind for r in _s4_matrix.matrix(sampling["s4"]["profile"]))
+            rows = [doc["scenarios"][primary["scenario"]] for doc in documents]
+            result["s4_e2e_ms"] = {k: reduce_group(row[k]["e2e"] for row in rows) for k in kinds}
         if not matrix:
             return result
-        if policy:
-            result["median_ci"] = interval
-        elif primary["key"] == _s4_matrix.GEOMEAN_RATE:
+        if not policy and primary["key"] == _s4_matrix.GEOMEAN_RATE:
             rate = _s4_matrix.geomean_rate(result["s4_e2e_ms"])
             if not primary["domain"]["min"] <= rate <= primary["domain"]["max"]:
                 raise ValueError("Aggregate S4 rate outside metric domain")
@@ -141,7 +145,8 @@ def assess_service_performance(settings, measured, parent, initial, *, screening
             bounded &= change >= -obj["cumulative_regression_limit"]
             cumulative["initial_change"] = change
         if (not screening and "bucket_regression_pct" in obj
-                and ("s4" in settings["sampling"] or "mixed_review" in settings["sampling"])):
+                and ("s4" in settings["sampling"] or "mixed_review" in settings["sampling"]
+                     or "request_profile" in settings["sampling"])):
             report = _s4_matrix.compare_buckets(obj, measured, parent, initial, final=final)
             bounded &= all(row["limits_passed"] for row in report["buckets"].values())
             cumulative.update(report)
@@ -332,6 +337,14 @@ def service_precheck_passed(receipt):
     return True
 
 
+def quality_reference(role, reference_kind, quality):
+    if role == "baseline" and reference_kind not in (
+        "stage_parent", "stage_baseline", "confirmation",
+    ):
+        return quality.get("reference_path")
+    return None
+
+
 def service_measurement_decision(role, reference_kind, gate, quality, *, require_quality=False):
     if not gate["passed"] and not require_quality:
         skipped = ((("quality",), "performance_gate_not_met"),)
@@ -349,8 +362,7 @@ def service_measurement_decision(role, reference_kind, gate, quality, *, require
             ),
             ((("quality", "profile"), "performance_reference_only"),),
         )
-    retained = role == "baseline" and reference_kind not in ("stage_parent", "stage_baseline")
-    reference = quality.get("reference_path") if retained else None
+    reference = quality_reference(role, reference_kind, quality)
     return ServiceStageDecision(None, quality_reference=reference)
 
 
@@ -365,7 +377,14 @@ def check_service_quality_reference(settings, receipt, revision, conditions):
     service_quality_score(settings, receipt)
 
 
-def service_quality_decision(role, gate, passed):
+def service_quality_decision(role, gate, passed, *, kl=None):
+    if kl is not None and not kl["passed"]:
+        return ServiceStageDecision(
+            service_assessment(
+                "INCONCLUSIVE", "s4_kl_unresolved", quality_passed=False, performance=gate,
+            ),
+            ((("profile",), "s4_kl_unresolved"),),
+        )
     if not passed:
         return ServiceStageDecision(
             service_assessment(

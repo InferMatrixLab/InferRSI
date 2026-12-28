@@ -618,6 +618,13 @@ def _service_quality_line(settings: dict, unit: str) -> str:
     if quality["mode"] == "absolute":
         limit = str(quality["threshold"]).removesuffix(".0")
         if mixed_task.uses_kl_fallback(settings):
+            if "request_profile" in settings["sampling"]:
+                limits = settings["sampling"].get("kl_limits")
+                bounds = (f"mean <= {limits['mean']} and maximum <= {limits['max']} nats"
+                          if limits else "mean and maximum limits calibrated on A1")
+                return ("Require stable prefixes. A Top-5 alert, a changed choice or aligned "
+                        "logprob, missing evidence or excess probability mass requires complete "
+                        f"truncated KL review with {bounds}.")
             kl = settings["sampling"]["mixed_review"]["kl_limits"]
             return (f"Skip KL only if Top-5 overlap >= {limit}% in more than half of the waves, "
                     "all chosen tokens match the baseline, all five baseline logprobs match "

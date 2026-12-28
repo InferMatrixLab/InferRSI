@@ -41,6 +41,7 @@ from inferrsi.box.repos.vllm_common.config import parse_workload_payload
 from inferrsi.box.serving import exchange
 
 from ... import evaluator
+from ...evaluator import s4
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ...records.box_transactions import AttemptTransactions
@@ -1528,18 +1529,18 @@ class ManagedBoxSearch:
         return stage_id, required
 
     def _s4_measurement(self, name):
-        return name.startswith("measure-") and "s4" in self.settings.get("sampling", {})
+        return name.startswith("measure-") and s4.request_level(self.settings.get("sampling", {}))
 
     def _s4_requests(self, name, document, limit):
         """Keep the admission ceiling fixed and audit the entire drained S4 prefix."""
         if not self._s4_measurement(name):
             return None
-        summary = document.get("s4")
-        count = summary.get("requests") if isinstance(summary, dict) else None
+        sampling = self.settings["sampling"]
+        count = s4.request_count(sampling, document)
         if type(count) is not int or not 0 < count <= limit or (
             count < limit and (
-                not self.formal or self.settings["sampling"]["s4"]["stop"] != "enforce"
-                or summary.get("interrupted") is not True
+                "s4" not in sampling or not self.formal or sampling["s4"]["stop"] != "enforce"
+                or document["s4"].get("interrupted") is not True
             )
         ):
             raise BoxSearchError("Invalid S4 Box stage request count")

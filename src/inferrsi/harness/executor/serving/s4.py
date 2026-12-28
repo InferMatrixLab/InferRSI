@@ -10,7 +10,7 @@ from queue import SimpleQueue
 
 from ...evaluator import _s4_matrix as matrix
 from ...evaluator import _s4_precision as precision
-from ...evaluator import s4
+from ...evaluator import _s4_review, s4
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 
@@ -26,30 +26,51 @@ def configure(settings, policy):
     return settings
 
 
-def evaluate(
-    root, directory, settings, attempt, execution, stage, task_measurements, *, policy=None,
-):
-    """Run the sole formal measurement for an admitted multistage attempt."""
-    if execution["s4_mode"] == "task":
-        return task_measurements(), None
-    documents = []
-    rates = []
-    request_ids = set()
-    for i in range(settings["sampling"][attempt["role"]]["repetitions"]):
-        scope = s4.context(
-            root, directory, settings, attempt, execution["binding"], documents,
-            controlled=s4.controlled(attempt, execution),
-            final_baseline=execution.get("final_baseline"),
+def configure_task(settings, profile):
+    """Use a task client with private Top-5 request evidence and its own business checks."""
+    sampling = settings["sampling"]
+    if "s4" in sampling or "request_profile" in sampling or "mixed_review" in sampling:
+        raise ValueError("Incompatible S4 request configuration")
+    sampling.update(s4_mode="task", request_profile=profile)
+    if "quality" not in settings and "quality" not in settings["commands"]:
+        settings["quality"] = matrix.quality(profile)
+        settings["commands"]["quality"] = matrix.QUALITY_COMMAND.copy()
+    return settings
+
+
+def evaluate(root, directory, settings, attempt, execution, stage, *, policy=None):
+    """Run the same complete-wave stopping rule for both clients."""
+    sampling = settings["sampling"]
+    task = None
+    if "request_profile" in sampling:
+        task = _s4_review.TaskWindow(
+            root, directory, sampling["request_profile"],
+            execution.get("final_baseline") or attempt.get("initial"),
         )
-        Path(scope["ledger"]).parent.mkdir(parents=True, exist_ok=True)
-        document = stage(f"measure-{i + 1:03d}", s4_context=scope)
-        summary = s4.verify(scope, document, request_ids)
-        if summary["interrupted"]:
-            return None, summary
+    documents, rates, request_ids = [], [], set()
+    for i in range(sampling[attempt["role"]]["repetitions"]):
+        name = f"measure-{i + 1:03d}"
+        if "s4" in sampling:
+            scope = s4.context(
+                root, directory, settings, attempt, execution["binding"], documents,
+                controlled=s4.controlled(attempt, execution),
+                final_baseline=execution.get("final_baseline"),
+                calibration=execution.get("s4_calibration", False),
+            )
+            Path(scope["ledger"]).parent.mkdir(parents=True, exist_ok=True)
+            document = stage(name, s4_context=scope)
+            summary = s4.verify(scope, document, request_ids)
+            if summary["interrupted"]:
+                return None, summary, None
+        elif task:
+            document = stage(name, s4_context=task.context(execution["binding"]))
+            task.append(document)
+        else:
+            document = stage(name)
         documents.append(document)
-        if s4.converged(scope, document, rates, policy):
+        if s4.converged(settings, document, rates, policy):
             break
-    return documents, None
+    return documents, None, task
 
 
 def measure(result, send):
@@ -229,7 +250,9 @@ def _quality(result):
         service_io.read(result.parent.parent / f"measure-{i + 1:03d}" / "result.json")
         for i in range(context["repetitions"])
     ]
-    atomic_write_json(result, s4.quality_result(context, context["binding"], documents))
+    atomic_write_json(result, s4.quality_result(
+        context, context["binding"], documents, review=context.get("review"),
+    ))
 
 
 if __name__ == "__main__":

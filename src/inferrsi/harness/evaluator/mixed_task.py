@@ -159,7 +159,10 @@ def adaptive(sampling):
 
 
 def uses_kl_fallback(settings):
-    review = settings.get("sampling", {}).get("mixed_review", {})
+    sampling = settings.get("sampling", {})
+    if "request_profile" in sampling:
+        return settings["quality"].get("scorer") == "s4-v1"
+    review = sampling.get("mixed_review", {})
     return (settings["quality"].get("scorer") == SCORER
             and review.get("schema") == mixed.KL_SCHEMA)
 

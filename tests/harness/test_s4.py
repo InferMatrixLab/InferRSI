@@ -10,11 +10,11 @@ from types import SimpleNamespace
 import pytest
 
 from inferrsi.harness import executor
-from inferrsi.harness.evaluator import s4
+from inferrsi.harness.evaluator import _s4_matrix, s4
 from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence as replay
 from inferrsi.harness.evaluator.service_evidence import evaluation_reason
 from inferrsi.harness.executor.serving.hardware import configure_hardware
-from inferrsi.harness.executor.serving.s4 import configure
+from inferrsi.harness.executor.serving.s4 import configure, configure_task
 from inferrsi.harness.manager import _runtime
 from tests.fixtures.service_reuse import begin, call, diagnose, settings
 from tests.fixtures.service_reuse import campaign as campaign
@@ -36,7 +36,7 @@ def configuration(*, builtin=True, balanced=True):
     config["ranking"] = ["a"]
     config["commands"]["measure"][1] = "{protocol}/s4_client.py"
     for role in ("baseline", "candidate", "final"):
-        config["sampling"][role]["repetitions"] = 1
+        config["sampling"][role]["repetitions"] = 2 if role == "baseline" else 1
     if builtin:
         del config["quality"], config["commands"]["quality"]
     return configure(
@@ -58,6 +58,29 @@ def configuration(*, builtin=True, balanced=True):
             "concurrency": 2,
         },
     )
+
+
+def repetitions(config, count):
+    for role in ("baseline", "candidate", "final"):
+        config["sampling"][role]["repetitions"] = count
+
+
+def task_profile(campaign, waves, profile, business):
+    config = configuration(builtin=False)
+    del config["sampling"]["s4"]
+    if not business:
+        del config["commands"]["quality"], config["quality"]
+    cases = _s4_matrix.matrix(profile)
+    config["scenarios"][0].update(
+        workload=profile, requests=len(cases), required_successes=len(cases),
+    )
+    config["objectives"][0]["bucket_regression_pct"] = {case.kind: 10 for case in cases}
+    config["commands"]["measure"][1] = "{protocol}/s4_task_client.py"
+    configure_task(config, profile)
+    repetitions(config, waves)
+    shutil.copy(Path(__file__).parents[1] / "fixtures/s4_task_client.py",
+                campaign["repo"].parent / "protocol")
+    return config
 
 
 def start(campaign, config, *, module="scheduler.py", mixed=False):
@@ -181,7 +204,7 @@ def test_multistage_reuses_the_task_contract_and_only_measures_once(campaign):
 
 def test_adaptive_matrix_replays_first_complete_prefix_and_retests_independently(campaign):
     config = configuration()
-    config["sampling"]["s4"]["ci_half_width_pct"] = 10000
+    config["sampling"].update(adaptive=True, ci_half_width_pct=10000)
     for role in ("baseline", "candidate", "final"):
         config["sampling"][role]["repetitions"] = 9
     status = start(campaign, config)
@@ -198,13 +221,25 @@ def test_adaptive_matrix_replays_first_complete_prefix_and_retests_independently
     assert [a["role"] for a in attempts] == ["baseline", "candidate", "final"]
     for attempt in attempts:
         execution = attempt["execution"]
-        measured = execution["measurements"]
+        if attempt["role"] == "baseline":
+            measured = json.loads((root / attempt["path"] / "execution/a1.json").read_text())[
+                "measurements"
+            ]
+            second = json.loads(
+                (root / attempt["path"] / "a2/execution/execution.json").read_text()
+            )
+            assert second["measurements"]["median_ci"]["n"] == 7
+        else:
+            measured = execution["measurements"]
         assert measured["median_ci"]["converged"] and measured["median_ci"]["n"] == 7
         assert measured["values"]["a"] == measured["median_ci"]["median"]
         waves = [s for s in execution["steps"] if s["id"].startswith("measure-")]
         assert len(waves) == 7 and all(w["result"]["s4"]["requests"] == 32 for w in waves)
         assert evaluation_reason(root, plan, attempt) is None
-        measured["median_ci"]["n"] -= 1
+        if attempt["role"] == "baseline":
+            execution["measurements"]["values"]["a"] += 1
+        else:
+            measured["median_ci"]["n"] -= 1
         assert evaluation_reason(root, plan, attempt) is not None
 
 
@@ -227,7 +262,7 @@ def test_exhausted_matrix_budget_cannot_establish_a_reference(campaign):
     if sys.platform != "linux":
         pytest.skip("S4 service isolation requires Linux")
     config = configuration()
-    config["sampling"]["s4"]["ci_half_width_pct"] = 1e-12
+    config["sampling"].update(adaptive=True, ci_half_width_pct=1e-12)
     for role in ("baseline", "candidate", "final"):
         config["sampling"][role]["repetitions"] = 7
     campaign["start"].append("--multistage")
@@ -251,7 +286,8 @@ def test_exhausted_matrix_verifies_every_wave_and_respects_quality_authority(
     campaign, builtin, latency, verdict,
 ):
     config = configuration(builtin=builtin)
-    config["sampling"]["s4"].update(ci_half_width_pct=75, stop="observe")
+    config["sampling"].update(adaptive=True, ci_half_width_pct=75)
+    config["sampling"]["s4"]["stop"] = "observe"
     for role in ("baseline", "candidate", "final"):
         config["sampling"][role]["repetitions"] = 7
     start(campaign, config)
@@ -333,8 +369,9 @@ def test_missing_s2_evidence_distinguishes_performance_and_precision(campaign, l
 
 
 @pytest.mark.parametrize("complete", [True, False])
-def test_mixed_route_requires_separate_bound_task_evidence(campaign, complete):
-    config = configuration()
+@pytest.mark.parametrize("task", [False, True])
+def test_mixed_route_requires_separate_bound_task_evidence(campaign, complete, task):
+    config = task_profile(campaign, 3, "mixed", False) if task else configuration()
     protocol = campaign["repo"].parent / "protocol"
     checks = {"L0_offline_sim": True, "cold_load_acceptance": True,
               "cold_load_allocation_recovery": complete}
@@ -454,7 +491,7 @@ def test_same_private_selection_for_all_repetitions_and_final(campaign):
             assert max(rows[i]["first"] for i in pair) < min(rows[i]["last"] for i in pair)
         assert len([row for row in ledger["rows"] if "sample" in row]) == 21
         assert {row["top_k"] for row in ledger["rows"]} == {5}
-    assert len(selections) == 4
+    assert len(selections) == 7
     assert all(s == selections[0] for s in selections)
     assert not list(root.glob("**/*-context.json"))
     assert not list((root / observed["path"]).rglob("s4.json"))
@@ -562,7 +599,7 @@ def test_staged_replay_uses_the_protocol_at_admission(campaign):
     formal_path.write_text(json.dumps(formal))
     stages = json.loads(campaign["config"].read_text())["staged_evaluation"]
     status = start(campaign, {**configuration(), "staged_evaluation": stages})
-    assert status["s4_policy"]["quick"]["reason"] == "insufficient_wave_budget"
+    assert status["s4_policy"]["quick"] == {"sampling": "fixed"}
     early = submit(campaign, a=80)["latest_observation"]
     call(campaign, "refresh-references", "--next-stage", "--reason", "Start formal stage")
     diagnose(campaign)
@@ -586,7 +623,7 @@ def test_appended_matrix_replays_with_its_retained_protocol(campaign):
     formal = {**configuration(), "protocol_id": "formal"}
     for role in ("baseline", "candidate", "final"):
         formal["sampling"][role]["repetitions"] = 9
-    formal["sampling"]["s4"]["ci_half_width_pct"] = 10000
+    formal["sampling"].update(adaptive=True, ci_half_width_pct=10000)
     (protocol / "formal.json").write_text(json.dumps(formal))
     guard = {**configuration(balanced=False)["objectives"][0], "id": "guard", "gain": False}
     extra = {**formal, "protocol_id": "extra", "objectives": [*formal["objectives"], guard]}
