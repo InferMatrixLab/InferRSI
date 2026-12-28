@@ -106,6 +106,21 @@ def screening_workload_id(plan: dict) -> str:
     })
 
 
+def same_json(left, right):
+    """Match JSON values recursively without Python's bool/number coercion."""
+    if type(left) is not type(right):
+        return False
+    if type(left) is dict:
+        return left.keys() == right.keys() and all(
+            type(k) is str and same_json(v, right[k]) for k, v in left.items()
+        ) and all(type(k) is str for k in right)
+    if type(left) is list:
+        return len(left) == len(right) and all(
+            same_json(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return (left is None or type(left) in (str, bool) or finite_number(left)) and left == right
+
+
 def finite_number(value):
     try:
         return type(value) in (int, float) and math.isfinite(value)
@@ -277,6 +292,15 @@ def read_verified_round_profile_data(root, registration: str) -> dict:
     payload = dict(data)
     if payload.get("native_serve") is None:
         payload.pop("native_serve", None)
+    if "modules" in payload:
+        if type(payload.get("rebuild")) in (list, tuple) and not payload["rebuild"]:
+            payload.pop("rebuild", None)
+        if payload.get("sizes") is None:
+            payload.pop("sizes", None)
+        if payload.get("release_old") is False:
+            payload.pop("release_old", None)
+        if payload.get("drain_seconds") is None:
+            payload.pop("drain_seconds", None)
     qualification = payload.get("round_qualification")
     if (
         not isinstance(qualification, str)

@@ -589,6 +589,72 @@ def test_torch_npu_rejects_unhashable_event_pid_as_value_error(event):
         decode_bytes(json.dumps(trace).encode(), "torch-npu-trace-v1")
 
 
+@pytest.fixture
+def frozen_profiler_plan(tmp_path):
+    base = _captures(tmp_path, "base", 20)
+    candidate = _captures(tmp_path, "candidate", 10)
+    plan = _frozen_plan(tmp_path)
+    plan["manifest"].rename(tmp_path / "profile-evidence" / "diagnostic-bindings.json")
+    doc = _paired_manifest(base, candidate)
+
+    def compare():
+        return analyzer_profiles.compare_manifest(
+            tmp_path, doc, bindings_sha256=plan["manifest_sha256"], include_analysis=True
+        )
+
+    return tmp_path / "plan.json", compare
+
+
+@pytest.mark.parametrize("spec", [
+    {}, [], False, [1], {"workload": "load"}, {"scopes": ["stage"]},
+    {"scopes": "stage", "workload": "load"},
+    {"scopes": ["stage", 1], "workload": "load"},
+    {"scopes": [[]], "workload": "load"},
+])
+def test_frozen_profiler_plan_rejects_malformed_settings(frozen_profiler_plan, spec):
+    path, compare = frozen_profiler_plan
+    path.write_text(json.dumps({"profiler": spec}), encoding="utf-8")
+    result = compare()
+    assert result["evidence"]["status"] == "unavailable"
+    assert "invalid frozen profiler" in result["evidence"]["reason"]
+    assert result["mechanism"]["status"] == "unverifiable"
+    assert result["analysis_report"]["status"] == "unavailable"
+
+
+def test_frozen_profiler_plan_preserves_bindings_and_fingerprint_rules(frozen_profiler_plan):
+    path, compare = frozen_profiler_plan
+    expected = compare()
+    assert expected["evidence"]["status"] == "available"
+    valid = {"workload": "load", "scopes": ["stage"]}
+    ordinary = {"baseline_sha256": "a" * 64, "frozen_files": []}
+    for plan in (ordinary, dict(ordinary, profiler=None), dict(ordinary, profiler=valid)):
+        path.write_text(json.dumps(plan), encoding="utf-8")
+        assert compare() == expected
+
+    for plan in ({"profiler": dict(valid, workload="other")},
+                 {"profiler": dict(valid, scopes=["other"])},
+                 dict(ordinary, service_lifetime={"scope": "attempt"})):
+        path.write_text(json.dumps(plan), encoding="utf-8")
+        assert compare()["evidence"]["status"] == "unavailable"
+
+    path.write_text('{"extra":' + "[" * 3000 + "]" * 3000 + "}", encoding="utf-8")
+    assert compare()["evidence"]["status"] == "unavailable"
+
+
+def test_frozen_profiler_plan_rejects_live_and_dangling_links(frozen_profiler_plan):
+    path, compare = frozen_profiler_plan
+    target = path.with_name("other.json")
+    try:
+        path.symlink_to(target)
+    except OSError as error:
+        if os.name == "nt" and error.winerror == 1314:
+            pytest.skip("creating symlinks requires Windows developer mode or privileges")
+        raise
+    assert compare()["evidence"]["status"] == "unavailable"
+    target.write_text("{}", encoding="utf-8")
+    assert compare()["evidence"]["status"] == "unavailable"
+
+
 @pytest.mark.parametrize(
     "family_size",
     [10**15, 10**18, 10**400],

@@ -127,7 +127,7 @@ def validate_inventory(repo, inventory=None):
         if inventory["version"] != 1 or not isinstance(inventory["bundles"], dict):
             raise ValueError("unsupported inventory version or bundle map")
         entries = inventory["bundles"]
-        evidence = repo / "evidence"
+        evidence = optimization_records.evidence_root(repo)
         actual = {path.name for path in evidence.iterdir() if path.is_dir() or path.is_symlink()}
         if actual != set(entries):
             errors.append(
@@ -145,7 +145,6 @@ def validate_inventory(repo, inventory=None):
                 if kind == "optimization-records":
                     if name != "records" or entry.get("manifests") != []:
                         raise ValueError("Expected a single dedicated optimization-records root")
-                    optimization_records.regular(evidence, directory=True)
                     optimization_records.regular(bundle, directory=True)
                     optimization_records.regular(bundle / "README.md")
                     for record in sorted(bundle.iterdir()):
@@ -217,13 +216,14 @@ def validate_inventory(repo, inventory=None):
 def budget_assets(repo):
     """Generate #328's legacy input shape from authority; do not persist a second index."""
     inventory = read_object(repo / "tools/evidence/evidence_inventory.json")
+    evidence = optimization_records.evidence_root(repo)
     bundles = {}
     for name, entry in inventory["bundles"].items():
         assets = []
         for manifest in entry["manifests"]:
             if manifest["path"] != "results/artifacts.json":
                 continue
-            path = safe_path(safe_path(repo / "evidence", name), manifest["path"])
+            path = safe_path(safe_path(evidence, name), manifest["path"])
             record = normalize_manifest(read_archive_json(path))["archive"]
             assets.append({
                 key: record[key] for key in ("url", "sha256", "bytes", "retention_owner")

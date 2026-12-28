@@ -29,7 +29,15 @@ def _box_search_profile(path: Path):
         raise ValueError("--box-profile must contain a UTF-8 JSON object")
     compound = "modules" in payload
     cls = CompoundBoxSearchProfile if compound else BoxSearchProfile
-    optional = {"create_module_roots", "companion_test_paths", "worker_check_evidence"}
+    optional = {
+        "create_module_roots",
+        "companion_test_paths",
+        "worker_check_evidence",
+        "rebuild",
+        "sizes",
+        "release_old",
+        "drain_seconds",
+    }
     if not compound:
         optional = set()
     optional.update(("round_qualification", "native_serve"))
@@ -53,6 +61,20 @@ def _box_search_profile(path: Path):
             raise ValueError(f"--box-profile field {key!r} must be a non-empty string")
     if compound:
         payload.update(compound_module_fields(payload))
+        if "rebuild" in payload:
+            rebuild = payload["rebuild"]
+            if not isinstance(rebuild, (list, tuple)) or any(
+                not isinstance(item, str) or not item.strip() for item in rebuild
+            ):
+                raise ValueError("--box-profile field 'rebuild' must be a string list")
+            payload["rebuild"] = tuple(rebuild)
+        if "sizes" in payload and payload["sizes"] is not None:
+            sizes = payload["sizes"]
+            if not isinstance(sizes, (list, tuple)) or any(
+                type(item) is not int or item <= 0 for item in sizes
+            ):
+                raise ValueError("--box-profile field 'sizes' must be a positive integer list")
+            payload["sizes"] = tuple(sizes)
     else:
         targets = payload["targets"]
         if (

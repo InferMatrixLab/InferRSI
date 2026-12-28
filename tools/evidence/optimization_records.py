@@ -17,9 +17,9 @@ from urllib.parse import urlparse
 from uuid import uuid4
 
 if __package__:
-    from .evidence_archives import normalize_manifest
+    from .evidence_archives import EVIDENCE_ROOT, normalize_manifest
 else:
-    from evidence_archives import normalize_manifest
+    from evidence_archives import EVIDENCE_ROOT, normalize_manifest
 
 REPOSITORY = "InferMatrixLab/InferRSI"
 RECORD_ID = r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}"
@@ -157,6 +157,17 @@ def regular(path, *, directory=False):
     if not check(info.st_mode) or getattr(info, "st_file_attributes", 0) & 0x400:
         raise ValueError("Record paths must be regular files or directories without links")
     return path
+
+
+def evidence_root(repo):
+    """Only one published tree may exist. Never follow a link through trace/."""
+    legacy = repo / "evidence"
+    if legacy.is_symlink() or legacy.exists():
+        raise ValueError("Retired top-level evidence path")
+    root = repo
+    for part in EVIDENCE_ROOT.split("/"):
+        root = regular(root / part, directory=True)
+    return root
 
 
 def read_object(path):

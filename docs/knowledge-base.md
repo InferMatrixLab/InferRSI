@@ -199,6 +199,14 @@ a fixed snapshot does not need a live upstream or a previous release.
 
 ### Scoped decisions for Record v2
 
+To check a change before packaging it, run
+`inferrsi knowledge find QUERY --checkout . --purpose mechanism --conditions target.json --json`
+from the repository root. Choose the purpose that fits the question. Evidence
+for a mechanism alone cannot establish an effect or justify an action.
+Follow a hit's complete `read_args` to recheck the decision on the same source.
+The [source and release rules](knowledge-operations.md#ask-which-record-items-apply)
+explain when a new Find is required.
+
 The [decision reader](../src/inferrsi/knowledge/atomic/decision_view.py) takes
 an immutable generation, reviewed item revisions and a grant-checked source
 opener. A question supplies a purpose and target fields. The host supplies
@@ -412,12 +420,27 @@ retained Apple feasibility/header-inventory research. Its source-derived
 candidate state and imported header observations remain separate from native
 execution, media quality, target memory and performance qualification.
 
-Use `inferrsi knowledge list --repo-type inferrsi --limit 100` to list installed
-package records in stable ID order. A text query uses Find to rank eligible
-package records and returns the original catalog JSON. `knowledge show` reads
-that JSON by exact ID. Catalog JSON and full package bundle reads need no YAML
-parser. `inferrsi read inferrsi.ascend.skills.ascend_graph_mode --material` reads
-the record with its retained library dependency resources. Frontmatter-based
+**Sealed release.** Run `inferrsi knowledge find` to browse Tasks and
+materials or `inferrsi knowledge find QUERY --json` to rank hits. Choose a
+material and pass its complete `read_args` to `inferrsi`. The returned
+reference, revision and layer belong to this generation. Use `task_read_args`
+for a Task. A Record marked `requires_decision` needs a
+[scoped decision](#scoped-decisions-for-record-v2). To inspect Record metadata, use
+an ID returned by `inferrsi knowledge find --records --json` in this release.
+That inventory excludes the Skill records generated from the source registry.
+
+**Unsealed source checkout.** The command
+`inferrsi knowledge find --records --repo-type inferrsi --limit 100`
+lists generated records in stable ID order. Inspect one with
+`inferrsi knowledge read ID --metadata`. For example,
+`inferrsi knowledge read inferrsi.ascend.skills.ascend_graph_mode --material`
+opens a source catalog record with its retained library dependency resources.
+For a sealed installation, follow the [pinned read example](knowledge-operations.md#reading-a-sealed-release)
+instead of supplying a source ID and `--material`.
+
+The short forms `inferrsi find QUERY` and `inferrsi read` accept the same
+search and single-read arguments as their Knowledge counterparts.
+Catalog JSON and full package bundle reads need no YAML parser. Frontmatter-based
 `skills list`, `show`, `resource` and `reference` use PyYAML, a core dependency.
 The `skills` extra remains available as a compatibility alias.
 An explicit `--skill-root src/inferrsi/knowledge/data/skill_library` exposes the checkout
@@ -465,7 +488,7 @@ missing gain, resource failure, confounding, missing integration and analytical
 rejection. Confirm a new root cause with its own evidence. A retry needs its
 own authorized scope and frozen controls. Cases do not change PASS / FAIL /
 INCONCLUSIVE, promote a candidate, resume paused work or automatically route
-tasks. [Collect examples](knowledge-operations.md#retrieve-diagnostic-options)
+tasks. [Read examples](knowledge-operations.md#retrieve-diagnostic-options)
 and the existing search-policy references expose the records explicitly.
 
 ## Implemented operations and bounded follow-ups
@@ -486,21 +509,4 @@ perf-loop, fixed skill count, global numeric policies and separate case registry
 are not imported. Exactly two primary matrices remain; HBM is not host RAM and
 H2D/IPC/team coordination do not establish Network coverage.
 
-The registered [vllm-metal candidate](../src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-metal/SKILL.md) adds selected platform/ABI, KV/offload lifecycle and speculative/deferred/dispatch procedures. Installed pure API/parser evidence is partial; required Apple native/model/quality/service evidence remains blocked. It is portable AREX-informed repository integration, not DisCo CLI execution or managed import.
-
-The registered [mistral-rs candidate](../src/inferrsi/knowledge/data/skill_library/systems/engines/mistral-rs/SKILL.md) adds selected Metal paged-attention layout, metadata/workspace and preparation/evidence contracts. Rust tooling and required Apple native/model evidence are unavailable; offline helpers and source test definitions are not native execution or candidate promotion.
-
-The [mlx-swift-lm candidate](../src/inferrsi/knowledge/data/skill_library/systems/engines/mlx-swift-lm/SKILL.md) owns selected Swift generation-lifetime and recurrent native/ops contracts, with source/observation limits preserved. No Swift compile, original native/host-control test, actual Metal/model/quality/service run is implied by its helpers or packaged discovery.
-
-The [mlc-llm candidate](../src/inferrsi/knowledge/data/skill_library/systems/engines/mlc-llm/SKILL.md) separates artifact metadata, supported consumers, Apple targets, pinned TVM runnable/runtime boundaries and compiled/runtime KV configuration. Canonical hashes, serializable fallback or estimated limits are not native/model/quality/fit/service evidence.
-
 The registered [h3-metal FastH3 audit](../src/inferrsi/knowledge/data/skill_library/systems/engines/h3-metal/audit-h3-metal-fasth3-semantics/SKILL.md) supplements earlier h3.c residency with fork-specific effective configuration, tensor/schedule semantics and VSA eligibility/fallback. Its offline declaration arithmetic and label probes do not qualify native conversion, sparse attention, media, memory fit or performance; required Apple/model evidence remains blocked/not_run.
-
-The registered [local-dream candidate](../src/inferrsi/knowledge/data/skill_library/systems/engines/local-dream/SKILL.md)
-owns selected Android desired/serving/readiness and unauthenticated-host
-boundaries, native diffusion dispatch/cancellation/cache and DiT/QNN packaging
-contracts. Its helper compares declarations only; required Android/Qualcomm,
-model, image quality, fit and service/performance evidence remains
-`BLOCKED_REQUIRED_BACKEND / not_run`. This is portable AREX-informed candidate
-integration, not a fully verified DisCo import. Pinned CC BY-NC 4.0 source rights
-and machine SPDX `NOASSERTION` remain separate.

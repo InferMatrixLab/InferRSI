@@ -20,6 +20,7 @@ from inferrsi.knowledge.ranking_policy import (
 )
 from tests.fixtures.service_reuse import begin
 from tests.fixtures.service_reuse import campaign as campaign
+from tests.fixtures.skill_catalog import reuse_checkout_catalog
 from tests.fixtures.skill_yaml import reuse_skill_yaml as reuse_skill_yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -85,7 +86,7 @@ def test_cli_deterministic_evolution_runs_end_to_end_on_dev_fixture(tmp_path, ca
     )
     out_dir = tmp_path / "evo_out"
 
-    code = main([
+    args = [
         "benchmarks",
         "indexer-evolve",
         "--dev-queries", str(DEV_FIXTURE),
@@ -98,7 +99,9 @@ def test_cli_deterministic_evolution_runs_end_to_end_on_dev_fixture(tmp_path, ca
         "--call-reservation-units", "1",
         "--installed-library",
         "--output", str(out_dir),
-    ])
+    ]
+    with reuse_checkout_catalog():
+        code = main(args)
     assert code == 0
     stdout_doc = json.loads(capsys.readouterr().out)
     written_doc = json.loads((out_dir / "report.json").read_text(encoding="utf-8"))
@@ -278,17 +281,18 @@ def test_cli_dev_session_ingests_service_reuse_session_end_to_end(tmp_path, caps
     space_file = _write_json(tmp_path / "space.json", space.document())
     out_dir = tmp_path / "evo_from_svc"
 
-    code = main([
-        "benchmarks", "indexer-evolve",
-        "--dev-session", str(svc),
-        "--dev-queries", str(DEV_FIXTURE),
-        "--space-file", str(space_file),
-        "--mode", "deterministic",
-        "--max-rounds", "2",
-        "--budget-units", "5",
-        "--installed-library",
-        "--output", str(out_dir),
-    ])
+    with reuse_checkout_catalog():
+        code = main([
+            "benchmarks", "indexer-evolve",
+            "--dev-session", str(svc),
+            "--dev-queries", str(DEV_FIXTURE),
+            "--space-file", str(space_file),
+            "--mode", "deterministic",
+            "--max-rounds", "3",
+            "--budget-units", "5",
+            "--installed-library",
+            "--output", str(out_dir),
+        ])
     assert code == 0
     report = json.loads(capsys.readouterr().out)
     assert report["dev_sessions_ingested"] == 1
@@ -550,21 +554,22 @@ def test_max_rounds_exhaustion_finalizes_terminal_h0_and_feeds_round_history(tmp
             },
         }
 
-    report = run_indexer_evolution(
-        output_dir=out_dir,
-        dev_queries_path=DEV_FIXTURE,
-        baseline_name="default",
-        space=space,
-        evolution_config={
-            "max_rounds": 2,
-            "total_budget_units": 10.0,
-            "call_reservation_units": 1.0,
-            "context_bytes": 65536,
-        },
-        evolver_mode="provider",
-        provider_submit_fn=_two_round_provider,
-        installed_library=True,
-    )
+    with reuse_checkout_catalog():
+        report = run_indexer_evolution(
+            output_dir=out_dir,
+            dev_queries_path=DEV_FIXTURE,
+            baseline_name="default",
+            space=space,
+            evolution_config={
+                "max_rounds": 2,
+                "total_budget_units": 10.0,
+                "call_reservation_units": 1.0,
+                "context_bytes": 65536,
+            },
+            evolver_mode="provider",
+            provider_submit_fn=_two_round_provider,
+            installed_library=True,
+        )
     assert len(seen_prompts) == 2
     assert report["rounds_attempted"] == 2
     assert report["status"] == "completed_h0_retained"

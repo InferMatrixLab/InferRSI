@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "InferRSI Case Trace v1",
+  "description": "One review-only case. The producer checks occurrence IDs across attempts and controls, computes coverage and verifies the source records.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind", "schema_version", "case_id", "name", "source", "root", "allowed_use",
+    "eligible_for_evolver", "split", "verification", "verdict", "coverage",
+    "exclusion_reasons", "attempts", "controls", "search_path", "profile", "feedback", "extensions"
+  ],
+  "properties": {
+    "kind": {"const": "case_trace"},
+    "schema_version": {"const": 1},
+    "case_id": {"$ref": "#/$defs/id"},
+    "name": {"$ref": "#/$defs/id"},
+    "source": {
+      "enum": [
+        "managed", "campaign", "reconstructed", "simulated", "campaign-trace",
+        "vats", "qwen-a2", "inkling", "profile", "native", "protocol", "example",
+        "diagnostic", "exploratory"
+      ]
+    },
+    "root": {"$ref": "#/$defs/text"},
+    "allowed_use": {"const": "review_only"},
+    "eligible_for_evolver": {"const": false},
+    "split": {"$ref": "#/$defs/text"},
+    "verification": {"$ref": "#/$defs/id"},
+    "verdict": {"enum": [null, "PASS", "FAIL", "INCONCLUSIVE"]},
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["search", "profile", "attempts", "controls", "measured_attempts"],
+      "properties": {
+        "search": {"$ref": "#/$defs/searchState"},
+        "profile": {"enum": ["measured", "simulated", "unavailable"]},
+        "attempts": {"$ref": "#/$defs/count"},
+        "controls": {"$ref": "#/$defs/count"},
+        "measured_attempts": {"$ref": "#/$defs/count"}
+      }
+    },
+    "exclusion_reasons": {"$ref": "#/$defs/strings"},
+    "attempts": {"type": "array", "items": {"$ref": "#/$defs/attempt"}},
+    "controls": {"type": "array", "items": {"$ref": "#/$defs/attempt"}},
+    "search_path": {"$ref": "#/$defs/searchPath"},
+    "profile": {"$ref": "#/$defs/profile"},
+    "feedback": {"$ref": "#/$defs/feedback"},
+    "extensions": {"type": "object"}
+  },
+  "$defs": {
+    "id": {"type": "string", "minLength": 1},
+    "text": {"type": ["string", "null"]},
+    "count": {"type": "integer", "minimum": 0},
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "objects": {"type": "array", "items": {"type": "object"}},
+    "searchState": {"enum": ["partial", "complete", "redacted", "unavailable"]},
+    "attempt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "attempt_id", "round", "candidate_id", "phase", "status", "decision",
+        "verdict", "performance_verdict", "quality_verdict", "hypothesis", "rationale",
+        "reason", "next_step", "ref", "metrics", "option_ids", "knowledge_refs", "extensions"
+      ],
+      "properties": {
+        "attempt_id": {"$ref": "#/$defs/id"},
+        "round": {"type": ["integer", "null"], "minimum": 0},
+        "candidate_id": {"$ref": "#/$defs/text"},
+        "phase": {"$ref": "#/$defs/text"},
+        "status": {"$ref": "#/$defs/text"},
+        "decision": {"$ref": "#/$defs/text"},
+        "verdict": {"$ref": "#/$defs/text"},
+        "performance_verdict": {"$ref": "#/$defs/text"},
+        "quality_verdict": {"$ref": "#/$defs/text"},
+        "hypothesis": {"$ref": "#/$defs/text"},
+        "rationale": {"$ref": "#/$defs/text"},
+        "reason": {"$ref": "#/$defs/text"},
+        "next_step": {"$ref": "#/$defs/text"},
+        "ref": {"$ref": "#/$defs/text"},
+        "metrics": {"type": "array", "items": {"$ref": "#/$defs/metric"}},
+        "option_ids": {"$ref": "#/$defs/strings"},
+        "knowledge_refs": {"$ref": "#/$defs/strings"},
+        "extensions": {"type": "object"}
+      }
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "value", "unit", "ref", "extensions"],
+      "properties": {
+        "name": {"$ref": "#/$defs/text"},
+        "value": {"type": "number"},
+        "unit": {"$ref": "#/$defs/text"},
+        "ref": {"$ref": "#/$defs/text"},
+        "extensions": {"type": "object"}
+      }
+    },
+    "searchPath": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "campaign_id", "source", "goal", "allowed_use", "eligible_for_evolver",
+        "retrievals", "search_space", "iterations"
+      ],
+      "properties": {
+        "campaign_id": {"$ref": "#/$defs/id"},
+        "source": {"enum": ["managed", "campaign", "reconstructed", "simulated"]},
+        "goal": {"type": "string"},
+        "allowed_use": {"const": "review_only"},
+        "eligible_for_evolver": {"const": false},
+        "retrievals": {"$ref": "#/$defs/objects"},
+        "iterations": {"$ref": "#/$defs/objects"},
+        "search_space": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["state", "dimensions", "missing_reason"],
+          "properties": {
+            "state": {"$ref": "#/$defs/searchState"},
+            "dimensions": {"$ref": "#/$defs/objects"},
+            "missing_reason": {"type": "string"}
+          }
+        },
+        "selection": {"type": "object"},
+        "state": {"$ref": "#/$defs/text"},
+        "planned_rounds": {"$ref": "#/$defs/count"},
+        "diagnoses": {"$ref": "#/$defs/objects"},
+        "unrun_attempts": {"$ref": "#/$defs/objects"},
+        "best": {"type": ["object", "null"]},
+        "final_attempts": {"$ref": "#/$defs/objects"},
+        "final": {"type": ["object", "null"]}
+      }
+    },
+    "profile": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "task_id", "label", "source", "duration_ms", "allowed_use",
+        "eligible_for_evolver", "spans", "windows"
+      ],
+      "properties": {
+        "task_id": {"$ref": "#/$defs/id"},
+        "label": {"$ref": "#/$defs/id"},
+        "source": {"enum": ["measured", "simulated"]},
+        "duration_ms": {"type": "number", "exclusiveMinimum": 0},
+        "allowed_use": {"const": "review_only"},
+        "eligible_for_evolver": {"const": false},
+        "spans": {"$ref": "#/$defs/objects"},
+        "windows": {"$ref": "#/$defs/objects", "minItems": 1}
+      }
+    },
+    "feedback": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "kind", "schema_version", "generator", "allowed_use", "eligible_for_evolver",
+        "hits", "delivered_hits", "cited_hits", "adopted_hits", "finds", "reads",
+        "unavailable_captures", "attempts", "attempts_with_citations",
+        "unresolved_citations", "outcomes", "final_recorded"
+      ],
+      "properties": {
+        "kind": {"const": "search_counts"},
+        "schema_version": {"const": 1},
+        "generator": {"const": "inferrsi.session-trace.v1"},
+        "allowed_use": {"const": "review_only"},
+        "eligible_for_evolver": {"const": false},
+        "hits": {"$ref": "#/$defs/count"},
+        "delivered_hits": {"$ref": "#/$defs/count"},
+        "cited_hits": {"$ref": "#/$defs/count"},
+        "adopted_hits": {"$ref": "#/$defs/count"},
+        "finds": {"$ref": "#/$defs/count"},
+        "reads": {"$ref": "#/$defs/count"},
+        "unavailable_captures": {"$ref": "#/$defs/count"},
+        "attempts": {"$ref": "#/$defs/count"},
+        "attempts_with_citations": {"$ref": "#/$defs/count"},
+        "unresolved_citations": {"$ref": "#/$defs/count"},
+        "outcomes": {
+          "type": "object",
+          "propertyNames": {
+            "enum": ["adopted", "accepted", "rejected", "pending", "interrupted", "inconclusive", "not_recorded"]
+          },
+          "additionalProperties": {"type": "integer", "minimum": 1}
+        },
+        "final_recorded": {"type": "boolean"}
+      }
+    }
+  }
+}

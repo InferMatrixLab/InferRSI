@@ -63,10 +63,14 @@ def run(
     from ...knowledge.atomic.ranking_policy import managed_ranking_policy
 
     task_source = None
+    shared_resources = ()
     report_metadata = None
     if isinstance(request, StartBenchmarkSession):
+        from inferrsi.benchmark.registry import protocol_resources
+
         from .benchmark_operations import session_task
 
+        shared_resources = protocol_resources(request.task)
         task_source, report_metadata = session_task(request.task, rounds=request.rounds)
 
     settings = None
@@ -89,7 +93,8 @@ def run(
     aligned_lease = _aligned_box_search_lease(box_search_profiles, box_search_lease)
 
     return run_session(
-        request, task_source=task_source, assess_packaged=assess_packaged_task,
+        request, task_source=task_source, shared_resources=shared_resources,
+        assess_packaged=assess_packaged_task,
         ranking_policy_for=managed_ranking_policy,
         external_knowledge=settings, external_project=external_project,
         external_provider_for=_round_provider,

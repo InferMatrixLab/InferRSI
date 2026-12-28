@@ -1582,3 +1582,442 @@ def test_profile_summarize_cross_rank_cli_contracts(tmp_path, capsys):
     assert combo_err.value.code == 2
     assert "--cross-rank cannot be combined with --diagnosis-draft" in capsys.readouterr().err
 
+
+def test_summarize_archive_expected_ranks_table_unexpected_suppressed_and_shuffled():
+    import copy
+
+    from inferrsi.harness.profiler import MAX_EXPECTED_RANKS, summarize_archive
+
+    assert MAX_EXPECTED_RANKS == 1024
+    assert "no conversion" in (summarize_archive.__doc__ or "").lower()
+
+    def _trace_for_rank(rank: int | None, *, dur_extra: int = 0) -> dict:
+        trace = copy.deepcopy(_RANK0_TRACE)
+        if rank is None:
+            trace.pop("distributedInfo", None)
+        else:
+            trace["distributedInfo"] = {"rank": rank}
+        if dur_extra:
+            trace["traceEvents"][5]["dur"] += dur_extra
+        return trace
+
+    def _decode_v2(members: dict[str, dict]) -> dict:
+        return decode_bytes(
+            _tar_member_bytes(members),
+            DecoderVersion.TORCH_NPU_DIRECTORY_V2,
+        )
+
+    # Row 1: expected 0,2 against traces 0,2 -> exact_match=True; omitted path stays byte-identical.
+    pair_0_2 = _decode_v2(
+        {"w0/trace_view.json": _trace_for_rank(0), "w2/trace_view.json": _trace_for_rank(2)}
+    )
+    baseline = summarize_archive(pair_0_2)
+    assert "rank_set" not in baseline["coverage"]
+
+    expected_input = [2, 0]
+    exact = summarize_archive(pair_0_2, expected_ranks=expected_input)
+    assert expected_input == [2, 0]
+    exact_without_rank_set = copy.deepcopy(exact)
+    rank_set = exact_without_rank_set["coverage"].pop("rank_set")
+    assert exact_without_rank_set == baseline
+    assert rank_set == {
+        "expected": [0, 2],
+        "missing": [],
+        "unexpected": [],
+        "unranked_count": 0,
+        "exact_match": True,
+    }
+
+    # Row 2: expected 0,1,2 against traces 0,2 -> missing [1], imbalance_ratio unchanged (1.0).
+    missing_one = summarize_archive(pair_0_2, expected_ranks=[0, 1, 2])
+    assert missing_one["distribution"]["imbalance_ratio"] == 1.0
+    assert missing_one["formal_evidence"] is False
+    assert missing_one["coverage"]["rank_set"] == {
+        "expected": [0, 1, 2],
+        "missing": [1],
+        "unexpected": [],
+        "unranked_count": 0,
+        "exact_match": False,
+    }
+
+    # Row 3: expected 0,1,2 against traces 0,0,2 -> worked JSON from #1475.
+    dup_0_0_2 = _decode_v2(
+        {
+            "w0a/trace_view.json": _trace_for_rank(0),
+            "w0b/trace_view.json": _trace_for_rank(0),
+            "w2/trace_view.json": _trace_for_rank(2),
+        }
+    )
+    dup_res = summarize_archive(dup_0_0_2, expected_ranks=[0, 1, 2])
+    assert dup_res["coverage"]["duplicate_ranks"] == [0]
+    assert dup_res["coverage"]["rank_set"] == {
+        "expected": [0, 1, 2],
+        "missing": [1],
+        "unexpected": [],
+        "unranked_count": 0,
+        "exact_match": False,
+    }
+    # Same duplicate archive against expected [0, 2]: duplicate_ranks still breaks exact_match.
+    dup_eq_res = summarize_archive(dup_0_0_2, expected_ranks=[0, 2])
+    assert dup_eq_res["coverage"]["rank_set"] == {
+        "expected": [0, 2],
+        "missing": [],
+        "unexpected": [],
+        "unranked_count": 0,
+        "exact_match": False,
+    }
+
+    # Row 4: expected 0,1,2 against traces 0,2,unknown -> unranked member stays out of unexpected,
+    # still contributes to distribution and can be straggler with straggler_rank=None.
+    with_unknown = _decode_v2(
+        {
+            "w0/trace_view.json": _trace_for_rank(0),
+            "w2/trace_view.json": _trace_for_rank(2),
+            "wu/trace_view.json": _trace_for_rank(None, dur_extra=12),
+        }
+    )
+    unk_res = summarize_archive(with_unknown, expected_ranks=[0, 1, 2])
+    assert unk_res["straggler_member"] == "wu/trace_view.json"
+    assert unk_res["straggler_rank"] is None
+    assert unk_res["distribution"] == {
+        "observed_member_count": 3,
+        "min_us": 6.0,
+        "median_us": 6.0,
+        "max_us": 18.0,
+        "imbalance_ratio": 3.0,
+    }
+    assert unk_res["coverage"]["rank_set"] == {
+        "expected": [0, 1, 2],
+        "missing": [1],
+        "unexpected": [],
+        "unranked_count": 1,
+        "exact_match": False,
+    }
+    unk_eq_res = summarize_archive(with_unknown, expected_ranks=[0, 2])
+    assert unk_eq_res["coverage"]["rank_set"]["exact_match"] is False
+    assert unk_eq_res["coverage"]["rank_set"]["unranked_count"] == 1
+
+    # Unexpected ranks and shuffled member order invariance.
+    shuffled_a = _decode_v2(
+        {
+            "w5/trace_view.json": _trace_for_rank(5),
+            "w0/trace_view.json": _trace_for_rank(0),
+            "w3/trace_view.json": _trace_for_rank(3),
+            "w2/trace_view.json": _trace_for_rank(2),
+        }
+    )
+    shuffled_b = {**shuffled_a, "traces": list(reversed(shuffled_a["traces"]))}
+    res_a = summarize_archive(shuffled_a, expected_ranks=[2, 0, 2048])
+    res_b = summarize_archive(shuffled_b, expected_ranks=[2048, 0, 2])
+    assert res_a == res_b
+    assert res_a["coverage"]["rank_set"] == {
+        "expected": [0, 2, 2048],
+        "missing": [2048],
+        "unexpected": [3, 5],
+        "unranked_count": 0,
+        "exact_match": False,
+    }
+
+    # Suppressed device activity: identified member keeps its rank; unranked suppressed counts
+    # toward unranked_count and never enters unexpected.
+    suppressed_ranked = {
+        "distributedInfo": {"rank": 2},
+        "traceEvents": [
+            {"ph": "X", "cat": "kernel", "name": "k2", "pid": 1, "tid": 1, "ts": 0, "dur": 20},
+            {"ph": "X", "cat": "kernel", "name": "bad", "pid": 1, "tid": 1, "ts": 30, "dur": 0},
+        ],
+    }
+    suppressed_unranked = {
+        "traceEvents": [
+            {"ph": "X", "cat": "kernel", "name": "ku", "pid": 1, "tid": 1, "ts": 0, "dur": 20},
+            {"ph": "X", "cat": "kernel", "name": "bad", "pid": 1, "tid": 1, "ts": 30, "dur": 0},
+        ],
+    }
+    active_0 = {
+        "distributedInfo": {"rank": 0},
+        "traceEvents": [
+            {"ph": "X", "cat": "kernel", "name": "k0", "pid": 1, "tid": 1, "ts": 0, "dur": 10},
+        ],
+    }
+    sup_archive_ranked = decode_bytes(
+        _tar_member_bytes({"m0.json": active_0, "m2.json": suppressed_ranked}),
+        DecoderVersion.KINETO_DIRECTORY,
+    )
+    sup_exact = summarize_archive(sup_archive_ranked, expected_ranks=[0, 2])
+    assert sup_exact["coverage"]["members_with_suppressed_device_activity"] == ["m2.json"]
+    assert sup_exact["coverage"]["rank_set"] == {
+        "expected": [0, 2],
+        "missing": [],
+        "unexpected": [],
+        "unranked_count": 0,
+        "exact_match": True,
+    }
+
+    sup_archive_mixed = decode_bytes(
+        _tar_member_bytes(
+            {
+                "m0.json": active_0,
+                "m2.json": suppressed_ranked,
+                "mu.json": suppressed_unranked,
+            }
+        ),
+        DecoderVersion.KINETO_DIRECTORY,
+    )
+    sup_mixed = summarize_archive(sup_archive_mixed, expected_ranks=[0, 2])
+    assert sup_mixed["coverage"]["members_with_suppressed_device_activity"] == [
+        "m2.json",
+        "mu.json",
+    ]
+    assert sup_mixed["coverage"]["rank_set"] == {
+        "expected": [0, 2],
+        "missing": [],
+        "unexpected": [],
+        "unranked_count": 1,
+        "exact_match": False,
+    }
+
+
+def test_summarize_archive_expected_ranks_64_on_32_traces_and_api_bounds():
+    import copy
+
+    from inferrsi.harness.profiler import MAX_EXPECTED_RANKS, summarize_archive
+
+    even_traces: dict[str, dict] = {}
+    for rank in range(0, 64, 2):
+        trace = copy.deepcopy(_RANK0_TRACE)
+        trace["distributedInfo"] = {"rank": rank}
+        even_traces[f"worker{rank:02d}/trace_view.json"] = trace
+    assert len(even_traces) == MAX_TRACES == 32
+    archive_32 = decode_bytes(
+        _tar_member_bytes(even_traces),
+        DecoderVersion.TORCH_NPU_DIRECTORY_V2,
+    )
+    res_64 = summarize_archive(archive_32, expected_ranks=list(range(64)))
+    assert res_64["coverage"]["trace_count"] == 32
+    assert res_64["coverage"]["ranks_observed"] == list(range(0, 64, 2))
+    assert res_64["coverage"]["rank_set"] == {
+        "expected": list(range(64)),
+        "missing": list(range(1, 64, 2)),
+        "unexpected": [],
+        "unranked_count": 0,
+        "exact_match": False,
+    }
+
+    # Exact 1,024 / 1,025 API boundary.
+    max_res = summarize_archive(archive_32, expected_ranks=list(range(MAX_EXPECTED_RANKS)))
+    assert len(max_res["coverage"]["rank_set"]["expected"]) == 1024
+    assert len(max_res["coverage"]["rank_set"]["missing"]) == 1024 - 32
+    assert max_res["coverage"]["rank_set"]["exact_match"] is False
+
+    for bad_expected in (
+        [],
+        (),
+        "",
+        "0,1",
+        b"0",
+        bytearray(b"0"),
+        memoryview(b"0"),
+        {0, 1},
+        {0: 1},
+        0,
+        (rank for rank in (0, 1)),
+        [True],
+        [False],
+        [0, True],
+        [1.0],
+        [1.5],
+        [-1],
+        ["0"],
+        [None],
+        [0, 0],
+        list(range(MAX_EXPECTED_RANKS + 1)),
+        [0] * (MAX_EXPECTED_RANKS + 1),
+    ):
+        with pytest.raises(ValueError):
+            summarize_archive(archive_32, expected_ranks=bad_expected)
+
+
+def test_profile_summarize_expected_ranks_cli_contracts(tmp_path, capsys):
+    from inferrsi.apps.cli import main
+
+    slower_rank1 = json.loads(json.dumps(_RANK1_TRACE))
+    slower_rank1["traceEvents"][4]["dur"] = 14
+    archive_bytes = _tar_member_bytes(
+        {
+            "worker0/trace_view.json": _RANK0_TRACE,
+            "worker1/trace_view.json": slower_rank1,
+        }
+    )
+    archive_path = tmp_path / "npu-v2.tar"
+    archive_path.write_bytes(archive_bytes)
+
+    base_argv = [
+        "profile",
+        "summarize",
+        "--source",
+        str(archive_path),
+        "--decoder-version",
+        DecoderVersion.TORCH_NPU_DIRECTORY_V2.value,
+        "--capture-id",
+        "cap-expected-01",
+    ]
+
+    # Help text documents that no global/subgroup rank conversion is performed.
+    with pytest.raises(SystemExit) as help_exit:
+        main(["profile", "summarize", "--help"])
+    assert help_exit.value.code == 0
+    help_text = capsys.readouterr().out
+    assert "--expected-ranks" in help_text
+    assert "global/subgroup" in help_text
+
+    # Baseline without --expected-ranks stays byte-for-byte identical (no rank_set key).
+    assert main([*base_argv, "--cross-rank"]) == 0
+    no_expected_out = capsys.readouterr().out
+    no_expected_report = json.loads(no_expected_out)
+    assert "rank_set" not in no_expected_report["cross_rank_summary"]["coverage"]
+
+    # Recorded-ID comparison table: 0,1 matches; 4,6 reports recorded-ID mismatch without
+    # altering timing statistics, exit status, suggestions, or formal_evidence.
+    assert main([*base_argv, "--cross-rank", "--expected-ranks", "0,1"]) == 0
+    match_report = json.loads(capsys.readouterr().out)
+    match_cross = match_report["cross_rank_summary"]
+    assert match_cross["coverage"]["rank_set"] == {
+        "expected": [0, 1],
+        "missing": [],
+        "unexpected": [],
+        "unranked_count": 0,
+        "exact_match": True,
+    }
+    assert match_cross["distribution"] == no_expected_report["cross_rank_summary"]["distribution"]
+    assert match_cross["straggler_member"] == (
+        no_expected_report["cross_rank_summary"]["straggler_member"]
+    )
+    assert match_cross["straggler_rank"] == (
+        no_expected_report["cross_rank_summary"]["straggler_rank"]
+    )
+    assert match_cross["formal_evidence"] is False
+    assert match_report["suggestions"] == no_expected_report["suggestions"]
+
+    assert main([*base_argv, "--cross-rank", "--expected-ranks", "4,6"]) == 0
+    mismatch_report = json.loads(capsys.readouterr().out)
+    mismatch_cross = mismatch_report["cross_rank_summary"]
+    assert mismatch_cross["coverage"]["rank_set"] == {
+        "expected": [4, 6],
+        "missing": [4, 6],
+        "unexpected": [0, 1],
+        "unranked_count": 0,
+        "exact_match": False,
+    }
+    assert (
+        mismatch_cross["distribution"] == no_expected_report["cross_rank_summary"]["distribution"]
+    )
+    assert mismatch_cross["straggler_member"] == (
+        no_expected_report["cross_rank_summary"]["straggler_member"]
+    )
+    assert mismatch_cross["straggler_rank"] == (
+        no_expected_report["cross_rank_summary"]["straggler_rank"]
+    )
+    assert mismatch_cross["formal_evidence"] is False
+    assert mismatch_report["suggestions"] == no_expected_report["suggestions"]
+
+    # Leading zeros parsed in base 10, spaces around commas allowed, sparse IDs accepted.
+    assert main([*base_argv, "--cross-rank", "--expected-ranks", "01"]) == 0
+    lead_zero_report = json.loads(capsys.readouterr().out)
+    assert lead_zero_report["cross_rank_summary"]["coverage"]["rank_set"] == {
+        "expected": [1],
+        "missing": [],
+        "unexpected": [0],
+        "unranked_count": 0,
+        "exact_match": False,
+    }
+
+    assert main([*base_argv, "--cross-rank", "--expected-ranks", " 0 , 01 , 2048 "]) == 0
+    spaced_report = json.loads(capsys.readouterr().out)
+    assert spaced_report["cross_rank_summary"]["coverage"]["rank_set"] == {
+        "expected": [0, 1, 2048],
+        "missing": [2048],
+        "unexpected": [],
+        "unranked_count": 0,
+        "exact_match": False,
+    }
+
+    # Exact 1,024 / 1,025 CLI boundary (counted before duplicate check).
+    ids_1024 = ",".join(str(i) for i in range(1024))
+    assert main([*base_argv, "--cross-rank", "--expected-ranks", ids_1024]) == 0
+    max_cli_report = json.loads(capsys.readouterr().out)
+    assert len(max_cli_report["cross_rank_summary"]["coverage"]["rank_set"]["expected"]) == 1024
+    assert len(max_cli_report["cross_rank_summary"]["coverage"]["rank_set"]["missing"]) == 1022
+
+    ids_1025 = ",".join(str(i) for i in range(1025))
+    dup_1025 = ",".join(["0"] * 1025)
+    for over_limit in (ids_1025, dup_1025):
+        with pytest.raises(SystemExit) as over_err:
+            main([*base_argv, "--cross-rank", "--expected-ranks", over_limit])
+        assert over_err.value.code == 2
+        assert "1024" in capsys.readouterr().err
+
+    # Invalid flag combinations and repeated flag rejection.
+    for bad_argv in (
+        [*base_argv, "--expected-ranks", "0,1"],
+        [*base_argv, "--expected-ranks", "0,1", "--diagnosis-draft"],
+        [*base_argv, "--cross-rank", "--expected-ranks", "0,1", "--diagnosis-draft"],
+        [*base_argv, "--cross-rank", "--expected-ranks", "0", "--expected-ranks", "1"],
+        [*base_argv, "--cross-rank", "--expected-ranks", "", "--expected-ranks", "0"],
+    ):
+        with pytest.raises(SystemExit) as err:
+            main(bad_argv)
+        assert err.value.code == 2
+        capsys.readouterr()
+
+    # Invalid --expected-ranks values.
+    for bad_value in (
+        "",
+        "   ",
+        "0,,2",
+        "0, ,2",
+        ",0",
+        "0,",
+        "+1",
+        "-1",
+        "0,-1",
+        "0,+1",
+        "1,1",
+        "1,01",
+        "1.0",
+        "0x1",
+        "1_0",
+        "1 2",
+        "0,\t1",
+        "0,\n1",
+        "٠",
+        "０",
+        "²",
+    ):
+        with pytest.raises(SystemExit) as val_err:
+            main([*base_argv, "--cross-rank", f"--expected-ranks={bad_value}"])
+        assert val_err.value.code == 2
+        capsys.readouterr()
+
+    # Single-trace capture still fails closed with --cross-rank --expected-ranks.
+    single_path = tmp_path / "single.json"
+    single_path.write_bytes(json.dumps(_RANK0_TRACE).encode("utf-8"))
+    with pytest.raises(SystemExit) as single_err:
+        main(
+            [
+                "profile",
+                "summarize",
+                "--source",
+                str(single_path),
+                "--decoder-version",
+                DecoderVersion.TORCH_NPU_V2.value,
+                "--capture-id",
+                "single-expected-01",
+                "--cross-rank",
+                "--expected-ranks",
+                "0",
+            ]
+        )
+    assert single_err.value.code == 2
+    assert "registered archive decoder" in capsys.readouterr().err
+
+

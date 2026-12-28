@@ -19,7 +19,7 @@ AFD = "inferrsi.cuda.skills.audit_afd_p2p_exchanges"
     ("cgroupv2", CGROUP),
     ("MiniMax-H3 AdaLN SSD", H3),
     ("P2pNccl", AFD),
-    ("DLRover replica recovery", "inferrsi.common.skills.checkpoint_recovery_consistency"),
+    ("DeepEP alltoall", "inferrsi.cuda.skills.ep_alltoall_dispatch_combine"),
     ("cgroupv2 cpu.stat.local", CGROUP),
 ])
 def test_find_discovery_returns_known_material_with_a_context_budget(cue, identity):

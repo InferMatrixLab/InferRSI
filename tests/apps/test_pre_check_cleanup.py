@@ -9,6 +9,7 @@ import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.harness.manager import _l1_worker as worker
+from inferrsi.harness.manager import _state
 from inferrsi.harness.records.artifact_primitives import file_lock
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from tests.apps.test_managed_pre_check import (
@@ -16,6 +17,7 @@ from tests.apps.test_managed_pre_check import (
     _setup_service_classified_r3,
     _start_benchmark_cli,
 )
+from tests.fixtures.l1_probe import finish_measurement
 from tests.fixtures.service_reuse import begin, call, campaign  # noqa: F401
 
 
@@ -54,17 +56,18 @@ def test_cleanup_confirmation_preserves_gate_decision(
     pending = state["pending"]
     directory = root / pending["path"]
     if case == "outer_cutoff":
-        pending["pre_check"]["evaluation_deadline"] = time.time() - 1
-        atomic_write_json(root / "state.json", state)
+        # Cross the actual outer cutoff while keeping both frozen copies intact.
+        monkeypatch.setattr(time, "time", lambda: pending["evaluation_deadline"] + 1)
     finished_before = time.time()
     with file_lock(directory / worker.LOCK):
         assert main([*recover, "--cancel-static-check", "Stop candidate"]) == 0
         capsys.readouterr()
     assert (directory / "static-cancellation.json").is_file() == (case != "outer_cutoff")
     if case != "cancelled_crash":
-        atomic_write_json(directory / worker.FINISHED, {
+        finish_measurement(root, directory, {
             "attempt_id": pending["attempt_id"], "snapshot_id": pending["pre_check"]["snapshot_id"],
-            "status": worker.SUCCEEDED, "evidence": {"precision_ok": False},
+            "status": worker.SUCCEEDED, "cleanup_verified": False,
+            "evidence": {"status": "failed", "precision_ok": False},
             "finished_at": finished_before if case == "failure_before_cancel" else time.time(),
         })
     for _ in range(2):
@@ -157,6 +160,7 @@ def test_dispatch_returns_at_budget_and_reaps_detached_worker(tmp_path, monkeypa
             released.wait()
             reaped.set()
 
+    monkeypatch.setattr(_state, "_control", lambda root: ({}, {}))
     monkeypatch.setattr(worker.subprocess, "Popen", lambda *args, **kwargs: Child())
     pending = {"path": "attempt", "attempt_id": "a", "pre_check": {"snapshot_id": "s"}}
     try:
@@ -235,15 +239,21 @@ def test_runtime_crash_requires_fresh_cleanup_after_l1_inspection(
     assert json.loads(state_path.read_bytes()) == state
     atomic_write_json(acceptance, {**receipt, "accepted_at": accepted_at})
 
+    audit = root / f".private/precheck-{attempt_id}.json"
+    original = audit.read_bytes()
     unscoped = {"kind": "cleanup_inspection", "attempt_id": attempt_id, "path": fresh_proof.name}
     atomic_write_json(state_path, {**state, "recovery_events": [unscoped]})
     with pytest.raises(SystemExit):
         call(campaign, "recover")
     assert "Retained cleanup inspection is incomplete" in capsys.readouterr().err
     # A coordinator can reacquire its lock after the service state was last loaded.
+    # It must recheck both retained L1 proof and the later runtime acceptance.
+    with pytest.raises(ValueError, match="Retained cleanup inspection is incomplete"):
+        manager.continue_static_round(root, blocked)
+    assert audit.read_bytes() == original
+    atomic_write_json(state_path, state)
     with pytest.raises(ValueError, match="inspect cleanup"):
         manager.continue_static_round(root, blocked)
-    atomic_write_json(state_path, state)
 
     recovered = call(campaign, "recover", "--cleanup-receipt", fresh_proof, expected=2)
     assert recovered["pending"] is None

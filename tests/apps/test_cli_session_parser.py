@@ -108,6 +108,15 @@ EDGES = [
 ]
 
 
+@pytest.mark.parametrize("source", ["cannbot-knowledge", "cannbot"])
+def test_project_start_freezes_canonical_cannbot_source(source, session_calls):
+    outcome = _capture([*PROJECT, "--external-source", source, "--cannbot-platform", "a3"])
+    assert outcome[:2] == ("return", 0), outcome[3]
+    call, = session_calls
+    assert call["external_source"] == "cannbot-knowledge"
+    assert call["cannbot_platform"] == "a3"
+
+
 @pytest.mark.parametrize("argv", [argv for _, argv in VALID], ids=[name for name, _ in VALID])
 def test_session_namespace_matches_complete_parser(argv, session_calls):
     expected = vars(arguments.parser().parse_args(argv))

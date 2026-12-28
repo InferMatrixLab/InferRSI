@@ -458,7 +458,7 @@ class Participants:
                 if graph
                 else None,
                 {name: _fingerprints(items) for name, items in proof["bindings"].items()},
-                proof.get("structure_hashes", {}),
+                proof.get("structure_hashes"),
                 proof.get("runtime_targets"),
                 proof.get("first_bindings"),
                 proof.get("class_branches", {}),
@@ -467,7 +467,7 @@ class Participants:
             participants[label].update(
                 source_hashes=sig[0],
                 code_hashes=sig[2],
-                structure_hashes=sig[3],
+                structure_hashes=sig[3] or {},
                 abstain=proof.get("abstain", False),
             )
             if role in groups:
@@ -482,16 +482,17 @@ class Participants:
                     bindings[module_key(role, name)] = item
                 for name, item in proof["source_hashes"].items():
                     hashes[module_key(role, name)] = item
-                for name, item in sig[3].items():
+                for name, item in (sig[3] or {}).items():
                     structures[module_key(role, name)] = item
                 for key, proofs in class_proofs.items():
                     proofs.update({module_key(role, name): item
                                    for name, item in proof.get(key, {}).items()})
+        has_structures = any(sig[3] is not None for sig in groups.values())
         details = {
             **canonical,
             "bindings": bindings,
             "source_hashes": hashes,
-            **({"structure_hashes": structures} if structures else {}),
+            **({"structure_hashes": structures} if has_structures else {}),
             **{key: proof for key, proof in class_proofs.items() if proof},
             "participants": participants,
         }
@@ -508,7 +509,7 @@ class Participants:
         phase = "committed" if code == "ok" else "rolled_back"
         return receipt(command, settled, code, phase=phase, details=details)
 
-    def arm(self, command, external_ids):
+    def arm(self, command, external_ids, *, allow_unobserved: bool = False):
         frames = self.call("arm", command, external_ids)
         rejected = {k: f for k, f in frames.items() if set(f["result"]) == {"rejection"}}
         if rejected:
@@ -518,7 +519,7 @@ class Participants:
                 all(f["result"]["external_ids"] == list(external_ids) for f in frames.values()),
                 "participant armed a different inference workload",
             )
-            if any(f["result"]["observed"] for f in frames.values()):
+            if allow_unobserved or any(f["result"]["observed"] for f in frames.values()):
                 return None
             result = encode(
                 receipt(

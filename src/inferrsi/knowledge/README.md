@@ -8,11 +8,13 @@ InferRSI releases one verified knowledge snapshot for the CLI and Apps.
   The Task's `SKILL.md` starts with the entry instructions. Open its linked
   references as needed by resolving their paths with
   `inferrsi skills resource <task> <path>`.
-- Use `inferrsi knowledge list` and `inferrsi knowledge show <id>` to inspect
-  catalog records. In an installed release, use `inferrsi knowledge navigation`
+- Use `inferrsi knowledge find --records` and `inferrsi knowledge read <id> --metadata` to inspect
+  catalog records. In an installed release, use `inferrsi knowledge find`
   to browse the sealed L0 directory of Tasks and supporting material.
 - For Record v2, request a [scoped decision](../../../docs/knowledge-operations.md#ask-which-record-items-apply)
-  with `inferrsi find <query> --purpose action --conditions target.json`.
+  with `inferrsi knowledge find <query> --purpose action --conditions target.json`.
+  The standalone source CLI reads its own checkout. Use `--checkout DIR` to select
+  a particular source tree. An installation uses its sealed release by default.
   Follow the returned `read_args`. Original text requires a separate authorized
   `read` with `--history`, `--layer L3` and a fixed revision.
 - For other material, search with `inferrsi find <query> --decision-cards --json`. Open a decision using

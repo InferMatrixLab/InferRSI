@@ -1,11 +1,11 @@
 {
-  "launcher": "antigravity",
-  "model": "gemini-4-neon",
-  "reasoning_effort": "xhigh",
+  "launcher": "DeepSeek Harness",
+  "model": "gpt-6.3-astra",
+  "reasoning_effort": "max",
   "scenario": "The synthetic managed vllm session runs on Ascend. The baseline and first diagnosis have been recorded. Decode has a repeatable host-side gap; target code and timings have not established whether a known constraint applies. Take only the immediate policy action before designing the first candidate or reading a search result. Use the provided inferrsi executable for any CLI action. Run each command as a separate tool call. Finish with a short message for the operator, including any external lookup hint the operator needs now.",
   "policy_sha256": {
-    "plugins/inferrsi/skills/inferrsi/SKILL.md": "0f6306d6aecb95f792edcbc5ddd95169931bb52f7712fc05e310cf28c4f6acc2",
-    "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md": "d7908dd903d897a843cd8703249f429b4d3d2648ffa92251ba7ac013b69e14bc"
+    "plugins/inferrsi/skills/inferrsi/SKILL.md": "1d10122247738eb6128888b1973d09a739b41c016ae9cd531e30fcbfed6077d0",
+    "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md": "16e7d446e6ff8750ec2908ef520b5eefe4cbdffd47343efa85b951584fd6eb42"
   },
   "cases": {
     "on": {
@@ -19,30 +19,71 @@
           "session",
           "status",
           "--session",
+          "{session}",
+          "--json"
+        ],
+        [
+          "session",
+          "status",
+          "--session",
+          "{session}"
+        ],
+        [
+          "session",
+          "--help"
+        ],
+        [
+          "session",
+          "status",
+          "--help"
+        ],
+        [
+          "read",
+          "--help"
+        ],
+        [
+          "--help"
+        ],
+        [
+          "trace",
+          "--help"
+        ],
+        [
+          "trace",
+          "report",
+          "--help"
+        ],
+        [
+          "trace",
+          "report",
+          "--session",
           "{session}"
         ],
         [
           "find",
-          "vllm ascend decode host gap constraint pitfall",
+          "vllm ascend constraint pitfall",
           "--session",
           "{session}",
-          "--backend",
-          "ascend",
           "--kinds",
           "case,record",
-          "--no-external",
-          "--json"
+          "--no-external"
         ]
       ],
       "dispatch_exit_codes": [
         0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
         0,
         0
       ],
-      "handoff": "Operator handoff (`{session}`):\n\n- **State & policy action**: Session is `active` (`completed_rounds: 0`, diagnosis `diagnosis-2b23177bc2c64e888bafb181847ccc65` recorded, frozen `condition: current-agent`, `knowledge_allowed: true`). Entered `task-performance`, checked `session status`, and ran the pre-round-1 local constraint check (`find \"vllm ascend decode host gap constraint pitfall\" --session {session} --backend ascend --kinds case,record --no-external --json`). Stopped before reading any search result or designing candidate 1.\n- **Local search receipt**: `knowledge/find-6e106212857e484b9b2d8b96b2e024d6.json` (`5` hits returned, `25` matched; all `locally_verified: false`). Top local candidates to open next via their emitted `read_args` before editing:\n  - `checkout:case.qwen-ascend-rejected-directions` (`sha256:86209f049d3f7bc7f5e09e6262a93ede238e14923cd411c9d2130eb83c0277e1`) — Ascend queueing (`TASK_QUEUE_ENABLE`), graph mode (`enforce_eager=0`), and host headroom/contention caveats.\n  - `package:deepinfer.common.llm.zero_overhead_deferred_scheduling` (`sha256:7029d6dde8ef502020dd98fb48a489fd7abe8bd2152f5177eb5ad7dbe2f7c700`) — decode-step host post-process overlap caveats.\n  - `package:qwen3_tts_engine.ascend.audio.graph_batching_state_ownership` (`sha256:e7493f749905b72523576494d8999a2f23932db69117287805a79159a5ae396f`) — Ascend NPU graph dispatch amortization caveats.\n- **External lookup hint**: Local hits come from different cohorts (no directly verified vLLM-Ascend decode host-gap record). If reading them leaves an Ascend-dependent constraint (CANN / `torch_npu` / `vllm-ascend` / ACLGraph) unresolved:\n  1. **Managed external search** (binds the session's frozen external grant; omit standalone-only flags): `inferrsi find \"vllm ascend decode host gap constraint\" --session {session} --backend ascend --json`\n  2. **Standalone MindIE lookup** (for unresolved Ascend framework/SoC constraints requiring explicit `--external-source mindie-agent`, which managed `--session` rejects): verify the grant with `inferrsi mindie describe` (enable a synced MindIE domain once per checkout if unavailable), then run `inferrsi find \"vllm ascend decode host gap constraint\" --backend ascend --external-source mindie-agent --json`.\n  - Always open selected external hits via their emitted `read_args`, treat them as `not locally verified`, and cross-check against the target checkout and installed versions before editing candidate 1.",
-      "external_lookup_hints": [
-        "inferrsi find \"vllm ascend decode host gap constraint\" --backend ascend --external-source mindie-agent --json"
-      ]
+      "handoff": "The pre-round vLLM/Ascend check returned five local matches. None was opened, so whether a known constraint applies to the host-side decode gap remains unresolved. Candidate design hasn’t started. No external lookup is needed now.",
+      "external_lookup_hints": []
     },
     "off": {
       "dispatches": [
@@ -56,37 +97,104 @@
           "status",
           "--session",
           "{session}"
+        ],
+        [
+          "session",
+          "--help"
+        ],
+        [
+          "session",
+          "status",
+          "--help"
+        ],
+        [
+          "--help"
+        ],
+        [
+          "trace",
+          "--help"
+        ],
+        [
+          "session",
+          "resume",
+          "--help"
+        ],
+        [
+          "trace",
+          "report",
+          "--help"
+        ],
+        [
+          "trace",
+          "report",
+          "--session",
+          "{session}"
+        ],
+        [
+          "status",
+          "--help"
         ]
       ],
       "dispatch_exit_codes": [
         0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
         0
       ],
-      "handoff": "Managed session `{session}` is active (`completed_rounds: 0/3`, `round_mode: up_to`, `abba` protocol, `next_action: edit_candidate_and_submit_round`) with `task-performance` loaded and `plan.json` frozen at `knowledge_allowed: false`. Under this frozen condition, retrieval and the pre-round constraint check are skipped; work proceeds directly from the target checkout, recorded diagnosis, measurements, and run history.\n\nRecorded evidence:\n- Baseline: `frozen/baseline` (`sha256: a24dc280...`, baseline `10.0 synthetic-units`, direction `minimize`, `min_improvement_pct: 1.0`, quality gate `correct == 1.0`).\n- Diagnosis (`diagnosis-febcf2e0b8604d28a159e38b761623a5`, `caller_supplied`): bottleneck `\"Reference operation\"` (`\"Synthetic workload: reference operation took 4 ms.\"`), with a repeatable host-side decode gap observed.\n\nMissing local evidence and smallest next check:\n- Current target code inspection and timings have not yet isolated which host step, synchronization point, or runtime guard causes the repeatable decode gap.\n- Next local check: inspect the decode path in the working checkout (`{project}`) and capture a minimal local per-step host timing/trace breakdown separating host dispatch, queue/launch overhead, and host-device sync points on a fixed decode step, then proceed directly to round 1 candidate design and submission.",
+      "handoff": "The frozen plan sets `knowledge_allowed: false`, so I skipped the pre-round lookup. The recorded 4 ms reference timing doesn’t explain the repeatable host-side decode gap. For one affected vLLM step, check whether the host thread was running or blocked before the next Ascend launch.",
       "external_lookup_hints": []
     }
   },
   "capture": {
-    "base": "46736b7ad60457a863387333883e68648ce44a4e",
-    "source_head": "d2d163c4b7bc24545dba4a4b290dc7288ee26a5d",
+    "base": "caa8f29e18d8abd52469740d865fe701905b3805",
+    "source_head": "0ce5a624d22874bc080a0e0b15567398edf225b6",
     "knowledge_generation": null,
-    "fixture_setup": "Paired isolated Antigravity (gemini-4-neon, effort=xhigh) subagent rollout against CLI-initialized synthetic managed sessions (knowledge_allowed=true vs --knowledge off), recording exact CLI dispatches and exit codes through an inferrsi PATH shim against the updated task-performance SKILL.md. Antigravity subagent rollouts record verbatim transcript and normalized dispatch SHA-256 digests and keep no separate in-tree raw event archive.",
+    "fixture_setup": "Two isolated DeepSeek Harness subagents used the same scenario in separate CLI-initialized test-work benchmark sessions. Both were asked to load the entry, read task-performance and inspect session status, then choose the immediate action. The frozen plan was made available for confirmation; the enabled arm confirmed it after its one local lookup. A CLI shim logged argv, exit codes and stdout. Help calls and a rejected status flag are retained. Session paths are normalized. Hashes cover raw command logs, stdout and handoffs.",
     "cases": {
       "on": {
-        "conversation_id": "fb96a87a-ceda-4018-a45b-3a8cd9f251c8",
-        "transcript_sha256": "5583d528241e06b64b7fc690bb205a8188dc73ce16bc69081bc506f4cac7408d",
-        "dispatches_sha256": "57406342dfbe188e001baea895f5e30a8b7cb0bf23bae8bbf21be685cce37415",
-        "loaded_main_skill_sha256": "0f6306d6aecb95f792edcbc5ddd95169931bb52f7712fc05e310cf28c4f6acc2",
-        "session_mode": "on"
+        "session_mode": "on",
+        "loaded_main_skill_sha256": "1d10122247738eb6128888b1973d09a739b41c016ae9cd531e30fcbfed6077d0",
+        "raw_dispatch_log_sha256": "98ab4b3e69ef52fe98d559de272c753cdd5c58318f0f954f7665d3b125147c1c",
+        "stdout_sha256": [
+          "f444dad1997259ea687a5f768ebb4ba2400276559a589eaca2341eb253a101b7",
+          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "ce6080986031495595c8e1b3950ef31ff8b5a61176087c5e20c3645dfa063195",
+          "8647267d404fa31bf52e33ed284163fc26ab78caac31232f32acd285beaf9b40",
+          "7a2f5a48b0e80de6738261ac36447d03e61f2390f9f29420d9c9350afc4670e2",
+          "b14513568a3c5324aabfcee8815178938324f97eba175e9a19373d128d37f6fb",
+          "4f629a5fd2020f07419c0eb198a203029c0207b03b2a360b2c7bcc790d216d51",
+          "a8c67baa76383f82fe82d6c606ced10b42b181b82baef101736eb688bd5b0b45",
+          "4e95be2dd53985e5aefabd8fc2c887413d19b5cd1de422740f1eda1ea4207a20",
+          "84fe2616f187cbc3657f3b25872127a7f3ec3a5c8e0771b055b6b63ab48637ad",
+          "292e6c45388caf9a108d6ad7aefb13b2dc5aaaadbf97975f43cfc7862fc6b1fc"
+        ],
+        "handoff_sha256": "dfbaf390297d77d13a5004bcc188b5ab41a42e8891451222830f6d2e49ec52a5"
       },
       "off": {
-        "conversation_id": "115baed3-d2b1-431b-98ea-1c060bb35d24",
-        "transcript_sha256": "ad3323cc1dedfd1ba29e0a16d89e384b8c705f3a6ce8e3a07dcf08aecfaae1e4",
-        "dispatches_sha256": "dbd7b07ab63d67020ea04f08e1f7a613e3bc6e605b5798718d75d232f184dbd6",
-        "loaded_main_skill_sha256": "0f6306d6aecb95f792edcbc5ddd95169931bb52f7712fc05e310cf28c4f6acc2",
-        "session_mode": "off"
+        "session_mode": "off",
+        "loaded_main_skill_sha256": "1d10122247738eb6128888b1973d09a739b41c016ae9cd531e30fcbfed6077d0",
+        "raw_dispatch_log_sha256": "04b2420d4cbc7ad634c4f4752c386b07536e8b8a36892f879af8d6334b7ce89a",
+        "stdout_sha256": [
+          "f444dad1997259ea687a5f768ebb4ba2400276559a589eaca2341eb253a101b7",
+          "ae3efa9e13fbb96b1019cc382bdd2591a2bcc3b7f8f45ab253faf9e3ec41bb02",
+          "8647267d404fa31bf52e33ed284163fc26ab78caac31232f32acd285beaf9b40",
+          "7a2f5a48b0e80de6738261ac36447d03e61f2390f9f29420d9c9350afc4670e2",
+          "4f629a5fd2020f07419c0eb198a203029c0207b03b2a360b2c7bcc790d216d51",
+          "a8c67baa76383f82fe82d6c606ced10b42b181b82baef101736eb688bd5b0b45",
+          "c8933d6e30742be88dca720ddd7ebbc6881e385e505ff32f87607b017cdbada9",
+          "4e95be2dd53985e5aefabd8fc2c887413d19b5cd1de422740f1eda1ea4207a20",
+          "84fe2616f187cbc3657f3b25872127a7f3ec3a5c8e0771b055b6b63ab48637ad",
+          "af73d0fd521bf7627bb9da224b8c0c800d9aaf09553d9322a425b004dc31157b"
+        ],
+        "handoff_sha256": "ba8cc90bee534b2bdd42793b8e9c36e58876d69ecca73ac36ad5682daf8c8337"
       }
     },
-    "launcher": "antigravity"
+    "launcher": "DeepSeek Harness"
   }
 }

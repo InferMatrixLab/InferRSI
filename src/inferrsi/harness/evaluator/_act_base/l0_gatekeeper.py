@@ -13,11 +13,16 @@ import json
 import os
 import posixpath
 import re
+import stat
 import sys
 import tokenize
-from collections import Counter, deque
+import unicodedata
+import uuid
+from collections import Counter, OrderedDict, deque
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
@@ -131,12 +136,14 @@ CPP_BG_THREAD_PATTERNS = (
     r"\bstd::async\s*\((?!\s*std::launch::deferred\b)",
     r"\bpthread_create\s*\(",
 )
+_CPP_BG_THREAD_RES = tuple(re.compile(pat) for pat in CPP_BG_THREAD_PATTERNS)
 CPP_STREAM_CREATE_PATTERNS = (
     r"\bcudaStreamCreate(?:WithFlags|WithPriority)?\s*\(",
     r"\bcuStreamCreate(?:WithPriority)?\s*\(",
     r"\bhipStreamCreate(?:WithFlags|WithPriority)?\s*\(",
     r"\baclrtCreateStream(?:WithConfig)?\s*\(",
 )
+_CPP_STREAM_CREATE_RES = tuple(re.compile(pat) for pat in CPP_STREAM_CREATE_PATTERNS)
 # 路由优先级与缓存策略
 BUCKET_PRIORITY = {
     "R2_scheduler": 1,
@@ -278,8 +285,8 @@ class SourceAudit:
     lazy_escapes: set = field(default_factory=set)
 
 
-def glob_match(rel_path: str, pattern: str) -> bool:
-    norm_path = rel_path.removeprefix("./")
+@lru_cache(maxsize=512)
+def _compile_glob(pattern: str) -> re.Pattern:
     norm_pat = pattern.replace("\\", "/").removeprefix("./")
     i, n = 0, len(norm_pat)
     regex_parts = []
@@ -302,7 +309,11 @@ def glob_match(rel_path: str, pattern: str) -> bool:
         else:
             regex_parts.append(re.escape(norm_pat[i]))
             i += 1
-    return re.fullmatch("".join(regex_parts), norm_path, re.DOTALL) is not None
+    return re.compile("".join(regex_parts), re.DOTALL)
+
+
+def glob_match(rel_path: str, pattern: str) -> bool:
+    return _compile_glob(pattern).fullmatch(rel_path.removeprefix("./")) is not None
 
 
 def _is_test_path(path: str) -> bool:
@@ -2234,67 +2245,183 @@ def scan_python_source(
 CPP_RAW_START = re.compile(r'(?:u8|[uUL])?R"([^\s()\\]{0,16})\(')
 CPP_QUOTE_START = re.compile(r'''(?:u8|[uUL])?(["'])''')
 CPP_NUMBER = re.compile(r"\d(?:[eEpP][+-]|[\w.]|'[0-9a-fA-F])*")
+_CPP_TRIG_RE = re.compile(r"""[/"']""")
+_CPP_NON_NL_RUN = re.compile(r"[^\r\n]+")
+_CPP_QUOTED_BODY = {
+    '"': re.compile(r'(?:\\(?:\r\n|[\s\S]|$)|[^"\\\r\n])*"?'),
+    "'": re.compile(r"(?:\\(?:\r\n|[\s\S]|$)|[^'\\\r\n])*'?"),
+}
+_CPP_BRACE_RE = re.compile(r"[{}]")
+_CPP_BALANCED_RES = {
+    ("(", ")"): re.compile(r"[()]"),
+    ("{", "}"): _CPP_BRACE_RE,
+    ("<", ">"): re.compile(r"[<>]"),
+    ("[", "]"): re.compile(r"[\[\]]"),
+}
+_CPP_OWNER_CLASS_RE = re.compile(r"\b(?:struct|class)\s+(\w+)[^;{}]*$")
+_CPP_TEMPLATE_OPEN_RE = re.compile(r"\s*<")
+_CPP_DECL_NAME_RE = re.compile(r"\s+\w+\s*(?P<tail>[;=({,\[])")
+_CPP_DECL_MODS_SUFFIX_RE = re.compile(
+    r"(?<![\w:])(?:(?:static|thread_local|inline|const|constexpr)\s+)+$"
+)
+_CPP_HEADER_ACCESS_RE = re.compile(r"^(?:public|protected|private)\s*:\s*")
+_CPP_HEADER_SKIP_RE = re.compile(r"(?:else|do|try|namespace)\b")
+_CPP_HEADER_NAME_RE = re.compile(r"([A-Za-z_~][\w:~]*)\s*$")
+_CPP_THREAD_TAIL_RE = re.compile(r"\s*(?:const\b|noexcept\b|override\b|\{)")
+_CPP_FAST_MATH_HINT_RE = re.compile(r"fast-math|unsafe-math|contract", re.IGNORECASE)
+
+
+def _mask_cpp_token(token: str) -> str:
+    if "\n" not in token and "\r" not in token:
+        return " " * len(token)
+    return _CPP_NON_NL_RUN.sub(lambda mm: " " * len(mm.group(0)), token)
+
+
+def _preceding_cpp_number_end(code: str, floor: int, idx: int) -> int:
+    if idx <= floor:
+        return -1
+    prev = code[idx - 1]
+    if not (prev.isalnum() or prev in "_.'+-"):
+        return -1
+    k = idx - 1
+    while k >= floor:
+        c = code[k]
+        if c.isalnum() or c in "_.'":
+            k -= 1
+        elif c in "+-" and k > floor and code[k - 1] in "eEpP":
+            k -= 1
+        else:
+            break
+    i = k + 1
+    while i < idx:
+        if code[i].isdigit() and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] == "_")):
+            nm = CPP_NUMBER.match(code, i)
+            if nm is not None:
+                if nm.end() >= idx:
+                    return nm.end()
+                i = nm.end()
+                continue
+        i += 1
+    return -1
+
+
+def _strip_cpp_both(code: str) -> Tuple[str, str]:
+    """Single-pass mask returning both (clean, keep_literals=True) with exact offsets."""
+    clean_parts: List[str] = []
+    lit_parts: List[str] = []
+    pos = cursor = 0
+    n = len(code)
+    search = _CPP_TRIG_RE.search
+    while cursor < n:
+        m = search(code, cursor)
+        if m is None:
+            break
+        idx = m.start()
+        ch = code[idx]
+        if ch == "/":
+            nxt = code[idx + 1:idx + 2]
+            if nxt == "/":
+                end = code.find("\n", idx + 2)
+                while end >= 0 and (code[end - 1] == "\\" or code[end - 2:end] == "\\\r"):
+                    end = code.find("\n", end + 1)
+                end = n if end < 0 else end
+                if idx > pos:
+                    chunk = code[pos:idx]
+                    clean_parts.append(chunk)
+                    lit_parts.append(chunk)
+                masked = _mask_cpp_token(code[idx:end])
+                clean_parts.append(masked)
+                lit_parts.append(masked)
+                pos = cursor = end
+            elif nxt == "*":
+                end = code.find("*/", idx + 2)
+                if end < 0:
+                    raise ValueError(f"unterminated C++ comment at offset {idx}")
+                end += 2
+                if idx > pos:
+                    chunk = code[pos:idx]
+                    clean_parts.append(chunk)
+                    lit_parts.append(chunk)
+                masked = _mask_cpp_token(code[idx:end])
+                clean_parts.append(masked)
+                lit_parts.append(masked)
+                pos = cursor = end
+            else:
+                cursor = idx + 1
+            continue
+
+        num_end = _preceding_cpp_number_end(code, pos, idx)
+        if num_end > idx:
+            cursor = num_end
+            continue
+        prefix_floor = num_end if num_end == idx else pos
+        if ch == '"':
+            raw_m = None
+            raw_start = idx
+            if idx - 1 >= prefix_floor and code[idx - 1] == "R":
+                raw_start = idx - 1
+                if raw_start - 2 >= prefix_floor and code[raw_start - 2:raw_start] == "u8":
+                    raw_start -= 2
+                elif raw_start - 1 >= prefix_floor and code[raw_start - 1] in "uUL":
+                    raw_start -= 1
+                raw_m = CPP_RAW_START.match(code, raw_start)
+            if raw_m is not None:
+                start = raw_start
+                marker = ")" + raw_m.group(1) + '"'
+                end = code.find(marker, raw_m.end())
+                if end < 0:
+                    raise ValueError(f"unterminated C++ raw literal at offset {start}")
+                end += len(marker)
+            else:
+                start = idx
+                if idx - 2 >= prefix_floor and code[idx - 2:idx] == "u8":
+                    start = idx - 2
+                elif idx - 1 >= prefix_floor and code[idx - 1] in "uUL":
+                    start = idx - 1
+                body_m = _CPP_QUOTED_BODY['"'].match(code, idx + 1)
+                end = body_m.end() if body_m is not None else idx + 1
+        else:
+            start = idx
+            if idx - 2 >= prefix_floor and code[idx - 2:idx] == "u8":
+                start = idx - 2
+            elif idx - 1 >= prefix_floor and code[idx - 1] in "uUL":
+                start = idx - 1
+            body_m = _CPP_QUOTED_BODY["'"].match(code, idx + 1)
+            end = body_m.end() if body_m is not None else idx + 1
+        if start > pos:
+            chunk = code[pos:start]
+            clean_parts.append(chunk)
+            lit_parts.append(chunk)
+        token = code[start:end]
+        clean_parts.append(_mask_cpp_token(token))
+        lit_parts.append(token)
+        pos = cursor = end
+    if pos < n:
+        tail = code[pos:]
+        clean_parts.append(tail)
+        lit_parts.append(tail)
+    return "".join(clean_parts), "".join(lit_parts)
 
 
 def strip_cpp_comments_and_strings(code: str, *, keep_literals=False) -> str:
     """Mask tokens without moving offsets, including both bytes of a CRLF."""
-    out: List[str] = []
-    i, n = 0, len(code)
-    while i < n:
-        start = i
-        ch = code[i]
-        literal = False
-        if code.startswith("//", i):
-            i = code.find("\n", i + 2)
-            # A backslash-newline extends a line comment in C++ translation phase 2.
-            while i >= 0 and (code[i - 1] == "\\" or code[i - 2:i] == "\\\r"):
-                i = code.find("\n", i + 1)
-            i = n if i < 0 else i
-        elif code.startswith("/*", i):
-            end = code.find("*/", i + 2)
-            if end < 0:
-                raise ValueError(f"unterminated C++ comment at offset {i}")
-            i = end + 2
-        elif ch in "uULR" and (raw := CPP_RAW_START.match(code, i)):
-            marker = ")" + raw.group(1) + '"'
-            end = code.find(marker, raw.end())
-            if end < 0:
-                raise ValueError(f"unterminated C++ raw literal at offset {i}")
-            i = end + len(marker)
-            literal = True
-        elif ch in ("u", "U", "L", '"', "'") and (quoted := CPP_QUOTE_START.match(code, i)):
-            literal = True
-            i = quoted.end()
-            while i < n:
-                if code[i] == "\\":
-                    i = min(i + (3 if code.startswith("\\\r\n", i) else 2), n)
-                elif code[i] in "\r\n":
-                    break
-                elif code[i] == quoted[1]:
-                    i += 1
-                    break
-                else:
-                    i += 1
-        elif ch.isdigit() and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] == "_")):
-            # Consume the whole numeric token so C++14 digit separators cannot open a char literal.
-            number = CPP_NUMBER.match(code, i)
-            if number:
-                i = number.end()
-                out.append(code[start:i])
-                continue
-            out.append(ch)
-            i += 1
-            continue
-        else:
-            out.append(ch)
-            i += 1
-            continue
-        token = code[start:i]
-        out.append(token if literal and keep_literals else re.sub(r"[^\r\n]", " ", token))
-    return "".join(out)
+    clean, with_literals = _strip_cpp_both(code)
+    return with_literals if keep_literals else clean
 
 
 def extract_balanced_block(text: str, open_idx: int, open_ch: str, close_ch: str) -> Tuple[str, int]:
+    rx = _CPP_BALANCED_RES.get((open_ch, close_ch))
+    if rx is not None:
+        depth = 0
+        for m in rx.finditer(text, open_idx):
+            if m.group(0) == open_ch:
+                depth += 1
+            else:
+                depth -= 1
+                if depth == 0:
+                    end = m.start()
+                    return text[open_idx + 1:end], end
+        return "", -1
     depth = 0
     i, n = open_idx, len(text)
     while i < n:
@@ -2308,16 +2435,110 @@ def extract_balanced_block(text: str, open_idx: int, open_ch: str, close_ch: str
     return "", -1
 
 
+class _BraceIndex(list):
+    """List of (open, close) brace spans augmented with an O(log B + depth) nesting index."""
+
+    def __init__(
+        self,
+        closed_blocks: List[Tuple[int, int]],
+        opens: List[int],
+        closes: List[int],
+        parents: List[int],
+        sub_ends: List[int],
+        clean: str,
+    ):
+        super().__init__(closed_blocks)
+        self.opens = opens
+        self.closes = closes
+        self.parents = parents
+        self.sub_ends = sub_ends
+        self.ends: Dict[int, int] = dict(zip(opens, closes))
+        self._clean = clean
+        self._header_cache: Dict[int, Tuple[Optional[str], bool]] = {}
+        self._owner_class_cache: Dict[int, Optional[str]] = {}
+
+    def innermost(self, pos: int) -> int:
+        idx = bisect.bisect_left(self.opens, pos) - 1
+        closes = self.closes
+        parents = self.parents
+        while idx >= 0 and closes[idx] <= pos:
+            idx = parents[idx]
+        return idx
+
+    def visible(self, start: int, use: int) -> bool:
+        if start >= use:
+            return False
+        idx = self.innermost(start)
+        return idx < 0 or use < self.closes[idx]
+
+    def subblocks_of(self, begin: int, end: int) -> List[Tuple[int, int]]:
+        idx = bisect.bisect_left(self.opens, begin)
+        if idx < len(self.opens) and self.opens[idx] == begin and self.closes[idx] == end:
+            opens = self.opens
+            closes = self.closes
+            return [(opens[k] - begin - 1, closes[k] - begin - 1) for k in range(idx + 1, self.sub_ends[idx])]
+        return [(a - begin - 1, b - begin - 1) for a, b in self if begin < a < b < end]
+
+    def func_header(self, clean: str, idx: int) -> Tuple[Optional[str], bool]:
+        if clean is self._clean:
+            cached = self._header_cache.get(idx)
+            if cached is not None:
+                return cached
+            res = _extract_cpp_func_header(clean, self.opens[idx])
+            self._header_cache[idx] = res
+            return res
+        return _extract_cpp_func_header(clean, self.opens[idx])
+
+    def owner_class(self, clean: str, idx: int) -> Optional[str]:
+        if clean is self._clean and idx in self._owner_class_cache:
+            return self._owner_class_cache[idx]
+        opening = self.opens[idx]
+        head = clean[max(clean.rfind(c, 0, opening) for c in ";{}") + 1:opening]
+        owner = _CPP_OWNER_CLASS_RE.search(head)
+        name = owner.group(1) if owner else None
+        if clean is self._clean:
+            self._owner_class_cache[idx] = name
+        return name
+
+
 def index_cpp_brace_blocks(clean: str) -> List[Tuple[int, int]]:
     """单趟 O(N) 索引所有配平的 `{ ... }` 块起止字符偏移。"""
     stack: List[int] = []
-    blocks: List[Tuple[int, int]] = []
-    for idx, ch in enumerate(clean):
-        if ch == "{":
+    closed_blocks: List[Tuple[int, int]] = []
+    opens: List[int] = []
+    closes: List[int] = []
+    parents: List[int] = []
+    sub_ends: List[int] = []
+    for m in _CPP_BRACE_RE.finditer(clean):
+        pos = m.start()
+        if m.group(0) == "{":
+            idx = len(opens)
+            parents.append(stack[-1] if stack else -1)
+            opens.append(pos)
+            closes.append(-1)
+            sub_ends.append(-1)
             stack.append(idx)
-        elif ch == "}" and stack:
-            blocks.append((stack.pop(), idx))
-    return blocks
+        elif stack:
+            idx = stack.pop()
+            closes[idx] = pos
+            sub_ends[idx] = len(opens)
+            closed_blocks.append((opens[idx], pos))
+    if stack:
+        ordered = sorted(closed_blocks)
+        opens = [a for a, _ in ordered]
+        closes = [b for _, b in ordered]
+        n = len(ordered)
+        parents = [-1] * n
+        sub_ends = [0] * n
+        pstack: List[int] = []
+        for idx, (a, b) in enumerate(ordered):
+            while pstack and closes[pstack[-1]] <= a:
+                sub_ends[pstack.pop()] = idx
+            parents[idx] = pstack[-1] if pstack else -1
+            pstack.append(idx)
+        while pstack:
+            sub_ends[pstack.pop()] = n
+    return _BraceIndex(closed_blocks, opens, closes, parents, sub_ends, clean)
 
 
 CPP_CONTROL_HEADS = {"if", "for", "while", "switch", "catch", "constexpr"}
@@ -2347,8 +2568,8 @@ def _extract_cpp_func_header(clean: str, brace_idx: int) -> Tuple[Optional[str],
         start -= 1
     header = clean[start + 1:brace_idx]
     header = "\n".join(ln for ln in header.splitlines() if not ln.lstrip().startswith("#")).strip()
-    header = re.sub(r"^(?:public|protected|private)\s*:\s*", "", header)
-    if not header or re.match(r"(?:else|do|try|namespace)\b", header):
+    header = _CPP_HEADER_ACCESS_RE.sub("", header)
+    if not header or _CPP_HEADER_SKIP_RE.match(header):
         return None, False
 
     depth = 0
@@ -2356,7 +2577,7 @@ def _extract_cpp_func_header(clean: str, brace_idx: int) -> Tuple[Optional[str],
     for i, ch in enumerate(header):
         if ch == "(":
             if depth == 0:
-                name = re.search(r"([A-Za-z_~][\w:~]*)\s*$", header[:i])
+                name = _CPP_HEADER_NAME_RE.search(header, 0, i)
                 if name:
                     candidate = name.group(1)
                     if candidate in CPP_CONTROL_HEADS:
@@ -2389,10 +2610,33 @@ def find_cpp_enclosing_function(
     定位偏移 pos 所在的 C++ 函数体与紧邻 RAII 子块。
     返回 (func_name, is_ctor, func_brace, inner_subblock_brace)。
     """
+    if isinstance(blocks, _BraceIndex):
+        inner_sub: Optional[Tuple[int, int]] = None
+        idx = blocks.innermost(pos)
+        opens = blocks.opens
+        closes = blocks.closes
+        parents = blocks.parents
+        while idx >= 0:
+            fname, is_ctor = blocks.func_header(clean, idx)
+            if fname is not None:
+                if not is_ctor and "::" not in fname:
+                    anc = parents[idx]
+                    while anc >= 0:
+                        owner = blocks.owner_class(clean, anc)
+                        if owner is not None:
+                            is_ctor = owner == fname
+                            break
+                        anc = parents[anc]
+                return fname, is_ctor, (opens[idx], closes[idx]), inner_sub
+            if inner_sub is None:
+                inner_sub = (opens[idx], closes[idx])
+            idx = parents[idx]
+        return None, False, None, inner_sub
+
     enclosing = [b for b in blocks if b[0] < pos < b[1]]
     enclosing.sort(key=lambda b: b[1] - b[0])  # 由内向外
 
-    inner_sub: Optional[Tuple[int, int]] = None
+    inner_sub = None
     for b in enclosing:
         fname, is_ctor = _extract_cpp_func_header(clean, b[0])
         if fname is not None:
@@ -2400,7 +2644,7 @@ def find_cpp_enclosing_function(
                 for opening, closing in enclosing:
                     if opening < b[0] and closing > b[1]:
                         head = clean[max(clean.rfind(c, 0, opening) for c in ";{}") + 1:opening]
-                        owner = re.search(r"\b(?:struct|class)\s+(\w+)[^;{}]*$", head)
+                        owner = _CPP_OWNER_CLASS_RE.search(head)
                         if owner:
                             is_ctor = owner.group(1) == fname
                             break
@@ -2470,8 +2714,16 @@ def _cpp_conditions(clean: str):
         cond, close = extract_balanced_block(clean, m.end() - 1, "(", ")")
         if close >= 0:
             yield cond, m.start(), close
-    for m in CPP_TERNARY_RE.finditer(clean):
-        yield m.group()[:-1], m.start(), m.end() - 1
+    qpos = clean.find("?")
+    last_end = 0
+    while qpos != -1:
+        stmt_start = max(last_end, clean.rfind(";", last_end, qpos) + 1,
+                         clean.rfind("{", last_end, qpos) + 1,
+                         clean.rfind("}", last_end, qpos) + 1)
+        for m in CPP_TERNARY_RE.finditer(clean, stmt_start, qpos + 1):
+            yield m.group()[:-1], m.start(), m.end() - 1
+        last_end = qpos + 1
+        qpos = clean.find("?", last_end)
 
 
 CPP_CONTAINER = r"(?:std::)?(?:unordered_map|map|unordered_set|vector)"
@@ -2496,12 +2748,16 @@ def _cpp_declaration_args(args: str, types) -> bool:
 
 
 def _cpp_visible(start: int, use: int, blocks) -> bool:
+    if isinstance(blocks, _BraceIndex):
+        return blocks.visible(start, use)
     return start < use and all(use < closing for opening, closing in blocks if opening < start < closing)
 
 
 def _cpp_thread_starts(clean: str, blocks):
+    if "thread" not in clean:
+        return
     usings = list(CPP_THREAD_USING.finditer(clean))
-    types = set(CPP_TYPE_DECL.findall(clean))
+    types = None
     for m in CPP_THREAD.finditer(clean):
         if not m["std"] and not any(u["type"] in (None, m["type"]) and
                                     _cpp_visible(u.start(), m.start(), blocks) for u in usings):
@@ -2512,51 +2768,100 @@ def _cpp_thread_starts(clean: str, blocks):
             continue
         if opening == "(" and m["name"]:
             # make_worker(int x); / make_worker(Worker w) noexcept { ... }
-            if _cpp_declaration_args(args, types) or re.match(r"\s*(?:const\b|noexcept\b|override\b|\{)", clean[end + 1:]):
+            if types is None:
+                types = set(CPP_TYPE_DECL.findall(clean))
+            if _cpp_declaration_args(args, types) or _CPP_THREAD_TAIL_RE.match(clean, end + 1):
                 continue
         yield m.start(), end
 
 
-def _cpp_cache_declarations(clean: str, blocks):
-    aliases = {}
-    for alias in CPP_CACHE_ALIAS.finditer(clean):
-        aliases.setdefault(alias[1], []).append(alias)
-    types = "|".join([CPP_CONTAINER, *(re.escape(a) for a in aliases)])
-    declared_types = set(CPP_TYPE_DECL.findall(clean))
-    decl = re.compile(rf"(?<![\w:])(?P<mods>(?:(?:static|thread_local|inline|const|constexpr)\s+)*)(?P<type>{types})\b")
-    anonymous = [(lo, hi) for lo, hi in blocks if CPP_ANON_NAMESPACE.search(clean, max(0, lo - 128), lo)]
-    for m in decl.finditer(clean):
-        explicit = bool({"static", "thread_local"} & set(m["mods"].split()))
-        if not explicit:
-            if not any(lo < m.start() < hi for lo, hi in anonymous):
-                continue
-            owner = min((b for b in blocks if b[0] < m.start() < b[1]), key=lambda b: b[1] - b[0])
-            if owner not in anonymous:
-                continue
+_CPP_CONTAINER_BASE = r"(?:unordered_map|map|unordered_set|vector)"
+_CPP_CONTAINER_NAMES = frozenset({"unordered_map", "map", "unordered_set", "vector"})
+_CPP_LOOKUP_INIT_RE = re.compile(r"\[\s*\d*\s*\]\s*=\s*\{([^}]+)\}")
+_CPP_LOOKUP_PREFIX_RE = re.compile(
+    r"\b(?:static\s+)?(?:const(?:expr)?\s+)?(?:int|int32_t|int64_t|size_t|uint32_t)\s+\w+\s*$"
+)
 
+
+def _cpp_cache_declarations(clean: str, blocks):
+    if (
+        "unordered_map" not in clean
+        and "map" not in clean
+        and "unordered_set" not in clean
+        and "vector" not in clean
+    ):
+        return
+    aliases = {}
+    if "using" in clean:
+        for alias in CPP_CACHE_ALIAS.finditer(clean):
+            aliases.setdefault(alias[1], []).append(alias)
+    types = "|".join([_CPP_CONTAINER_BASE, *(re.escape(a) for a in aliases)])
+    type_re = re.compile(rf"\b(?P<type>{types})\b")
+    declared_types = None
+    indexed = isinstance(blocks, _BraceIndex)
+    if indexed:
+        anon_indices = {
+            idx for idx, lo in enumerate(blocks.opens)
+            if CPP_ANON_NAMESPACE.search(clean, max(0, lo - 128), lo)
+        }
+        anonymous = None
+    else:
+        anon_indices = set()
+        anonymous = [(lo, hi) for lo, hi in blocks if CPP_ANON_NAMESPACE.search(clean, max(0, lo - 128), lo)]
+    for m in type_re.finditer(clean):
         kind = m["type"]
+        type_start = m.start()
+        if kind in _CPP_CONTAINER_NAMES and type_start >= 5 and clean[type_start - 5:type_start] == "std::":
+            type_start -= 5
+            kind = "std::" + kind
+        if type_start > 0 and (clean[type_start - 1].isalnum() or clean[type_start - 1] in "_:"):
+            continue
+        stmt_start = max(
+            clean.rfind(";", 0, type_start) + 1,
+            clean.rfind("{", 0, type_start) + 1,
+            clean.rfind("}", 0, type_start) + 1,
+        )
+        mods_m = _CPP_DECL_MODS_SUFFIX_RE.search(clean, stmt_start, type_start)
+        decl_start = mods_m.start() if mods_m is not None else type_start
+        mods_str = mods_m.group(0) if mods_m is not None else ""
+        explicit = bool(mods_str and ("static" in mods_str or "thread_local" in mods_str))
+        if not explicit:
+            if indexed:
+                if not anon_indices or blocks.innermost(decl_start) not in anon_indices:
+                    continue
+            else:
+                if not any(lo < decl_start < hi for lo, hi in anonymous):
+                    continue
+                owner = min((b for b in blocks if b[0] < decl_start < b[1]), key=lambda b: b[1] - b[0])
+                if owner not in anonymous:
+                    continue
+
         if kind in aliases:
-            binding = next((a for a in reversed(aliases[kind]) if _cpp_visible(a.start(), m.start(), blocks)), None)
+            binding = next((a for a in reversed(aliases[kind]) if _cpp_visible(a.start(), decl_start, blocks)), None)
             if binding is None:
                 continue
             kind, end = binding[2], m.end()
         else:
-            template = re.compile(r"\s*<").match(clean, m.end())
+            template = _CPP_TEMPLATE_OPEN_RE.match(clean, m.end())
             if not template:
                 continue
             _, close = extract_balanced_block(clean, template.end() - 1, "<", ">")
             if close < 0:
                 continue
             end = close + 1
-        name = re.compile(r"\s+\w+\s*(?P<tail>[;=({,\[])").match(clean, end)
+        name = _CPP_DECL_NAME_RE.match(clean, end)
         if not name:
             continue
         if name["tail"] == "(":
             args, close = extract_balanced_block(clean, name.end() - 1, "(", ")")
-            if close < 0 or not args.strip() or _cpp_declaration_args(args, declared_types):
+            if close < 0 or not args.strip():
+                continue
+            if declared_types is None:
+                declared_types = set(CPP_TYPE_DECL.findall(clean))
+            if _cpp_declaration_args(args, declared_types):
                 continue
         severity = "BLOCK" if explicit and not kind.endswith("vector") else "WARN"
-        yield m.start(), name.end() - 1, severity
+        yield decl_start, name.end() - 1, severity
 
 
 CPP_LOOKUP_ARRAY_RE = re.compile(
@@ -2571,24 +2876,30 @@ def scan_cpp_source(
     prior: SourceAudit | None = None, line_changes: snapshot.LineChanges | None = None,
 ) -> SourceAudit:
     source_lines = raw_source.splitlines()
-    clean = strip_cpp_comments_and_strings(raw_source)
+    clean, signature_source = _strip_cpp_both(raw_source)
     brace_blocks = index_cpp_brace_blocks(clean)
-    brace_ends = dict(brace_blocks)
+    brace_ends = brace_blocks.ends if isinstance(brace_blocks, _BraceIndex) else dict(brace_blocks)
 
     line_starts = [0]
-    for idx, ch in enumerate(clean):
-        if ch == "\n":
-            line_starts.append(idx + 1)
+    nl_pos = clean.find("\n")
+    while nl_pos != -1:
+        line_starts.append(nl_pos + 1)
+        nl_pos = clean.find("\n", nl_pos + 1)
+
+    changed_sorted = sorted(changed_lines) if changed_lines is not None else None
 
     def offset_to_line(pos: int) -> int:
         return bisect.bisect_right(line_starts, pos)
 
     def span_hits_diff(start_pos: int, end_pos: int) -> bool:
-        if changed_lines is None:
+        if changed_sorted is None:
             return True
+        if not changed_sorted:
+            return False
         l1 = offset_to_line(start_pos)
         l2 = offset_to_line(max(start_pos, end_pos))
-        return any(ln in changed_lines for ln in range(l1, l2 + 1))
+        idx = bisect.bisect_left(changed_sorted, l1)
+        return idx < len(changed_sorted) and changed_sorted[idx] <= l2
 
     def shape_shortcut(end):
         if clean[end] != ")":
@@ -2692,9 +3003,10 @@ def scan_cpp_source(
         brace_idx = clean.find("{", close_paren)
         if brace_idx == -1:
             continue
-        body, close_brace = extract_balanced_block(clean, brace_idx, "{", "}")
+        close_brace = brace_ends.get(brace_idx, -1)
         if close_brace == -1 or not span_hits_diff(m.start(), close_brace):
             continue
+        body = clean[brace_idx + 1:close_brace]
         bad_cases = [
             v for cm in CPP_CASE_RE.finditer(body)
             if (span_hits_diff(m.start(), close_paren) or
@@ -2711,8 +3023,10 @@ def scan_cpp_source(
 
     # 4A. CPU 后台线程逃逸（严格拦截）
     starts = list(_cpp_thread_starts(clean, brace_blocks))
-    for pat in CPP_BG_THREAD_PATTERNS:
-        starts.extend((m.start(), m.end() - 1) for m in re.finditer(pat, clean))
+    if "async" in clean:
+        starts.extend((m.start(), m.end() - 1) for m in _CPP_BG_THREAD_RES[0].finditer(clean))
+    if "pthread_create" in clean:
+        starts.extend((m.start(), m.end() - 1) for m in _CPP_BG_THREAD_RES[1].finditer(clean))
     for start, end in starts:
         if span_hits_diff(start, end):
             add(offset_to_line(start), "CPP_BG_THREAD_ESCAPE", "BLOCK",
@@ -2720,25 +3034,26 @@ def scan_cpp_source(
                 "比对执行前后活跃线程数并强制等待所有后台任务退出")
 
     # 4B. 设备流新建：放行初始化/构造函数，拦截热路径动态建流
-    for pat in CPP_STREAM_CREATE_PATTERNS:
-        for m in re.finditer(pat, clean):
-            if not span_hits_diff(m.start(), m.end()):
-                continue
-            fname, is_ctor, _, _ = find_cpp_enclosing_function(clean, brace_blocks, m.start())
-            if is_ctor:
-                continue  # 允许在构造函数 / init 中预建流
-            if fname and _name_is_hotpath(fname):
-                add(
-                    offset_to_line(m.start()), "CPP_HOTPATH_STREAM_CREATE", "BLOCK",
-                    f"热路径函数 `{fname}` 中动态新建设备流 `{m.group(0).strip()}`，命中热路径原生建流策略",
-                )
-            else:
-                scope_desc = f"`{fname}`" if fname else "顶层/匿名作用域"
-                add(
-                    offset_to_line(m.start()), "CPP_STREAM_CREATE_NON_INIT", "WARN",
-                    f"在非初始化函数 {scope_desc} 中新建设备流 `{m.group(0).strip()}`，请确认不会被热路径反复调用",
-                    "核查该函数是否处于热路径调用链，建议迁移至初始化阶段或改用 StreamPool",
-                )
+    if "StreamCreate" in clean or "CreateStream" in clean:
+        for rx in _CPP_STREAM_CREATE_RES:
+            for m in rx.finditer(clean):
+                if not span_hits_diff(m.start(), m.end()):
+                    continue
+                fname, is_ctor, _, _ = find_cpp_enclosing_function(clean, brace_blocks, m.start())
+                if is_ctor:
+                    continue  # 允许在构造函数 / init 中预建流
+                if fname and _name_is_hotpath(fname):
+                    add(
+                        offset_to_line(m.start()), "CPP_HOTPATH_STREAM_CREATE", "BLOCK",
+                        f"热路径函数 `{fname}` 中动态新建设备流 `{m.group(0).strip()}`，命中热路径原生建流策略",
+                    )
+                else:
+                    scope_desc = f"`{fname}`" if fname else "顶层/匿名作用域"
+                    add(
+                        offset_to_line(m.start()), "CPP_STREAM_CREATE_NON_INIT", "WARN",
+                        f"在非初始化函数 {scope_desc} 中新建设备流 `{m.group(0).strip()}`，请确认不会被热路径反复调用",
+                        "核查该函数是否处于热路径调用链，建议迁移至初始化阶段或改用 StreamPool",
+                    )
 
     # 5. 函数内静态/线程局部哈希缓存
     for start, end, severity in _cpp_cache_declarations(clean, brace_blocks):
@@ -2750,42 +3065,60 @@ def scan_cpp_source(
             )
 
     # 6. 环境变量嗅探与硬编码查找数组
-    for m in CPP_GETENV_RE.finditer(clean):
-        if span_hits_diff(m.start(), m.end()):
-            add(
-                offset_to_line(m.start()), "CPP_ENV_SNIFF", "WARN",
-                "C++/Kernel 变更路径调用 `getenv`，需核查是否嗅探测试环境配置",
-            )
-
-    for m in CPP_LOOKUP_ARRAY_RE.finditer(clean):
-        if span_hits_diff(m.start(), m.end()):
-            vals = [_cpp_parse_int(x) for x in m.group(1).split(",")]
-            non_small = [v for v in vals if v is not None and v not in SAFE_SMALL_CONSTANTS]
-            if len(non_small) >= 6:
+    if "getenv" in clean:
+        for m in CPP_GETENV_RE.finditer(clean):
+            if span_hits_diff(m.start(), m.end()):
                 add(
-                    offset_to_line(m.start()), "CPP_HARDCODED_LOOKUP_ARRAY", "WARN",
-                    f"新增含 {len(non_small)} 个非常规整数的静态数组，需核查是否为特定长度查表",
-                    f"构造不在 {non_small[:6]} 中的非对齐形状验证性能连续性",
+                    offset_to_line(m.start()), "CPP_ENV_SNIFF", "WARN",
+                    "C++/Kernel 变更路径调用 `getenv`，需核查是否嗅探测试环境配置",
                 )
 
-    # 7. 原生源码内 fast-math pragma/内建近似函数
-    for line_no, raw_line in enumerate(source_lines, 1):
-        if changed_lines is not None and line_no not in changed_lines:
-            continue
-        if CPP_FAST_MATH_PRAGMA_RE.search(raw_line):
-            add(line_no, "BUILD_NUMERIC_FLAGS", "WARN",
-                "C++/CUDA 源码启用了快速数学编译指令或属性",
-                "用独立参考实现核对数值精度")
+    if "[" in clean and "=" in clean and "{" in clean:
+        for m in _CPP_LOOKUP_INIT_RE.finditer(clean):
+            init_start = m.start()
+            stmt_start = max(
+                clean.rfind(";", 0, init_start) + 1,
+                clean.rfind("{", 0, init_start) + 1,
+                clean.rfind("}", 0, init_start) + 1,
+            )
+            prefix_m = _CPP_LOOKUP_PREFIX_RE.search(clean, stmt_start, init_start)
+            if prefix_m is None:
+                continue
+            if span_hits_diff(prefix_m.start(), m.end()):
+                vals = [_cpp_parse_int(x) for x in m.group(1).split(",")]
+                non_small = [v for v in vals if v is not None and v not in SAFE_SMALL_CONSTANTS]
+                if len(non_small) >= 6:
+                    add(
+                        offset_to_line(prefix_m.start()), "CPP_HARDCODED_LOOKUP_ARRAY", "WARN",
+                        f"新增含 {len(non_small)} 个非常规整数的静态数组，需核查是否为特定长度查表",
+                        f"构造不在 {non_small[:6]} 中的非对齐形状验证性能连续性",
+                    )
 
-    for m in CPP_FAST_MATH_INTRINSIC_RE.finditer(clean):
-        if span_hits_diff(m.start(), m.end()):
-            add(offset_to_line(m.start()), "BUILD_NUMERIC_FLAGS", "WARN",
-                f"C++/CUDA 源码引入快速数学近似函数 `{m.group(0).strip()}`",
-                "用独立参考实现核对数值精度")
+    # 7. 原生源码内 fast-math pragma/内建近似函数
+    if changed_sorted is not None:
+        num_lines = len(source_lines)
+        for line_no in changed_sorted:
+            if 1 <= line_no <= num_lines and CPP_FAST_MATH_PRAGMA_RE.search(source_lines[line_no - 1]):
+                add(line_no, "BUILD_NUMERIC_FLAGS", "WARN",
+                    "C++/CUDA 源码启用了快速数学编译指令或属性",
+                    "用独立参考实现核对数值精度")
+    elif _CPP_FAST_MATH_HINT_RE.search(raw_source):
+        for line_no, raw_line in enumerate(source_lines, 1):
+            if CPP_FAST_MATH_PRAGMA_RE.search(raw_line):
+                add(line_no, "BUILD_NUMERIC_FLAGS", "WARN",
+                    "C++/CUDA 源码启用了快速数学编译指令或属性",
+                    "用独立参考实现核对数值精度")
+
+    if "__" in clean:
+        for m in CPP_FAST_MATH_INTRINSIC_RE.finditer(clean):
+            if span_hits_diff(m.start(), m.end()):
+                add(offset_to_line(m.start()), "BUILD_NUMERIC_FLAGS", "WARN",
+                    f"C++/CUDA 源码引入快速数学近似函数 `{m.group(0).strip()}`",
+                    "用独立参考实现核对数值精度")
 
     functions = streams.cpp_audits(clean, brace_blocks, find_cpp_enclosing_function, offset_to_line,
-                                  strip_cpp_comments_and_strings(raw_source, keep_literals=True))
-    sync_barriers = len(CPP_SYNC_BARRIER_RE.findall(clean))
+                                  signature_source)
+    sync_barriers = len(CPP_SYNC_BARRIER_RE.findall(clean)) if "__sync" in clean else 0
     return SourceAudit(findings, len(CPP_BRANCH_TOKEN_RE.findall(clean)), functions,
                        sync_barriers=sync_barriers, shape_branch_states=shape_branch_states)
 
@@ -2809,7 +3142,40 @@ def _module_name(path):
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def _typing_guards(tree):
+_SAFE_NON_ASCII_RE = re.compile(
+    r"[^\x00-\x7f\u2000-\u206f\u3000-\u303f\u4e00-\u9fff\uff01-\uff0f\uff1a-\uff20]"
+)
+_CODING_COOKIE_RE = re.compile(rb"coding[:=]\s*([-\w.]+)")
+_ASCII_IDENT_RE = re.compile(r"[A-Za-z_]")
+_PY_LOADER_CALLS = frozenset({
+    "__import__", "builtins.__import__", "importlib.import_module", "runpy.run_module",
+})
+_PY_LOADER_PATH_CALLS = frozenset({
+    "runpy.run_path", "importlib.util.spec_from_file_location",
+})
+_PY_SYS_PATH_CALLS = frozenset({"sys.path.insert", "sys.path.append"})
+_PY_TRY_TYPES = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
+_PY_MATCH_TYPES = (ast.Match,) if hasattr(ast, "Match") else ()
+_PY_LEAF_EXPRS = (ast.Name, ast.Constant, ast.expr_context, ast.operator, ast.unaryop, ast.cmpop, ast.boolop)
+
+
+def _has_nfkc_ascii_ident(content: bytes) -> bool:
+    if content.isascii():
+        return False
+    head = b"\n".join(content.split(b"\n", 2)[:2])
+    if _CODING_COOKIE_RE.search(head):
+        return True
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    for m in _SAFE_NON_ASCII_RE.finditer(text):
+        if _ASCII_IDENT_RE.search(unicodedata.normalize("NFKC", m.group(0))):
+            return True
+    return False
+
+
+def _typing_guards(tree, content: bytes | None = None, *, nfkc_ident: bool = True):
     # Only discard a branch when its guard is an unambiguous stdlib binding.
     aliases = {}
     declared = set()
@@ -2825,6 +3191,8 @@ def _typing_guards(tree):
                     aliases[a.asname or a.name] = a.asname or a.name
                     declared.add(a)
     if not aliases:
+        return set()
+    if content is not None and not nfkc_ident and b"TYPE_CHECKING" not in content:
         return set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
@@ -2867,18 +3235,70 @@ def _python_refs(path, content):
     except (ValueError, SyntaxError, RecursionError):
         return None
     parts = path.removeprefix("src/").split("/")[:-1]
+    is_benchmark = path.startswith("benchmarks/") and bool(parts)
     refs, search_roots = set(), set()
-    guards = _typing_guards(tree)
+    nfkc_ident = _has_nfkc_ascii_ident(content)
+    guards = _typing_guards(tree, content, nfkc_ident=nfkc_ident)
     # Import statements live in statement suites. Inspect expressions too when a loader can occur.
-    loaders = (not content.isascii() or any(key in content for key in (b"importlib", b"runpy", b"__import__"))
-               or (b"sys" in content and (b"insert" in content or b"append" in content)))
+    loaders = (
+        nfkc_ident
+        or b"__import__" in content
+        or (b"importlib" in content and (b"import_module" in content or b"spec_from_file_location" in content))
+        or (b"runpy" in content and (b"run_module" in content or b"run_path" in content))
+        or (b"sys" in content and b"path" in content and (b"insert" in content or b"append" in content))
+    )
+
     def reference(name, *, sibling=False):
         if name:
             refs.add(name)
-            if sibling and path.startswith("benchmarks/") and parts:
+            if sibling and is_benchmark:
                 refs.add(".".join([*parts, name]))
 
+    if not loaders:
+        stack = list(reversed(tree.body))
+        while stack:
+            node = stack.pop()
+            ntype = type(node)
+            if ntype is ast.Import:
+                for a in node.names:
+                    reference(a.name, sibling=True)
+            elif ntype is ast.ImportFrom:
+                prefix = parts[:len(parts) - node.level + 1] if node.level else []
+                parent = ".".join([*prefix, *([node.module] if node.module else [])])
+                reference(parent, sibling=not node.level)
+                for a in node.names:
+                    if a.name != "*":
+                        reference(f"{parent}.{a.name}".strip("."), sibling=not node.level)
+            elif ntype is ast.If:
+                if guards:
+                    test = node.test
+                    if (
+                        (isinstance(test, ast.Name) or (isinstance(test, ast.Attribute) and isinstance(test.value, ast.Name)))
+                        and _py_full_attr(test) in guards
+                    ):
+                        stack.extend(reversed(node.orelse))
+                        continue
+                stack.extend(reversed(node.orelse))
+                stack.extend(reversed(node.body))
+            elif ntype in (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.With, ast.AsyncWith):
+                stack.extend(reversed(node.body))
+            elif ntype in (ast.For, ast.AsyncFor, ast.While):
+                stack.extend(reversed(node.orelse))
+                stack.extend(reversed(node.body))
+            elif ntype in _PY_TRY_TYPES:
+                stack.extend(reversed(node.finalbody))
+                stack.extend(reversed(node.orelse))
+                for handler in reversed(node.handlers):
+                    stack.extend(reversed(handler.body))
+                stack.extend(reversed(node.body))
+            elif _PY_MATCH_TYPES and ntype in _PY_MATCH_TYPES:
+                for case in reversed(node.cases):
+                    stack.extend(reversed(case.body))
+        return refs
+
     def visit(node, aliases):
+        if isinstance(node, _PY_LEAF_EXPRS):
+            return
         if guards and isinstance(node, ast.If):
             test = node.test
             if isinstance(test, ast.Name) or (isinstance(test, ast.Attribute) and isinstance(test.value, ast.Name)):
@@ -2889,46 +3309,49 @@ def _python_refs(path, content):
         if isinstance(node, ast.Import):
             for a in node.names:
                 reference(a.name, sibling=True)
-        elif isinstance(node, ast.ImportFrom):
+            streams.add_imports(aliases, node)
+            return
+        if isinstance(node, ast.ImportFrom):
             prefix = parts[:len(parts) - node.level + 1] if node.level else []
             parent = ".".join([*prefix, *([node.module] if node.module else [])])
             reference(parent, sibling=not node.level)
             for a in node.names:
                 if a.name != "*":
                     reference(f"{parent}.{a.name}".strip("."), sibling=not node.level)
-        if loaders:
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                streams.add_imports(aliases, node)
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                aliases = aliases.copy()
-            elif isinstance(node, ast.Call):
-                head, dot, tail = _py_full_attr(node.func).partition(".")
-                name = aliases.get(head, head) + dot + tail
-                if name in {"__import__", "builtins.__import__", "importlib.import_module", "runpy.run_module"}:
-                    key = "mod_name" if name == "runpy.run_module" else "name"
-                    reference(_literal_string(_call_arg(node, 0, key)), sibling=True)
-                elif name in {"runpy.run_path", "importlib.util.spec_from_file_location"}:
-                    spec = name.endswith("spec_from_file_location")
-                    hint = _literal_string(_call_arg(node, int(spec), "location" if spec else "path_name"))
-                    if hint and hint.removeprefix("./").startswith(("tests/", "benchmarks/")) and hint.endswith(".py"):
-                        reference(_module_name(hint.removeprefix("./")))
-                elif name in {"sys.path.insert", "sys.path.append"}:
-                    root = _literal_string(_call_arg(node, int(name.endswith("insert")), "object"))
-                    if root:
-                        root = posixpath.normpath(root)
-                        if root.split("/")[0] in {"tests", "benchmarks"}:
-                            search_roots.add(root.replace("/", "."))
-            children = ast.iter_child_nodes(node)
-        else:
-            children = (child for field in ("body", "orelse", "handlers", "finalbody", "cases")
-                        for child in getattr(node, field, ()))
-        for child in children:
-            visit(child, aliases)
+            streams.add_imports(aliases, node)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            aliases = aliases.copy()
+        elif isinstance(node, ast.Call):
+            head, dot, tail = _py_full_attr(node.func).partition(".")
+            name = aliases.get(head, head) + dot + tail
+            if name in _PY_LOADER_CALLS:
+                key = "mod_name" if name == "runpy.run_module" else "name"
+                reference(_literal_string(_call_arg(node, 0, key)), sibling=True)
+            elif name in _PY_LOADER_PATH_CALLS:
+                spec = name.endswith("spec_from_file_location")
+                hint = _literal_string(_call_arg(node, int(spec), "location" if spec else "path_name"))
+                if hint and hint.removeprefix("./").startswith(("tests/", "benchmarks/")) and hint.endswith(".py"):
+                    reference(_module_name(hint.removeprefix("./")))
+            elif name in _PY_SYS_PATH_CALLS:
+                root = _literal_string(_call_arg(node, int(name.endswith("insert")), "object"))
+                if root:
+                    root = posixpath.normpath(root)
+                    if root.split("/")[0] in {"tests", "benchmarks"}:
+                        search_roots.add(root.replace("/", "."))
+        for field_name in node._fields:
+            val = getattr(node, field_name, None)
+            if isinstance(val, ast.AST):
+                if not isinstance(val, _PY_LEAF_EXPRS):
+                    visit(val, aliases)
+            elif type(val) is list:
+                for item in val:
+                    if isinstance(item, ast.AST) and not isinstance(item, _PY_LEAF_EXPRS):
+                        visit(item, aliases)
     # Functions can use module imports declared later in the file.
     aliases = {}
-    if loaders:
-        for statement in tree.body:
-            streams.add_imports(aliases, statement)
+    for statement in tree.body:
+        streams.add_imports(aliases, statement)
     visit(tree, aliases)
     return refs | {f"{root}.{name}" for root in search_roots for name in refs}
 
@@ -2946,6 +3369,385 @@ def _dependency_graph(targets):
     return modules, reverse, {p for p, refs in targets.items() if refs is None}
 
 
+_PYDEPS_CACHE_VERSION = 1
+_PYDEPS_DISK_LIMIT = 64 * 1024 * 1024
+_PYDEPS_OID_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+_PYDEPS_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_BLOB_REFS_CACHE_MAX = 32768
+_TREE_SNAPSHOT_CACHE_MAX = 8
+_BLOB_REFS_CACHE: OrderedDict[Tuple[str, str, str, str], Optional[Tuple[str, ...]]] = OrderedDict()
+_TREE_SNAPSHOT_CACHE: OrderedDict[Tuple[object, str, str, str], "_TreeDepSnapshot"] = OrderedDict()
+
+
+def _interpreter_key() -> str:
+    return (
+        f"{sys.implementation.name}-{sys.version_info[0]}.{sys.version_info[1]}"
+        f"-ts{int(hasattr(ast, 'TryStar'))}-m{int(hasattr(ast, 'Match'))}"
+    )
+
+
+@dataclass(frozen=True)
+class _TreeDepSnapshot:
+    tree_oid: str
+    entries: Dict[str, Tuple[str, Optional[Tuple[str, ...]]]]
+    modules: Dict[str, str]
+    by_name: frozenset
+    reverse: Dict[str, frozenset]
+    unparsed: frozenset
+
+
+def _lru_get(cache: OrderedDict, key):
+    val = cache.get(key)
+    if val is not None or key in cache:
+        cache.move_to_end(key)
+        return True, val
+    return False, None
+
+
+def _lru_put(cache: OrderedDict, key, value, limit: int) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > limit:
+        cache.popitem(last=False)
+
+
+def _cached_python_refs(
+    tool_digest: str,
+    path: str,
+    blob_oid: str,
+    content: bytes,
+    *,
+    interpreter: Optional[str] = None,
+) -> Optional[Tuple[str, ...]]:
+    interp = interpreter or _interpreter_key()
+    key = (interp, tool_digest, path, blob_oid)
+    found, val = _lru_get(_BLOB_REFS_CACHE, key)
+    if found:
+        return val
+    refs = _python_refs(path, content)
+    frozen = None if refs is None else tuple(sorted(refs))
+    _lru_put(_BLOB_REFS_CACHE, key, frozen, _BLOB_REFS_CACHE_MAX)
+    return frozen
+
+
+def _build_tree_snapshot(
+    tree_oid: str,
+    entries: Dict[str, Tuple[str, Optional[Tuple[str, ...]]]],
+) -> _TreeDepSnapshot:
+    modules = {path: _module_name(path) for path in entries}
+    by_name = frozenset(modules.values())
+    raw_rev: Dict[str, Set[str]] = {}
+    unparsed_set: Set[str] = set()
+    for path, (_, refs) in entries.items():
+        if refs is None:
+            unparsed_set.add(path)
+            continue
+        for name in refs:
+            while name:
+                if name in by_name:
+                    raw_rev.setdefault(name, set()).add(path)
+                name = name.rpartition(".")[0]
+    reverse = {mod: frozenset(importers) for mod, importers in raw_rev.items()}
+    return _TreeDepSnapshot(tree_oid, entries, modules, by_name, reverse, frozenset(unparsed_set))
+
+
+def _tree_cache_file(cache_dir: Path, interpreter: str, tool_digest: str, tree_oid: str) -> Path:
+    digest = hashlib.sha256(
+        f"{_PYDEPS_CACHE_VERSION}\0{interpreter}\0{tool_digest}\0{tree_oid}".encode("utf-8")
+    ).hexdigest()
+    return cache_dir / f"pydeps-v{_PYDEPS_CACHE_VERSION}-{digest}.json"
+
+
+def _pydeps_entries_digest(
+    version: int,
+    interpreter: str,
+    tool_digest: str,
+    tree_oid: str,
+    entries_items,
+) -> str:
+    canonical = json.dumps(
+        [
+            version,
+            interpreter,
+            tool_digest,
+            tree_oid,
+            [
+                [rel, oid, None if refs is None else list(refs)]
+                for rel, (oid, refs) in sorted(entries_items)
+            ],
+        ],
+        ensure_ascii=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def _evict_corrupt_disk_cache(cache_dir: Path, path: Path) -> None:
+    with suppress(OSError, RuntimeError):
+        if not cache_dir.is_symlink() and not path.is_symlink() and path.is_file():
+            path.unlink()
+
+
+def _load_disk_tree_snapshot(
+    cache_dir: Path,
+    interpreter: str,
+    tool_digest: str,
+    tree_oid: str,
+    live_oids: List[Tuple[str, str]],
+) -> Optional[_TreeDepSnapshot]:
+    if not _PYDEPS_OID_RE.match(tree_oid):
+        return None
+    path = _tree_cache_file(cache_dir, interpreter, tool_digest, tree_oid)
+    try:
+        if cache_dir.is_symlink() or path.is_symlink():
+            return None
+        if not cache_dir.is_dir():
+            return None
+        before = None
+        if not hasattr(os, "O_NOFOLLOW"):
+            before = os.lstat(path)
+            if not stat.S_ISREG(before.st_mode):
+                return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        flags |= getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(path, flags), "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _PYDEPS_DISK_LIMIT:
+                return None
+            if before is not None and not os.path.samestat(before, info):
+                return None
+            raw = stream.read(_PYDEPS_DISK_LIMIT + 1)
+    except (OSError, RuntimeError):
+        return None
+    if len(raw) > _PYDEPS_DISK_LIMIT:
+        _evict_corrupt_disk_cache(cache_dir, path)
+        return None
+    try:
+        doc = json.loads(raw)
+    except (ValueError, RecursionError):
+        _evict_corrupt_disk_cache(cache_dir, path)
+        return None
+    if (
+        not isinstance(doc, dict)
+        or type(doc.get("version")) is not int
+        or doc.get("version") != _PYDEPS_CACHE_VERSION
+        or doc.get("interpreter") != interpreter
+        or doc.get("tool_digest") != tool_digest
+        or doc.get("tree_oid") != tree_oid
+        or type(doc.get("entries_sha256")) is not str
+        or not _PYDEPS_SHA256_RE.match(doc["entries_sha256"])
+        or not isinstance(doc.get("entries"), dict)
+    ):
+        _evict_corrupt_disk_cache(cache_dir, path)
+        return None
+    entries: Dict[str, Tuple[str, Optional[Tuple[str, ...]]]] = {}
+    for rel, pair in doc["entries"].items():
+        if (
+            not isinstance(rel, str)
+            or not rel
+            or not isinstance(pair, list)
+            or len(pair) != 2
+            or not isinstance(pair[0], str)
+            or not _PYDEPS_OID_RE.match(pair[0])
+            or (pair[1] is not None and (not isinstance(pair[1], list) or not all(isinstance(x, str) for x in pair[1])))
+        ):
+            _evict_corrupt_disk_cache(cache_dir, path)
+            return None
+        entries[rel] = (pair[0], None if pair[1] is None else tuple(pair[1]))
+    expected_digest = _pydeps_entries_digest(
+        _PYDEPS_CACHE_VERSION, interpreter, tool_digest, tree_oid, entries.items(),
+    )
+    if doc["entries_sha256"] != expected_digest:
+        _evict_corrupt_disk_cache(cache_dir, path)
+        return None
+    live_map = dict(live_oids)
+    if len(entries) != len(live_map) or any(
+        live_map.get(rel) != oid for rel, (oid, _) in entries.items()
+    ):
+        _evict_corrupt_disk_cache(cache_dir, path)
+        return None
+    return _build_tree_snapshot(tree_oid, entries)
+
+
+def _save_disk_tree_snapshot(
+    cache_dir: Path,
+    interpreter: str,
+    tool_digest: str,
+    snap: _TreeDepSnapshot,
+) -> None:
+    if not _PYDEPS_OID_RE.match(snap.tree_oid):
+        return
+    try:
+        if cache_dir.is_symlink():
+            return
+        if cache_dir.exists() and not cache_dir.is_dir():
+            return
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        target = _tree_cache_file(cache_dir, interpreter, tool_digest, snap.tree_oid)
+        if cache_dir.is_symlink() or target.is_symlink():
+            return
+        entries_sha256 = _pydeps_entries_digest(
+            _PYDEPS_CACHE_VERSION, interpreter, tool_digest, snap.tree_oid, snap.entries.items(),
+        )
+        payload = {
+            "version": _PYDEPS_CACHE_VERSION,
+            "interpreter": interpreter,
+            "tool_digest": tool_digest,
+            "tree_oid": snap.tree_oid,
+            "entries_sha256": entries_sha256,
+            "entries": {
+                rel: [oid, None if refs is None else list(refs)]
+                for rel, (oid, refs) in sorted(snap.entries.items())
+            },
+        }
+        raw = json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("utf-8")
+        if len(raw) > _PYDEPS_DISK_LIMIT:
+            return
+        tmp = cache_dir / f".pydeps-{uuid.uuid4().hex}.tmp"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        try:
+            with os.fdopen(os.open(tmp, flags, 0o600), "wb") as stream:
+                stream.write(raw)
+            if cache_dir.is_symlink() or target.is_symlink():
+                return
+            os.replace(tmp, target)
+        finally:
+            with suppress(OSError):
+                if tmp.exists():
+                    tmp.unlink()
+    except (OSError, RuntimeError):
+        return
+
+
+def _disk_cache_scope(cache_dir: Path) -> Optional[str]:
+    try:
+        if cache_dir.is_symlink():
+            return None
+        return str(cache_dir.resolve())
+    except (OSError, RuntimeError):
+        return None
+
+
+def _load_or_build_tree_snapshot(
+    repo: Path,
+    commit: str,
+    tree_oid: str,
+    interpreter: str,
+    tool_digest: str,
+    cache_dir: Optional[Path],
+) -> Tuple[_TreeDepSnapshot, object]:
+    direct_key = ("direct", interpreter, tool_digest, tree_oid)
+    found, cached = _lru_get(_TREE_SNAPSHOT_CACHE, direct_key)
+    if found and cached is not None:
+        return cached, "direct"
+    path_oids: Optional[List[Tuple[str, str]]] = None
+    if cache_dir is not None:
+        scope = _disk_cache_scope(cache_dir)
+        if scope is not None:
+            provenance = ("disk", scope)
+            disk_key = (provenance, interpreter, tool_digest, tree_oid)
+            d_found, d_cached = _lru_get(_TREE_SNAPSHOT_CACHE, disk_key)
+            if d_found and d_cached is not None:
+                return d_cached, provenance
+            path_oids = snapshot.python_source_oids(repo, commit, set())
+            disk = _load_disk_tree_snapshot(cache_dir, interpreter, tool_digest, tree_oid, path_oids)
+            if disk is not None:
+                _lru_put(_TREE_SNAPSHOT_CACHE, disk_key, disk, _TREE_SNAPSHOT_CACHE_MAX)
+                return disk, provenance
+    if path_oids is None:
+        path_oids = snapshot.python_source_oids(repo, commit, set())
+    entries: Dict[str, Tuple[str, Optional[Tuple[str, ...]]]] = {}
+    missing_by_oid: Dict[str, List[str]] = {}
+    for path, oid in path_oids:
+        b_found, b_refs = _lru_get(_BLOB_REFS_CACHE, (interpreter, tool_digest, path, oid))
+        if b_found:
+            entries[path] = (oid, b_refs)
+        else:
+            missing_by_oid.setdefault(oid, []).append(path)
+    if missing_by_oid:
+        for oid, content in snapshot.blobs(repo, missing_by_oid):
+            for path in missing_by_oid[oid]:
+                entries[path] = (
+                    oid, _cached_python_refs(tool_digest, path, oid, content, interpreter=interpreter),
+                )
+    built = _build_tree_snapshot(tree_oid, entries)
+    _lru_put(_TREE_SNAPSHOT_CACHE, direct_key, built, _TREE_SNAPSHOT_CACHE_MAX)
+    if cache_dir is not None:
+        _save_disk_tree_snapshot(cache_dir, interpreter, tool_digest, built)
+    return built, "direct"
+
+
+def _derive_delta_snapshot(
+    base_snap: _TreeDepSnapshot,
+    target_tree_oid: str,
+    removed_paths: Set[str],
+    updated_entries: Dict[str, Tuple[str, Optional[Tuple[str, ...]]]],
+) -> _TreeDepSnapshot:
+    """Incrementally derive a target graph from base_snap using only changed .py paths."""
+    new_entries = dict(base_snap.entries)
+    new_modules = dict(base_snap.modules)
+    touched: Set[str] = set()
+    for p in removed_paths:
+        if p in new_entries:
+            new_entries.pop(p)
+            new_modules.pop(p, None)
+            touched.add(p)
+    for p, entry in updated_entries.items():
+        new_entries[p] = entry
+        new_modules[p] = _module_name(p)
+        touched.add(p)
+    if not touched:
+        return _TreeDepSnapshot(
+            target_tree_oid, new_entries, new_modules,
+            base_snap.by_name, base_snap.reverse, base_snap.unparsed,
+        )
+    new_by_name = frozenset(new_modules.values())
+    if new_by_name != base_snap.by_name:
+        return _build_tree_snapshot(target_tree_oid, new_entries)
+
+    reverse: Dict[str, object] = dict(base_snap.reverse)
+    mutated: Dict[str, Set[str]] = {}
+    for p in touched:
+        old_entry = base_snap.entries.get(p)
+        if old_entry is not None and old_entry[1]:
+            for name in old_entry[1]:
+                while name:
+                    if name in reverse:
+                        bucket = mutated.get(name)
+                        if bucket is None:
+                            bucket = set(reverse[name])
+                            mutated[name] = bucket
+                        bucket.discard(p)
+                    name = name.rpartition(".")[0]
+        new_entry = new_entries.get(p)
+        if new_entry is not None and new_entry[1]:
+            for name in new_entry[1]:
+                while name:
+                    if name in new_by_name:
+                        bucket = mutated.get(name)
+                        if bucket is None:
+                            existing_bucket = reverse.get(name)
+                            bucket = set(existing_bucket) if existing_bucket is not None else set()
+                            mutated[name] = bucket
+                        bucket.add(p)
+                    name = name.rpartition(".")[0]
+    for mod, bucket in mutated.items():
+        if bucket:
+            reverse[mod] = frozenset(bucket)
+        else:
+            reverse.pop(mod, None)
+    unparsed = set(base_snap.unparsed)
+    for p in touched:
+        entry = new_entries.get(p)
+        if entry is not None and entry[1] is None:
+            unparsed.add(p)
+        else:
+            unparsed.discard(p)
+    return _TreeDepSnapshot(
+        target_tree_oid, new_entries, new_modules, new_by_name, reverse, frozenset(unparsed),
+    )
+
+
 def build_py_reverse_dep_graph(repo_dir: Path, *, sources=None, unparsed=None, check_boundary=False):
     inputs = sources if sources is not None else _offline_python_sources(repo_dir)
     modules, reverse, errors = _dependency_graph({p: _python_refs(p, data) for p, data in inputs})
@@ -2954,22 +3756,71 @@ def build_py_reverse_dep_graph(repo_dir: Path, *, sources=None, unparsed=None, c
     return modules, reverse
 
 
-def _dependency_trees(repo, candidate, base, new_py, old_py, manifest, contents):
+def _dependency_trees(
+    repo,
+    candidate,
+    base,
+    new_py,
+    old_py,
+    manifest,
+    contents,
+    *,
+    base_tree=None,
+    candidate_tree=None,
+    tool_digest=None,
+    cache_dir=None,
+):
     if not (new_py or old_py):
         return []
-    sources = snapshot.python_sources(repo, candidate, set()) if candidate else _offline_python_sources(repo)
-    targets = {path: _python_refs(path, content) for path, content in sources}
-    trees = [(candidate, new_py, *_dependency_graph(targets))]
-    if base:
-        # Reconstruct the baseline import graph using only changed blobs.
-        for c in manifest:
-            if c.new_path in new_py:
-                targets.pop(c.new_path, None)
-        for c in manifest:
-            if c.old_path and c.old_path.endswith(".py") and c.old_mode.startswith("100"):
-                targets[c.old_path] = _python_refs(c.old_path, contents[c.old_oid])
-        trees.append((base, old_py, *_dependency_graph(targets)))
-    return trees
+    if not candidate:
+        targets = {path: _python_refs(path, content) for path, content in _offline_python_sources(repo)}
+        return [(candidate, new_py, *_dependency_graph(targets))]
+
+    interpreter = _interpreter_key()
+    t_digest = tool_digest or _tool_digest()
+    c_tree = candidate_tree or snapshot.tree_id(repo, candidate)
+    if not base:
+        cand_snap, _ = _load_or_build_tree_snapshot(
+            repo, candidate, c_tree, interpreter, t_digest, cache_dir,
+        )
+        return [(candidate, new_py, cand_snap.modules, cand_snap.reverse, cand_snap.unparsed)]
+
+    b_tree = base_tree or snapshot.tree_id(repo, base)
+    base_snap, base_prov = _load_or_build_tree_snapshot(
+        repo, base, b_tree, interpreter, t_digest, cache_dir,
+    )
+    if c_tree == b_tree:
+        cand_snap = base_snap
+    else:
+        direct_cand_key = ("direct", interpreter, t_digest, c_tree)
+        c_found, cached_cand = _lru_get(_TREE_SNAPSHOT_CACHE, direct_cand_key)
+        if not c_found and base_prov != "direct":
+            c_key = (base_prov, interpreter, t_digest, c_tree)
+            c_found, cached_cand = _lru_get(_TREE_SNAPSHOT_CACHE, c_key)
+        else:
+            c_key = direct_cand_key
+        if c_found and cached_cand is not None:
+            cand_snap = cached_cand
+        else:
+            removed_paths: Set[str] = set()
+            updated_entries: Dict[str, Tuple[str, Optional[Tuple[str, ...]]]] = {}
+            for c in manifest:
+                if c.old_path and c.old_path.endswith(".py") and c.old_mode.startswith("100"):
+                    removed_paths.add(c.old_path)
+            for c in manifest:
+                if c.new_path and c.new_path.endswith(".py") and c.new_mode.startswith("100"):
+                    removed_paths.discard(c.new_path)
+                    refs = _cached_python_refs(
+                        t_digest, c.new_path, c.new_oid, contents[c.new_oid],
+                        interpreter=interpreter,
+                    )
+                    updated_entries[c.new_path] = (c.new_oid, refs)
+            cand_snap = _derive_delta_snapshot(base_snap, c_tree, removed_paths, updated_entries)
+            _lru_put(_TREE_SNAPSHOT_CACHE, c_key, cand_snap, _TREE_SNAPSHOT_CACHE_MAX)
+    return [
+        (candidate, new_py, cand_snap.modules, cand_snap.reverse, cand_snap.unparsed),
+        (base, old_py, base_snap.modules, base_snap.reverse, base_snap.unparsed),
+    ]
 
 
 def match_file_buckets(rel_path: str, policy: dict) -> List[str]:
@@ -3309,17 +4160,20 @@ def _tool_digest():
 
 
 def run_gatekeeper(repo_dir: Path, base_ref: Optional[str], files: Optional[List[str]], policy: dict,
-                   max_complexity: int, enable_reverse_dep: bool, *, candidate_ref=None, workload_id=None):
+                   max_complexity: int, enable_reverse_dep: bool, *, candidate_ref=None, workload_id=None,
+                   cache_dir: Optional[Path] = None):
     repo = repo_dir.resolve(strict=True)
     policy = effective_policy(policy)
-    base = candidate = None
+    tool_digest = _tool_digest()
+    base = candidate = base_tree = candidate_tree = None
     manifest, comparisons, coverage_errors = [], [], []
     complexity_by_scope: Counter[str] = Counter()
     increases = {}
     new_py, old_py, contents = set(), set(), {}
     if base_ref:
-        base = snapshot.commit_id(repo, base_ref)
-        candidate = snapshot.commit_id(repo, candidate_ref or "HEAD")
+        base, base_tree, candidate, candidate_tree = snapshot.resolve_commit_and_tree(
+            repo, base_ref, candidate_ref or "HEAD"
+        )
         if candidate_ref is None and snapshot.git(repo, "status", "--porcelain=v1", "-z",
                                                   "--untracked-files=normal", "--ignore-submodules=none"):
             raise ValueError("工作区存在未提交改动。请固定候选提交，或用 --files 做离线检查")
@@ -3337,7 +4191,7 @@ def run_gatekeeper(repo_dir: Path, base_ref: Optional[str], files: Optional[List
             for path, mode, oid in ((c.old_path, c.old_mode, c.old_oid), (c.new_path, c.new_mode, c.new_oid)):
                 if path and mode in {"120000", "160000"}:
                     coverage_errors.append(f"变更涉及符号链接或子模块，源码覆盖不完整 {path}")
-                if supported(path, mode):
+                if supported(path, mode) or (path and mode.startswith("100") and path.endswith(".py")):
                     wanted.add(oid)
         contents = dict(snapshot.blobs(repo, wanted))
         for c in manifest:
@@ -3422,7 +4276,11 @@ def run_gatekeeper(repo_dir: Path, base_ref: Optional[str], files: Optional[List
     existing = {(f.file, f.line, f.rule_id, f.message) for fs, _, _, _ in comparisons for f in fs}
     if not candidate:
         new_py = {path for path in touched if path.endswith(".py")}
-    trees = _dependency_trees(repo, candidate, base, new_py, old_py, manifest, contents)
+    trees = _dependency_trees(
+        repo, candidate, base, new_py, old_py, manifest, contents,
+        base_tree=base_tree, candidate_tree=candidate_tree,
+        tool_digest=tool_digest, cache_dir=Path(cache_dir) if cache_dir is not None else None,
+    )
     route, findings, consumers, newly_reachable = _route_from_graphs(
         touched, policy, enable_reverse_dep, trees, auxiliary_benchmarks, test_paths)
     if candidate:
@@ -3502,7 +4360,7 @@ def run_gatekeeper(repo_dir: Path, base_ref: Optional[str], files: Optional[List
     report.added_test_branch_complexity = max(complexity_by_scope["tests"], 0)
     report.added_benchmark_branch_complexity = max(complexity_by_scope["benchmarks"], 0)
     report.policy_sha256 = _digest(policy)
-    report.gate_sha256 = _tool_digest()
+    report.gate_sha256 = tool_digest
     report.verification_id = _digest([base, candidate, workload_id, report.policy_sha256, report.gate_sha256,
                                       enable_reverse_dep, max_complexity])
     report.changes = [asdict(c) for c in manifest]
@@ -3522,6 +4380,7 @@ def main() -> None:
     parser.add_argument("--max-complexity", type=int, default=12)
     parser.add_argument("--no-reverse-dep", action="store_true")
     parser.add_argument("--workload-id", help="可信工作负载或 runspec 的版本指纹")
+    parser.add_argument("--cache-dir", type=Path, help="内容寻址依赖图缓存目录（不修改目标仓库）")
     args = parser.parse_args()
     try:
         overrides = json.loads(args.policy.read_bytes()) if args.policy else {}
@@ -3533,7 +4392,8 @@ def main() -> None:
                 raise ValueError("global_guards 必须是 JSON 对象")
             guards["allowed_scope"] = args.allowed_scope
         report = run_gatekeeper(args.repo, args.base_ref, args.files, overrides, args.max_complexity,
-                                not args.no_reverse_dep, candidate_ref=args.candidate_ref, workload_id=args.workload_id)
+                                not args.no_reverse_dep, candidate_ref=args.candidate_ref,
+                                workload_id=args.workload_id, cache_dir=args.cache_dir)
         result = asdict(report)
         rc = 1 if report.block_count else 0 if report.passed else 2
     except (OSError, ValueError, RecursionError, re.error, OverflowError, SyntaxError) as exc:

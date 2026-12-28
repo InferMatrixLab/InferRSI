@@ -7,7 +7,7 @@ from subprocess import CalledProcessError
 from inferrsi.box.protocol import BoxError
 
 from .. import evaluator
-from ..executor import execute_service_attempt
+from ..evaluator.service_evidence import service_round_choice
 from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
 from ..executor.serving._plan import (
     is_private_service_snapshot,
@@ -27,14 +27,13 @@ from ..executor.serving.box_search import (
     qualified_runtime_box_adapter,
 )
 from ..records.atomic_json import atomic_write_json
+from . import _service_stages
 
 
 def execute(
     root, directory, plan, state, pending, deadline, *,
     caller_lock_path=None, session_lock_factory=None, progress=None,
 ):
-    from ._state import _service_round_choice
-
     def _session_lock():
         return session_lock_factory() if session_lock_factory is not None else nullcontext()
 
@@ -71,7 +70,7 @@ def execute(
     def run(proxy, owner, *, resident_cold=False):
         keep_alive = require_recovery = False
         try:
-            result = execute_service_attempt(
+            result = _service_stages.execute_attempt(
                 root, directory, plan, pending, deadline, managed_search=proxy,
                 resident_cold=resident_cold, progress=progress,
             )
@@ -92,8 +91,11 @@ def execute(
                 record = {**pending, "execution": result, "assessment": result["assessment"]}
                 selected = (
                     record["assessment"]["verdict"] == "PASS"
-                    and not evaluator.service_settlement_reason(root, plan, state, record)
-                    and _service_round_choice(plan, state, record)[1]
+                    and not evaluator.service_settlement_reason(
+                        root, plan, state, record, operator=_service_stages.operator_verifier(plan),
+                        task_checks=(pending.get("pre_check") or {}).get("task_checks", ()),
+                    )
+                    and service_round_choice(plan, record, state["best"])[1]
                 )
                 if selected or not resident_cold:
                     try:
@@ -158,7 +160,7 @@ def execute(
                 "cleanup_verified": False,
                 "box_fallback": fallback,
             }
-        result = execute_service_attempt(
+        result = _service_stages.execute_attempt(
             root, directory, plan, pending, deadline, progress=progress,
         )
         return {**result, "box_fallback": fallback}

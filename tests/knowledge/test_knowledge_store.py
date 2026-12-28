@@ -341,7 +341,7 @@ def test_workspace_location_and_symlinks(tmp_path):
         store_at(tmp_path / "not-authorized-or-created")
     for skill_root in (ROOT, None):
         with pytest.raises(ValueError, match="outside read-only"):
-            KnowledgeStore(REPO / "evidence", skill_root=skill_root)
+            KnowledgeStore(REPO / "trace/evidence", skill_root=skill_root)
     with pytest.raises(ValueError, match="outside read-only"):
         KnowledgeStore(Path(inferrsi.__file__).parent / "knowledge" / "data", skill_root=None)
     target = tmp_path / "target"
@@ -373,7 +373,7 @@ assert not (export / ".git").exists()
 assert (export / "pyproject.toml").is_file()
 for skill_root in (export / "src/inferrsi/knowledge/data/skill_library", None):
     try:
-        KnowledgeStore(export / "evidence", skill_root=skill_root)
+        KnowledgeStore(export / "trace/evidence", skill_root=skill_root)
     except ValueError as exc:
         assert "outside read-only sources" in str(exc), exc
     else:
@@ -392,10 +392,10 @@ metadata = {
 }
 content = {"export-candidate/SKILL.md": b"Body"}
 store.create(Bundle(metadata, content, {}))
-held = "ascend-operator-profiling"
+held = "ascend-operator-tuning"
 root = export / "src/inferrsi/knowledge/data/skill_library"
 assert not (root / "systems/platforms/ascend" / held / "SKILL.md").exists()
-reserved = "inferrsi.ascend.skills.ascend_operator_profiling"
+reserved = "inferrsi.ascend.skills.ascend_performance_analysis"
 try:
     store.create(Bundle({**metadata, "id": reserved}, content, {}))
 except IdentityError as exc:
@@ -403,7 +403,7 @@ except IdentityError as exc:
 else:
     raise AssertionError("the exported package lost ownership of a registered Skill")
 assert store.identities() == ["export-candidate"]
-assert not any(path.suffix == ".sqlite3" for path in (export / "evidence").iterdir())
+assert not any(path.suffix == ".sqlite3" for path in (export / "trace/evidence").iterdir())
 """
 
 
@@ -487,7 +487,7 @@ def test_operations_leave_sources_evidence_and_matrices_unchanged(tmp_path):
         ROOT,
         REPO / "src" / "inferrsi" / "knowledge" / "data",
         REPO / "src" / "inferrsi" / "resources" / "repo_packs",
-        REPO / "evidence",
+        REPO / "trace/evidence",
         REPO / "docs" / "reference-matrix.md",
         REPO / "docs" / "searchspace-matrix.md",
     ]

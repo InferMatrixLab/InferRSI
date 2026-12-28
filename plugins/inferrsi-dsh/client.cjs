@@ -38,7 +38,7 @@ function removeReceipt(records, sessionId, connectionId) {
 
 const styles = `
 .irsi-open { font: inherit; padding: 5px 10px; border: 1px solid color-mix(in srgb, currentColor 20%, transparent); border-radius: 7px; background: transparent; color: inherit; cursor: pointer; }
-.irsi-dialog { width: min(720px, calc(100vw - 28px)); max-height: calc(100dvh - 40px); padding: 0; border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: 14px; background: Canvas; color: CanvasText; color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
+.irsi-dialog { -webkit-app-region: no-drag; width: min(720px, calc(100vw - 28px)); max-height: calc(100dvh - 40px); padding: 0; border: 1px solid color-mix(in srgb, CanvasText 20%, transparent); border-radius: 14px; background: Canvas; color: CanvasText; color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; }
 .irsi-dialog::backdrop { background: #0008; }
 .irsi-dialog * { box-sizing: border-box; }
 .irsi-dialog header { display: flex; justify-content: space-between; align-items: start; gap: 16px; padding: 20px 22px 12px; }

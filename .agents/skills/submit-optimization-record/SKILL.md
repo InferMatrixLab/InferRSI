@@ -18,8 +18,8 @@ no consent to export a trace, open a feedback PR or archive a campaign.
 
 - For the redacted trace of one completed, failed, or interrupted run,
   [submit a run record](#prepare-a-local-record) under
-  `evidence/records/<record-id>/` using the
-  [record format](../../../evidence/records/README.md).
+  `trace/evidence/records/<record-id>/` using the
+  [record format](../../../trace/evidence/records/README.md).
 - For reusable guidance on a task,
   [submit a prompt case](#prepare-and-submit-a-prompt-case) under
   `docs/guides/prompt-cases/`. A run export is optional.
@@ -111,7 +111,7 @@ From that worktree, stage and inspect:
 
 ```bash
 python tools/evidence/submit_optimization_record.py stage <scratch-dir>/<record-id>
-git diff --cached -- evidence/records/<record-id>
+git diff --cached -- trace/evidence/records/<record-id>
 python tools/evidence/submit_optimization_record.py review <record-id> \
   --agent-attribution "<actual agent attribution>"
 ```

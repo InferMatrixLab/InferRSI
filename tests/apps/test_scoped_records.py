@@ -67,9 +67,11 @@ def test_find_uses_only_scoped_hits_and_read_rechecks_at_the_deadline(
         assert not capsys.readouterr().out
 
 
+@pytest.mark.parametrize("modes", ["0", "1"])
 def test_workswarm_native_round_trip_uses_the_shared_parser_and_preserves_visible_bytes(
-    installed, capsys, monkeypatch,
+    installed, capsys, monkeypatch, modes,
 ):
+    monkeypatch.setenv("INFERRSI_WORKSWARM_OPERATION_MODES", modes)
     request, _ = installed
     clock = [NOW]
     monkeypatch.setattr(records, "_now", lambda: clock[0])
@@ -86,6 +88,7 @@ def test_workswarm_native_round_trip_uses_the_shared_parser_and_preserves_visibl
     paths = []
 
     def launcher(args):
+        assert (args[:3] == ["plugin", "invoke", "standalone_local"]) == (modes == "1")
         if "--conditions" in args:
             paths.append(Path(args[args.index("--conditions") + 1]))
         assert main(args) == 0

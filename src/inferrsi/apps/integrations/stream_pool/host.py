@@ -15,8 +15,10 @@ def verify_isolation(environment, session, timeout):
     return observer.controls(environment, session, timeout)
 
 
-def replay(environment, session, source, probe, model, timeout, cases, expected, settings):
+def replay(environment, session, source, probe, model, timeout, cases, expected, settings,
+           *, coverage_deadline=None):
     return observer.observe(
         environment, session, source, probe, model, timeout,
-        partial(admission.check, cases=cases, expected=expected), expected["files"], settings,
+        partial(admission.check, cases=cases, expected=expected,
+                coverage_deadline=coverage_deadline), expected["files"], settings,
     )

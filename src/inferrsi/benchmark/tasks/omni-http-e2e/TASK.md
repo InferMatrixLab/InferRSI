@@ -13,7 +13,12 @@ inferrsi benchmarks run omni-http-e2e --help
 `measure-snapshot` emits metrics and the configured per-scenario comparison.
 `observe-snapshot` emits the benchmark metrics for one snapshot. Use it when
 a caller owns the baseline comparison and independent repetitions.
-`validate-snapshot` verifies upstream pytest collection. With a frozen
+`validate-snapshot` runs after sampling each side of a sequential project.
+It reads that attempt's measurement receipts for the frozen number of
+repetitions and verifies request completion for every case. Seed-TTS also
+requires full WER and speaker similarity coverage and compares both scores
+with the committed baseline. Image accuracy runs separately at final retest.
+Missing evidence prevents acceptance. With a frozen
 `diagnostic-profiling.json`, `profile-snapshot` runs a separate diagnostic
 replay and emits an operator summary. See the
 [project session integration](../../../../../tests/e2e/task/README.md) for

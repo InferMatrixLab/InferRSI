@@ -203,10 +203,13 @@ Before generating a new candidate, consult:
    Test, not as pending wins.
 
 5. **Median of many requests**: on a short image gate, one or three requests
-   leave the median inside the run-to-run spread. Take a fixed N (default 30 on
-   a cheap gate; declare a smaller N only for an expensive large canvas) and
-   judge that median. A single cold first request does not decide it. Do not
-   treat the max-min of those N as the uncertainty of the median.
+   leave the median inside the run-to-run spread. Freeze N in the gate inputs
+   before Round 1 (examples: 30 on a cheap gate, 5 on an expensive large canvas)
+   and judge that median. The declared N is the requirement. A lane or joint
+   pass also has to clear the frozen `min_improvement_pct`; a strictly faster
+   median below that floor does not pass. A single cold first request does not
+   decide it. Do not treat the max-min of those N as the uncertainty of the
+   median.
 
 6. **Wrong device branch and host dispatch**: when the gate runs on one device
    class, a change that only touches another class's branch, or that only

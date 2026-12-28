@@ -108,7 +108,7 @@ inferrsi benchmarks run qwen4-35b-pd-decode-npu assess \
 本任务文档仅说明题包设计、离线 CPU 校验与硬件配置边界，**不**主张 Ascend A2 实机基线 qualification 或任何优化 `PASS` / 加速结论：
 
 - **离线 CPU 已验证范围**：CLI 发现与无设备库顶层导入、冻结策略、3 进程 1P1D 启动器就绪/端口冲突/进程组回收、SSE 时延与 `decode_span` 吞吐重算、P/D `/metrics` 防绕过与缺失指标 fail-closed、以及离线 `assess` 判定逻辑均由离线 CPU 单元测试覆盖。
-- **实机 Qualification 单独推进**：正式 Ascend A2 4 卡 1P1D 基线 qualification 与任意配对 AB/BA 优化结论须在目标硬件上基于本合同全新运行，并将脱敏后的逐请求原始证据与 `/metrics` 快照留存至对应 campaign 的 `evidence/<campaign-id>/`。
+- **实机 Qualification 单独推进**：正式 Ascend A2 4 卡 1P1D 基线 qualification 与任意配对 AB/BA 优化结论须在目标硬件上基于本合同全新运行，并将脱敏后的逐请求原始证据与 `/metrics` 快照留存至对应 campaign 的 `trace/evidence/<campaign-id>/`。
 - **未验证边界**：`a2` 4 卡实机组合目前尚无正式 qualification 证据；`a3`、`a5`（950DT / `w4a8-mxfp`）以及 `a2` 上超出 `524288` 的上下文配置默认 fail-closed 且在 `assess` 中返回 `INCONCLUSIVE`。
 
 ## 原生多轮迭代优化（`session start benchmark`）

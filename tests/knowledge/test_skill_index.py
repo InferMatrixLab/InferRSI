@@ -1,16 +1,19 @@
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from inferrsi.apps.cli import main
 from inferrsi.apps.cli.arguments import parser
-from inferrsi.knowledge.catalog import search_knowledge, skill_views
+from inferrsi.knowledge.catalog import list_knowledge, search_knowledge, skill_views
+from inferrsi.knowledge.knowledge_find import load_corpus
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from inferrsi.knowledge.skill_catalog import get_skill, skill_metadata, skill_records
 from inferrsi.resources.repository_packs import REPO_TYPES, repository_pack
+from tests.knowledge.pinned_library_fixtures import release_skill_index, stage_library_atom
 from tests.knowledge.skill_inventory import freeze_skills, skill_owners
 from tools.knowledge import build_skill_index as index_builder
 from tools.knowledge.build_skill_index import (
@@ -23,6 +26,42 @@ from tools.knowledge.build_skill_index import (
 
 PROJECT = Path(__file__).resolve().parents[2]
 ROOT = PROJECT / LIBRARY
+PUBLISHED_COMMON_MLX = {
+    "audit-h3-metal-fasth3-semantics", "audit-h3-runtime-residency",
+    "generation-cache-lifecycle", "lazy-evaluation-stream-lifetimes", "lithos-metal",
+}
+
+
+def test_pinned_release_registry_scopes_apple_skills(tmp_path):
+    # Release staging uses a verified Git original, independently of the development index.
+    registry = release_skill_index(PROJECT / "src/inferrsi/knowledge/atoms")
+    author = tmp_path / "author"
+    (author / "atoms").mkdir(parents=True)
+    raw = stage_library_atom(registry, author, tmp_path / "sources")
+    skills = json.loads(raw)["skills"]
+    assert {skills[name]["backend"] for name in PUBLISHED_COMMON_MLX} == {"mlx"}
+    for name in ("kernel-writing-guide", "model-sol-analysis"):
+        assert skills[name]["backend"] == "common"
+
+
+@pytest.mark.parametrize("backend", ["cuda", "ascend", "mlx", None])
+def test_apple_skill_scope_preserves_published_ids_and_portable_guides(backend):
+    # Check eligibility before ranking: a missing top-k hit alone doesn't prove exclusion.
+    corpus = load_corpus(kinds=("skill",), backend=backend)
+    names = {doc.identity for doc in corpus.documents}
+    expected = PUBLISHED_COMMON_MLX if backend in (None, "mlx") else set()
+    assert names & PUBLISHED_COMMON_MLX == expected
+    portable = {"kernel-writing-guide", "model-sol-analysis"}
+    assert portable <= names
+
+    records = list_knowledge(repo="inferrsi", backend=backend, limit=sys.maxsize)
+    ids = {record["id"]: record["backend"] for record in records}
+    for name in PUBLISHED_COMMON_MLX | portable:
+        published = "inferrsi.common.skills." + name.replace("-", "_")
+        if name in names:
+            assert ids[published] == ("mlx" if name in PUBLISHED_COMMON_MLX else "common")
+        else:
+            assert published not in ids
 
 
 def test_index_cli_reports_unsupported_git_before_reading_objects(monkeypatch, capsys):
@@ -75,7 +114,8 @@ def test_complete_index_retains_metadata_states_and_unknown_license(inventory):
         assert metadata == skill_metadata(ROOT, name)
         assert record["checkout_ref"] == f"checkout:{name}"
         assert record["backend"] == registry[name]["backend"]
-        assert record["id"] == f"inferrsi.{record['backend']}.skills.{name.replace('-', '_')}"
+        namespace = "common" if name in PUBLISHED_COMMON_MLX else record["backend"]
+        assert record["id"] == f"inferrsi.{namespace}.skills.{name.replace('-', '_')}"
         assert record["status"] == "imported"
         assert not record["verification"]["locally_verified"]
         assert record["index_type"] == "packaged-skill"
@@ -91,11 +131,9 @@ def test_complete_index_retains_metadata_states_and_unknown_license(inventory):
             **{f"{directory}/{path}": digest for path, digest in owner.items()},
         }
         assert metadata["status"] == "candidate"
-    profiling = next(r for r in records if r["title"] == "ascend-operator-profiling")
-    assert profiling["skill_metadata"]["license"] == "UNKNOWN"
-    assert profiling["skill_metadata"]["synced-commit"] == (
-        "ac5bbd2b4cf427d011874e11f8d1e8b1bef66eda"
-    )
+    titles = {r["title"] for r in records}
+    assert "ascend-operator-profiling" not in titles
+    assert "npu-skill-factory" not in titles
 
 
 def test_generated_index_matches_reviewed_sources_without_historical_git_objects(reviewed_library):
@@ -323,10 +361,10 @@ def test_index_cli_search_show_context_and_execution_boundary(capsys):
     ]) == 0
     records = json.loads(capsys.readouterr().out)
     assert records and all(record["repo"] == "inferrsi" for record in records)
-    identity = "inferrsi.ascend.skills.ascend_operator_profiling"
+    identity = "inferrsi.ascend.skills.ascend_performance_analysis"
     assert main(["knowledge", "show", identity]) == 0
     shown = json.loads(capsys.readouterr().out)
-    assert shown["skill_metadata"]["license"] == "UNKNOWN"
+    assert shown["skill_metadata"]["name"] == "ascend-performance-analysis"
     assert main(["context", "--id", "package:" + identity]) == 0
     context = capsys.readouterr().out
     assert identity in context and "not the original skill" in context

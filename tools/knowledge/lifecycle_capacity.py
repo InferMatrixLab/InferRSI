@@ -21,9 +21,19 @@ BASELINE_BYTES = {
     "source": 5_934_508, "derived": 7_753_128, "fixtures": 936_540,
     "evidence": 23_833_029, "external": 127_714_219, "installed": 25_145_279,
 }
-# Fixed ceilings for the first cutover. Recheck before switching and at first release.
+# Fixed ceilings. Fixtures and evidence match verified post-R3/R4A main totals
+# at ee781a22c; raised under #1519 (fixtures includes the 56,830 B R3 follow-up
+# archive) and reset under #1948 after removing 9 unused v0.3.4 snapshot
+# fixtures (38,081 B) and accepting approved historical replay fixtures.
+# Recheck before switching and at first release.
 # https://github.com/InferMatrixLab/InferRSI/issues/1393#issuecomment-7668682255
-LIMITS = {**BASELINE_BYTES, "source": 6_136_225, "fixtures": 987_224}
+# https://github.com/InferMatrixLab/InferRSI/issues/1948#issuecomment-8123368931
+LIMITS = {
+    **BASELINE_BYTES,
+    "source": 6_136_225,
+    "fixtures": 1_870_000,
+    "evidence": 24_506_434,
+}
 
 
 @dataclass

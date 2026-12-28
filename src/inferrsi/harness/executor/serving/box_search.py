@@ -41,9 +41,11 @@ from inferrsi.box.repos.vllm_common.config import parse_workload_payload
 from inferrsi.box.serving import exchange
 
 from ... import evaluator
+from ...evaluator import _s4_isolated, s4
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ...records.box_transactions import AttemptTransactions
+from .._private import command_prefix
 from ..candidates import members, private_git_environment
 from ..device_lease import DeviceLease, LeaseError
 from ..local_process import _normalize_drain_seconds, supervised_service
@@ -106,34 +108,40 @@ class _RegisteredProfile:
     rebuild = ()
     sizes = None
     release_old = False
+    drain_seconds = None
 
     def __post_init__(self):
         if self.native_serve is not None:
-            native = _parse_native_serve(self.native_serve)
+            raw_native = self.native_serve
+            has_pd = isinstance(raw_native, dict) and "pd" in raw_native
+            if has_pd and not self.is_compound:
+                raise ValueError("PD requires a compound Box profile")
+            native = _parse_native_serve(raw_native, allow_pd=has_pd)
             if native is None:
                 raise ValueError("Invalid registered native_serve configuration")
             topology = native["engine_args"]
-            tp = topology.get("tensor_parallel_size", 1)
-            pp = topology.get("pipeline_parallel_size", 1)
-            dp = topology.get("data_parallel_size", 1)
-            if (
-                any(type(size) is not int for size in (tp, pp, dp))
-                or tp < 1 or pp != 1 or dp != 1
-                or any(
-                    arg.split("=", 1)[0].replace("_", "-") in {
-                        "--tensor-parallel-size", "--pipeline-parallel-size",
-                        "--data-parallel-size",
-                        "-tp", "-pp", "-dp",
-                    }
-                    for arg in native["serve_args"]
-                )
-            ):
-                raise ValueError("Declare one native Box tensor-parallel group in engine_args")
-            if self.round_qualification and tp > 1 and (
-                not isinstance(self.workload_input, dict)
-                or self.workload_input.get("witness_policy") != "all_ranks"
-            ):
-                raise ValueError("Formal native Box requires an all-rank workload witness")
+            if not has_pd:
+                tp = topology.get("tensor_parallel_size", 1)
+                pp = topology.get("pipeline_parallel_size", 1)
+                dp = topology.get("data_parallel_size", 1)
+                if (
+                    any(type(size) is not int for size in (tp, pp, dp))
+                    or tp < 1 or pp != 1 or dp != 1
+                    or any(
+                        arg.split("=", 1)[0].replace("_", "-") in {
+                            "--tensor-parallel-size", "--pipeline-parallel-size",
+                            "--data-parallel-size",
+                            "-tp", "-pp", "-dp",
+                        }
+                        for arg in native["serve_args"]
+                    )
+                ):
+                    raise ValueError("Declare one native Box tensor-parallel group in engine_args")
+                if self.round_qualification and tp > 1 and (
+                    not isinstance(self.workload_input, dict)
+                    or self.workload_input.get("witness_policy") != "all_ranks"
+                ):
+                    raise ValueError("Formal native Box requires an all-rank workload witness")
             object.__setattr__(self, "native_serve", native)
 
     @property
@@ -145,12 +153,26 @@ class _RegisteredProfile:
         payload = asdict(self)
         if self.native_serve is None:
             del payload["native_serve"]
+        if payload.get("rebuild") == ():
+            payload.pop("rebuild", None)
+        if payload.get("sizes") is None:
+            payload.pop("sizes", None)
+        if payload.get("release_old") is False:
+            payload.pop("release_old", None)
+        if payload.get("drain_seconds") is None:
+            payload.pop("drain_seconds", None)
         return _profile_registration(payload)
 
     def supports(self, root, plan, parent, candidates, *, formal=False):
         settings = plan["evaluation_settings"]
         mode = settings.get("box_enrollment_mode", ENROLLMENT_REGISTERED)
         if mode != ENROLLMENT_REGISTERED:
+            return False
+        if (
+            self.native_serve is not None
+            and "pd" in self.native_serve
+            and (settings.get("box_zygote") or {}).get("enabled")
+        ):
             return False
         protocol = service_io.safe_path(root, parent["protocol_path"])
         configuration = (
@@ -237,6 +259,10 @@ class CompoundBoxSearchProfile(_RegisteredProfile):
     worker_check_evidence: bool = False
     round_qualification: str | None = None
     native_serve: dict | None = None
+    rebuild: tuple[str, ...] = ()
+    sizes: tuple[int, ...] | None = None
+    release_old: bool = False
+    drain_seconds: float | None = None
 
     is_compound = True
 
@@ -246,7 +272,18 @@ class CompoundBoxSearchProfile(_RegisteredProfile):
 
     def __post_init__(self):
         super().__post_init__()
+        if type(self.release_old) is not bool:
+            raise ValueError("release_old must be a bool")
+        object.__setattr__(self, "drain_seconds", _normalize_drain_seconds(self.drain_seconds))
         _validate_modules(self, attached=self.native_serve is None)
+        if self.native_serve is not None:
+            _validate_native_serve_roles(self.runtime_modules)
+        if self.native_serve is not None and "pd" in self.native_serve:
+            from .pd_search import validate_pd
+
+            validate_pd(self)
+        elif self.rebuild or self.sizes is not None or self.release_old:
+            raise ValueError("rebuild, sizes, and release_old require a PD native profile")
 
 
 @dataclass(frozen=True)
@@ -257,6 +294,9 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
 
     def __post_init__(self):
         _RegisteredProfile.__post_init__(self)
+        if type(self.release_old) is not bool:
+            raise ValueError("release_old must be a bool")
+        object.__setattr__(self, "drain_seconds", _normalize_drain_seconds(self.drain_seconds))
         _validate_modules(self, attached=False, allow_empty=True)
         native = self.native_serve
         if (
@@ -298,6 +338,12 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
         for package, directory in self.create_module_roots:
             if native["source_roots"].get(package) != "{candidate}/" + directory:
                 raise ValueError("New modules must use a qualified package root")
+        if "pd" in native:
+            from .pd_search import validate_pd
+
+            validate_pd(self)
+        elif self.rebuild or self.sizes is not None or self.release_old:
+            raise ValueError("rebuild, sizes, and release_old require a PD native adapter")
 
     def supports(self, root, plan, parent, candidates, *, formal=False):
         declared = plan["evaluation_settings"].get("box_adapter")
@@ -311,17 +357,25 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
         if not _safe_relative(path) or not path.endswith(".py"):
             return None
         source = Path(path)
+        nominated = None
         for package, raw in self.native_serve["source_roots"].items():
             relative = raw.removeprefix("{candidate}").lstrip("/")
             root = Path(relative)
             namesake = source == root / (package + ".py")
             if namesake and (root.name != package or not package_exists(root)):
-                return EnrolledModule(package, path)
+                nominated = EnrolledModule(package, path)
+                break
             if root.name == package and source.is_relative_to(root):
                 parts = source.relative_to(root).with_suffix("").parts
                 if parts[-1] != "__init__" and all(part.isidentifier() for part in parts):
-                    return EnrolledModule(".".join((package, *parts)), path)
-        return None
+                    nominated = EnrolledModule(".".join((package, *parts)), path)
+                    break
+        if nominated is not None and "pd" in self.native_serve:
+            from .pd_search import is_valid_pd_module
+
+            if not is_valid_pd_module(nominated.module, nominated.module_path, nominated.role):
+                return None
+        return nominated
 
 
 @dataclass(frozen=True)
@@ -391,10 +445,7 @@ class LocalBoxSearchSpec:
                 raise ValueError("control_plane must be native_http")
             if self.native_serve.get("drain", "quiesce") != "quiesce":
                 raise ValueError("native_http control_plane only supports drain='quiesce'")
-            if any(mod.role != "worker" for mod in self.runtime_modules):
-                raise ValueError(
-                    "native_http control_plane only supports worker role modules"
-                )
+            _validate_native_serve_roles(self.runtime_modules)
 
     @property
     def enrollment_mode(self) -> str:
@@ -494,6 +545,11 @@ def _validate_modules(spec, *, attached, allow_empty=False):
             raise ValueError("invalid companion test path or overlap with runtime code")
 
 
+def _validate_native_serve_roles(modules):
+    if any(mod.role != "worker" for mod in modules):
+        raise ValueError("native_http control_plane only supports worker role modules")
+
+
 def compound_module_fields(data):
     """Decode the enrollment fields shared by file, local-plan and resident profiles."""
     modules = data["modules"]
@@ -528,7 +584,7 @@ def compound_module_fields(data):
     }
 
 
-def _parse_native_serve(raw: object) -> dict | None:
+def _parse_native_serve(raw: object, *, allow_pd: bool = False) -> dict | None:
     if not isinstance(raw, dict):
         return None
     allowed = {
@@ -536,6 +592,8 @@ def _parse_native_serve(raw: object) -> dict | None:
         "engine_args", "serve_args", "env", "default_sampling_params",
         "workspace_on_pythonpath", "source_roots", "expected_versions",
     }
+    if allow_pd:
+        allowed.add("pd")
     if not set(raw).issubset(allowed):
         return None
     backend = raw.get("backend", "vllm")
@@ -584,6 +642,8 @@ def _parse_native_serve(raw: object) -> dict | None:
     for key in ("source_roots", "expected_versions"):
         if key in raw:
             parsed[key] = dict(raw[key])
+    if allow_pd and "pd" in raw:
+        parsed["pd"] = raw["pd"]
     return parsed
 
 
@@ -761,6 +821,18 @@ def runtime_box_round_adapter(data, *, conditions=None, protocol=None):
         if not isinstance(value, (tuple, list)) or any(not _nonempty_str(s) for s in value):
             raise ValueError(f"{name} must be a string list")
         raw[name] = tuple(value)
+    if "rebuild" in raw:
+        rebuild = raw["rebuild"]
+        if not isinstance(rebuild, (tuple, list)) or any(not _nonempty_str(s) for s in rebuild):
+            raise ValueError("rebuild must be a string list")
+        raw["rebuild"] = tuple(rebuild)
+    if "sizes" in raw and raw["sizes"] is not None:
+        sizes = raw["sizes"]
+        if not isinstance(sizes, (tuple, list)) or any(
+            type(item) is not int or item <= 0 for item in sizes
+        ):
+            raise ValueError("sizes must be a positive integer list")
+        raw["sizes"] = tuple(sizes)
     raw["create_module_roots"] = tuple(tuple(pair) for pair in roots)
     try:
         return RuntimeBoxRoundAdapter(**raw)
@@ -1233,7 +1305,11 @@ class ManagedBoxSearch:
             self._active_witnesses = self._witness_groups(affected, details["bindings"])
 
     def _rollback_for_cold(self, evidence, reason):
-        undo = self._receipt(evidence, "uninstall", self.box.uninstall(evidence["patch_id"]))
+        undo = self._receipt(
+            evidence,
+            "uninstall",
+            self.box.uninstall(evidence["patch_id"], **self._uninstall_kwargs(evidence)),
+        )
         if undo["patch_stack"] != self.parent_stack or undo["source_hashes"] != self.parent_hashes:
             raise BoxSearchError("Box uninstall did not restore the runtime parent")
         self._prove_parent(evidence, "source_after")
@@ -1303,6 +1379,8 @@ class ManagedBoxSearch:
         details = receipt["details"]
         failure = details.get("failure_diagnostics")
         excluded = {"source", "output", "failure_diagnostics"}
+        if self.formal:
+            excluded.update(("token_ids_sha256", "text_sha256"))
         if failure is not None:
             excluded.update(("reason", "commit_errors"))
         evidence[key]["details"] = {
@@ -1381,7 +1459,11 @@ class ManagedBoxSearch:
             if keep and not patch:
                 raise BoxSearchError("Cannot retain a round without a settled patch")
             if patch and not keep:
-                undo = self._receipt(evidence, "uninstall", self.box.uninstall(patch))
+                undo = self._receipt(
+                    evidence,
+                    "uninstall",
+                    self.box.uninstall(patch, **self._uninstall_kwargs(evidence)),
+                )
                 if undo["patch_stack"] != self.parent_stack or (
                     self.profile.is_compound and undo["source_hashes"] != self.parent_hashes
                 ):
@@ -1422,14 +1504,7 @@ class ManagedBoxSearch:
             self.formal and phase == "profile"
         ):
             return None
-        if requests is not None:
-            required = requests
-        elif phase == "warmup":
-            required = self.profile.warmup_requests
-        elif phase == "quality":
-            required = self.settings["quality"]["samples"]
-        else:
-            required = sum(row["requests"] for row in self.settings["scenarios"])
+        required = self._stage_requests(name, phase, requests)
         if phase == "warmup" and required == 0:
             return None
         if phase == "profile":
@@ -1445,6 +1520,36 @@ class ManagedBoxSearch:
         if reply != {"stage_id": stage_id}:
             raise BoxSearchError("invalid Box stage admission receipt")
         return stage_id, required
+
+    def _stage_requests(self, name, phase, requests):
+        if requests is not None:
+            return requests
+        if phase == "warmup":
+            return self.profile.warmup_requests
+        if phase == "quality":
+            return self.settings["quality"]["samples"]
+        if self._s4_measurement(name) and "isolated_mixed" in self.settings["sampling"]:
+            config = _s4_isolated.options(self.settings)
+            return len(_s4_isolated.KINDS) * _s4_isolated.capacity(config) + 1
+        return sum(row["requests"] for row in self.settings["scenarios"])
+
+    def _s4_measurement(self, name):
+        return name.startswith("measure-") and s4.counted_load(self.settings.get("sampling", {}))
+
+    def _s4_requests(self, name, document, limit):
+        """Keep the admission ceiling fixed and audit the entire drained S4 prefix."""
+        if not self._s4_measurement(name):
+            return None
+        sampling = self.settings["sampling"]
+        count = s4.request_count(sampling, document)
+        if type(count) is not int or not 0 < count <= limit or (
+            count < limit and "isolated_mixed" not in sampling and (
+                "s4" not in sampling or not self.formal or sampling["s4"]["stop"] != "enforce"
+                or document["s4"].get("interrupted") is not True
+            )
+        ):
+            raise BoxSearchError("Invalid S4 Box stage request count")
+        return count
 
     def finish_stage(self, scope, document, deadline, definition):
         self.require_owner()
@@ -1479,6 +1584,8 @@ class ManagedBoxSearch:
                     "verified": False,
                 })
             return
+        if doc_status == "completed":
+            required = self._s4_requests(definition["id"], document, required) or required
         claimed = document.get("box_requests")
         if (
             not isinstance(claimed, list) or len(claimed) != required
@@ -1886,6 +1993,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 data_parallel_size=plan["dp"], purpose=purpose, policy=policy,
                 parent_root=desired_parent_root, python_executable=zcfg["python_executable"],
                 env=plan["zygote_env"], use_watchdog_pipe=not session_scoped,
+                _isolation_prefix=command_prefix(plan["zygote_env"]),
                 idle_timeout_seconds=zcfg["idle_timeout_seconds"] if session_scoped else None,
                 lease_dir=getattr(self, "_lease_dir", None),
                 hbm_tolerance_mb=zcfg["hbm_tolerance_mb"],
@@ -2284,15 +2392,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             install_kwargs["release_old"] = True
         self._activate(workspace, expected, pending, evidence, started, **install_kwargs)
         if self.formal:
-            workers = self._workers()
-            details = evidence["check"]["details"]
-            if any(
-                details["participants"].get(f"workers/rank{worker['rank']}", {}).get("pid")
-                != worker["pid"]
-                for worker in workers
-            ) or (len(workers) > 1 and details.get("witness_policy") != "all_ranks"):
-                raise BoxSearchError("Native Box check did not prove the launched worker ranks")
-            evidence["workers"] = workers
+            self._verify_formal_check_workers(evidence)
         self._stage_identity = self.box.identity
         if isinstance(self.profile, RuntimeBoxRoundAdapter):
             evidence["measurement_instrumentation"] = self._set_witness_instrumentation(False)
@@ -2332,6 +2432,17 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             {key: worker[key] for key in ("rank", "pid", "device")}
             for worker in self._lab.startup["workers"]
         ]
+
+    def _verify_formal_check_workers(self, evidence):
+        workers = self._workers()
+        details = evidence["check"]["details"]
+        if any(
+            details["participants"].get(f"workers/rank{worker['rank']}", {}).get("pid")
+            != worker["pid"]
+            for worker in workers
+        ) or (len(workers) > 1 and details.get("witness_policy") != "all_ranks"):
+            raise BoxSearchError("Native Box check did not prove the launched worker ranks")
+        evidence["workers"] = workers
 
     def require_owner(self):
         super().require_owner()
@@ -2484,16 +2595,9 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             raise BoxSearchError("native HTTP Box profiler is still active before stage")
         if self.box is None or self.box.identity != self._stage_identity:
             raise BoxSearchError("native Box activation identity drifted before stage")
-        if requests is not None:
-            required = requests
-        elif profiling:
-            required = 0
-        elif phase == "warmup":
-            required = self.profile.warmup_requests
-        elif phase == "quality":
-            required = self.settings["quality"]["samples"]
-        else:
-            required = sum(row["requests"] for row in self.settings["scenarios"])
+        if profiling and requests is None:
+            requests = 0
+        required = self._stage_requests(name, phase, requests)
         if phase == "warmup" and required == 0:
             return None
         stage_id = uuid4().hex
@@ -2550,39 +2654,56 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             expected_activation = self._stage_identity.activation_id
             stage_finish = getattr(self._lab, "finish_inference_stage", None)
             doc_status = document.get("status") if isinstance(document, dict) else None
-            if doc_status != "completed":
-                if stage_owned:
-                    if not callable(stage_finish):
-                        raise BoxSearchError("missing native HTTP Box stage cleanup handler")
-                    try:
-                        settled = stage_finish(stage_id, check_deadline)
-                    except (BoxError, OSError, TimeoutError) as error:
-                        raise BoxSearchError(
-                            f"native HTTP Box stage cleanup failed: {error}"
-                        ) from error
-                    if settled is None:
-                        raise BoxSearchError(
-                            "native HTTP Box stage cleanup did not close the active stage"
-                        )
-                audit = {
-                    "stage": stage_name,
-                    "stage_id": stage_id,
-                    "activation_id": expected_activation,
-                    "mode": "native_vllm_pause",
-                    "control_plane": "native_http",
-                    "stage_status": doc_status,
-                    "verified": False,
-                }
-                definition["box_request_audit"] = audit
-                if self._current_evidence is not None:
-                    self._current_evidence["drain_window_verification"]["stages"].append(audit)
-                return
-            if not stage_owned or not callable(stage_finish):
+            audit = {
+                "stage": stage_name,
+                "stage_id": stage_id,
+                "activation_id": expected_activation,
+                "mode": "native_vllm_pause",
+                "control_plane": "native_http",
+                "verified": False,
+            }
+            measured = self._s4_measurement(stage_name)
+            if not stage_owned and doc_status == "completed":
                 raise BoxSearchError(
                     "missing native HTTP Box stage-owned request-count evidence"
                 )
-            completed_requests_delta = stage_finish(stage_id, check_deadline)
-            if completed_requests_delta is None or completed_requests_delta < required:
+            if stage_owned:
+                if not callable(stage_finish):
+                    raise BoxSearchError("missing native HTTP Box stage cleanup handler")
+                try:
+                    completed_requests_delta = stage_finish(
+                        stage_id, check_deadline, **({"audit": audit} if measured else {})
+                    )
+                except (BoxError, OSError, TimeoutError) as error:
+                    raise BoxSearchError(
+                        f"native HTTP Box stage cleanup failed: {error}"
+                    ) from error
+                if completed_requests_delta is None:
+                    raise BoxSearchError(
+                        "native HTTP Box stage cleanup did not close the active stage"
+                    )
+                if measured or doc_status == "completed":
+                    audit["completed_requests_delta"] = completed_requests_delta
+            definition["box_request_audit"] = audit
+            if self._current_evidence is not None:
+                dwv = self._current_evidence["drain_window_verification"]
+                dwv["stages"].append(audit)
+                if measured:
+                    dwv["verified"] = False
+            if doc_status != "completed":
+                audit["stage_status"] = doc_status
+                return
+            s4_count = self._s4_requests(stage_name, document, required)
+            if s4_count is not None:
+                required = s4_count
+                audit["requests_required"] = required
+                for key, expected in (
+                    ("admitted_requests_delta", required), ("completed_requests_delta", required),
+                    ("failed_requests_delta", 0), ("in_flight", 0),
+                ):
+                    if type(audit.get(key)) is not int or audit[key] != expected:
+                        raise BoxSearchError(f"S4 Box stage differs from proxy counter: {key}")
+            if completed_requests_delta < required:
                 raise BoxSearchError(
                     "incomplete native HTTP Box stage request count on stage-owned proxy counter"
                 )
@@ -2599,25 +2720,18 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                         "incomplete native HTTP Box stage request count on /metrics"
                     )
                 metrics_delta = metrics_after - metrics_before
+                if s4_count is not None and metrics_delta != s4_count:
+                    raise BoxSearchError("S4 Box stage request count differs from /metrics")
             counter_source = (
                 "proxy_stage+metrics" if metrics_delta is not None else "proxy_stage"
             )
-            audit = {
-                "stage": stage_name,
-                "stage_id": stage_id,
-                "activation_id": expected_activation,
-                "mode": "native_vllm_pause",
-                "control_plane": "native_http",
-                "counter_source": counter_source,
-                "requests_required": required,
-                "completed_requests_delta": completed_requests_delta,
-                "metrics_delta": metrics_delta,
-                "verified": True,
-            }
-            definition["box_request_audit"] = audit
+            audit.update(
+                counter_source=counter_source,
+                requests_required=required,
+                metrics_delta=metrics_delta,
+                verified=True,
+            )
             if self._current_evidence is not None:
-                dwv = self._current_evidence["drain_window_verification"]
-                dwv["stages"].append(audit)
                 dwv["verified"] = True
         finally:
             if getattr(self, "_active_profile_stage_id", None) == stage_id:
@@ -2887,10 +3001,15 @@ def execute_service_search(
             else:
                 candidates = tuple(admitted)
         local = settings.get("box_local_spec")
-        native = local.get("native_serve") if isinstance(local, dict) else None
-        pd_requested = isinstance(native, dict) and "pd" in native
+        local_native = local.get("native_serve") if isinstance(local, dict) else None
+        profile_native = getattr(profile, "native_serve", None)
+        pd_requested = (
+            (isinstance(local_native, dict) and "pd" in local_native)
+            or (isinstance(profile_native, dict) and "pd" in profile_native)
+        )
         if pd_requested and (
-            fallback_reason or resident_enabled or not isinstance(selected_spec, LocalBoxSearchSpec)
+            fallback_reason
+            or not isinstance(selected_spec, (LocalBoxSearchSpec, CompoundBoxSearchProfile))
             or (settings.get("box_zygote") or {}).get("enabled")
         ):
             result["fallback_reason"] = fallback_reason or "incompatible_pd_profile"
@@ -2942,6 +3061,10 @@ def execute_service_search(
                 instance_id=proxy.start_identity.instance_id,
                 lease_id=proxy.start_identity.lease_id,
             )
+            if pd_requested:
+                from .pd_search import pd_devices_map
+
+                result["pd_devices"] = pd_devices_map(selected_spec.native_serve["pd"])
             if isinstance(selected_spec, _RegisteredProfile):
                 result.update(
                     profile=selected_spec.registration,
@@ -2987,14 +3110,12 @@ def execute_service_search(
                 result["cleanup_verified"] = False
                 raise BoxSearchError("resident Box retirement is unverified")
             if pd_requested:
-                from .pd_search import ManagedPDSearch
+                from .pd_search import ManagedPDSearch, pd_devices_map, pd_lease_devices
 
                 managed = ManagedPDSearch(directory, selected_spec, settings, cancellation)
                 pd = selected_spec.native_serve["pd"]
-                result["pd_devices"] = {s: pd[s]["devices"] for s in ("prefill", "decode")}
-                guard = lease.guard_many(
-                    f"npu-{i}" for devices in result["pd_devices"].values() for i in devices
-                )
+                result["pd_devices"] = pd_devices_map(pd)
+                guard = lease.guard_many(pd_lease_devices(pd))
             elif selected_spec.native_serve is not None:
                 managed = NativeVllmBoxSearch(
                     directory,

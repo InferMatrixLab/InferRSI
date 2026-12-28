@@ -163,6 +163,63 @@ class _ManagedGraphTarget:
     allow_shared_initial_pool: bool = False
 
 
+def _resolve_graph_update_mode():
+    """Return ``(use_updatable_graph_fn, updatable_graph_cls)`` for this vllm_ascend build.
+
+    Older vllm_ascend builds expose ``vllm_ascend.utils.use_updatable_graph(backend_cls)``
+    to select between global ``GraphParams`` and self-contained ``UpdatableGraph`` instances.
+    Newer builds removed ``use_updatable_graph`` and ``get_graph_params`` once V2 ACLGraph
+    managers switched unconditionally to ``vllm_ascend.compilation.updatable_graph.UpdatableGraph``.
+    """
+    ascend_utils = sys.modules.get("vllm_ascend.utils")
+    if ascend_utils is None:
+        try:
+            import vllm_ascend.utils as ascend_utils
+        except ImportError as exc:
+            raise BoxError(
+                "restart_required", "vllm_ascend.utils is unavailable for ACLGraph admission"
+            ) from exc
+
+    use_updatable = getattr(ascend_utils, "use_updatable_graph", _MISSING)
+    if use_updatable is not _MISSING:
+        if callable(use_updatable):
+            return use_updatable, None
+        raise BoxError(
+            "restart_required", "vllm_ascend.utils.use_updatable_graph must be callable"
+        )
+
+    updatable_mod = sys.modules.get("vllm_ascend.compilation.updatable_graph")
+    if updatable_mod is None:
+        try:
+            import vllm_ascend.compilation.updatable_graph as updatable_mod
+        except ImportError as exc:
+            raise BoxError(
+                "restart_required",
+                "vllm_ascend exposes neither use_updatable_graph nor UpdatableGraph",
+            ) from exc
+    updatable_graph_cls = getattr(updatable_mod, "UpdatableGraph", _MISSING)
+    if updatable_graph_cls is _MISSING:
+        raise BoxError(
+            "restart_required",
+            "vllm_ascend exposes neither use_updatable_graph nor UpdatableGraph",
+        )
+    if not isinstance(updatable_graph_cls, type):
+        raise BoxError(
+            "restart_required",
+            "vllm_ascend.compilation.updatable_graph.UpdatableGraph must be a class",
+        )
+    return None, updatable_graph_cls
+
+
+def _all_updatable_graphs(manager: Any, updatable_graph_cls: type) -> bool:
+    graphs = getattr(manager, "graphs", None)
+    return (
+        isinstance(graphs, dict)
+        and bool(graphs)
+        and all(isinstance(graph, updatable_graph_cls) for graph in graphs.values())
+    )
+
+
 class AscendGraphEngine:
     def __init__(
         self,
@@ -175,9 +232,9 @@ class AscendGraphEngine:
         from vllm.config import CUDAGraphMode, set_current_vllm_config
         from vllm.v1.worker.gpu.cudagraph_utils import ModelCudaGraphManager
         from vllm.v1.worker.gpu.model_states.interface import ModelState
-        from vllm_ascend.compilation.acl_graph import get_graph_params
-        from vllm_ascend.utils import use_updatable_graph
-        from vllm_ascend.worker.v2.aclgraph_utils import _get_graph_update_backend
+
+        use_updatable_graph, updatable_graph_cls = _resolve_graph_update_mode()
+        self._updatable_graph_cls = updatable_graph_cls
 
         self.backend = backend
         self.worker = worker
@@ -209,6 +266,7 @@ class AscendGraphEngine:
                     CUDAGraphMode,
                     cuda_graph_manager_cls,
                     use_updatable_graph,
+                    updatable_graph_cls,
                 )
             )
         prospective_managers = [
@@ -240,10 +298,32 @@ class AscendGraphEngine:
         ):
             raise BoxError("restart_required", "Box requires plain V2 FULL_DECODE_ONLY ACLGraph")
 
-        with set_current_vllm_config(worker.vllm_config):
-            backend_cls = _get_graph_update_backend(self.runner.attn_groups)
-            uses_global_params = not use_updatable_graph(backend_cls)
-        params = get_graph_params() if uses_global_params else None
+        if use_updatable_graph is None:
+            assert updatable_graph_cls is not None
+            if not _all_updatable_graphs(manager, updatable_graph_cls):
+                raise BoxError(
+                    "restart_required",
+                    "Box requires UpdatableGraph instances when use_updatable_graph is absent",
+                )
+            uses_global_params = False
+        else:
+            from vllm_ascend.worker.v2.aclgraph_utils import _get_graph_update_backend
+
+            with set_current_vllm_config(worker.vllm_config):
+                backend_cls = _get_graph_update_backend(self.runner.attn_groups)
+                uses_global_params = not use_updatable_graph(backend_cls)
+        params = None
+        if uses_global_params:
+            acl_graph_mod = sys.modules.get("vllm_ascend.compilation.acl_graph")
+            if acl_graph_mod is None:
+                try:
+                    import vllm_ascend.compilation.acl_graph as acl_graph_mod
+                except ImportError as exc:
+                    raise BoxError(
+                        "restart_required", "ACLGraph attention parameters are unavailable"
+                    ) from exc
+            get_graph_params = getattr(acl_graph_mod, "get_graph_params", None)
+            params = get_graph_params() if callable(get_graph_params) else None
         if uses_global_params and params is None:
             raise BoxError("restart_required", "ACLGraph attention parameters are unavailable")
         self.none_mode = CUDAGraphMode.NONE
@@ -458,7 +538,8 @@ class AscendGraphEngine:
         extra_targets: Iterable[Any],
         cuda_graph_mode: Any,
         cuda_graph_manager_cls: Any,
-        use_updatable_graph_fn: Callable[[Any], bool],
+        use_updatable_graph_fn: Callable[[Any], bool] | None,
+        updatable_graph_cls: type | None = None,
     ) -> tuple[_ManagedGraphTarget, ...]:
         speculator = getattr(self.runner, "speculator", None)
         if speculator is None:
@@ -548,15 +629,27 @@ class AscendGraphEngine:
                 return ()
             seen_managers.append(mgr)
 
-        from vllm_ascend.compilation import acl_graph as acl_graph_mod
-
-        attn_backend = getattr(speculator, "attn_backend", None)
-        uses_global_params = not (
-            attn_backend is not None and bool(use_updatable_graph_fn(attn_backend))
-        )
+        if use_updatable_graph_fn is None:
+            if updatable_graph_cls is None or not all(
+                _all_updatable_graphs(mgr, updatable_graph_cls)
+                for _name, _attr, mgr, _other in active_specs
+            ):
+                return ()
+            uses_global_params = False
+        else:
+            attn_backend = getattr(speculator, "attn_backend", None)
+            uses_global_params = not (
+                attn_backend is not None and bool(use_updatable_graph_fn(attn_backend))
+            )
         prefill_params = None
         decode_params = None
         if uses_global_params:
+            acl_graph_mod = sys.modules.get("vllm_ascend.compilation.acl_graph")
+            if acl_graph_mod is None:
+                try:
+                    import vllm_ascend.compilation.acl_graph as acl_graph_mod
+                except ImportError:
+                    return ()
             if prefill_captured:
                 getter = getattr(acl_graph_mod, "get_draft_graph_prefill_params", None)
                 prefill_params = getter() if callable(getter) else None
@@ -777,6 +870,7 @@ class AscendGraphEngine:
 
     def verify(self):
         self.backend.validate_worker(self.worker, self.config, allow_graph=True)
+        updatable_cls = self.__dict__.get("_updatable_graph_cls")
         for entry in self.managed_entries:
             if entry.owner_getter is not None and entry.owner_getter() is not entry.manager:
                 raise BoxError(
@@ -785,6 +879,15 @@ class AscendGraphEngine:
             if entry.manager.pool is not entry.pool:
                 raise BoxError(
                     "in_doubt", f"the enrolled ACLGraph manager or pool changed ({entry.name})"
+                )
+            if (
+                updatable_cls is not None
+                and entry.manager.graphs
+                and not _all_updatable_graphs(entry.manager, updatable_cls)
+            ):
+                raise BoxError(
+                    "in_doubt",
+                    f"managed target {entry.name!r} holds non-UpdatableGraph entry",
                 )
         if _has_captured_speculator_graphs(
             self.runner,

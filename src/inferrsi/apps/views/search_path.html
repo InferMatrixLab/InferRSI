@@ -1,0 +1,641 @@
+<style>
+/* The graph connects only recorded relationships. The matrix uses round order. */
+main:has(.searchpath){max-width:1460px;padding:23px 31px}
+.searchpath{--edge:#0a887c;--blue:#315fa6;--light:#e9eef4}
+.searchpath .headline{margin-bottom:16px}
+.stitle,.searchnav,.slegend,.sbuttons{display:flex;flex-wrap:wrap;gap:9px;align-items:center}
+.searchpath h1{font-size:25px}.searchpath h2{font-size:16px}
+.searchpath .intro{margin-top:4px;max-width:76ch;overflow-wrap:anywhere}
+.searchpath select{width:min(355px,100%);font:500 13px/1.4 ui-monospace,monospace}
+.sstats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));margin-bottom:16px}
+.svalue{padding:13px 18px}.svalue+.svalue{border-left:1px solid var(--line)}
+.svalue b{font-size:23px;letter-spacing:-.4px;margin-right:9px}.svalue div{font-size:12px;color:var(--secondary)}
+.svalue small{display:inline;font-size:12px}.ssection{padding:16px 19px;margin-top:14px}
+.slegend{color:var(--secondary);font-size:12px;gap:12px}
+.slegend i{display:inline-block;border-top:2px solid var(--edge);vertical-align:middle;width:20px;margin-right:5px}
+.slegend .dashed{border-top:2px dashed #8093ad}
+.sbuttons button,.sbuttons select,.searchnav button{font-size:12px;padding:5px 10px;max-width:100%}
+.sbuttons button:disabled{opacity:.42;cursor:default}
+.sscroll{overflow-x:auto;margin-top:10px}
+.sgraph{min-width:895px;position:relative;display:grid;grid-template-columns:19% 19% 25% 21%;justify-content:space-between;padding:0 3px 3px;isolation:isolate}
+.sgraph.nohits{grid-template-columns:24% 33% 29%}
+.sgraph svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1}
+.sgraph path{fill:none;stroke:#b5c4d3;stroke-width:1.5}
+.sgraph path[data-evidence="declared"]{stroke-dasharray:5 4}
+.sgraph path.hot{stroke:var(--edge);stroke-width:2.4}
+.sgraph path.faint{opacity:.43}.scol{min-width:0;display:flex;flex-direction:column}
+.sch{font-weight:600;font-size:12px;padding:8px 0 9px;color:#475c72;display:flex;gap:9px;border-bottom:1px solid var(--line)}
+.sch span{font-size:11px;font-weight:550;color:#70839b}
+.snlist{flex:1;display:flex;flex-direction:column;justify-content:space-evenly;gap:8px;padding-top:10px}
+.snode{width:100%;position:relative;text-align:left;padding:8px 11px;border-radius:8px;display:grid;gap:2px;color:#1b3248;border-color:#d5dfe6;line-height:1.43;background:#fff}
+.snode strong{font-size:13px;font-weight:550;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.snode small{font-size:11px;font-weight:500;overflow-wrap:anywhere}.snode .line{gap:5px}
+.snode:hover{background:#f5fbfa;border-color:var(--edge)}
+.snode.traced{border-color:#51a99f;background:#f1faf7}
+.snode[aria-pressed="true"]{box-shadow:0 0 0 2px var(--edge);background:#def5ed;border-color:transparent}
+.snode.subtle:not(.traced){background:#f8fafc;color:#54677c}
+.snode.source small{color:var(--blue)}.snode .badge{font-size:11px;padding:0 7px}
+.sdir{background:#f4f7fb;border-radius:9px;padding:7px 9px 9px;display:grid;gap:5px}
+.sdir h3{font-size:12px;overflow-wrap:anywhere;font-weight:600;color:#41536c}
+.sdir .snode{padding:5px 9px;display:flex;justify-content:space-between;align-items:center;gap:6px}
+.sdir .snode strong{font-size:12px}
+.sdir .snode small{white-space:nowrap}
+.sdir .pruned,.sdir .untried{border-style:dashed}.sdir .pruned small{color:#986611}
+.snode small.ver{font-weight:600;color:var(--teal)}
+.snode .rid{color:#4d647a;font:600 12px ui-monospace,monospace}
+.sgraph .gap{font-size:13px;text-align:left;color:var(--muted);background:#f7f9fc;padding:17px;border-radius:8px;line-height:1.7}
+.sgraph .gap b{display:block;color:var(--secondary);margin-bottom:5px}
+.sfoot{font-size:12px;color:var(--muted);margin-top:9px}
+.sinfo{border-top:1px solid var(--line);margin-top:13px;padding-top:13px}
+.sinfo h3{font-size:14px}.sinfo small{overflow-wrap:anywhere}
+.sinfoGrid{display:grid;gap:18px;grid-template-columns:1fr 1fr 1fr;margin-top:10px}
+.sinfoGrid p{font-size:13px;overflow-wrap:anywhere;color:#324a61}
+.sinfoGrid b{font-size:12px;display:block;color:var(--secondary);margin-bottom:3px}
+.snav{font-size:12px;color:var(--blue);padding:2px 7px;border-radius:5px;margin:0 4px 3px 0}
+.smatrix{display:grid;align-items:stretch;gap:4px;margin-bottom:3px;min-width:100%;width:max-content}
+.smatrix .slab{position:sticky;left:0;background:white;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:#40566e;display:block;padding:6px 0;z-index:1}
+.smatrix button,.smatrix .cell{font-size:12px;line-height:19px;text-align:center;border-radius:5px;min-width:25px;padding:4px 3px;border:0}
+.smatrix .cell{background:#f3f6f9;color:#97a6b6}.smatrix .col{color:#556c83;font-weight:600}
+.smatrix button:hover,.smatrix .current{box-shadow:inset 0 0 0 1.5px var(--edge)}
+.smatrix .current{background:#18384e;color:white}.ssection .subnote{font-size:12px;color:var(--secondary)}
+.sdetails{overflow-wrap:anywhere}.sdetails li{padding:4px 0}.sdetails summary{padding:0}
+.searchpath .notice{margin:12px 0 0;font-size:13px;color:#3a5968;background:#eaf3f5;padding:10px 14px;border-radius:8px;overflow-wrap:anywhere}
+@media(max-width:820px){main:has(.searchpath){padding:14px}.sstats{grid-template-columns:repeat(3,minmax(0,1fr))}.svalue{padding:10px}.sinfoGrid{grid-template-columns:1fr;gap:10px}.ssection{padding:13px}.sgraph{min-width:812px}.searchpath h1{font-size:21px}.searchpath .headline{display:grid;grid-template-columns:1fr}.searchpath .headline>div{min-width:0}.searchpath select{min-width:0;width:100%}.sbuttons{gap:4px}.ssection .sbuttons select{width:160px}nav{flex-wrap:wrap}}
+@media(max-width:650px){.sstats{grid-template-columns:1fr 1fr 1fr}.svalue small{display:block}.svalue b{font-size:20px}.svalue+.svalue{border-left:0}.ssection .line{gap:8px}.slegend{gap:8px}.sbuttons button{padding:5px 7px}.sgraph{min-width:740px}.sinfo{overflow-wrap:anywhere}.ssection h2{font-size:15px}.ssection .subnote{font-size:11px}}
+</style>
+<script>
+// Search relations use capture IDs, revisions and qualified option IDs only.
+// Round order is a navigation aid. It is never treated as candidate ancestry.
+let spPage = 0,
+  spFocus = null,
+  spGraph = null;
+const spSize = 6;
+const spStatus = {
+  adopted: ['采纳', 'teal'],
+  rejected: ['拒绝', 'grey'],
+  rolled_back: ['回滚', 'red'],
+  no_gain: ['无收益', 'gold'],
+  noise: ['噪声', 'gold'],
+  accepted: ['保留', 'blue'],
+  pending: ['待评估', 'blue'],
+  not_selected: ['未选定', 'grey'],
+  not_recorded: ['未记录', 'grey'],
+  interrupted: ['中断', 'gold'],
+  inconclusive: ['未决', 'gold'],
+};
+const spOption = { tried: '已尝试', pruned: '已剪枝', untried: '未尝试', pending: '待评估' };
+const spSource = {
+  reconstructed: '多会话重建 · 未核验',
+  simulated: '模拟案例',
+  managed: '本地会话',
+  campaign: '已审阅日志',
+};
+const spText = (v) => (!v || v === 'not_recorded' ? '未记录' : v);
+const spRound = (x) => 'R' + String(x.round).padStart(2, '0');
+const spBadge = (k) => badge(spStatus[k]?.[0] || '未记录', spStatus[k]?.[1] || 'grey');
+function searchGraph(path) {
+  const nodes = new Map(),
+    edges = [],
+    queries = [],
+    skills = [],
+    options = [],
+    directions = [],
+    candidates = [],
+    steps = [];
+  function add(kind, fields) {
+    const n = { ...fields, kind, id: 'n' + nodes.size, up: [], down: [] };
+    nodes.set(n.id, n);
+    return n;
+  }
+  function edge(a, b, evidence) {
+    if (a.down.includes(b)) return;
+    a.down.push(b);
+    b.up.push(a);
+    edges.push({ a, b, evidence });
+  }
+  const reads = new Map(),
+    byRef = new Map();
+  for (const r of path.retrievals) {
+    if (r.entrypoint === 'read' && r.search_context_id && r.state === 'verified') {
+      if (!reads.has(r.search_context_id)) reads.set(r.search_context_id, []);
+      reads.get(r.search_context_id).push(r);
+    }
+  }
+  for (const r of path.retrievals) {
+    if (r.entrypoint === 'read' && r.search_context_id) continue;
+    const q = add('query', { row: r, no: queries.length + 1 });
+    queries.push(q);
+    if (r.state !== 'verified') continue;
+    for (const item of r.items) {
+      const matches = [{ row: r, item }];
+      for (const read of reads.get(r.context_id) || []) {
+        for (const m of read.items)
+          if (
+            read.selection_ref
+              ? read.selection_ref === item.ref && read.selection_revision === item.revision
+              : m.ref === item.ref && m.revision === item.revision
+          )
+            matches.push({ row: read, item: m });
+      }
+      const delivered = matches.filter((m) => m.item.delivered);
+      const used = delivered.filter((m) => m.item.declared_used);
+      const rejected = matches.find((m) => m.item.rejected_reason);
+      const status = rejected
+        ? '明确未用'
+        : used.length
+          ? '已交付 · 声明使用'
+          : delivered.length
+            ? '已交付'
+            : '仅命中';
+      const skill = add('skill', {
+        item,
+        matches,
+        delivered,
+        used,
+        status,
+        rejection: rejected?.item.rejected_reason,
+      });
+      skills.push(skill);
+      edge(q, skill, 'hit');
+      for (const ref of new Set(matches.map((m) => m.item.ref))) {
+        if (!ref || ref.includes('[redacted]')) continue;
+        if (!byRef.has(ref)) byRef.set(ref, []);
+        byRef.get(ref).push(skill);
+      }
+    }
+  }
+  const byOption = new Map();
+  for (const d of path.search_space.dimensions) {
+    const dimension = { ...d, choices: [] };
+    directions.push(dimension);
+    for (const item of d.options) {
+      const key = d.id + '.' + item.id;
+      const opt = add('option', { key, item, dimension });
+      options.push(opt);
+      dimension.choices.push(opt);
+      byOption.set(key, opt);
+    }
+  }
+  for (const [i, step] of path.iterations.entries()) {
+    const stage = { step, index: i, choices: [] };
+    steps.push(stage);
+    for (const c of step.candidates) {
+      const chosen = step.decision.candidate_id != null && c.candidate_id === step.decision.candidate_id;
+      const state = chosen
+        ? step.decision.outcome
+        : step.decision.candidate_id
+          ? 'not_selected'
+          : 'not_recorded';
+      const can = add('candidate', { stage, item: c, state, chosen, missing: [] });
+      candidates.push(can);
+      stage.choices.push(can);
+      for (const id of c.option_ids) {
+        const opt = byOption.get(id);
+        if (opt) edge(opt, can, 'candidate');
+        else can.missing.push(id);
+      }
+    }
+  }
+  for (const opt of options) {
+    for (const ref of opt.item.source_refs || []) {
+      const hits = byRef.get(ref) || [];
+      // Do not borrow a Read from another search, round or revision.
+      const explicit = hits.filter((h) =>
+        opt.down.some((c) => {
+          const s = c.stage.step;
+          return (
+            s.knowledge_refs.includes(ref) &&
+            h.matches.some((m) => m.item.ref === ref && (s.context_ids || []).includes(m.row.context_id))
+          );
+        })
+      );
+      const linked = explicit.length
+        ? explicit
+        : path.source !== 'managed' && hits.length === 1
+          ? hits
+          : [];
+      for (const hit of linked) {
+        const bound = opt.down.some((c) => {
+          const s = c.stage.step;
+          return (
+            s.knowledge_refs.includes(ref) &&
+            hit.used.some((m) => m.item.ref === ref && (s.context_ids || []).includes(m.row.context_id))
+          );
+        });
+        edge(hit, opt, bound ? 'receipt' : 'declared');
+      }
+    }
+  }
+  return { path, nodes, edges, queries, skills, directions, options, candidates, steps };
+}
+
+function spMatrix(g) {
+  if (!g.steps.length || !g.directions.length) return '';
+  const heads = g.steps.map(
+    ({ step, index }) =>
+      `<button class="col" data-hop="${index}" title="${esc(step.hypothesis)}">${esc(spRound(step))}</button>`
+  );
+  const cells = g.directions
+    .map((d) => {
+      const ids = new Set(d.choices.map((o) => o.key));
+      const columns = g.steps
+        .map(({ step, index, choices }) => {
+          const used = choices.filter((c) => c.item.option_ids.some((id) => ids.has(id)));
+          if (!used.length) return '<div class="cell">·</div>';
+          const mark = used.find((c) => c.chosen) || used[0],
+            info = spStatus[mark.state] || spStatus.not_recorded;
+          const title =
+            spRound(step) +
+            ' · ' +
+            d.name +
+            ' · ' +
+            used.map((c) => c.item.candidate_id).join(' / ') +
+            ' · ' +
+            info[0];
+          return `<button class="${info[1]}" data-hop="${index}" data-choice="${mark.id}" title="${esc(title)}" aria-label="${esc(title)}">${esc(info[0])}</button>`;
+        })
+        .join('');
+      return `<span class="slab" title="${esc(d.name)}">${esc(d.name)}</span>${columns}`;
+    })
+    .join('');
+  return `<section class="panel ssection"><div class="line"><h2>方向 × 轮次</h2>
+  <span class="subnote">点击格子定位候选 · 空格表示没有记录到该方向的方案关联</span></div>
+  <div class="sscroll"><div class="smatrix" style="grid-template-columns:165px repeat(${g.steps.length},minmax(67px,1fr))">
+  <span class="slab">搜索方向</span>${heads.join('')}${cells}</div></div></section>`;
+}
+function spCard(n) {
+  let content = '',
+    cls = '';
+  const full = [];
+  if (n.kind === 'query') {
+    const r = n.row;
+    const label = r.query || r.relevance || r.purpose || r.context_id;
+    content = `<small>${esc(r.entrypoint === 'find' ? 'Find' : r.entrypoint || '未核验')} · ${String(n.no).padStart(2, '0')}</small><strong>${esc(label)}</strong>`;
+    full.push(label);
+  } else if (n.kind === 'skill') {
+    const name = n.item.title || n.item.ref;
+    content = `<strong>${esc(name)}</strong><small class="${n.used.length ? 'ver' : ''}">${esc(n.status)}</small>`;
+    full.push(name, n.item.ref);
+  } else if (n.kind === 'option') {
+    cls = n.item.status;
+    content = `<strong>${esc(n.item.description)}</strong><small>${esc(spOption[cls] || '未记录')}</small>`;
+    full.push(n.key, n.item.description);
+  } else {
+    const c = n.item;
+    content = `<div class="line"><span class="rid">${esc(spRound(n.stage.step))} · ${esc(c.candidate_id || '待提交')}</span>${spBadge(n.state)}</div><strong>${esc(spText(c.why === 'not_recorded' ? n.stage.step.hypothesis : c.why))}</strong>`;
+    full.push(c.candidate_id, c.why);
+  }
+  return `<button class="snode ${esc(cls)}" data-node="${n.id}" title="${esc(full.join(' · '))}" aria-pressed="false">${content}</button>`;
+}
+function spColumn(i, label, html) {
+  return `<div class="scol"><div class="sch"><span>0${i}</span>${label}</div><div class="snlist">${html}</div></div>`;
+}
+function spGap(label, msg) {
+  return `<div class="gap"><b>${esc(label)}</b>${esc(msg)}</div>`;
+}
+function spSummary(g) {
+  const { path, steps, options, skills, queries, candidates } = g;
+  const tried = count(options, (n) => n.item.status === 'tried');
+  const unique = new Set(skills.map((s) => JSON.stringify([s.item.ref, s.item.revision]))).size;
+  const rows = [
+    ['检索记录', count(queries, (n) => n.row.entrypoint === 'find'), '次 Find'],
+    ['Skill / 知识项', unique, count(skills, (n) => n.delivered.length) + ' 条命中有交付'],
+    [
+      '搜索方向',
+      g.directions.length,
+      path.search_space.state === 'complete' ? '按日志定义' : '已记录的部分',
+    ],
+    [
+      '备选方案',
+      options.length,
+      tried + ' 已尝试 · ' + count(options, (n) => n.item.status === 'pruned') + ' 剪枝',
+    ],
+    [
+      '候选提交',
+      candidates.length,
+      new Set(steps.map((s) => s.step.round)).size +
+        ' 轮 · ' +
+        count(candidates, (n) => n.state === 'adopted') +
+        ' 采纳',
+    ],
+  ];
+  return (
+    '<div class="panel sstats" style="padding:0">' +
+    rows
+      .map(
+        ([name, v, note]) =>
+          `<div class="svalue"><div>${name}</div><b>${v}</b><small>${esc(note)}</small></div>`
+      )
+      .join('') +
+    '</div>'
+  );
+}
+function spInspect(n) {
+  const graph = spGraph;
+  const hop = (c) =>
+    `<button class="snav" data-hop="${c.stage.index}" data-choice="${c.id}">${esc(spRound(c.stage.step))} · ${esc(c.item.candidate_id)}</button>`;
+  let title, attemptLink = '',
+    columns = [],
+    links = [];
+  if (n.kind === 'candidate') {
+    const s = n.stage.step,
+      d = s.decision;
+    const matches = currentCase().attempts.filter((row) =>
+      s.attempt_id
+        ? row.attempt_id === s.attempt_id
+        : row.extensions.binding !== 'ambiguous' && n.item.candidate_id &&
+          row.round === s.round && row.candidate_id === n.item.candidate_id
+    );
+    if (matches.length === 1)
+      attemptLink = `<button class="checklink" data-attempt="${esc(matches[0].attempt_id)}">回溯本次尝试 →</button>`;
+    title =
+      spRound(s) +
+      ' · ' +
+      (n.item.candidate_id || '待提交') +
+      '　' +
+      (spStatus[n.state]?.[0] || '未记录');
+    columns = [
+      [
+        '优化方向与假设',
+        [s.hypothesis, s.rationale !== s.hypothesis ? s.rationale : null]
+          .filter((x) => x && x !== 'not_recorded')
+          .join(' · '),
+      ],
+      ['方案依据', n.item.why !== 'not_recorded' ? n.item.why : s.direction],
+      [
+        n.chosen ? '决定与理由' : '本轮决定',
+        d.candidate_id ? d.candidate_id + ' · ' + spText(d.reason) : d.reason,
+      ],
+      ['组合方案', n.up.map((o) => o.item.description).join(' + ') || '未关联具体选项'],
+      ['本轮声明引用', s.knowledge_refs.join(' · ') || '没有显式引用'],
+      ['下一步', s.next_step],
+    ];
+    if (s.retry_of || s.comparison_parent || s.best_after)
+      columns.push(
+        ['重试来源', s.retry_of],
+        ['对照候选', s.comparison_parent?.candidate_id],
+        ['当轮最佳', s.best_after?.candidate_id]
+      );
+    if (s.diagnosis_id)
+      columns.push([
+        '关联诊断',
+        graph.path.diagnoses?.find((d) => d.diagnosis_id === s.diagnosis_id)?.bottleneck,
+      ]);
+    if (n.missing.length) columns.push(['缺少定义的方案', n.missing.join(' · ')]);
+    if (s.unresolved_citations) columns.push(['无法绑定的引用', s.unresolved_citations]);
+    if (s.decision.verdict) columns.push(['评估判定', s.decision.verdict]);
+    links = [...new Set(n.up.flatMap((o) => o.down))].filter((c) => c !== n);
+  } else if (n.kind === 'option') {
+    title = n.dimension.name + ' · ' + n.item.description;
+    columns = [
+      ['方案状态', spOption[n.item.status]],
+      ['选择或剪枝原因', n.item.reason],
+      ['来源声明', (n.item.source_refs || []).join(' · ') || '未记录'],
+    ];
+    links = n.down;
+  } else if (n.kind === 'skill') {
+    title = n.item.title || n.item.ref;
+    columns = [
+      ['检索来源', n.up[0].row.query || n.up[0].row.context_id],
+      ['交付与引用', n.status + (n.rejection ? ' · ' + n.rejection : '')],
+      ['原始标识', n.item.ref],
+      ['交付内容标识', n.delivered.map((m) => m.item.ref).join(' · ')],
+      ['Revision', n.item.revision],
+      ['Capture', n.matches.map((m) => m.row.context_id).join(' · ')],
+      ['方案关联', n.down.map((o) => o.item.description).join('、') || '没有显式方案关联'],
+    ];
+    links = [...new Set(n.down.flatMap((o) => o.down))];
+  } else {
+    title = n.row.query || n.row.context_id;
+    columns = [
+      ['Capture', n.row.context_id],
+      ['校验状态', n.row.state],
+      ['返回条目', n.down.map((h) => h.item.title || h.item.ref).join('、')],
+    ];
+    links = [...new Set(n.down.flatMap((h) => h.down.flatMap((o) => o.down)))];
+  }
+  return `<div class="line"><h3>${esc(title)}</h3><div class="filters">${attemptLink}<button class="checklink" data-clear="1">查看全部关联</button></div></div>
+  <div class="sinfoGrid">${columns.map(([name, v]) => `<p><b>${esc(name)}</b>${esc(spText(v))}</p>`).join('')}</div>
+  ${links.length ? `<div class="flex" style="margin-top:10px"><small>复用同一方案或来源</small>${links.map(hop).join('')}</div>` : ''}`;
+}
+function drawRelations() {
+  const stage = el('searchGraph'),
+    svg = el('relations');
+  if (!stage || !svg || !spGraph) return;
+  const origin = stage.getBoundingClientRect(),
+    rects = new Map();
+  for (const b of stage.querySelectorAll('[data-node]'))
+    rects.set(b.dataset.node, b.getBoundingClientRect());
+  const paths = [];
+  for (const { a, b, evidence } of spGraph.edges) {
+    const x = rects.get(a.id),
+      y = rects.get(b.id);
+    if (!x || !y) continue;
+    const from = x.right - origin.left,
+      to = y.left - origin.left,
+      mid = (from + to) / 2;
+    const y1 = x.top + x.height / 2 - origin.top,
+      y2 = y.top + y.height / 2 - origin.top;
+    paths.push(
+      `<path data-a="${a.id}" data-b="${b.id}" data-evidence="${evidence}" d="M ${from} ${y1} C ${mid} ${y1}, ${mid} ${y2}, ${to} ${y2}"/>`
+    );
+  }
+  svg.innerHTML = paths.join('');
+  highlightSearch();
+}
+
+function highlightSearch() {
+  const g = spGraph,
+    node = g.nodes.get(spFocus);
+  const ids = new Set();
+  function walk(n, direction) {
+    const pending = [n],
+      seen = new Set();
+    while (pending.length) {
+      const item = pending.pop();
+      if (seen.has(item)) continue;
+      seen.add(item);
+      ids.add(item.id);
+      pending.push(...item[direction]);
+    }
+  }
+  if (node) {
+    walk(node, 'up');
+    walk(node, 'down');
+  }
+  for (const b of view.querySelectorAll('[data-node]')) {
+    b.classList.toggle('traced', ids.has(b.dataset.node));
+    b.classList.toggle('subtle', !!node && !ids.has(b.dataset.node));
+    b.setAttribute('aria-pressed', String(b.dataset.node === spFocus));
+  }
+  for (const path of view.querySelectorAll('#relations path')) {
+    const on = ids.has(path.dataset.a) && ids.has(path.dataset.b);
+    path.classList.toggle('hot', on);
+    path.classList.toggle('faint', !!node && !on);
+  }
+  for (const b of view.querySelectorAll('[data-hop]'))
+    b.classList.toggle(
+      'current',
+      node?.kind === 'candidate' && Number(b.dataset.hop) === node.stage.index
+    );
+  el('searchInfo').innerHTML = node
+    ? spInspect(node)
+    : '<span class="subnote">选择检索、Skill、方案或候选，查看对应的路径与决策依据。</span>';
+}
+
+function renderSearchPath() {
+  const { search_path, feedback } = currentCase(),
+    g = (spGraph = searchGraph(search_path)),
+    p = g.path;
+  const pageCount = Math.max(1, Math.ceil(g.steps.length / spSize));
+  if (spFocus === null && p.source === 'managed' && spPage === 0 && pageCount > 1)
+    spPage = pageCount - 1;
+  spPage = Math.max(0, Math.min(spPage, pageCount - 1));
+  const visible = g.steps.slice(spPage * spSize, (spPage + 1) * spSize);
+  const plans = visible.flatMap((s) => s.choices);
+  if (spFocus === null && plans.length)
+    spFocus = (
+      p.source === 'managed'
+        ? plans.at(-1)
+        : plans.find((c) => c.up.length > 1 && c.chosen) || plans.find((c) => c.chosen) || plans[0]
+    ).id;
+  const focus = g.nodes.get(spFocus);
+  const relevant = new Set(plans.flatMap((c) => c.up));
+  const selected =
+    g.options.length <= 12
+      ? g.options
+      : g.options.filter(
+          (n) =>
+            relevant.has(n) ||
+            n.item.status === 'pruned' ||
+            n === focus ||
+            (n.dimension.choices.some((c) => relevant.has(c)) && n.item.status === 'untried')
+        );
+  const groupList = g.directions
+    .map((d) => {
+      const choices = d.choices.filter((o) => selected.includes(o));
+      return choices.length
+        ? `<section class="sdir"><h3>${esc(d.name)}</h3>${choices.map(spCard).join('')}</section>`
+        : '';
+    })
+    .join('');
+  const queryFocus = new Set(selected.flatMap((o) => o.up.flatMap((h) => h.up)));
+  const queries = g.queries.filter(
+    (q) =>
+      g.queries.length <= 5 ||
+      queryFocus.has(q) ||
+      q === focus ||
+      q.down.includes(focus) ||
+      visible.some((s) => s.step.context_ids?.includes(q.row.context_id))
+  );
+  if (!queries.length) queries.push(...g.queries.slice(-5));
+  const skills = queries.flatMap((q) => q.down);
+  const missing = count(p.retrievals, (r) => r.state !== 'verified');
+  const intro = p.goal && p.goal !== 'not_recorded' ? p.goal : p.campaign_id;
+  const gaps = [];
+  if (!p.retrievals.length) gaps.push('0 条检索记录，未推断 Skill 来源');
+  if (missing) gaps.push(missing + ' 条检索回执无法核验');
+  if (p.search_space.state !== 'complete') gaps.push('仅包含已记录的方向与备选，搜索空间不完整');
+  if (p.source === 'reconstructed') gaps.push('重建记录仅供复盘，决策不代表验收结果');
+  if (p.source === 'managed' && p.diagnoses?.length)
+    gaps.push('最近诊断 · ' + p.diagnoses.at(-1).bottleneck);
+  const pager =
+    pageCount > 1
+      ? `<div class="sbuttons"><button data-turn="-1" ${spPage === 0 ? 'disabled' : ''}>← 上一组</button><span class="small">${spPage + 1} / ${pageCount}</span><button data-turn="1" ${spPage === pageCount - 1 ? 'disabled' : ''}>下一组 →</button></div>`
+      : '';
+  let columns = '';
+  if (skills.length || queries.length) {
+    columns =
+      spColumn(1, '检索问题', queries.map(spCard).join('')) +
+      spColumn(
+        2,
+        'Skill / 知识项',
+        skills.map(spCard).join('') || spGap('没有可核验的命中', '未保存、无结果或回执不可用。')
+      );
+  } else {
+    columns = spColumn(
+      1,
+      '检索与知识',
+      spGap('没有可展示的检索记录', '当前只展示日志中的方向和方案。未记录不等于没有使用知识。')
+    );
+  }
+  columns += spColumn(
+    3,
+    '优化方向与方案',
+    groupList || spGap('尚无方案', '保留诊断及检索记录，等待可关联的候选。')
+  );
+  columns += spColumn(
+    4,
+    '轮次 · 候选与决定',
+    plans.map(spCard).join('') || spGap('尚未提交候选', '完成一轮优化后，本地快照将更新。')
+  );
+  const toc = g.steps.length
+    ? `<select id="spJump" aria-label="定位候选"><option value="">跳到指定候选…</option>${g.candidates.map((c) => `<option value="${c.id}">${esc(spRound(c.stage.step))} · ${esc(c.item.candidate_id || c.stage.step.attempt_id || '待提交')}</option>`).join('')}</select>`
+    : '';
+  const skip = g.options.filter((n) => !selected.includes(n));
+  const extras = `<details class="sdetails"><summary>完整方案清单 · ${g.options.length} 个选项，包括剪枝与未尝试</summary>
+ ${table(
+   ['方向', '方案', '记录状态', '记录中的原因', '引用候选'],
+   g.options.map(
+     (o) =>
+       `<tr><td>${esc(o.dimension.name)}</td><td><code>${esc(o.key)}</code>${esc(o.item.description)}</td><td>${esc(spOption[o.item.status] || '未记录')}</td><td>${esc(spText(o.item.reason))}</td><td>${o.down.map((c) => `<button class="snav" data-hop="${c.stage.index}" data-choice="${c.id}">${spRound(c.stage.step)} · ${esc(c.item.candidate_id)}</button>`).join('') || '—'}</td></tr>`
+   )
+ )}
+ </details>`;
+  const current =
+    pageCount === 1 ? '全部轮次' : spRound(visible[0].step) + ' – ' + spRound(visible.at(-1).step);
+  view.innerHTML = `<div class="line headline"><div><div class="stitle"><h1>优化搜索路径</h1>${badge(spSource[p.source] || '未记录', p.source === 'managed' ? 'teal' : 'gold')}</div><p class="intro">${esc(intro)}</p></div></div>
+ ${spSummary(g)}
+ <section class="panel ssection"><div class="line"><div class="sbuttons"><h2>搜索空间</h2>${badge(current, 'blue')}${toc}</div>
+ <div class="slegend"><span><i></i>记录关联</span><span><i class="dashed"></i>仅来源声明</span><button class="checklink" data-clear="1">全部路径</button></div></div>
+ ${gaps.length ? `<div class="notice">${esc(gaps.join('　·　'))}</div>` : ''}
+ <div class="sscroll"><div id="searchGraph" class="sgraph ${queries.length ? '' : 'nohits'}"><svg id="relations" aria-hidden="true"></svg>${columns}</div></div>
+ <div class="line sfoot"><span>交付表示回执包含正文，声明使用不证明实际生效。轮次顺序不表示候选继承。${skip.length ? '本组只展示相关方案。' : ''}</span>${pager}</div>
+ <div class="sinfo" id="searchInfo" aria-live="polite"></div></section>
+ ${spMatrix(g)}
+ <section class="panel ssection"><h2>证据与覆盖范围</h2>
+ <div class="prose">来源 · ${esc(p.campaign_id)}　${p.final ? '独立终验 · ' + esc(p.final.verdict || '未记录') : '无独立终验记录'}　${p.best?.candidate_id ? '当前选择 · ' + esc(p.best.candidate_id) : ''}</div>
+ ${g.options.length ? extras : ''}
+ <details class="sdetails"><summary>检索与交付回执 · ${p.retrievals.length} 条</summary>
+ ${table(
+   ['Capture', '操作 / 状态', '查询 / 依据', '命中或交付项'],
+   p.retrievals.map(
+     (r) =>
+       `<tr><td><code>${esc(r.context_id)}</code></td><td>${esc(r.entrypoint)} · ${esc(r.state)}</td><td>${esc(r.query || r.purpose || r.relevance)}</td><td>${r.items.map((m) => esc(m.ref) + ' · ' + (m.delivered ? '有交付' : '无正文')).join('<br>')}</td></tr>`
+   )
+ )}</details>
+ ${feedback ? `<div class="notice">仅保存在本机。可自行审阅同目录 feedback.json 的计数摘要，未自动上传。${feedback.attempts_with_citations} / ${feedback.attempts} 次尝试有明确引用，${feedback.unresolved_citations} 条引用未绑定。</div>` : ''}
+ </section>`;
+  if (el('spJump'))
+    el('spJump').onchange = (e) => {
+      const n = g.nodes.get(e.target.value);
+      if (n) jumpSearch(n.stage.index, n.id);
+    };
+  drawRelations();
+}
+function jumpSearch(i, id) {
+  const stage = spGraph.steps[i];
+  spPage = Math.floor(i / spSize);
+  spFocus = id || stage.choices.find((c) => c.chosen)?.id || stage.choices[0]?.id;
+  renderSearchPath();
+  el('searchGraph').scrollIntoView({ block: 'nearest' });
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-node],[data-hop],[data-turn],[data-clear]');
+  if (!b || !el('searchGraph')) return;
+  if (b.dataset.node) {
+    spFocus = b.dataset.node;
+    highlightSearch();
+  } else if (b.dataset.clear) {
+    spFocus = '';
+    highlightSearch();
+  } else if (b.dataset.turn) {
+    spPage += Number(b.dataset.turn);
+    spFocus = '';
+    renderSearchPath();
+  } else if (b.dataset.hop !== undefined) jumpSearch(Number(b.dataset.hop), b.dataset.choice);
+});
+window.addEventListener('resize', () => {
+  if (document.getElementById('searchGraph')) drawRelations();
+});
+</script>

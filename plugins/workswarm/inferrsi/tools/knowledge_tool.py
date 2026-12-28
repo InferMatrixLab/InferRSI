@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import re
 import subprocess
 import sys
@@ -109,8 +110,16 @@ def _run(args: list[str]) -> dict:
     return json.loads(result.stdout)
 
 
+def _lookup_args(args: list[str]) -> list[str]:
+    # Keep the tool target unchanged. Negotiate at the launcher for every call,
+    # even for continuations or after replacing a bundle with the same version.
+    if os.getenv("INFERRSI_WORKSWARM_OPERATION_MODES") == "1":
+        return ["plugin", "invoke", "standalone_local", *args]
+    return args
+
+
 def _find(query: str, **scope) -> dict:
-    args = ["find", "--no-external", "--limit", "3", "--json"]
+    args = _lookup_args(["find", "--no-external", "--limit", "3", "--json"])
     purpose, facts = scope.get("purpose"), scope.get("conditions", {})
     if scope:
         if "purpose" not in scope:
@@ -160,6 +169,8 @@ def _find(query: str, **scope) -> dict:
         output["next_step"] = (
             "Retry Find with concise conditions preserving the same facts. Never trim read.target."
         )
+    if args[0] == "plugin" and "scope_hints" in result:
+        output["scope_hints"] = result["scope_hints"]
     if "knowledge_generation" in result:
         output["knowledge_generation"] = result["knowledge_generation"]
         if not scope:
@@ -177,7 +188,7 @@ def _find(query: str, **scope) -> dict:
 
 
 def _read(target: str) -> dict:
-    result = _run(_read_argv(target))
+    result = _run(_lookup_args(_read_argv(target)))
     for name in ("next_read", "source_read", "full_read"):
         if (command := result.pop(f"{name}_args", None)) is not None:
             result[name] = _pack_read(command)

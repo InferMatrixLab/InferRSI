@@ -183,12 +183,14 @@ def test_eligibility_fails_closed(plan, config, change):
         auto.eligible(api, plan, config)
 
 
-def test_workflow_is_opt_in_and_controller_is_only_budget_writer():
+def test_manual_dispatch_cannot_start_the_budget_writer():
     workflow = yaml.safe_load((pr.ROOT / pr.WORKFLOW).read_text())
-    trigger = workflow.get("on", workflow.get(True))["pull_request_target"]
-    assert {"labeled", "unlabeled", "closed", "synchronize"} <= set(trigger["types"])
-    assert trigger["paths"] and "**" not in trigger["paths"]
+    assert set(workflow.get("on", workflow.get(True))) == {"workflow_dispatch"}
     job = workflow["jobs"]["execute"]
+    writers = [name for name, entry in workflow["jobs"].items()
+               if entry["permissions"].get("contents") == "write"]
+    assert writers == ["execute"]
+    assert "github.event_name == 'pull_request_target'" in job["if"]
     assert "auto_candidate == 'true'" in job["if"]
     assert job["permissions"]["contents"] == "write"
     control = [s for s in job["steps"] if "control --output" in s.get("run", "")]

@@ -60,7 +60,7 @@ Second-level targets: operator tiling, UB buffer planning, multi-core split,
 reduction algorithm selection, broadcast primitive selection.
 
 Companion skills: `ascend-operator-tuning` (the tuning campaign that runs after
-the design), `ascend-operator-profiling` (measure the result), `kernel-writing-guide`
+the design), `ascend-performance-analysis` (measure and interpret the result), `kernel-writing-guide`
 (when to write vs reuse).
 
 ---

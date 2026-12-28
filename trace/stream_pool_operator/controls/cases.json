@@ -1,0 +1,66 @@
+{
+  "rmsnorm": [
+    {"name": "input", "mode": "input", "shape": [1, 2048], "dtype": "fp32"},
+    {"name": "scale", "mode": "input", "shape": [2048], "dtype": "fp32"},
+    {"name": "output", "mode": "output", "shape": [1, 2048], "dtype": "fp32"}
+  ],
+  "add_rmsnorm": [
+    {"name": "input", "mode": "inout", "shape": [2, 16], "dtype": "fp32"},
+    {"name": "residual", "mode": "inout", "shape": [2, 16], "dtype": "fp32"},
+    {"name": "scale", "mode": "input", "shape": [16], "dtype": "fp32"}
+  ],
+  "silu_and_mul": [
+    {"name": "input", "mode": "input", "shape": [1, 1536], "dtype": "fp32"},
+    {"name": "output", "mode": "output", "shape": [1, 768], "dtype": "fp32"}
+  ],
+  "indexed_rope": [
+    {"name": "input", "mode": "input", "shape": [4, 2, 8], "dtype": "fp32"},
+    {"name": "positions", "mode": "input", "shape": [4], "dtype": "int64", "values": [0, 3, 1, 3]},
+    {"name": "cache", "mode": "input", "shape": [4, 8], "dtype": "fp32", "values": [
+      1, 1, 1, 1, 0, 0, 0, 0,
+      0, 0.6, 0.8, 1, 1, 0.8, 0.6, 0,
+      -1, 0, 0.6, 0.8, 0, 1, 0.8, 0.6,
+      0, -1, 0, 0.6, -1, 0, 1, 0.8
+    ]},
+    {"name": "output", "mode": "output", "shape": [4, 2, 8], "dtype": "fp32"}
+  ],
+  "attention": [
+    {"name": "query", "mode": "input", "shape": [2, 4], "dtype": "fp32"},
+    {"name": "keys", "mode": "input", "shape": [2, 4, 4], "dtype": "fp32"},
+    {"name": "values", "mode": "input", "shape": [2, 4, 4], "dtype": "fp32"},
+    {"name": "lengths", "mode": "input", "shape": [2], "dtype": "int32", "values": [4, 2]},
+    {"name": "mask", "mode": "input", "shape": [2, 4], "dtype": "int32", "values": [1, 0, 1, 1, 1, 1, 1, 1]},
+    {"name": "output", "mode": "output", "shape": [2, 4], "dtype": "fp32"}
+  ],
+  "matmul": [
+    {"name": "lhs", "mode": "input", "shape": [2, 3], "dtype": "fp32"},
+    {"name": "rhs", "mode": "input", "shape": [3, 5], "dtype": "fp32"},
+    {"name": "output", "mode": "output", "shape": [2, 5], "dtype": "fp32"}
+  ],
+  "gemm": [
+    {"name": "lhs", "mode": "input", "shape": [1, 8], "dtype": "fp32"},
+    {"name": "rhs", "mode": "input", "shape": [8, 4], "dtype": "fp32"},
+    {"name": "bias", "mode": "input", "shape": [4], "dtype": "fp32"},
+    {"name": "output", "mode": "output", "shape": [1, 4], "dtype": "fp32"}
+  ],
+  "moe": [
+    {"name": "input", "mode": "input", "shape": [4, 4], "dtype": "fp32"},
+    {"name": "logits", "mode": "input", "shape": [4, 3], "dtype": "fp32", "values": [
+      0.9, 0.2, 0.6, 0.1, 0.7, 0.9, 0.5, 0.5, 0.2, 0.3, 0.9, 0.6
+    ]},
+    {"name": "experts", "mode": "output", "shape": [4, 2], "dtype": "int32"},
+    {"name": "offsets", "mode": "output", "shape": [4], "dtype": "int32"},
+    {"name": "tokens", "mode": "output", "shape": [8], "dtype": "int32"},
+    {"name": "output", "mode": "output", "shape": [8, 4], "dtype": "fp32"}
+  ],
+  "swiglu": [
+    {"name": "input", "mode": "input", "shape": [1, 768], "dtype": "fp32"},
+    {"name": "scale", "mode": "input", "shape": [1, 768], "dtype": "fp32"},
+    {"name": "output", "mode": "output", "shape": [1, 768], "dtype": "fp32"}
+  ],
+  "rope": [
+    {"name": "input", "mode": "input", "shape": [32, 128], "dtype": "fp32"},
+    {"name": "scale", "mode": "input", "shape": [2, 32, 64], "dtype": "fp32"},
+    {"name": "output", "mode": "output", "shape": [32, 128], "dtype": "fp32"}
+  ]
+}

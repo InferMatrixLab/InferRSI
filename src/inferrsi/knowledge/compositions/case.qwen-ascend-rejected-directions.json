@@ -24,7 +24,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/qwen-ascend-rejected-directions.json",
         "sha256": "b2c1808919ae525efb82148a24b465459799422fefc6d420891d7dbeb36cd31a"
       },
@@ -58,43 +58,43 @@
       "nodes": {
         "original": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original",
-          "revision": "sha256:5d73751d8affa1e9e90c064a17dc1d278acde79e607bf627f9e1d12a6306750c"
+          "revision": "sha256:1753f931c75a38a756df1fe9a113c4a548aa3e2bbdf2e179eec5f984f85e0eac"
         },
         "guide": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.guide",
-          "revision": "sha256:c6c9d593fa1a2494a8a9c473dda926af563f868afd22e3e99c254f31a170f282"
+          "revision": "sha256:3ed5efcfab19968b8de81836d192cbce01bd29c2a0d1cef2b04aa66caa847b29"
         },
         "identity": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.identity",
-          "revision": "sha256:44deeed2b1d2f1254d7d5006b80e4396a2fd511fc971995a9998d371c52fcb3f"
+          "revision": "sha256:2adca92867a8971ddfe7561d5932fcd6f0a917afa8b3a1ded005f9b0e96f6a87"
         },
         "origin-state": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.origin-state",
-          "revision": "sha256:657e09c1defea7587e3c9e86fea1125fb415894fed0e54ccb0eed90b3f60472e"
+          "revision": "sha256:ff5eff64897d74e3c2727849ec57711cf9d60e232c431a8fe00f2dfff843f418"
         },
         "resources": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.resources",
-          "revision": "sha256:d5f00f7ffcae09a113b4b18eecd195f46b9032ee116586822ed5d29237390a35"
+          "revision": "sha256:fc52e1ddd1104f23984b380661325f9311b80235657d7746dabde08da4940577"
         },
         "sources": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.sources",
-          "revision": "sha256:ee3645e7b9d15f9f05428c5d4ea5b3baa040bd74bfa843979f9be1485d82c165"
+          "revision": "sha256:6a3a539182754ced006f5ec9df7342f096bfee86233b3eabe651228f4f216eb5"
         },
         "applicability": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.applicability",
-          "revision": "sha256:b74edc8d941ecf313856a539e17d7c3d7028ff04adcc71ac93361dcfdb3057dd"
+          "revision": "sha256:0e8c964b74c7934a3c2f31c41af71c17f04fbf61cd0af10a39ad0cf937098994"
         },
         "tags": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.tags",
-          "revision": "sha256:0bb2d1ff0a9340811b5e88cb0d205b829ef291ae16c84a2951f3a6a55d276e78"
+          "revision": "sha256:b0a303a126f0a3925f1b6fbba33cc12f6f12695233a5cb23d3866fd9dd2cdfc0"
         },
         "limits-attribution": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.limits-attribution",
-          "revision": "sha256:60fa8cb3222c2c907233151e781724258b91b1d83762796768e2e4727b8ab3d0"
+          "revision": "sha256:a1721fa8e79a14ad7c501764866375be2751f3ef207857ac4b9d7f213563b94c"
         },
         "finding-0": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.finding-0",
-          "revision": "sha256:1c7180b432c1f771d87aca1b8f1bb164764fae0d69655c295aed28bd82f6c2da",
+          "revision": "sha256:d980846a51b02072e607c7fd4ad51f2cea9aa799a1b7affb29f33376cd9b65c1",
           "requires": [
             "origin-state",
             "sources",
@@ -104,7 +104,7 @@
         },
         "finding-1": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.finding-1",
-          "revision": "sha256:81450ca0d26dd0f924d879c3d5d42ac1d64c0c5894c99a0ba7cf6d2ecc1e95e9",
+          "revision": "sha256:6da2ff3e85fc66b68487e23b6b17b5cbebca7a70ce0b4cf428aaedcda9f8c371",
           "requires": [
             "origin-state",
             "sources",
@@ -114,7 +114,7 @@
         },
         "finding-2": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.finding-2",
-          "revision": "sha256:4615fbd7a6244c8cfe1c93a5d5c3568d2ffc256778365f95faf6c77eff3434ec",
+          "revision": "sha256:6466db6a11de1cda9364269c531adfce5f8e14dde49256ea8fa2314b0b006d8a",
           "requires": [
             "origin-state",
             "sources",
@@ -124,7 +124,7 @@
         },
         "finding-3": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.finding-3",
-          "revision": "sha256:6914bc815ff635f8f90f678b742ce6a442fe014603a9a5ca8ff3c32f40a5715e",
+          "revision": "sha256:9a46175180943ecf18b046796e968f25248477dbeb0e7d5650313bfa80a13626",
           "requires": [
             "origin-state",
             "sources",
@@ -134,7 +134,7 @@
         },
         "finding-4": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.finding-4",
-          "revision": "sha256:cbeafad7589667ed587f254efc87904afe10dbd856a2eaac2404bb4b91c192bf",
+          "revision": "sha256:1cfb040203573c7d5b54ac231d3b253ba35b53e5d5decac9329f15632f488480",
           "requires": [
             "origin-state",
             "sources",
@@ -144,7 +144,7 @@
         },
         "finding-5": {
           "ref": "checkout:case.qwen-ascend-rejected-directions.original.finding-5",
-          "revision": "sha256:f73b4dba213797ce26763ff52bce986f531532a91dc91cf34f77d1cd916c260e",
+          "revision": "sha256:30c8416933bd190c2b21eae77fb399ec4f9a879aaa2b5c5bd143c9ccc6481020",
           "requires": [
             "origin-state",
             "sources",

@@ -1,9 +1,9 @@
 # Benchmark metrics
 
 Benchmark reports lead with a compact metrics summary. The detailed optimization
-history, independent final, evidence gaps, usage sources and original verdict
-remain below it. JSON owns the derived values; Markdown and offline HTML render
-that same snapshot. Ordinary project delivery and legacy verdicts are unchanged.
+history, independent final, evidence gaps, usage sources and verdict remain
+below it. Markdown and offline HTML render the derived values from the JSON
+snapshot. Ordinary project delivery and legacy verdicts are unchanged.
 
 | Single-run metric | Meaning |
 | --- | --- |
@@ -106,8 +106,20 @@ host receipt: these are caller-exported observations, not authenticated proof of
 all Agent behavior. Failed or restarted sessions omitted from that scope remain
 a coverage gap; do not assert the flags when their costs are unknown. Shared parent
 conversation work is outside this scope and remains unattributed, rather than
-being described as complete system cost. Older receipts without this information
-retain their existing counters and verdict, with the new complete total unknown.
+being described as complete system cost.
+
+The comparison plan determines how the efficiency assessment uses these
+observations. The top-level `token_coverage_rule` is covered by the plan digest
+and is independent of the versioned `metrics_policy`.
+
+| Frozen rule | Selected attempt's efficiency input |
+| --- | --- |
+| `terminal-session-v1` | The verified `token_usage.total_tokens`. An old receipt without a declaration supplies only an observed subtotal. |
+| Absent | Replay the historical assessment using the completed host's exported counters. This does not establish a complete versioned total without a declaration. |
+| Any other value, including null | Withhold the total even if the receipt declares coverage. Retain the attributable observation. |
+
+See [comparison reports](benchmark-comparison.md#read-the-report) for retry
+accounting and the effects of missing coverage on selected metrics.
 
 Wall time, queueing and resource contention remain auxiliary observations. This
 summary introduces no composite performance/cost ranking or new acceptance gate.

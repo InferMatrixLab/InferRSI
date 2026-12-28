@@ -1,0 +1,825 @@
+{
+  "kind": "case_trace",
+  "schema_version": 1,
+  "case_id": "qwen_image_http",
+  "name": "Qwen-Image 2.1 Turbo · HTTP baseline",
+  "source": "diagnostic",
+  "root": "trace/qwen_image_http",
+  "allowed_use": "review_only",
+  "eligible_for_evolver": false,
+  "split": null,
+  "verification": "reported_snapshot",
+  "verdict": null,
+  "coverage": {
+    "search": "unavailable",
+    "profile": "measured",
+    "attempts": 0,
+    "controls": 1,
+    "measured_attempts": 0
+  },
+  "exclusion_reasons": [
+    "baseline_only",
+    "no_split"
+  ],
+  "attempts": [],
+  "controls": [
+    {
+      "attempt_id": "baseline",
+      "round": null,
+      "candidate_id": "baseline",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": "PASS",
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": "receipt.json",
+      "metrics": [
+        {
+          "name": "latency_median",
+          "value": 5.4147669930243865,
+          "unit": "s",
+          "ref": "performance/summary.json#/latency_median_s",
+          "extensions": {}
+        },
+        {
+          "name": "ssim",
+          "value": 0.9976518750190735,
+          "unit": null,
+          "ref": "accuracy/accuracy.json#/metrics/ssim",
+          "extensions": {}
+        },
+        {
+          "name": "psnr",
+          "value": 49.461143493652344,
+          "unit": "dB",
+          "ref": "accuracy/accuracy.json#/metrics/psnr_db",
+          "extensions": {}
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {}
+    }
+  ],
+  "search_path": null,
+  "profile": {
+    "task_id": "vllm-omni-qwen-image-npu-v1",
+    "label": "Qwen-Image 2.1 Turbo · Ascend 910B2 · HTTP B0",
+    "source": "measured",
+    "duration_ms": 448148.907522,
+    "allowed_use": "review_only",
+    "eligible_for_evolver": false,
+    "spans": [
+      {
+        "id": "invocation",
+        "parent": null,
+        "group": "Harness",
+        "component": "CLI",
+        "label": "InferRSI CLI · baseline",
+        "start_ms": 0.0,
+        "end_ms": 448148.907522,
+        "round": "B0",
+        "kind": "other",
+        "attribution": "library_call"
+      },
+      {
+        "id": "run-task",
+        "parent": "invocation",
+        "group": "Harness",
+        "component": "RunTask",
+        "label": "benchmarks run · HTTP",
+        "start_ms": 797.323681,
+        "end_ms": 448114.855842,
+        "round": "B0",
+        "kind": "other",
+        "attribution": "library_call"
+      },
+      {
+        "id": "child",
+        "parent": "run-task",
+        "group": "Harness",
+        "component": "Executor",
+        "label": "Benchmark subprocess",
+        "start_ms": 974.214774,
+        "end_ms": 448083.322438,
+        "round": "B0",
+        "kind": "other",
+        "attribution": "library_call"
+      },
+      {
+        "id": "measure",
+        "parent": "child",
+        "group": "Harness",
+        "component": "Evaluator",
+        "label": "Pinned CI evaluator",
+        "start_ms": 1308.726454,
+        "end_ms": 448078.835729,
+        "round": "B0",
+        "kind": "other",
+        "attribution": "library_call"
+      },
+      {
+        "id": "verify",
+        "parent": "measure",
+        "group": "Harness",
+        "component": "Model verification",
+        "label": "SHA-256 · 14 checkpoint assets",
+        "start_ms": 1308.741394,
+        "end_ms": 68289.537871,
+        "round": "B0",
+        "kind": "other",
+        "attribution": "library_call"
+      },
+      {
+        "id": "checkout",
+        "parent": "measure",
+        "group": "Harness",
+        "component": "Git checkout",
+        "label": "Isolated engine checkout",
+        "start_ms": 68294.290656,
+        "end_ms": 70017.897086,
+        "round": "B0",
+        "kind": "other",
+        "attribution": "library_call"
+      },
+      {
+        "id": "perf-case",
+        "parent": "measure",
+        "group": "Experiment",
+        "component": "HTTP suite",
+        "label": "Performance CI · fresh server",
+        "start_ms": 71509.400018,
+        "end_ms": 272966.659903,
+        "round": "B0",
+        "kind": "other",
+        "attribution": "library_call"
+      },
+      {
+        "id": "perf-ready",
+        "parent": "perf-case",
+        "group": "Experiment",
+        "component": "Server readiness",
+        "label": "Performance server · wait_ready",
+        "start_ms": 72278.872563,
+        "end_ms": 148356.268783,
+        "round": "B0",
+        "kind": "startup",
+        "attribution": "library_call"
+      },
+      {
+        "id": "warmup",
+        "parent": "perf-case",
+        "group": "Experiment",
+        "component": "Warmup client",
+        "label": "Warmup client · two requests",
+        "start_ms": 148356.515138,
+        "end_ms": 233827.856103,
+        "round": "B0",
+        "kind": "warmup",
+        "attribution": "library_call"
+      },
+      {
+        "id": "warmup-http-1",
+        "parent": "warmup",
+        "group": "Experiment",
+        "component": "HTTP",
+        "label": "Warmup · seed 30",
+        "start_ms": 149885.912954,
+        "end_ms": 228202.911024,
+        "round": "B0",
+        "kind": "request",
+        "request_id": "warmup-http-1-seed-30",
+        "arm": "baseline",
+        "attribution": "library_call",
+        "api": "POST /v1/images/generations",
+        "phase": "warmup"
+      },
+      {
+        "id": "warmup-http-2",
+        "parent": "warmup",
+        "group": "Experiment",
+        "component": "HTTP",
+        "label": "Warmup · seed 31",
+        "start_ms": 228203.444946,
+        "end_ms": 233650.800828,
+        "round": "B0",
+        "kind": "request",
+        "request_id": "warmup-http-2-seed-31",
+        "arm": "baseline",
+        "attribution": "library_call",
+        "api": "POST /v1/images/generations",
+        "phase": "warmup"
+      },
+      {
+        "id": "performance",
+        "parent": "perf-case",
+        "group": "Experiment",
+        "component": "Performance client",
+        "label": "HTTP benchmark client · six requests",
+        "start_ms": 233827.993496,
+        "end_ms": 268034.998266,
+        "round": "B0",
+        "kind": "performance",
+        "attribution": "library_call"
+      },
+      {
+        "id": "performance-http-1",
+        "parent": "performance",
+        "group": "Experiment",
+        "component": "HTTP",
+        "label": "Performance · seed 42",
+        "start_ms": 235299.785971,
+        "end_ms": 240686.212763,
+        "round": "B0",
+        "kind": "request",
+        "request_id": "performance-http-1-seed-42",
+        "arm": "baseline",
+        "attribution": "library_call",
+        "api": "POST /v1/images/generations",
+        "phase": "performance"
+      },
+      {
+        "id": "performance-http-2",
+        "parent": "performance",
+        "group": "Experiment",
+        "component": "HTTP",
+        "label": "Performance · seed 43",
+        "start_ms": 240686.788986,
+        "end_ms": 246064.9657,
+        "round": "B0",
+        "kind": "request",
+        "request_id": "performance-http-2-seed-43",
+        "arm": "baseline",
+        "attribution": "library_call",
+        "api": "POST /v1/images/generations",
+        "phase": "performance"
+      },
+      {
+        "id": "performance-http-3",
+        "parent": "performance",
+        "group": "Experiment",
+        "component": "HTTP",
+        "label": "Performance · seed 44",
+        "start_ms": 246065.434761,
+        "end_ms": 251535.324118,
+        "round": "B0",
+        "kind": "request",
+        "request_id": "performance-http-3-seed-44",
+        "arm": "baseline",
+        "attribution": "library_call",
+        "api": "POST /v1/images/generations",
+        "phase": "performance"
+      },
+      {
+        "id": "performance-http-4",
+        "parent": "performance",
+        "group": "Experiment",
+        "component": "HTTP",
+        "label": "Performance · seed 45",
+        "start_ms": 251535.789008,
+        "end_ms": 256848.815499,
+        "round": "B0",
+        "kind": "request",
+        "request_id": "performance-http-4-seed-45",
+        "arm": "baseline",
+        "attribution": "library_call",
+        "api": "POST /v1/images/generations",
+        "phase": "performance"
+      },
+      {
+        "id": "performance-http-5",
+        "parent": "performance",
+        "group": "Experiment",
+        "component": "HTTP",
+        "label": "Performance · seed 46",
+        "start_ms": 256849.055274,
+        "end_ms": 262292.162468,
+        "round": "B0",
+        "kind": "request",
+        "request_id": "performance-http-5-seed-46",
+        "arm": "baseline",
+        "attribution": "library_call",
+        "api": "POST /v1/images/generations",
+        "phase": "performance"
+      },
+      {
+        "id": "performance-http-6",
+        "parent": "performance",
+        "group": "Experiment",
+        "component": "HTTP",
+        "label": "Performance · seed 47",
+        "start_ms": 262292.421874,
+        "end_ms": 267813.138018,
+        "round": "B0",
+        "kind": "request",
+        "request_id": "performance-http-6-seed-47",
+        "arm": "baseline",
+        "attribution": "library_call",
+        "api": "POST /v1/images/generations",
+        "phase": "performance"
+      },
+      {
+        "id": "quality-case",
+        "parent": "measure",
+        "group": "Experiment",
+        "component": "Quality suite",
+        "label": "Accuracy CI · independent server + Diffusers",
+        "start_ms": 272975.480298,
+        "end_ms": 447732.429769,
+        "round": "B0",
+        "kind": "quality",
+        "attribution": "library_call"
+      },
+      {
+        "id": "accuracy-ready",
+        "parent": "quality-case",
+        "group": "Experiment",
+        "component": "Server readiness",
+        "label": "Accuracy server · wait_ready",
+        "start_ms": 273911.332293,
+        "end_ms": 349976.548249,
+        "round": "B0",
+        "kind": "startup",
+        "attribution": "library_call"
+      },
+      {
+        "id": "accuracy-http-1",
+        "parent": "quality-case",
+        "group": "Experiment",
+        "component": "HTTP",
+        "label": "Accuracy · seed 42",
+        "start_ms": 349976.773414,
+        "end_ms": 366093.767725,
+        "round": "B0",
+        "kind": "request",
+        "request_id": "accuracy-http-1-seed-42",
+        "arm": "baseline",
+        "attribution": "library_call",
+        "api": "POST /v1/images/generations",
+        "phase": "quality"
+      },
+      {
+        "id": "reference",
+        "parent": "quality-case",
+        "group": "Experiment",
+        "component": "Diffusers",
+        "label": "Reference · load and generate",
+        "start_ms": 371428.268816,
+        "end_ms": 426970.189524,
+        "round": "B0",
+        "kind": "other",
+        "attribution": "library_call"
+      },
+      {
+        "id": "compare",
+        "parent": "quality-case",
+        "group": "Experiment",
+        "component": "Image metrics",
+        "label": "RGBA validation · SSIM + PSNR",
+        "start_ms": 432877.693657,
+        "end_ms": 445763.260744,
+        "round": "B0",
+        "kind": "other",
+        "attribution": "library_call"
+      }
+    ],
+    "windows": [
+      {
+        "round": null,
+        "start_ms": 0,
+        "end_ms": 448148.907522,
+        "allocation_ms": {
+          "Harness": 71934.69816600003,
+          "Experiment": 376214.209356
+        },
+        "stage_ms": {
+          "Harness": 71934.69816600003,
+          "Experiment": 376214.209356
+        },
+        "groups_ms": {
+          "Harness": 448148.907522,
+          "Experiment": 376214.209356
+        },
+        "phase_ms": {
+          "other": 448148.907522,
+          "startup": 152142.61217599997,
+          "warmup": 85471.34096500001,
+          "request": 132392.69095499997,
+          "performance": 34207.00477,
+          "quality": 174756.949471
+        },
+        "phase_self_ms": {
+          "other": 146063.70389099995,
+          "startup": 152142.61217599997,
+          "warmup": 1706.9870130000054,
+          "request": 132392.69095499997,
+          "performance": 1695.662078000023,
+          "quality": 14147.251409000077
+        },
+        "lanes": [
+          {
+            "group": "Harness",
+            "component": "CLI",
+            "count": 1,
+            "active_ms": 448148.907522,
+            "self_ms": 831.3753610000332
+          },
+          {
+            "group": "Harness",
+            "component": "RunTask",
+            "count": 1,
+            "active_ms": 447317.532161,
+            "self_ms": 208.42449699998713
+          },
+          {
+            "group": "Harness",
+            "component": "Executor",
+            "count": 1,
+            "active_ms": 447109.107664,
+            "self_ms": 338.99838900001896
+          },
+          {
+            "group": "Harness",
+            "component": "Evaluator",
+            "count": 1,
+            "active_ms": 446770.109275,
+            "self_ms": 1851.4970119999987
+          },
+          {
+            "group": "Harness",
+            "component": "Model verification",
+            "count": 1,
+            "active_ms": 66980.796477,
+            "self_ms": 66980.796477
+          },
+          {
+            "group": "Harness",
+            "component": "Git checkout",
+            "count": 1,
+            "active_ms": 1723.6064299999998,
+            "self_ms": 1723.6064299999998
+          },
+          {
+            "group": "Experiment",
+            "component": "HTTP suite",
+            "count": 1,
+            "active_ms": 201457.25988499998,
+            "self_ms": 5701.517929999973
+          },
+          {
+            "group": "Experiment",
+            "component": "Server readiness",
+            "count": 2,
+            "active_ms": 152142.61217599997,
+            "self_ms": 152142.61217599997
+          },
+          {
+            "group": "Experiment",
+            "component": "Warmup client",
+            "count": 1,
+            "active_ms": 85471.34096500001,
+            "self_ms": 1706.9870130000054
+          },
+          {
+            "group": "Experiment",
+            "component": "HTTP",
+            "count": 9,
+            "active_ms": 132392.69095499997,
+            "self_ms": 132392.69095499997
+          },
+          {
+            "group": "Experiment",
+            "component": "Performance client",
+            "count": 1,
+            "active_ms": 34207.00477,
+            "self_ms": 1695.662078000023
+          },
+          {
+            "group": "Experiment",
+            "component": "Quality suite",
+            "count": 1,
+            "active_ms": 174756.949471,
+            "self_ms": 14147.251409000077
+          },
+          {
+            "group": "Experiment",
+            "component": "Diffusers",
+            "count": 1,
+            "active_ms": 55541.92070799996,
+            "self_ms": 55541.92070799996
+          },
+          {
+            "group": "Experiment",
+            "component": "Image metrics",
+            "count": 1,
+            "active_ms": 12885.567087000003,
+            "self_ms": 12885.567087000003
+          }
+        ],
+        "requests": {
+          "all": {
+            "count": 9,
+            "max": 78316.99807,
+            "p50": 5447.3558820000035,
+            "p95": 78316.99807,
+            "p99": 78316.99807
+          },
+          "startup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "warmup": {
+            "count": 2,
+            "max": 78316.99807,
+            "p50": 5447.3558820000035,
+            "p95": 78316.99807,
+            "p99": 78316.99807
+          },
+          "quality": {
+            "count": 1,
+            "max": 16116.994310999988,
+            "p50": 16116.994310999988,
+            "p95": 16116.994310999988,
+            "p99": 16116.994310999988
+          },
+          "performance": {
+            "count": 6,
+            "max": 5520.716144000005,
+            "p50": 5386.426791999984,
+            "p95": 5520.716144000005,
+            "p99": 5520.716144000005
+          },
+          "shutdown": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "other": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          }
+        }
+      },
+      {
+        "round": "B0",
+        "start_ms": 0.0,
+        "end_ms": 448148.907522,
+        "allocation_ms": {
+          "Harness": 71934.69816600003,
+          "Experiment": 376214.209356
+        },
+        "stage_ms": {
+          "Harness": 71934.69816600003,
+          "Experiment": 376214.209356
+        },
+        "groups_ms": {
+          "Harness": 448148.907522,
+          "Experiment": 376214.209356
+        },
+        "phase_ms": {
+          "other": 448148.907522,
+          "startup": 152142.61217599997,
+          "warmup": 85471.34096500001,
+          "request": 132392.69095499997,
+          "performance": 34207.00477,
+          "quality": 174756.949471
+        },
+        "phase_self_ms": {
+          "other": 146063.70389099995,
+          "startup": 152142.61217599997,
+          "warmup": 1706.9870130000054,
+          "request": 132392.69095499997,
+          "performance": 1695.662078000023,
+          "quality": 14147.251409000077
+        },
+        "lanes": [
+          {
+            "group": "Harness",
+            "component": "CLI",
+            "count": 1,
+            "active_ms": 448148.907522,
+            "self_ms": 831.3753610000332
+          },
+          {
+            "group": "Harness",
+            "component": "RunTask",
+            "count": 1,
+            "active_ms": 447317.532161,
+            "self_ms": 208.42449699998713
+          },
+          {
+            "group": "Harness",
+            "component": "Executor",
+            "count": 1,
+            "active_ms": 447109.107664,
+            "self_ms": 338.99838900001896
+          },
+          {
+            "group": "Harness",
+            "component": "Evaluator",
+            "count": 1,
+            "active_ms": 446770.109275,
+            "self_ms": 1851.4970119999987
+          },
+          {
+            "group": "Harness",
+            "component": "Model verification",
+            "count": 1,
+            "active_ms": 66980.796477,
+            "self_ms": 66980.796477
+          },
+          {
+            "group": "Harness",
+            "component": "Git checkout",
+            "count": 1,
+            "active_ms": 1723.6064299999998,
+            "self_ms": 1723.6064299999998
+          },
+          {
+            "group": "Experiment",
+            "component": "HTTP suite",
+            "count": 1,
+            "active_ms": 201457.25988499998,
+            "self_ms": 5701.517929999973
+          },
+          {
+            "group": "Experiment",
+            "component": "Server readiness",
+            "count": 2,
+            "active_ms": 152142.61217599997,
+            "self_ms": 152142.61217599997
+          },
+          {
+            "group": "Experiment",
+            "component": "Warmup client",
+            "count": 1,
+            "active_ms": 85471.34096500001,
+            "self_ms": 1706.9870130000054
+          },
+          {
+            "group": "Experiment",
+            "component": "HTTP",
+            "count": 9,
+            "active_ms": 132392.69095499997,
+            "self_ms": 132392.69095499997
+          },
+          {
+            "group": "Experiment",
+            "component": "Performance client",
+            "count": 1,
+            "active_ms": 34207.00477,
+            "self_ms": 1695.662078000023
+          },
+          {
+            "group": "Experiment",
+            "component": "Quality suite",
+            "count": 1,
+            "active_ms": 174756.949471,
+            "self_ms": 14147.251409000077
+          },
+          {
+            "group": "Experiment",
+            "component": "Diffusers",
+            "count": 1,
+            "active_ms": 55541.92070799996,
+            "self_ms": 55541.92070799996
+          },
+          {
+            "group": "Experiment",
+            "component": "Image metrics",
+            "count": 1,
+            "active_ms": 12885.567087000003,
+            "self_ms": 12885.567087000003
+          }
+        ],
+        "requests": {
+          "all": {
+            "count": 9,
+            "max": 78316.99807,
+            "p50": 5447.3558820000035,
+            "p95": 78316.99807,
+            "p99": 78316.99807
+          },
+          "startup": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "warmup": {
+            "count": 2,
+            "max": 78316.99807,
+            "p50": 5447.3558820000035,
+            "p95": 78316.99807,
+            "p99": 78316.99807
+          },
+          "quality": {
+            "count": 1,
+            "max": 16116.994310999988,
+            "p50": 16116.994310999988,
+            "p95": 16116.994310999988,
+            "p99": 16116.994310999988
+          },
+          "performance": {
+            "count": 6,
+            "max": 5520.716144000005,
+            "p50": 5386.426791999984,
+            "p95": 5520.716144000005,
+            "p99": 5520.716144000005
+          },
+          "shutdown": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          },
+          "other": {
+            "count": 0,
+            "p50": null,
+            "p95": null,
+            "p99": null,
+            "max": null
+          }
+        }
+      }
+    ]
+  },
+  "feedback": null,
+  "extensions": {
+    "task_id": "vllm-omni-qwen-image-npu-v1",
+    "revision": "7b509700456d6e58bd5bebd61dd150de287458ba",
+    "model_revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
+    "receipt_sha256": "1b3437a8096c6fc8f1f7e28698bbe03113588dbd3cb8faa4efba0ebae6156a1c",
+    "requests": 6,
+    "warmups": 2,
+    "min_reduction_pct": 50,
+    "min_ssim": 0.99,
+    "min_psnr_db": 40,
+    "inferrsi_revision": "ed4e1753ed4d23c2971449e57b3bd51027f006ea",
+    "engine_tree": "54e3cd4d4ae754a9fdce8112924c8b3ba2d1b6b8",
+    "device": "Ascend 910B2",
+    "devices": 1,
+    "precision": "BF16",
+    "width": 1024,
+    "height": 1024,
+    "steps": 8,
+    "environment": "Isolated Python 3.12.16, CANN 9.1.0, no Docker",
+    "versions": {
+      "torch": "2.10.0",
+      "torch-npu": "2.10.0.post4",
+      "diffusers": "0.42.0",
+      "transformers": "5.14.1",
+      "vllm": "0.31.0",
+      "vllm-ascend": "0.31.0rc1",
+      "flash-linear-attention-npu-a2": "26.9.1"
+    },
+    "throughput_qps": 0.18453618196478305,
+    "latency_mean_s": 5.418557115326014,
+    "cli_exit_code": 0,
+    "tests_passed": 2,
+    "observed_with": "CPython sys.monitoring and client monotonic clock",
+    "shutdown_note": "After application shutdown both server logs recorded a multiprocessing connection error. The CLI returned zero and both tests completed.",
+    "prior_setup_runs": [
+      {
+        "sequence": 1,
+        "exit_code": 1,
+        "elapsed_ms": 69670.692874,
+        "stage": "missing_pytest_xdist"
+      },
+      {
+        "sequence": 2,
+        "exit_code": 1,
+        "elapsed_ms": 181584.024863,
+        "stage": "missing_cache_dit"
+      },
+      {
+        "sequence": 3,
+        "exit_code": 1,
+        "elapsed_ms": 140553.565731,
+        "stage": "missing_fla_npu"
+      },
+      {
+        "sequence": 4,
+        "exit_code": 1,
+        "elapsed_ms": 236941.294504,
+        "stage": "missing_cann_cache_directory"
+      }
+    ],
+    "entrypoint": "README.md"
+  }
+}

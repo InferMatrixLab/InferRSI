@@ -306,8 +306,16 @@ def _translations(path: Path | None) -> dict:
 
 
 def dashboard_snapshot(source: Path, translations: Path | None = None) -> dict:
-    """Read one view and its charts from the currently recorded evidence."""
+    """Build the primary review and native evidence for the same dashboard refresh."""
+    from .case_trace import native_review
+
     source = Path(source).resolve()
+    snapshot = _evidence_snapshot(source, translations)
+    snapshot["case_review"] = native_review(source, snapshot["data"])
+    return snapshot
+
+
+def _evidence_snapshot(source: Path, translations: Path | None) -> dict:
     view = load_dashboard(source)
     if "sequential_optimization" in view or "service_optimization" in view:
         from .dashboard_service import service_dashboard_view
@@ -350,6 +358,11 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
     """Render a snapshot; only the local live view enables same-origin requests."""
     if "fixed_attempt" in snapshot["data"]:
         return render_attempt(snapshot["data"]["fixed_attempt"], title="fixed attempt Dashboard")
+    primary = ""
+    if "case_review" in snapshot:
+        from .trace_review import primary_panel
+
+        primary = primary_panel(snapshot["case_review"], live=live)
     view = {**snapshot["data"], "live": live}
     payload = json.dumps(view, ensure_ascii=False, allow_nan=False)
     # The JSON data block cannot terminate its script element or create markup.
@@ -375,14 +388,14 @@ def render_dashboard(snapshot: dict, *, live: bool = False) -> str:
         "apps", "views", "knowledge_view.html").read_text(encoding="utf-8"),
                     "__DASHBOARD_OVERVIEW__": files("inferrsi").joinpath(
                         "apps", "views", "overview_view.html").read_text(encoding="utf-8"),
-                    "__DASHBOARD_DATA__": payload,
+                    "__DASHBOARD_PRIMARY__": primary, "__DASHBOARD_DATA__": payload,
                     "__DASHBOARD_CHART__": "" if sequential else chart,
                     "__DASHBOARD_TEMPORAL__": snapshot.get("temporal", ""),
                     "__DASHBOARD_FALLBACK__": fallback, "__DASHBOARD_REFRESH__": refresh,
                     "__DASHBOARD_EXPERIMENTS__": files("inferrsi").joinpath(
                         "apps", "views", "experiment_view.html").read_text(encoding="utf-8")}
     return re.sub(
-        r"__DASHBOARD_(?:DATA|CHART|TEMPORAL|FALLBACK|REFRESH|EXPERIMENTS|KNOWLEDGE|OVERVIEW|"
+        r"__DASHBOARD_(?:PRIMARY|DATA|CHART|TEMPORAL|FALLBACK|REFRESH|EXPERIMENTS|KNOWLEDGE|OVERVIEW|"
         r"ROUND_DECISIONS)__",
         lambda match: replacements[match.group()],
         template,

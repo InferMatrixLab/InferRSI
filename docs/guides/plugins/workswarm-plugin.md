@@ -26,6 +26,7 @@ exactly one native package root:
 ```text
 inferrsi/
   manifest.json
+  assets/infermatrix-icon.png
   tools/runtime_info_tool.py
   tools/knowledge_tool.py
   skills/inferrsi/SKILL.md
@@ -37,7 +38,9 @@ inferrsi/
   README.md
 ```
 
-The native manifest declares `package_type: plugin`, `id: inferrsi`, one
+The plugin listing avatar uses the same InferMatrix symbol packaged for the
+Codex plugin. The native manifest declares `package_type: plugin`,
+`id: inferrsi`, `avatar: assets/infermatrix-icon.png`, one
 skill with `mode: all`, the `inferrsi_find` and `inferrsi_read` tools for
 standalone knowledge, and the read-only `inferrsi_runtime_info` locator. Use
 the archive built for your host. Both builders copy the same canonical runtime,
@@ -97,6 +100,14 @@ was returned, not that the mechanism does not exist. Check `scope_hint` and
 `omissions`. If an encoded target exceeds the reported character limit, use
 concise conditions that preserve the same facts. Pass a relevant `read.target`
 unchanged to Read and cite the source at that revision.
+
+For an explicit trial, set `INFERRSI_WORKSWARM_OPERATION_MODES=1` in the
+host environment before starting WorkSwarm. Each tool call uses the bundled
+[standalone mode](runtime-protocol.md#opt-in-to-find-and-read) and stops if
+the launcher cannot negotiate it. Tool inputs and `read.target` stay the same.
+Optional `scope_hints` describe limits of the available evidence, including
+when other matches remain. They confer no permission to open a missing target.
+Unset the variable to restore the default tools for future requests.
 
 ## First task and execution
 

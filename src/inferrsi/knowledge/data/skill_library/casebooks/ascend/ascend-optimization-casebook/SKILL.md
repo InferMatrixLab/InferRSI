@@ -88,8 +88,8 @@ value-set equivalence before reporting).
 3. If an equivalent exists: swap the op; rerun profile; confirm `AI_CPU`
    rows disappear from the top-10.
 4. If no equivalent: file a support issue or implement a custom AscendC
-   operator. This is a larger task — see `ascend-operator-profiling` for
-   the development loop.
+   operator. This is a larger task — see `ascendc-tiling-design` and
+   `kernel-writing-guide` for the tiling and verification loop.
 
 **Evidence required for a PASS verdict:** before/after `kernel_details.csv`
 showing the target op has moved from `AI_CPU` to `AI_CORE` or `AI_VECTOR_CORE`,
@@ -114,8 +114,8 @@ source: weight reads? activation reads? KV cache reads?
 **Actions (in escalating cost order):**
 1. **Kernel fusion:** if two adjacent ops both read the same activation tensor,
    fuse them so the tensor is read once. Look for elementwise + norm +
-   activation chains. Check `fusion-scope-analyze` references for fusion
-   boundary rules before attempting.
+   activation chains. Check `kernel-writing-guide` for fusion traffic and
+   correctness rules before attempting.
 2. **Quantization:** reduce bytes-per-element (FP16 → INT8/FP8). For FP8 on
    Ascend: dequantize at loading time (see `ascend-model-adaptation` skill);
    verify AI Core utilization before and after — if mac_ratio does not improve,

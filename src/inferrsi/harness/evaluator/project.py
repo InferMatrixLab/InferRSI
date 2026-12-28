@@ -9,6 +9,7 @@ from statistics import median
 
 from inferrsi.harness.records.artifact_primitives import sha256
 from inferrsi.harness.records.evidence import validate_quality_unit
+from inferrsi.harness.records.service_io import safe_path
 
 from .measurement import explain, paired_statistics, profile_evidence, validate_mechanism
 
@@ -36,6 +37,10 @@ def project_side_steps(settings: dict, side: str, *, prefix: str = "") -> list[d
                          ("measurement", settings["repetitions"])):
         steps.extend({"id": f"{prefix}{phase}-{i:03d}-{side}", "phase": phase, "side": side,
                       "argv": settings["measure_command"]} for i in range(1, count + 1))
+    # A sequential quality command may consume this side's completed samples.
+    # Always run it, including when the measured gain is below target.
+    if settings.get("quality_order") == "after_performance":
+        return steps[1:] + steps[:1]
     return steps
 
 
@@ -112,16 +117,15 @@ def inspect_project_step(
     for name, expected_digest in retained.items():
         if not isinstance(name, str):
             return {**failure, "reason": "invalid_retained_evidence", "evidence_files": evidence}
-        artifact = path.parent / name
         try:
-            if (not isinstance(expected_digest, str) or artifact.is_symlink()
-                    or not artifact.resolve().is_relative_to(path.parent.resolve())
-                    or sha256(artifact) != expected_digest):
+            artifact = safe_path(path.parent, name)
+            if not isinstance(expected_digest, str) or sha256(artifact) != expected_digest:
                 raise ValueError("Retained quality evidence changed")
+            key = artifact.relative_to(directory).as_posix()
         except (OSError, ValueError):
             return {**failure, "reason": "retained_quality_evidence_changed",
                     "evidence_files": evidence}
-        evidence[artifact.relative_to(directory).as_posix()] = expected_digest
+        evidence[key] = expected_digest
     rejected = document.get("status") == "candidate_failure"
     benchmark = settings.get("quality_benchmark")
     if (definition["phase"] == "quality" and benchmark is not None and not rejected
@@ -161,8 +165,16 @@ def inspect_project_step(
     ):
         return {**failure, "reason": "invalid_metric", "evidence_files": evidence}
     profile = {key: document[key] for key in ("breakdown", "counters") if key in document}
-    return {"status": "completed", "value": value, "profile": profile,
-            "evidence_files": evidence}
+    result = {"status": "completed", "value": value, "profile": profile,
+              "evidence_files": evidence}
+    if (settings.get("multistage") and definition["id"] == "quality-candidate"
+            and isinstance(document.get("screening_checks"), dict)):
+        result["screening_checks"] = {
+            name: True for name in ("L0_offline_sim", "cold_load_acceptance",
+                                    "cold_load_allocation_recovery")
+            if document["screening_checks"].get(name) is True
+        }
+    return result
 
 
 def assess_project_baseline(directory: Path, settings: dict, execution: dict, *,
@@ -194,6 +206,8 @@ def assess_project_baseline(directory: Path, settings: dict, execution: dict, *,
                     "quality_passed": evaluated.get("quality_passed", result["quality_passed"])}
         if definition["phase"] == "quality":
             result["quality_passed"] = True
+            if "screening_checks" in evaluated:
+                result["screening_checks"] = evaluated["screening_checks"]
         elif definition["phase"] == "measurement":
             samples.append(evaluated["value"])
     if len(actual) != len(expected):
@@ -285,6 +299,7 @@ def assess_project(directory: Path, settings: dict, execution: dict, *,
     samples = {"baseline": [], "candidate": []}
     profiles = {"baseline": [], "candidate": []}
     candidate_quality = None
+    screening = {}
     for definition, record in zip(expected, actual):
         if record.get("id") != definition["id"]:
             return result("infrastructure_failure", "failed_or_mismatched_execution")
@@ -297,6 +312,8 @@ def assess_project(directory: Path, settings: dict, execution: dict, *,
                                           else candidate_quality))
         if definition["phase"] == "quality" and definition["side"] == "candidate":
             candidate_quality = True
+            if "screening_checks" in checked:
+                screening["screening_checks"] = checked["screening_checks"]
         if definition["phase"] == "measurement":
             samples[definition["side"]].append(checked["value"])
             profiles[definition["side"]].append(checked["profile"])
@@ -385,7 +402,7 @@ def assess_project(directory: Path, settings: dict, execution: dict, *,
                 improvement = None
         score, baseline_score = speedup, 1.0
     return result(
-        "completed", reason,
+        "completed", reason, **screening,
         verdict=verdict, score=score, baseline_score=baseline_score, score_basis=basis,
         eligible=accepted and not performance_only, quality_passed=candidate_quality,
         improvement_pct=improvement, speedup=speedup,

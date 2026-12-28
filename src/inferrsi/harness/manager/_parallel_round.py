@@ -166,12 +166,27 @@ class CommandFailed(Exception):
         super().__init__(f"{stage} exited {returncode}")
 
 
-def _segment(value) -> bool:
+def _segment(value: object) -> bool:
     return (
         isinstance(value, str)
         and value not in {"", ".", ".."}
-        and not any(char in value for char in "/\\")
+        and not any(char in value for char in "/\\\0")
+        and (os.name != "nt" or (":" not in value and not value.endswith((".", " "))))
     )
+
+
+def _safe_relative_parts(relative: object) -> list[str] | None:
+    if not isinstance(relative, str) or not relative:
+        return None
+    parts = relative.split("/")
+    if not all(_segment(part) for part in parts):
+        return None
+    return parts
+
+
+def _require_ticket(ticket: object) -> None:
+    if not _segment(ticket):
+        raise ValueError(f"ticket must be a single path segment: {ticket!r}")
 
 
 def _valid_device_id(value: object) -> bool:
@@ -348,25 +363,37 @@ def _digest_fd(file_fd: int) -> str:
     return hasher.hexdigest()
 
 
-def _stream_copy(root: Path, relative: str, target: Path) -> str | None:
-    """Copy one regular file in chunks. The digest matches ``_snapshot``."""
+def _open_regular_at(root: Path, relative: str) -> int | None:
+    parts = _safe_relative_parts(relative)
+    if parts is None:
+        return None
     dirfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        parts = relative.split("/")
         for part in parts[:-1]:
             try:
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dirfd)
+                child = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dirfd
+                )
             except OSError:
                 return None
             os.close(dirfd)
             dirfd = child
-        file_fd = _open_regular(parts[-1], dirfd)
-        if file_fd is None:
-            return None
+        return _open_regular(parts[-1], dirfd)
     finally:
         os.close(dirfd)
+
+
+def _stream_copy(root: Path, relative: str, target: Path) -> str | None:
+    """Copy one regular file in chunks. The digest matches ``_snapshot``."""
+    file_fd = _open_regular_at(root, relative)
+    if file_fd is None:
+        return None
     try:
-        out = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        out = os.open(
+            target,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0),
+            0o644,
+        )
         try:
             executable = stat.S_IMODE(os.fstat(file_fd).st_mode) & 0o111
             hasher = hashlib.sha256()
@@ -400,21 +427,9 @@ def _stream_copy(root: Path, relative: str, target: Path) -> str | None:
 
 def _digest_at(root: Path, relative: str) -> str | None:
     """Digest one regular file without following links, or return None."""
-    dirfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        parts = relative.split("/")
-        for part in parts[:-1]:
-            try:
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dirfd)
-            except OSError:
-                return None
-            os.close(dirfd)
-            dirfd = child
-        file_fd = _open_regular(parts[-1], dirfd)
-        if file_fd is None:
-            return None
-    finally:
-        os.close(dirfd)
+    file_fd = _open_regular_at(root, relative)
+    if file_fd is None:
+        return None
     try:
         return _digest_fd(file_fd)
     finally:
@@ -423,21 +438,9 @@ def _digest_at(root: Path, relative: str) -> str | None:
 
 def _read_nofollow(root: Path, relative: str) -> bytes | None:
     """Read one regular file through no-follow parent components, or return None."""
-    dirfd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        parts = relative.split("/")
-        for part in parts[:-1]:
-            try:
-                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dirfd)
-            except OSError:
-                return None
-            os.close(dirfd)
-            dirfd = child
-        file_fd = _open_regular(parts[-1], dirfd)
-        if file_fd is None:
-            return None
-    finally:
-        os.close(dirfd)
+    file_fd = _open_regular_at(root, relative)
+    if file_fd is None:
+        return None
     try:
         chunks = []
         while True:
@@ -927,12 +930,30 @@ def materialize(incumbent: Path, overlays: list[Path], destination: Path) -> Non
         shutil.rmtree(destination)
     shutil.copytree(incumbent, destination)
     try:
+        dest_root = destination.resolve()
         for overlay in overlays:
             manifest = json.loads(_ticket_metadata_path(overlay).read_text(encoding="utf-8"))
-            for relative, expected in manifest["files"].items():
+            if not isinstance(manifest, dict):
+                raise ValueError("ticket manifest must be an object")
+            files = manifest.get("files")
+            if not isinstance(files, dict):
+                raise ValueError("ticket manifest files must be an object")
+            for relative, expected in files.items():
+                parts = _safe_relative_parts(relative)
+                if parts is None:
+                    raise ValueError(f"invalid overlay path in ticket manifest: {relative!r}")
+                if not isinstance(expected, str):
+                    raise ValueError(f"invalid digest in ticket manifest: {relative}")
                 if _digest_at(overlay, relative) != expected:
                     raise ValueError(f"payload does not match the ticket manifest: {relative}")
-                target = destination / relative
+                cursor = destination
+                for part in parts[:-1]:
+                    cursor = cursor / part
+                    if cursor.is_symlink():
+                        raise ValueError(f"overlay path crosses a symlink: {relative}")
+                target = cursor / parts[-1]
+                if target.is_symlink() or not target.resolve().is_relative_to(dest_root):
+                    raise ValueError(f"overlay path escapes destination: {relative}")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 if _stream_copy(overlay, relative, target) != expected:
                     raise ValueError(f"payload does not match the ticket manifest: {relative}")
@@ -1428,6 +1449,7 @@ def serve_parallel_ticket(
     current time again.
     """
     del now
+    _require_ticket(ticket)
 
     def current() -> datetime:
         if clock is not None:
@@ -1443,6 +1465,8 @@ def serve_parallel_ticket(
         return {"ticket": ticket, "status": "rejected", "reason": mismatch}
     overlay = round_dir / "outbox" / ticket
     manifest = json.loads(_ticket_metadata_path(overlay).read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict):
+        raise ValueError("ticket manifest must be an object")
     if manifest.get("deleted"):
         return _record(round_dir, ticket, status="rejected", reason="deletion")
     lane = _lane(plan, manifest["lane_id"])
@@ -1637,6 +1661,7 @@ def _measure(
 
 
 def parallel_ticket_status(round_dir: Path, ticket: str) -> dict:
+    _require_ticket(ticket)
     path = round_dir / "results" / f"{ticket}.json"
     if path.exists():
         return json.loads(path.read_text(encoding="utf-8"))

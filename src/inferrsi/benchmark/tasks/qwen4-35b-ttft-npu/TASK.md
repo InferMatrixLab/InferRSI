@@ -67,6 +67,13 @@ Prohibited shortcuts:
 
 ## Execute and measure (`prepare / serve / collect / assess`)
 
+For a managed baseline, use `prepare-baseline` with the same options as
+`prepare`, plus `--repo` and `--model-path`. Choose a new output directory.
+The command checks the clean checkout, freezes the workload, launches and
+stops the service, and writes `verified.json` after verification. Pass
+`prepared/`, `baseline/`, and `baseline-identity.json` from that directory
+to the iterative evaluator. The manual steps below remain available.
+
 The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discovery or
 `--help` time:
 

@@ -220,7 +220,8 @@ threshold rules to that one replica (`minimum_pairs` is often 1).
 ## Continuous Lane (#1333) is not this playbook
 
 InferRSI **Continuous Lane** (`open_continuous_lane`, #1197 contract) reuses Lane
-ids and disjoint globs but **drops the outer Round barrier**. Do not map those
+ids but **drops the outer Round barrier**. Recommended globs may overlap; live
+tickets narrow to the paths they actually changed before serve. Do not map those
 campaigns onto Test / Round / joint-close steps above.
 
 | | Parallel-round Test (this skill) | Continuous Lane (#1333) |

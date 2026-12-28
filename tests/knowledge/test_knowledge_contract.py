@@ -36,10 +36,7 @@ def test_local_profiles_preserve_core_and_structured_ownership():
         for readset in metadata["provenance_readsets"]:
             assert (directory / readset).is_file()
     # Only the pre-profile owners may omit the local profile.
-    legacy = {
-        "audit-fixed-workload-claim", "dwarfstar", "husky", "lily", "local-dream",
-        "mistral-rs", "mlc-llm", "mlx-swift-lm", "project-maya", "splash", "vllm-metal",
-    }
+    legacy = {"audit-fixed-workload-claim"}
     assert sorted(normalized + list(legacy)) == sorted(skill_owners(ROOT))
 
 

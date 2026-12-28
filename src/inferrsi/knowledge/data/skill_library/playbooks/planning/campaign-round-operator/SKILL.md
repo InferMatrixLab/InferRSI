@@ -66,9 +66,10 @@ A Test that asks for five Rounds closes five Rounds. Promoting and retaining bot
 
 ## Not Continuous Lane (#1333)
 
-**Continuous Lane** shares Lane ids and non-overlapping globs but is a different
-operator contract: no outer Round, no stack-and-joint close each cycle. The driver
-claims tickets until the **attempt** budget is exhausted; M0 serializes promotes;
+**Continuous Lane** shares Lane ids but is a different operator contract: no
+outer Round, no stack-and-joint close each cycle. Recommended globs may overlap;
+live tickets must not keep conflicting edits to the same path. The driver claims
+tickets until the **attempt** budget is exhausted; M0 serializes promotes;
 CannBench-style gates run in harness jobs the Lane must not rewrite.
 
 Refuse to run this checklist on a `lanes4_cl` tree unless the user explicitly

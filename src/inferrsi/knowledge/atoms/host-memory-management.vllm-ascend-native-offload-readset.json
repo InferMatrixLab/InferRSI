@@ -45,7 +45,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/host/host-memory-management/references/vllm-ascend-native-offload-readset.json",
         "sha256": "cc6c2011be746002ba3ff96ccefab1809863748ddd17eb102b75e7b0e134fe55"
       },

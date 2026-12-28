@@ -97,6 +97,11 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
   is a hit, while `PDORBIT-4821-ALPHAX` is a miss. Fixed-length throughput and
   warmup requests (`ignore_eos=true`) require `finish_reason == "length"` and
   `abs(completion_tokens - target_output_tokens) <= output_token_tolerance`.
+- **Output repetition** uses the repeated 5-gram fraction for quality and throughput
+  responses with at least ten units. With fewer units, collection and replay score
+  zero unless the raw text spans at least 96 characters and more than two copies
+  of its shortest period. A partial final copy counts. For example, `"123" * 32`
+  scores `93 / 96`. Both paths use the same frozen `--max-repetition-ratio`.
 
 ## Execute and measure (`prepare / serve / collect / assess`)
 
@@ -233,6 +238,15 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
    `assess` and `verify-baseline` recompute availability from `present_metrics`. They
    reject an omitted field or an older numeric value where `null` is expected.
    Fully measured windows replay unchanged.
+
+   `pd_summary.decode_external_kv_queries` and `pd_summary.decode_preemptions` follow
+   the same diagnostic presence and replay rules independently per counter in each
+   quality or throughput window. Both Decode scrapes must report the counter for a
+   numeric delta; a missing reading at either end yields an explicit `null`, while a
+   measured zero remains `0.0` and an observed decrease still invalidates the window,
+   even if another optional counter is unavailable. `assess` and `verify-baseline`
+   recompute availability from `present_metrics` and reject an omitted key or an
+   older numeric value where `null` is expected.
 
    Exit codes are `0` (`PASS`), `1` (`FAIL`), or `2` (`INCONCLUSIVE`).
 

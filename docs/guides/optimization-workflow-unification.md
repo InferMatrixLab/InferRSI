@@ -161,6 +161,16 @@ Harness 没有常驻 Agent 驱动。Agent 逐次调用这些操作，代码在�
 
 ## 普通项目怎么接入
 
+在 `session start project` 选择评测模式，后续沿用同一套 `baseline`、`round` 和 `final` 流程。
+
+| 模式 | 入口 | 评测方式 |
+| --- | --- | --- |
+| 一次性命令 | 任务的测量和质量命令 | 按原协议执行顺序评测或 AB/BA |
+| Managed | `--evaluation-config` | 按服务协议执行预热、采样和质量检查 |
+| [多级筛选](candidate-static-check.md#multistage-screening-for-new-sessions) | 创建会话时加 `--multistage` | 同一份快照完成分级检查。受管服务默认使用 [S4 矩阵](service-reuse-campaigns.md#s4-request-matrix)，一次性命令和题库保留任务评测器 |
+
+多级模式默认关闭。仅正式 Box 服务轮次支持 `session round --async`。多级模式会等 S0 至 S3 完成或按规则跳过，进入 S4 后可准备下一份草稿。等 `session wait --attempt ID --until settled` 确认实际父版本后再提交。
+
 ### Default sequential evaluation
 
 New project sessions measure A once per reference epoch, then measure B, C and
@@ -228,7 +238,9 @@ inferrsi session start project --intake <approved-record.json> --directory <camp
 
 #### Performance target review
 
-每个新项目在冻结前都要检查目标是否合理，包括用户明确给出的数值和准备实验时推导的数值。先按同一硬件、模型、请求、计时边界与质量约束运行基线多次，再根据同条件实测或经实测校准的关键路径估算，给出保守可达的端到端指标值。只测了单算子提速时，还要量出它在端到端关键路径上的占比。原始测量、假设和目标选择依据应可在引用的记录中复核。
+新建的 `service_reuse` 多级会话按[双冷启动规则](service-reuse-campaigns.md#paired-multistage-baseline)评审目标。启动时冻结目标、方法、依据和 `attainable_value`，可省略 `baseline_samples`。计划中的判断为 `pending_baseline`。`session baseline` 用 A1 和 A2 各自的实测汇总值计算跨启动噪声，按合并参考评估收益。至少一个目标须可达且严格高于噪声，否则本次基线记为 `INCONCLUSIVE`。结果保存在 `baseline/attempt-<id>/baseline.json`，启动计划保持原样。
+
+其他新项目在冻结前检查目标是否合理，包括用户明确给出的数值和准备实验时推导的数值。先按同一硬件、模型、请求、计时边界与质量约束运行基线多次，再根据同条件实测或经实测校准的关键路径估算，给出保守可达的端到端指标值。只测了单算子提速时，还要量出它在端到端关键路径上的占比。原始测量、假设和目标选择依据应可在引用的记录中复核。
 
 目标声明与校准记录使用两个 JSON 文件。以下数值仅用于演示。命令行的目标、指标、单位、方向与声明必须一致。`review.json` 区分用户指定的门槛（`user`）和有依据的推导（`derived`）。
 
@@ -274,7 +286,7 @@ inferrsi session start project --intake <approved-record.json> --directory <camp
 
 样本和可达值使用指标原单位。评估器根据指标方向，将基线最大值与最小值之差换算为观测波动，将基线中位数到可达值的变化换算为可达收益，两者与目标使用同一种改变量单位。观测波动用于准备实验，不提供置信区间。
 
-缺少校准数据、目标高于可达收益、或正的观测波动大于等于目标时，启动失败且不会创建实验目录。零门槛只适用于观测波动为零且有正收益空间的情况。找不到合适目标时保留用户的原始要求，补齐证据或重新协商。通过时，启动输出和冻结计划保留 `target_review` 及每项目标的判断。实际收益和质量仍由 round 与独立 final 评估。
+对于启动期完成评审的项目，缺少校准数据、目标高于可达收益、或正的观测波动大于等于目标时，启动失败且不会创建实验目录。零门槛只适用于观测波动为零且有正收益空间的情况。找不到合适目标时保留用户的原始要求，补齐证据或重新协商。通过时，启动输出和冻结计划保留 `target_review` 及每项目标的判断。实际收益和质量仍由 round 与独立 final 评估。
 
 `{candidate}` 在基线步骤指向留存基线，在候选步骤指向本轮快照；`{baseline}` 始终是基线。`{protocol}` 指向冻结协议，`{result}` 是本步骤输出文件。脚本需从这些路径读取项目和条件；已有 editable 安装、绝对导入或外部服务不会被自动改成候选版本。Agent 必须验证脚本确实测到指定版本。
 

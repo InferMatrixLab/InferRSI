@@ -1,0 +1,58 @@
+{
+  "authority": "checkout",
+  "metadata": {
+    "id": "case.h3-rejected-directions.guide",
+    "kind": "knowledge",
+    "title": "MiniMax-H3: rejected directions to check before retrying",
+    "backend": "common",
+    "origin": [
+      "external"
+    ],
+    "state": "author_reported",
+    "applicability": [
+      "MiniMax-H3 T2VA on four Accelerators: Ascend 910B/910B1 and NVIDIA H200",
+      "Only the individual directions recorded in the four pull requests; the campaigns themselves are not rerun here"
+    ],
+    "limitations": [
+      "Three of the four sources are open pull requests whose bodies can change; the recorded commit is the head at access time.",
+      "The 8-step memory baseline belongs to the CI case on H100; the peak figures were measured on H200.",
+      "The cross-engine row compares two engines' own serving stacks, not one operator in isolation.",
+      "This is the first rejected-direction case filed as backend: common. The rows genuinely span Ascend and CUDA; splitting them per backend would duplicate the shared DLO and cross-engine rows."
+    ],
+    "attribution": "Author-reported directions from the four cited vllm-project/vllm-omni pull requests; revisit conditions are diagnostic suggestions, not observed causes",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
+        "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/h3-rejected-directions.md",
+        "sha256": "4e1f4ab20163228541639a26b75a981fcc99debccf46c373fa26af2d404293eb"
+      }
+    ],
+    "entrypoint": "h3-rejected-directions.md",
+    "atom": {
+      "layer": "L3",
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/h3-rejected-directions.md",
+        "byte_range": [
+          0,
+          4016
+        ],
+        "sha256": "4e1f4ab20163228541639a26b75a981fcc99debccf46c373fa26af2d404293eb"
+      }
+    }
+  },
+  "content": {
+    "h3-rejected-directions.md": {
+      "source_span": true
+    }
+  }
+}

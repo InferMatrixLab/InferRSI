@@ -13,7 +13,7 @@ EVIDENCE_SEGMENTS = ("plan", "results", "patch", "validator")
 
 def campaign_evidence_root(repo_root: Path, campaign_id: str) -> Path:
     """Root directory for one campaign's published evidence tree."""
-    return repo_root / "evidence" / campaign_id
+    return repo_root / "trace" / "evidence" / campaign_id
 
 
 def evidence_subpaths(root: Path) -> dict[str, Path]:

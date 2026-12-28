@@ -9,7 +9,12 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    historical_descriptor,
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -31,7 +36,7 @@ COMPOSITIONS = ATOMS.parent / "compositions"
 
 def stage_atom(author, release, pin):
     descriptor = ATOMS / (pin["ref"].removeprefix("checkout:") + ".json")
-    return digest(stage_library_atom(descriptor, author, release))
+    return digest(stage_historical_atom(descriptor, author, release))
 
 
 def dense_sources(root):
@@ -39,12 +44,12 @@ def dense_sources(root):
     release = root / "pinned"
     shutil.copytree(RELEASE_ROOT, release)
     path = author / "compositions" / (NAME + ".json")
-    shutil.copyfile(COMPOSITIONS / path.name, path)
-    spec = json.loads(path.read_bytes())
+    spec = stage_historical_composition(COMPOSITIONS / path.name, author)
     nodes = spec["metadata"]["composition"]["nodes"]
     hashes = {logical: stage_atom(author, release, nodes[node])
               for logical, node in spec["directory_resources"].items()}
     assert hashes == RELEASE["required_resources"]
+    revise_composition_nodes(author, release, spec, COMPOSITIONS / path.name)
     return author, release, path, spec
 
 
@@ -126,7 +131,7 @@ def test_compiler_rejects_changed_cross_directory_contract(tmp_path, change, err
     elif change == "add navigation-only file":
         link = next(row for row in RELEASE["relative_guide_links"].values()
                     if row["path"].endswith("COMPARISON.md"))
-        target = json.loads((COMPOSITIONS / "npu-skill-factory.json").read_bytes())
+        target = historical_descriptor(COMPOSITIONS / "npu-skill-factory.json")
         node = target["directory_resources"][link["path"]]
         pin = target["metadata"]["composition"]["nodes"][node]
         assert stage_atom(author, release, pin) == link["sha256"]

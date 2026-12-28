@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ..executor import TaskProtocolError, _git_worker, _service_snapshot_git, candidates
 from ..executor._ordinary import validate_frozen_files
-from ..records import service_io
+from ..records import agent_trace, service_io
 from ..records.artifact_primitives import file_lock
 from ..records.atomic_json import durable_write_json
 
@@ -120,6 +120,17 @@ def bound_service_pending(directory, pending, receipt=None):
             "source_repo": str(service_io.safe_path(directory, "source-git"))}
 
 
+def verify_inputs(root, directory, plan, pending):
+    if candidates.identity(directory / plan["candidate_name"]) != (
+        _check_binding(pending)["snapshot_id"]
+    ):
+        raise ValueError("Retained candidate changed before runtime evaluation")
+    if candidates.identity(root / plan["baseline_path"]) != (
+        plan.get("baseline_sha256") or plan["candidate_static_check"]["baseline_id"]
+    ):
+        raise ValueError("Retained baseline changed before runtime evaluation")
+
+
 def _execute(root, directory, plan, state, pending, deadline):
     from ..executor import execute_ordinary
     from ..executor._ordinary import execute_project_single_side
@@ -128,14 +139,7 @@ def _execute(root, directory, plan, state, pending, deadline):
     sequential = plan.get("schema_version") == 4
     receipt = directory / "execution/execution.json"
     try:
-        if candidates.identity(directory / plan["candidate_name"]) != (
-            _check_binding(pending)["snapshot_id"]
-        ):
-            raise ValueError("Retained candidate changed before runtime evaluation")
-        if candidates.identity(root / plan["baseline_path"]) != (
-            plan.get("baseline_sha256") or plan["candidate_static_check"]["baseline_id"]
-        ):
-            raise ValueError("Retained baseline changed before runtime evaluation")
+        verify_inputs(root, directory, plan, pending)
         if service:
             from ._state import _retained_service_plan
 
@@ -144,6 +148,8 @@ def _execute(root, directory, plan, state, pending, deadline):
             validate_frozen_files(root / "frozen", plan["frozen_files"])
         if time.time() >= deadline:
             return EXPIRED
+        if not service and pending["kind"] == "round" and not pending.get("reference_block_reason"):
+            agent_trace.observe_evaluation_start(root, pending["attempt_id"])
         if service:
             from ._state import _service_execute
 
@@ -186,7 +192,8 @@ def accept(root, directory, relative):
 
     plan, state = _control(root)
     pending = state["pending"]
-    if state.get("integrity_error") or pending is None or pending["path"] != relative:
+    if (state.get("integrity_error") or pending is None or pending["path"] != relative
+            or pending.get("async_round")):
         return
     attempt_id = pending["attempt_id"]
     if accepted(directory, attempt_id) or _record(directory, FINISHED, attempt_id):

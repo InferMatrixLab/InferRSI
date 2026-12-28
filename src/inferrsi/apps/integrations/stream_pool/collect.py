@@ -22,4 +22,4 @@ def collect(sessions: list[Path] | None, request: Path | None) -> dict:
         name = row.get("root")
         root = base / name if isinstance(name, str) and name.strip() else None
         inputs.append((root, row))
-    return collect_settlements(inputs)
+    return collect_settlements(inputs, classification_rule=doc.get("classification_rule"))
