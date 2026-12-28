@@ -220,10 +220,13 @@ def historical_descriptor(path: Path) -> dict:
     if family == "atoms":
         span = current["metadata"]["atom"]["source_span"]
         source = current["metadata"]["sources"][span["source_index"]]
-        commit = _historical_atom_commit(current["metadata"]["id"], source)
-        result = copy.deepcopy(current)
-        result["metadata"]["sources"][span["source_index"]]["commit"] = commit
-        return historical_atom(result, historical_source_bytes(source["path"], commit))
+        if source["commit"] == ROLLED_COMMIT:
+            commit = _historical_atom_commit(current["metadata"]["id"], source)
+            result = copy.deepcopy(current)
+            result["metadata"]["sources"][span["source_index"]]["commit"] = commit
+            return historical_atom(result, historical_source_bytes(source["path"], commit))
+        commit = _historical_commit(source)
+        return historical_atom(current, historical_source_bytes(source["path"], commit))
     if family == "compositions":
         return historical_composition(current)
     raise ValueError(f"Unsupported descriptor family: {family}")
