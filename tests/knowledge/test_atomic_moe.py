@@ -25,7 +25,7 @@ NAME = "reason-moe-kernels"
 REF = "checkout:" + NAME
 PREFIX = f"systems/platforms/cuda/{NAME}/"
 SPEC_FILE = ATOMS.parent / "compositions" / (NAME + ".json")
-INDEX_ATOM = ATOMS / "skill-library.82037fef.index.json"
+INDEX_ATOM = ATOMS / "skill-library.96650220.index.json"
 SOURCE_COMMIT = "363c551f4922444c328b2bf4c4805b27dadd5873"
 EXPECTED_REFS = (
     "references/grouped-gemm-layouts-and-scaling.md",
