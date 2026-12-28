@@ -208,7 +208,10 @@ def test_adaptive_matrix_replays_first_complete_prefix_and_retests_independently
     for role in ("baseline", "candidate", "final"):
         config["sampling"][role]["repetitions"] = 9
     status = start(campaign, config)
-    assert status["s4_policy"] == {"initial": {"sampling": "adaptive", "ci_half_width_pct": 10000}}
+    assert status["s4_policy"] == {"initial": {
+        "sampling": "adaptive", "ci_half_width_pct": 10000,
+        "candidate": {"confidence": 0.9, "minimum_waves": 5, "early_reject": False},
+    }}
     root = campaign["root"]
     record = submit(campaign, a=80)["latest_observation"]
     assert record["selected"]
@@ -231,10 +234,12 @@ def test_adaptive_matrix_replays_first_complete_prefix_and_retests_independently
             assert second["measurements"]["median_ci"]["n"] == 7
         else:
             measured = execution["measurements"]
-        assert measured["median_ci"]["converged"] and measured["median_ci"]["n"] == 7
+        n = 5 if attempt["role"] == "candidate" else 7
+        assert measured["median_ci"]["confidence"] == (0.9 if n == 5 else 0.95)
+        assert measured["median_ci"]["converged"] and measured["median_ci"]["n"] == n
         assert measured["values"]["a"] == measured["median_ci"]["median"]
         waves = [s for s in execution["steps"] if s["id"].startswith("measure-")]
-        assert len(waves) == 7 and all(w["result"]["s4"]["requests"] == 32 for w in waves)
+        assert len(waves) == n and all(w["result"]["s4"]["requests"] == 32 for w in waves)
         assert evaluation_reason(root, plan, attempt) is None
         if attempt["role"] == "baseline":
             execution["measurements"]["values"]["a"] += 1
@@ -648,7 +653,7 @@ def test_appended_matrix_replays_with_its_retained_protocol(campaign):
     assert record["stage_id"] == "extra"
     measured = record["execution"]["measurements"]
     assert "guard" in measured["values"]
-    assert measured["median_ci"]["target_pct"] == 10000 and measured["median_ci"]["n"] == 7
+    assert measured["median_ci"]["target_pct"] == 10000 and measured["median_ci"]["n"] == 5
     assert (root / "plan.json").read_bytes() == frozen
     state = (root / "state.json").read_bytes()
     assert json.loads(state)["stage_transitions"][-1]["settings"] == extra

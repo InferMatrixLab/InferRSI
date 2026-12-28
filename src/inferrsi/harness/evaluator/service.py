@@ -2,12 +2,13 @@
 
 from dataclasses import dataclass
 from decimal import Decimal
+from fractions import Fraction
 from math import isclose
 from statistics import mean, median
 
 from ..records import service_io
 from . import _s4_matrix, median_ci, mixed_task
-from .project import meets_target, quality_score_in_unit
+from .project import meets_target, quality_score_in_unit, relative_target_delta
 
 
 def service_client_completed(step, process):
@@ -41,6 +42,10 @@ def service_measurement_metric(obj, result, *, optimistic=False):
     ):
         raise ValueError(f"Invalid metric domain or unit: {obj['id']}")
     return metric
+
+
+def _has_buckets(sampling):
+    return not {"s4", "mixed_review", "request_profile", "isolated_mixed"}.isdisjoint(sampling)
 
 
 def aggregate_service_measurements(
@@ -78,8 +83,8 @@ def aggregate_service_measurements(
     result = {"values": aggregates, "samples": samples}
     matrix = "s4" in sampling
     if matrix_policy:
-        result["median_ci"] = interval
-    if not screening and (matrix or "mixed_review" in sampling or "request_profile" in sampling):
+        result["early_rejection" if "reject_below" in interval else "median_ci"] = interval
+    if not screening and _has_buckets(sampling):
         primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
         reduce_group = median if primary["aggregate"] == "median" else mean
         if "bucket_regression_pct" in primary:
@@ -128,6 +133,12 @@ def service_metric_change(obj, candidate, reference):
     return delta
 
 
+def gain_cutoff(obj, parent):
+    """Compare the three-wave and full gain gates against the same decimal target."""
+    reference = Fraction(str(parent))
+    return float(reference + relative_target_delta(reference, obj["gain_threshold"]))
+
+
 def assess_service_performance(settings, measured, parent, initial, *, screening=False, final=None):
     metrics, limits, gain, actual_gain = {}, True, False, False
     for obj in settings["objectives"]:
@@ -145,19 +156,23 @@ def assess_service_performance(settings, measured, parent, initial, *, screening
             bounded &= change >= -obj["cumulative_regression_limit"]
             cumulative["initial_change"] = change
         if (not screening and "bucket_regression_pct" in obj
-                and ("s4" in settings["sampling"] or "mixed_review" in settings["sampling"]
-                     or "request_profile" in settings["sampling"])):
+                and _has_buckets(settings["sampling"])):
             report = _s4_matrix.compare_buckets(obj, measured, parent, initial, final=final)
             bounded &= all(row["limits_passed"] for row in report["buckets"].values())
             cumulative.update(report)
         improved = obj["gain"] and p is not None and p > 0
+        if improved and (settings["sampling"].get("early_reject")
+                         or "isolated_mixed" in settings["sampling"]):
+            meets_gain = measured["values"][name] >= gain_cutoff(obj, parent["values"][name])
+        else:
+            meets_gain = improved and p >= obj["gain_threshold"]
         metrics[name] = {
             "value": measured["values"][name],
             "unit": obj["unit"],
             "parent_change": p,
             **cumulative,
             "limits_passed": bounded,
-            "gain_passed": improved and p >= obj["gain_threshold"],
+            "gain_passed": meets_gain,
             "thresholds": thresholds,
         }
         limits &= bounded
@@ -203,6 +218,10 @@ def service_trial_gate(plan, attempt, measured, *, final_baseline=None):
         gate = assess_service_performance(
             settings, measured, None, initial["measurements"] if initial else None, final=final
         )
+    if "early_rejection" in measured:
+        if attempt["role"] != "candidate" or gate["passed"]:
+            raise ValueError("Contradictory candidate rejection")
+        gate["early_rejection"] = measured["early_rejection"]
     if not gate["passed"]:
         return gate
 

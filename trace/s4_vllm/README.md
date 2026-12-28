@@ -92,3 +92,26 @@ unchanged-model comparison had three first divergences and a maximum TV lower
 bound near 0.042. Another had none. A zero-divergence budget or a 0.02 point
 limit would have rejected the first run. These synthetic inputs exercise the
 protocol only. Measure false rejections on the target workload before enforcement.
+
+## Isolated mixed measurements
+
+For a service with a task-owned prefix reset endpoint, follow the
+[isolated mixed setup](../../docs/guides/service-reuse-campaigns.md#isolated-mixed-load)
+before freezing. Keep the same measurement command. The workload file only
+needs the served `model` in this mode. Prepare the two tokenized texts with
+`s4.prepare_inputs`. Budget for all physical requests and both cold launches.
+
+The example requires a successful JSON acknowledgement from
+`POST /reset_prefix_cache?reset_running_requests=false` between classes.
+It creates a fresh cache salt, primes P separately and checks scheduler
+telemetry for every completion. An unavailable reset fails the measurement.
+Native HTTP Box blocks this control route on the inference proxy. Use an
+adapter with an owner-side reset for that deployment.
+
+For a managed inline HTTP profiler, the same command can serve as
+`commands.profile_workload` during automatic diagnostic captures. Configure
+a separate diagnostic workload name and a request-count window large enough
+for both selected kinds, including two decode peers for D and one extra
+priming request for P. The task owns the
+profiler configuration, trace validation and process cleanup. The example
+does not enable extra server endpoints.

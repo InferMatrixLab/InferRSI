@@ -41,7 +41,7 @@ from inferrsi.box.repos.vllm_common.config import parse_workload_payload
 from inferrsi.box.serving import exchange
 
 from ... import evaluator
-from ...evaluator import s4
+from ...evaluator import _s4_isolated, s4
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ...records.box_transactions import AttemptTransactions
@@ -1504,14 +1504,7 @@ class ManagedBoxSearch:
             self.formal and phase == "profile"
         ):
             return None
-        if requests is not None:
-            required = requests
-        elif phase == "warmup":
-            required = self.profile.warmup_requests
-        elif phase == "quality":
-            required = self.settings["quality"]["samples"]
-        else:
-            required = sum(row["requests"] for row in self.settings["scenarios"])
+        required = self._stage_requests(name, phase, requests)
         if phase == "warmup" and required == 0:
             return None
         if phase == "profile":
@@ -1528,8 +1521,20 @@ class ManagedBoxSearch:
             raise BoxSearchError("invalid Box stage admission receipt")
         return stage_id, required
 
+    def _stage_requests(self, name, phase, requests):
+        if requests is not None:
+            return requests
+        if phase == "warmup":
+            return self.profile.warmup_requests
+        if phase == "quality":
+            return self.settings["quality"]["samples"]
+        if self._s4_measurement(name) and "isolated_mixed" in self.settings["sampling"]:
+            config = _s4_isolated.options(self.settings)
+            return len(_s4_isolated.KINDS) * _s4_isolated.capacity(config) + 1
+        return sum(row["requests"] for row in self.settings["scenarios"])
+
     def _s4_measurement(self, name):
-        return name.startswith("measure-") and s4.request_level(self.settings.get("sampling", {}))
+        return name.startswith("measure-") and s4.counted_load(self.settings.get("sampling", {}))
 
     def _s4_requests(self, name, document, limit):
         """Keep the admission ceiling fixed and audit the entire drained S4 prefix."""
@@ -1538,7 +1543,7 @@ class ManagedBoxSearch:
         sampling = self.settings["sampling"]
         count = s4.request_count(sampling, document)
         if type(count) is not int or not 0 < count <= limit or (
-            count < limit and (
+            count < limit and "isolated_mixed" not in sampling and (
                 "s4" not in sampling or not self.formal or sampling["s4"]["stop"] != "enforce"
                 or document["s4"].get("interrupted") is not True
             )
@@ -2590,16 +2595,9 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             raise BoxSearchError("native HTTP Box profiler is still active before stage")
         if self.box is None or self.box.identity != self._stage_identity:
             raise BoxSearchError("native Box activation identity drifted before stage")
-        if requests is not None:
-            required = requests
-        elif profiling:
-            required = 0
-        elif phase == "warmup":
-            required = self.profile.warmup_requests
-        elif phase == "quality":
-            required = self.settings["quality"]["samples"]
-        else:
-            required = sum(row["requests"] for row in self.settings["scenarios"])
+        if profiling and requests is None:
+            requests = 0
+        required = self._stage_requests(name, phase, requests)
         if phase == "warmup" and required == 0:
             return None
         stage_id = uuid4().hex

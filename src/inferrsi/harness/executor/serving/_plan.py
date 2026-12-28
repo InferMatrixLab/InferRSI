@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ...evaluator import _s4_matrix, _screening_evidence, mixed_task, s4
+from ...evaluator import _s4_isolated, _s4_matrix, _screening_evidence, mixed_task, s4
 from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
@@ -609,11 +609,13 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     policies = {}
     if multistage:
         initial = settings["staged_evaluation"]["initial_stage_id"] if transitions else "initial"
+        _s4_isolated.validate_inputs(settings, protocol)
         policies[initial] = _s4_matrix.sampling_policy(settings)
     for row in transitions:
         if level == _screening_evidence.LEVEL:
             _screening_evidence.validate_stage(settings, row["settings"])
         if s4.mode(row["settings"], level, new_campaign=True) is not None:
+            _s4_isolated.validate_inputs(row["settings"], protocol)
             policies[row["stage_id"]] = _s4_matrix.sampling_policy(row["settings"])
     if any("reference_guard" in row["settings"]
            and row["settings"]["reference_guard"] != settings.get("reference_guard")

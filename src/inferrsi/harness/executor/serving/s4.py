@@ -1,5 +1,6 @@
 """Trusted service protocol adapter for the request-indexed S4 matrix."""
 
+import json
 import os
 import sys
 import threading
@@ -8,11 +9,16 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import SimpleQueue
 
+from ...evaluator import _s4_isolated as isolated
 from ...evaluator import _s4_matrix as matrix
 from ...evaluator import _s4_precision as precision
 from ...evaluator import _s4_review, s4
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
+from . import _isolated
+
+diagnostic_load = _isolated.diagnostic_load
+prepare_inputs = _isolated.prepare_inputs
 
 
 def configure(settings, policy):
@@ -38,6 +44,24 @@ def configure_task(settings, profile):
     return settings
 
 
+def configure_isolated(settings, *, concurrency=4, window_requests=None,
+                       early_reject=False, profile_after_failures=3):
+    """Opt a mixed matrix or request-profile client into the homogeneous protocol."""
+    sampling = settings["sampling"]
+    if "s4" in sampling:
+        sampling["s4"]["concurrency"] = concurrency
+    cfg = {"concurrency": concurrency, "profile_after_failures": profile_after_failures}
+    if window_requests is not None:
+        cfg["window_requests"] = window_requests
+    sampling.update(adaptive=True, early_reject=early_reject, isolated_mixed=cfg)
+    primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
+    limit = primary.get("bucket_regression_pct", 5)
+    if not isinstance(limit, dict):
+        primary["bucket_regression_pct"] = dict.fromkeys(isolated.KINDS, limit)
+    isolated.options(settings)
+    return settings
+
+
 def evaluate(root, directory, settings, attempt, execution, stage, *, policy=None):
     """Run the same complete-wave stopping rule for both clients."""
     sampling = settings["sampling"]
@@ -46,6 +70,7 @@ def evaluate(root, directory, settings, attempt, execution, stage, *, policy=Non
         task = _s4_review.TaskWindow(
             root, directory, sampling["request_profile"],
             execution.get("final_baseline") or attempt.get("initial"),
+            load=isolated.options(settings),
         )
     documents, rates, request_ids = [], [], set()
     for i in range(sampling[attempt["role"]]["repetitions"]):
@@ -65,6 +90,11 @@ def evaluate(root, directory, settings, attempt, execution, stage, *, policy=Non
         elif task:
             document = stage(name, s4_context=task.context(execution["binding"]))
             task.append(document)
+        elif "isolated_mixed" in sampling:
+            scope = isolated.task_context(root, directory, settings, attempt,
+                                          execution["binding"], i + 1)
+            document = stage(name, task_load=scope)
+            isolated.verify_task(scope, document, request_ids)
         else:
             document = stage(name)
         documents.append(document)
@@ -73,9 +103,14 @@ def evaluate(root, directory, settings, attempt, execution, stage, *, policy=Non
     return documents, None, task
 
 
-def measure(result, send):
+def measure(result, send, *, prepare=None):
     """Call send(request, top_k, emit) once per input, then retain only selected output."""
+    if "INFERRSI_S4_LOAD" in os.environ:
+        scope = json.loads(os.environ["INFERRSI_S4_LOAD"])
+        return _isolated.measure(scope, result, send, prepare)
     scope = service_io.read(Path(os.environ["INFERRSI_S4_CONTEXT"]))
+    if "isolated_mixed" in scope:
+        return _isolated.measure(scope, result, send, prepare)
     config = scope["config"]
     selected = (
         sorted(map(int, scope["reference"]))
@@ -128,19 +163,9 @@ def measure(result, send):
                 raise ValueError("Excess S4 output")
             if type(token) is not int or token < 0:
                 raise ValueError("Invalid S4 token")
-            if config["top_k"]:
-                try:
-                    values = precision.probabilities(top, config["top_k"])
-                except ValueError:
-                    if scope["binding_quality"]:
-                        raise
-                    top = "invalid"
-                else:
-                    top = "nonfinite" if values is None else [[i, v] for i, v in top]
-                if isinstance(top, str) and probability_error != "nonfinite":
-                    probability_error = top
-            elif top is not None:
-                raise ValueError("Unexpected S4 probabilities")
+            top = precision.projection(top, config["top_k"], scope["binding_quality"])
+            if isinstance(top, str) and probability_error != "nonfinite":
+                probability_error = top
             with clock_lock:
                 last = elapsed()
                 if first is None:

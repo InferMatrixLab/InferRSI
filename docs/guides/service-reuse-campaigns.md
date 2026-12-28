@@ -50,6 +50,8 @@ Supply a JSON file with these fields; every threshold and workload is explicit:
 | `sampling` | Positive `stage_timeout_seconds` and optional positive `profile_timeout_seconds`. Each of `baseline`, `candidate` and `final` declares positive integer `repetitions` and nonnegative integer `warmups`. Zero warmups require `warmup_reason` |
 | `sampling.adaptive` | Multistage only. Explicit boolean, default `false`. See [paired baseline](#paired-multistage-baseline) |
 | `sampling.ci_half_width_pct` | Positive target for adaptive sampling, default 4 percent |
+| `sampling.early_reject` | Optional three-wave candidate rejection, default `false` |
+| `sampling.isolated_mixed` | Optional [homogeneous mixed streams](#isolated-mixed-load) and on-demand profiling |
 | `sampling.request_profile` | Optional [task request evidence](#task-request-evidence) for a trusted task client |
 | `sampling.kl_limits` | Optional preapproved `mean` and `max` in nats for a task with `request_profile`. Otherwise A1 calibrates them |
 | `sampling.s4` | [Request matrix](#s4-request-matrix) for multistage fixed-length greedy generation |
@@ -220,7 +222,8 @@ topology support.
 ### Paired multistage baseline
 
 New `service_reuse` sessions started with `--multistage` freeze
-`baseline_rule="paired-service/v1"`. Ordinary managed and one-shot sessions keep
+`baseline_rule="paired-service/v2"`. Existing v1 plans keep 95% for all roles.
+Ordinary managed and one-shot sessions keep
 their original lifecycle. The rule supersedes the previous automatic choice of
 adaptive sampling for large matrix budgets. The client and workload are separate
 choices. A mixed workload can run under either client.
@@ -238,8 +241,10 @@ task, include these fields in the existing `sampling` object.
 }
 ```
 
-Each role needs an explicit cap. For adaptive sampling the minimum is the larger
-of seven waves and the largest declared scenario `minimum_waves`. Each wave
+Each role needs an explicit cap. The two baseline launches, reference refreshes
+and final each need at least seven waves for a 95% interval. A candidate needs
+at least five for a 90% interval. A larger scenario `minimum_waves` raises the
+corresponding minimum. Each wave
 must cover every scenario, including its required successes and any private
 strata. The primary gain metric must use a median of positive wave values.
 Incompatible budgets and estimators fail at start. Fixed three- and five-wave
@@ -250,7 +255,33 @@ deadline. Each gets its own precheck, warmup, full measurement budget, quality
 evidence and cleanup. A1 must release the service before A2 starts. Each launch,
 reference refresh, candidate and final counts from its first measured wave,
 including slow waves. Adaptive sampling stops at the first qualifying
-time-uniform 95% median interval. An exhausted interval cannot supply a score.
+time-uniform median interval. An exhausted interval cannot supply a score.
+The larger distance from the median to either endpoint, divided by the median,
+must be at most `ci_half_width_pct` percent. Interval coverage assumes independent
+waves with a common median. Subclass windows never count as independent waves.
+
+Candidates use the following one-based order statistics from both ends.
+
+| Waves | Lower and upper endpoints |
+| --- | --- |
+| 5–8 | Minimum and maximum |
+| 9–12 | Second smallest and second largest |
+| 13–15 | Third smallest and third largest |
+| 16 | Fourth smallest and fourth largest |
+
+Through wave 16 the boundaries cover 59,280 of 65,536 fair sign paths
+simultaneously. Later looks retain at least the fourth rank and spend at most
+0.004 additional crossing probability using exact binomial tails.
+Baseline and final keep the original beta-mixture sign sequence.
+
+To enable optional rejection set `sampling.early_reject` to `true` on an adaptive
+plan with one relative-percent maximizing gain objective. If **all three**
+initial candidate scores are strictly below
+`comparison_parent × (1 + gain_threshold / 100)`, the round fails. Equality
+continues sampling. The receipt records `measurements.early_rejection` in place
+of a converged interval. Three waves cannot promote a candidate. This heuristic
+can reject a candidate whose true median is at the cutoff with probability
+1/8 under independent continuous sampling. It is off by default.
 
 A1 establishes the reference output. With Top-5 evidence, budget at least two
 baseline waves. Compare later waves against the first on common histories,
@@ -355,6 +386,104 @@ Migrate the workload using [task request evidence](#task-request-evidence)
 and choose sampling independently. The complete mixed procedure that previously
 needed four or five starts now uses two. The default matrix goes from one
 in-session baseline start to two to measure cross-launch variation.
+
+### Isolated mixed load
+
+Enable this option on a new mixed text matrix, a mixed request-profile task,
+or a plain `s4_mode="task"` protocol with its own quality command. Private
+matrix and request-profile clients still require Landlock. Plain tasks keep
+their public performance receipts and supply their own quality evidence.
+Use one scenario with 32 required logical requests and a single median
+`geomean_e2e_rate` objective in `1/s`. Matrix clients require zero arrival
+spacing. Set the per-role budgets before intake.
+
+```python
+from inferrsi.harness.executor.serving import s4
+
+for role in ("baseline", "candidate", "final"):
+    settings["sampling"][role]["repetitions"] = 16
+s4.configure_isolated(settings, concurrency=4, window_requests=8,
+                      early_reject=False, profile_after_failures=3)
+s4.prepare_inputs(protocol, measurement_token_ids, diagnostic_token_ids)
+```
+
+The helper enables adaptive sampling. It expands a scalar
+`bucket_regression_pct` into a map and defaults missing limits to 5% for
+every kind. A supplied map must cover all seven kinds. The default window
+size is `max(6, 2 × concurrency)`. Each window must hold at least six requests
+and at least one request per slot. Use two separate tokenized texts. Each
+needs at least `16384 + 7 × (3 × window_requests + 16 × concurrency)` tokens.
+Before freezing, the harness checks the input lengths and rejects duplicate
+leading 16-token blocks across both corpora. For P the shared prefix is
+checked once, then the first block of each suffix must be unique. Keep
+warmup inputs separate.
+
+Call `s4.measure(result_path, send, prepare=prepare)` in the retained client.
+Implement these two callbacks.
+
+* `prepare(kind, prefix)` runs after the previous class drains. Reset cache
+  and scheduler state, prime exactly the supplied 1024-token prefix for P
+  and return `binding`, `reset: true` and `primed_tokens` (zero for other
+  classes). For P also return the physical priming `request_id` and any
+  `box_request` receipt. Wait for priming to finish before returning.
+* The [trusted client](#trusted-client) callback sends `request.token_ids`
+  with the declared output budget. Report `cached_tokens` for every response,
+  plus X chunk, D overlap and H context evidence. For a request-profile task,
+  `emit(token, top, extra)` accepts the supplementary log probabilities for
+  KL review. Plain task clients receive `top_k=0`. Keep local ordinals and
+  sample selection off the wire.
+
+One wave runs S, M, P, X, D, H1 and H2 sequentially. Each slot must finish
+a fill request before the class starts scoring. A completed slot immediately
+takes another request of the same kind. The dispatcher assigns score windows
+at submission and replenishes with unscored traffic while stragglers finish.
+It drains all workers before the next reset. Guard traffic is bounded at
+16 requests per slot per class in total. Exhaustion invalidates the wave.
+
+Measure E2E from entry into the send callback through its return. Record
+slot reservation and release separately to audit refills without charging
+scheduling delays to the request. For each kind take two window means. When
+`100 × abs(a − b) / mean(a, b)` strictly exceeds that kind's regression
+limit, take one more window in the same stream. Use the mean of two or
+median of three, then compute the equally weighted balanced rate. Check
+`windows_ms` and `physical_requests` for the actual cost. The original
+32 logical rows are distributed across the first two windows for output
+review. Every extra inference, fill, prefix prime and guard counts toward
+the physical workload. Replay verifies the dispatch sequence, intervals,
+request identities, cache boundaries and stopping point. In this mode
+matrix precision stops take effect at the end of a complete wave.
+
+#### Profiling on repeated performance failures
+
+With an inline collector configured, `profile_after_failures` defaults to
+three settled performance failures in the same stage and reference epoch.
+Retries and inconclusive attempts add no votes. A successful round, another
+settled verdict or a completed block of failures resets the count.
+Only the triggering candidate is profiled, after measurement and quality.
+The harness compares its per-kind E2E medians with the current parent and
+selects the largest relative increase and largest relative decrease. It skips
+absent directions and resolves ties in class order.
+
+Inside `commands.profile` or the configured `profile_workload` command, run
+`receipt["s4_diagnostic"] = s4.diagnostic_load(prepare, send_diagnostic)`
+inside the capture window. The single-argument `send_diagnostic(request)`
+must wait for completion and verify the same execution facts as measurement,
+including the P cache hit and D decode overlap. Raise on failure. The helper
+runs selected classes serially on `s4-diagnostic.json` with the same worker
+limit and returns only class names and counts.
+
+* Each request-count phase reserves one prime for P, then divides the rest
+  between classes. Allow at least two requests for D and one for each other
+  class. A class cannot exceed its frozen pool of unique inputs.
+* Seconds windows split time equally and repeat full windows until each
+  class reaches its duration. Reset before reusing a pool.
+
+The diagnostic client gets no private sample selection or output references.
+Replay checks successful captures against the frozen workload and each
+phase receipt. Check `execution.profile_decision` and the profile receipt
+or `profiling_error`. An absent collector produces no trace. Independent
+manual backfills and pre-existing non-isolated protocols retain their own
+profiling settings.
 
 ### S4 request matrix
 

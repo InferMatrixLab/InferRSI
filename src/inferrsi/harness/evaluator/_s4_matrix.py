@@ -2,6 +2,7 @@
 
 from collections import Counter
 from dataclasses import dataclass
+from decimal import Decimal
 from random import SystemRandom
 from statistics import geometric_mean
 
@@ -70,6 +71,48 @@ def matrix(profile):
                 )
             )
     return requests
+
+
+def check_execution(request, row, top_k, *, scored=True):
+    times = [row[k] for k in ("start", "first", "last", "end")]
+    if not all(finite_number(t) and t >= 0 for t in times) or times != sorted(times):
+        raise ValueError("Invalid S4 timing")
+    check_work(request, row, top_k, scored=scored)
+
+
+def check_work(request, row, top_k, *, scored=True):
+    if any(
+        type(row[k]) is not int or row[k] != expected
+        for k, expected in (
+            ("input_tokens", request.input_tokens),
+            ("output_tokens", request.output_tokens),
+            ("top_k", top_k),
+        )
+    ):
+        raise ValueError("Incompatible S4 work or probability settings")
+    kind = request.kind
+    for key in ("cached_tokens", "media_tokens", "chunks", "overlap_steps", "kv_tokens"):
+        if key in row and (type(row[key]) is not int or row[key] < 0):
+            raise ValueError("Invalid S4 execution evidence")
+    if kind in ("M", "P"):
+        required = request.prefix_tokens if kind == "P" else 0
+        if row.get("cached_tokens") != required:
+            raise ValueError("Unverified S4 prefix reuse")
+    if request.media:
+        if (
+            row.get("media") != request.media
+            or any(type(v) is not int for v in row["media"].values())
+            or row.get("media_tokens", 0) <= 0
+            or type(row.get("media_owner")) is not int
+            or row.get("media_owner") != request.ordinal
+        ):
+            raise ValueError("Unverified S4 media consumption")
+    elif kind == "X" and scored and row.get("chunks", 0) < 2:
+        raise ValueError("Missing S4 chunk boundary")
+    elif kind == "D" and scored and not 4 <= row.get("overlap_steps", 0) <= request.output_tokens:
+        raise ValueError("Missing S4 concurrent decode")
+    elif kind.startswith("H") and row.get("kv_tokens", 0) < request.input_tokens:
+        raise ValueError("Missing S4 long-context evidence")
 
 
 def select(requests, rng=None):
@@ -164,12 +207,13 @@ def compare_buckets(obj, measured, parent, initial, *, final=None):
     for kind, limit in obj["bucket_regression_pct"].items():
         value = measured["s4_e2e_ms"][kind]
         row = {"e2e_ms": value, "regression_limit_pct": limit, "limits_passed": True}
+        factor = 1 + Decimal(str(limit)) / 100
         for label, ref in references:
             if ref is None:
                 continue
             base = ref["s4_e2e_ms"][kind]
             row[f"{label}_speedup"] = base / value
-            row["limits_passed"] &= 100 * (value - base) <= limit * base
+            row["limits_passed"] &= Decimal(str(value)) <= factor * Decimal(str(base))
         report["buckets"][kind] = row
     for label, ref in references:
         if ref is not None:
@@ -177,11 +221,17 @@ def compare_buckets(obj, measured, parent, initial, *, final=None):
     return report
 
 
-def validate_rate(settings, obj):
+def _validate_gain(settings, obj):
     if (settings["ranking"][0] != obj["id"] or not obj["gain"]
             or any(other["gain"] for other in settings["objectives"] if other is not obj)
             or obj["threshold_type"] != "relative_percent"
-            or obj["unit"] != "1/s" or obj["direction"] != "maximize"):
+            or obj["direction"] != "maximize"):
+        raise ValueError("Expected a sole relative-percent maximizing primary gain")
+
+
+def validate_rate(settings, obj):
+    _validate_gain(settings, obj)
+    if obj["unit"] != "1/s":
         raise ValueError("Use the S4 geometric mean rate as the sole primary gain")
 
 
@@ -206,21 +256,29 @@ def freeze_policy(settings):
     )}
 
 
-def sampling_policy(settings):
+def sampling_policy(settings, *, legacy=False):
     """A complete wave covers every scenario. Adaptive budgets are per launch and role."""
     sampling = settings["sampling"]
     enabled = sampling.get("adaptive", False)
     if type(enabled) is not bool:
         raise ValueError("sampling.adaptive must be a boolean")
-    minimum = median_ci.MIN_WAVES if enabled else 1
+    reject = sampling.get("early_reject", False)
+    if type(reject) is not bool or (reject and (not enabled or legacy)):
+        raise ValueError("sampling.early_reject requires adaptive sampling")
+    minimum = 1
     for scenario in settings["scenarios"]:
         count = scenario.get("minimum_waves", 1)
         if type(count) is not int or count < 1:
             raise ValueError("Declare positive minimum_waves for each required scenario")
         minimum = max(minimum, count)
     for role in ("baseline", "candidate", "final"):
-        if sampling[role]["repetitions"] < minimum:
-            raise ValueError(f"S4 {role} budget requires at least {minimum} waves")
+        required = minimum
+        if enabled:
+            floor = (median_ci.CANDIDATE_MIN if role == "candidate" and not legacy
+                     else median_ci.MIN_WAVES)
+            required = max(minimum, floor)
+        if sampling[role]["repetitions"] < required:
+            raise ValueError(f"S4 {role} budget requires at least {required} waves")
     matrix = sampling.get("s4", {})
     if not enabled:
         if "ci_half_width_pct" in sampling or "ci_half_width_pct" in matrix:
@@ -235,14 +293,20 @@ def sampling_policy(settings):
     primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
     if primary["aggregate"] != "median" or primary["domain"]["min"] < 0 or not primary["gain"]:
         raise ValueError("Adaptive sampling requires a positive median primary gain metric")
+    if reject:
+        _validate_gain(settings, primary)
+    candidate = {"confidence": 0.90, "minimum_waves": max(minimum, median_ci.CANDIDATE_MIN),
+                 "early_reject": reject}
     return {"sampling": "adaptive", "ci_half_width_pct": width,
+            **({} if legacy else {"candidate": candidate}),
             **({"minimum_waves": minimum} if minimum > median_ci.MIN_WAVES else {})}
 
 
 def frozen_policy(plan, stage_id):
     policies = plan.get("s4_policy")
     if plan.get("baseline_rule"):
-        policy = sampling_policy(plan["evaluation_settings"])
+        policy = sampling_policy(plan["evaluation_settings"],
+                                 legacy=plan["baseline_rule"] == "paired-service/v1")
         if not policies or ((stage_id is None or stage_id in policies)
                             and policies.get(stage_id or "initial") != policy):
             raise ValueError("Incompatible frozen S4 sampling policy")
@@ -307,8 +371,10 @@ def validate(settings):
     }
     if "ci_half_width_pct" in config:
         width = config["ci_half_width_pct"]
-        if (not finite_number(width) or width <= 0
-                or freeze_policy(settings)["sampling"] != "adaptive"):
+        if sampling.get("adaptive"):
+            sampling_policy(settings)
+        elif (not finite_number(width) or width <= 0
+              or freeze_policy(settings)["sampling"] != "adaptive"):
             raise ValueError("Adaptive S4 needs a positive ci_half_width_pct, the median "
                              "balanced rate and at least seven waves per role")
     if top_k:

@@ -5,11 +5,12 @@ import os
 import sys
 from http.client import HTTPConnection
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from inferrsi.harness.evaluator._s4_matrix import matrix
-from inferrsi.harness.executor.serving.s4 import measure
+from inferrsi.harness.evaluator._s4_matrix import check_work, matrix
+from inferrsi.harness.executor.serving.s4 import diagnostic_load, measure
 
 
 def validate_inputs(profile, prompts):
@@ -87,30 +88,43 @@ def consume(response, request_id, prompt, output_tokens, top_k, emit):
 
 
 def run(receipt, result, workload):
-    scope = json.loads(Path(os.environ["INFERRSI_S4_CONTEXT"]).read_text())
+    diagnostic = "INFERRSI_S4_DIAGNOSTIC" in os.environ
+    if diagnostic:
+        scope = {"binding": json.loads(Path(os.environ["INFERRSI_ATTEMPT_REQUEST"]).read_text())}
+    elif "INFERRSI_S4_LOAD" in os.environ:
+        scope = json.loads(os.environ["INFERRSI_S4_LOAD"])
+    else:
+        scope = json.loads(Path(os.environ["INFERRSI_S4_CONTEXT"]).read_text())
+    isolated = diagnostic or "isolated_mixed" in scope
     target = urlsplit(json.loads(receipt.read_text())["endpoint"])
     if (target.scheme != "http" or target.hostname not in {"localhost", "127.0.0.1", "::1"}
             or target.path not in ("", "/") or target.query or target.fragment):
         raise ValueError("Expected a local vLLM endpoint")
-    prompts = workload["prompts"]
-    validate_inputs(scope["config"]["profile"], prompts)
+    if not isolated:
+        prompts = workload["prompts"]
+        validate_inputs(scope["config"]["profile"], prompts)
     profile = scope["binding"].get("effective_config", {}).get("hardware_profile")
     if profile is not None and workload["model"] != profile["served_model_name"]:
         raise ValueError("Workload model differs from the frozen hardware profile")
     telemetry = Path(os.environ["S4_VLLM_TELEMETRY"])
-    # Each repetition starts cold, except for its four intended M/P pairs.
+    # Only intended prefix hits share a salt.
     salt = uuid4().hex
 
     def send(request, top_k, emit):
         key = uuid4().hex
-        prompt = prompts[request.ordinal - 1]
+        if isolated:
+            prompt = list(request.token_ids)
+            cache_salt = salt if request.kind in ("prime", "P") else key
+        else:
+            prompt = prompts[request.ordinal - 1]
+            cache_salt = f"{salt}-{request.group}" if request.prefix_tokens else key
         payload = {
             "model": workload["model"], "request_id": key, "prompt": prompt,
             "max_tokens": request.output_tokens, "ignore_eos": True, "temperature": 0,
             "stream": True, "stream_options": {"include_usage": True},
             "logprobs": top_k or None, "return_tokens_as_token_ids": True,
             "return_token_ids": True,
-            "cache_salt": f"{salt}-{request.group}" if request.prefix_tokens else key,
+            "cache_salt": cache_salt,
         }
         connection = HTTPConnection(target.hostname, target.port)
         try:
@@ -139,9 +153,41 @@ def run(receipt, result, workload):
                 or (request.kind != "P" and facts["cached_tokens"] != 0)
                 or facts.pop("output_tokens") != request.output_tokens):
             raise ValueError("Incompatible S4 engine telemetry")
+        if diagnostic and request.kind != "prime":
+            check_work(request, {**facts, "output_tokens": request.output_tokens}, top_k)
         return {**facts, "binding": binding}
 
-    measure(result, send)
+    def prepare(kind, prefix):
+        nonlocal salt
+        connection = HTTPConnection(target.hostname, target.port)
+        try:
+            connection.request("POST", "/reset_prefix_cache?reset_running_requests=false")
+            response = connection.getresponse()
+            if response.status != 200 or json.loads(response.read()).get("success") is not True:
+                raise ValueError("Unconfirmed prefix cache reset")
+        finally:
+            connection.close()
+        salt = uuid4().hex
+        boundary = {"binding": scope["binding"], "reset": True, "primed_tokens": len(prefix)}
+        if prefix:
+            prime = SimpleNamespace(kind="prime", token_ids=prefix, output_tokens=2)
+            facts = send(prime, 0, lambda *_: None)
+            if kind != "P" or facts["input_tokens"] != len(prefix):
+                raise ValueError("Invalid isolated prefix prime")
+            boundary["request_id"] = facts["request_id"]
+        return boundary
+
+    if diagnostic:
+        receipt = diagnostic_load(prepare, lambda req: send(req, 0, lambda *_: None))
+        result.write_text(json.dumps({
+            "binding": scope["binding"], "status": "completed", "s4_diagnostic": receipt,
+            "window": json.loads(os.environ["INFERRSI_PROFILE_WINDOW"]),
+            "workload": os.environ["INFERRSI_PROFILE_WORKLOAD"],
+        }))
+    elif isolated:
+        measure(result, send, prepare=prepare)
+    else:
+        measure(result, send)
 
 
 if __name__ == "__main__":

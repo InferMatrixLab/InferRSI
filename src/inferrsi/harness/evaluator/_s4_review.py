@@ -2,6 +2,7 @@
 
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
+from . import _s4_isolated as isolated
 from . import _s4_matrix as matrix
 from . import mixed, s4
 
@@ -9,9 +10,11 @@ from . import mixed, s4
 class TaskWindow:
     """Check the same task ledger before dispatching another wave and on offline replay."""
 
-    def __init__(self, root, directory, profile, anchor, *, replay=False):
+    def __init__(self, root, directory, profile, anchor, *, replay=False, load=None):
         self.private = s4.private_directory(root, directory)
         self.profile = profile
+        self.load = load
+        self.physical = set()
         self.cases = matrix.matrix(profile)
         self.ids = set()
         self.waves = []
@@ -49,16 +52,23 @@ class TaskWindow:
             "binding": binding, "repetition": len(self.waves) + 1, "profile": self.profile,
             "top_k": 5, "selected": self.selected, "ledger": str(path),
             "anchor_ids": self.anchor_ids,
+            **({"isolated_mixed": self.load} if self.load else {}),
         }
 
     def append(self, doc):
         ledger = service_io.read(self.ledger())
         rows = ledger["requests"]
+        if self.load:
+            scope = {"binding": doc["binding"], "repetition": len(self.waves) + 1,
+                     "isolated_mixed": self.load, "top_k": 5}
+            expected = isolated.result(scope, ledger, self.physical)
+            if not service_io.same_json(expected, doc):
+                raise ValueError("Inconsistent isolated task measurements")
         if (not service_io.same_json(ledger["binding"], doc["binding"])
                 or not service_io.same_json(ledger["repetition"], len(self.waves) + 1)
                 or not service_io.same_json(ledger["scenarios"], doc["scenarios"])
                 or doc["request_ids"] != [r["request_id"] for r in rows]
-                or ("box_requests" in doc
+                or (not self.load and "box_requests" in doc
                     and set(doc["request_ids"]) != {r["request_id"] for r in doc["box_requests"]})):
             raise ValueError("Unbound S4 task wave")
         sample, errors = mixed.request_samples(self.cases, rows, self.ids, allow_extra=True)
@@ -86,6 +96,9 @@ def _matrix_window(private, documents):
                 continue
             steps = []
             for token, top in row["sample"]:
+                if top in ("nonfinite", "invalid") and "streams" in ledger:
+                    # The verified matrix already recorded this anomaly. No ranks exist.
+                    return None, None
                 if top is not None and not isinstance(top, list):
                     raise ValueError("Missing Top-5 evidence")
                 ranked = sorted(top or (), key=lambda pair: -pair[1])
@@ -158,7 +171,9 @@ def evaluate(root, directory, settings, job, documents, measured, final_baseline
     else:
         waves, excess = _matrix_window(private, documents)
     anchor = final_baseline or job.get("initial")
-    if anchor:
+    if waves is None:
+        result = {"review_skipped": "invalid_probabilities"}
+    elif anchor:
         result = _review(root, anchor, waves, excess, job.get("reference_kind") == "confirmation")
     else:
         if job["role"] != "baseline":
@@ -174,5 +189,5 @@ def evaluate(root, directory, settings, job, documents, measured, final_baseline
         atomic_write_json(path, result)
     return {k: result[k] for k in (
         "rates", "threshold", "mean_overlap", "stable_tokens", "retained_tokens",
-        "below_threshold", "top5_alert", "kl_limits", "kl", "review_required",
+        "below_threshold", "top5_alert", "kl_limits", "kl", "review_required", "review_skipped",
     ) if k in result}

@@ -30,7 +30,10 @@ def test_explicit_sampling_independent_of_client_and_profile(profile):
     config["sampling"]["adaptive"] = True
     config["scenarios"][0]["minimum_waves"] = 9
     policy = _s4_matrix.sampling_policy(config)
-    assert policy == {"sampling": "adaptive", "ci_half_width_pct": 4, "minimum_waves": 9}
+    assert policy == {
+        "sampling": "adaptive", "ci_half_width_pct": 4, "minimum_waves": 9,
+        "candidate": {"confidence": 0.9, "minimum_waves": 9, "early_reject": False},
+    }
     for role in ("baseline", "candidate", "final"):
         config["sampling"][role]["repetitions"] = 8
         with pytest.raises(ValueError, match=role):
@@ -471,7 +474,9 @@ def test_ordinary_task_adaptive_refresh_candidate_and_final_have_independent_win
     assert final["assessment"]["verdict"] == "PASS"
     for run in [first["execution"], *runs, current["execution"], final["execution"]]:
         measured = run["measurements"]
-        assert measured["median_ci"]["n"] == 7
+        assert measured["median_ci"]["n"] == (5 if run in (
+            first["execution"], current["execution"],
+        ) else 7)
         assert measured["median_ci"]["median"] == measured["values"]["a"]
         assert "s4_review" not in run
     assert evaluation_reason(root, read(root / "plan.json"), current) is None

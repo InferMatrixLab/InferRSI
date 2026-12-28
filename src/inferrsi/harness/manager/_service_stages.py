@@ -3,7 +3,7 @@
 import time
 
 from .. import evaluator, executor
-from ..evaluator import _paired_baseline, _s4_matrix, _screening_evidence, s4
+from ..evaluator import _paired_baseline, _s4_isolated, _s4_matrix, _screening_evidence, s4
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
 from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
 from ..records import service_io
@@ -172,7 +172,10 @@ def append(root, plan, state, path):
         _screening_evidence.validate_stage(plan["evaluation_settings"], row["settings"])
     if plan.get("baseline_rule"):
         s4.mode(row["settings"], plan["candidate_pre_check"], new_campaign=True)
-        _s4_matrix.sampling_policy(row["settings"])
+        _s4_isolated.validate_inputs(row["settings"], protocol)
+        _s4_matrix.sampling_policy(
+            row["settings"], legacy=plan["baseline_rule"] != s4.BASELINE_RULE,
+        )
     ids = {r["stage_id"] for r in state["stage_transitions"]}
     ids.update(a["stage_id"] for a in state["attempts"])
     if row["stage_id"] in ids:
