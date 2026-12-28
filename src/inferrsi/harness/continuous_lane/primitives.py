@@ -1095,11 +1095,14 @@ def narrow_continuous_lane_ticket_globs(
         return _refusal(reason="narrow globs must be a non-empty string list", ticket_id=ticket_id)
     with _campaign_lock(campaign_dir):
         ticket = _read_json(path)
-        if ticket.get("status") != "claimed" or ticket.get("measure_budget_started"):
+        charged = bool(ticket.get("measure_budget_started")) or ticket_id in _load_budget(
+            campaign_dir
+        ).get("attempts", {})
+        if ticket.get("status") != "claimed" or charged:
             return _refusal(
                 reason=f"ticket not narrowable: {ticket.get('status')}",
                 ticket=ticket,
-                attempt_charged=bool(ticket.get("measure_budget_started")),
+                attempt_charged=charged,
             )
         if globs is not None:
             scope = list(globs)

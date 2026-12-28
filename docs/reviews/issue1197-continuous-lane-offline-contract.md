@@ -148,7 +148,8 @@ Caller remains the director. InferRSI supplies primitives:
    newer Trunk HEAD that advanced after claim. Persist the metric on the
    ticket receipt. Charge happens here. The first successful charge also
    freezes ticket globs to the owned paths so later in-glob writes cannot
-   join drain.
+   join drain. After the durable budget charge, `narrow` refuses even if
+   the ticket flag is still missing.
 5. **On RETAIN / fail** — mark terminal; lane may claim the next ticket
    immediately (no barrier).
 6. **On PASS** — enqueue into the merge queue; lane may claim the next ticket

@@ -443,6 +443,48 @@ class ContinuousLaneAPITests(unittest.TestCase):
             self.assertEqual((head / "score.txt").read_text(), "80\n")
             self.assertEqual((head / "extra.txt").read_text(), "orig\n")
 
+    def test_narrow_refuses_durable_charge_without_ticket_flag(self) -> None:
+        """Crash after budget write must not let narrow expand frozen ownership."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            (seed / "extra.txt").write_text("orig\n")
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(lanes=[{"id": "L_a", "globs": ["*"]}]),
+                seed,
+                camp,
+            )
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            ticket_id = claimed["ticket"]["ticket_id"]
+            work = Path(claimed["ticket"]["work_tree"])
+            (work / "score.txt").write_text("80\n")
+            narrowed = narrow_continuous_lane_ticket_globs(camp, ticket_id)
+            self.assertTrue(narrowed["ok"], narrowed)
+            self.assertEqual(narrowed["globs"], ["score.txt"])
+            budget = json.loads((camp / "budget.json").read_text())
+            budget["attempts"][ticket_id] = True
+            budget["attempt_count"] = len(budget["attempts"])
+            write_json(camp / "budget.json", budget)
+            ticket = json.loads((camp / "tickets" / f"{ticket_id}.json").read_text())
+            self.assertFalse(ticket.get("measure_budget_started"))
+            (work / "extra.txt").write_text("post-charge\n")
+            widened = narrow_continuous_lane_ticket_globs(
+                camp, ticket_id, globs=["score.txt", "extra.txt"]
+            )
+            self.assertFalse(widened["ok"], widened)
+            self.assertTrue(widened.get("attempt_charged"), widened)
+            status = continuous_lane_ticket_status(camp, ticket_id)["ticket"]
+            self.assertEqual(status["globs"], ["score.txt"])
+            served = serve_continuous_lane_ticket(camp, ticket_id)
+            self.assertTrue(served["ok"], served)
+            self.assertEqual(served["ticket"]["globs"], ["score.txt"])
+            drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(drained.get("promoted"), drained)
+            head = Path(drained["head"]["tree"])
+            self.assertEqual((head / "score.txt").read_text(), "80\n")
+            self.assertEqual((head / "extra.txt").read_text(), "orig\n")
+
     def test_narrow_ticket_globs_before_serve(self) -> None:
         """Narrow records changed paths, including allowlist files outside claim globs."""
         with tempfile.TemporaryDirectory() as tmp:
