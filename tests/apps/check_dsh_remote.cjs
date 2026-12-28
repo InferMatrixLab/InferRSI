@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { createHash, generateKeyPairSync } = require('node:crypto');
 const { readFileSync } = require('node:fs');
-const { copyFile, mkdtemp, mkdir, writeFile, realpath, rm } = require('node:fs/promises');
+const { copyFile, mkdtemp, mkdir, writeFile, rm } = require('node:fs/promises');
 const http = require('node:http');
 const { spawnSync } = require('node:child_process');
 const net = require('node:net');
@@ -35,32 +35,10 @@ let authentications = 0;
 let delayPlatform = false;
 let delayDashboard = false;
 let waitingChannel;
+let runFeedbackExport;
 const commands = [];
 const payloads = [];
 const peers = new Set();
-const bootstrapPrefix = "    exec \"$executable\" -I -u -c '";
-
-async function checkPythonFallback(command) {
-  if (process.platform === 'win32') return;
-  const repository = await realpath(await mkdtemp(path.join(os.tmpdir(), 'dsh-python-')));
-  try {
-    const python = spawnSync(process.env.INFERRSI_TEST_PYTHON || 'python', ['-c', 'import sys; print(sys.executable)'],
-      { encoding: 'utf8' }).stdout.trim();
-    await writeFile(path.join(repository, 'python3'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
-    await writeFile(path.join(repository, 'python3.12'),
-      `#!/bin/sh\nexec '${python.replaceAll("'", "'\\''")}' "$@"\n`, { mode: 0o700 });
-    const script = path.join(repository, 'probe.py');
-    await writeFile(script, 'print("compatible Python reached the script")\n');
-    const result = spawnSync('/bin/sh', ['-c', command], {
-      input: JSON.stringify({ mode: 'script', repository, script, args: [] }),
-      encoding: 'utf8', env: { ...process.env, PATH: repository },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), 'compatible Python reached the script');
-  } finally {
-    await rm(repository, { recursive: true, force: true });
-  }
-}
 
 function operationClock() {
   let now = 0;
@@ -188,18 +166,24 @@ async function checkFeedbackTransfer(options, sessionId) {
     const connection = await manager.test({ ...options, fingerprint }, { sessionId });
     const run = request => manager.run(sessionId, connection.connectionId, request);
     const args = ['export', '--input', 'campaign', '--output', output];
-    assert.equal((await run({ operation: 'cli', args })).exitCode, 0);
 
     const archive = readFileSync(path.join(bundle, 'remote-runtime.zip')).toString('base64');
     const metadata = require(path.join(bundle, 'package.json')).inferrsiRemoteRuntime;
-    const request = { mode: 'cli', repository: root, args, archive,
-      entry_protocol: metadata.entryProtocol };
-    assert.deepEqual(payloads, [request]);
     const source = readFileSync(path.join(bundle, 'remote.cjs'), 'utf8');
     const bootstrap = source.split('const BOOTSTRAP = String.raw`')[1].split('`;')[0];
-    const result = spawnSync(process.env.INFERRSI_TEST_PYTHON, ['-I', '-S', '-u', '-c', bootstrap],
-      { cwd: root, input: JSON.stringify(request), encoding: 'utf8', timeout: 45000 });
-    assert.equal(result.status, 0, result.stderr);
+    for (const [argv, exitCode] of [[args, 0], [[...args, '--synthetic-private-option'], 2]]) {
+      const request = { mode: 'cli', repository: root, args: argv, archive,
+        entry_protocol: metadata.entryProtocol };
+      runFeedbackExport = payload => {
+        // Execute only the packaged bootstrap with the fixture's expected request.
+        assert.deepEqual(payload, request);
+        return spawnSync(process.env.INFERRSI_TEST_PYTHON, ['-I', '-S', '-u', '-c', bootstrap],
+          { cwd: root, input: JSON.stringify(request), timeout: 45000 });
+      };
+      const response = await run({ operation: 'cli', args: argv });
+      assert.deepEqual(response, { status: 'ok', exitCode, stdout: '', stderr: '', truncated: false });
+      assert.deepEqual(transfers, { lists: 0, opens: 0 });
+    }
 
     const names = ['artifacts.json', 'campaign-result.json', 'report.html', 'report.md'];
     files.set(output, { directory: true });
@@ -260,11 +244,20 @@ async function main() {
             channel.end();
             return;
           }
-          assert.ok(info.command.includes(bootstrapPrefix));
+          assert.ok(info.command.startsWith("python3 -I -u -c '"));
           let text = '';
           channel.on('data', chunk => { text += chunk.toString('utf8'); });
           channel.on('end', () => {
             const payload = JSON.parse(text);
+            if (feedback) {
+              const result = runFeedbackExport(payload);
+              assert.ifError(result.error);
+              if (result.stdout.length) channel.write(result.stdout);
+              if (result.stderr.length) channel.stderr.write(result.stderr);
+              channel.exit(result.status);
+              channel.end();
+              return;
+            }
             payloads.push(payload);
             if (payload.args?.[0] === 'dashboard') {
               if (delayDashboard) return;
@@ -384,13 +377,10 @@ async function main() {
     assert.equal(script.exitCode, 0);
     assert.equal(payloads.at(-1).script, root + '/bench.py');
     assert.deepEqual(payloads.at(-1).args, [injection]);
-    const command = commands.at(-1);
-    const start = command.indexOf(bootstrapPrefix) + bootstrapPrefix.length;
-    const bootstrap = command.slice(start, command.lastIndexOf("'\n  fi")).replaceAll("'\\''", "'");
+    const bootstrap = commands.at(-1).slice("python3 -I -u -c '".length, -1).replaceAll("'\\''", "'");
     const compilation = spawnSync(process.env.INFERRSI_TEST_PYTHON || 'python', ['-I', '-c',
       'import sys; compile(sys.stdin.read(), "remote-bootstrap", "exec")'], { input: bootstrap, encoding: 'utf8' });
     assert.equal(compilation.status, 0, 'Remote Python bootstrap did not compile');
-    await checkPythonFallback(command);
     await manager.run(sessionId, id, { operation: 'cli', args: ['collect', 'synthetic', '--limit', '1'] });
     assert.equal(Buffer.from(payloads.at(-1).archive, 'base64').toString(), 'synthetic-runtime-archive');
     assert.equal(payloads.at(-1).entry_protocol, packageMetadata.inferrsiRemoteRuntime.entryProtocol);

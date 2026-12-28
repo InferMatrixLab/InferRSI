@@ -147,9 +147,12 @@ repository. A session outside that root requires a separately authorized local
 delivery. Export creates a private snapshot that can contain sensitive data.
 Use a fresh, private, Git-ignored temporary directory inside the repository
 and outside the session. Verify the output is ignored before exporting.
-The only new remote CLI operation for feedback is `export`. The bridge has no
-delete operation. Arrange an authorized cleanup method outside the bridge
-before exporting. If none is available, skip the export.
+The only new remote CLI operation for feedback is `export`. Its exit code
+indicates success or failure. The remote process discards both output streams
+before parsing export options, so neither run data nor diagnostics travel
+back over SSH. The bridge has no delete operation. Arrange an authorized
+cleanup method outside the bridge before exporting. If none is available,
+skip the export.
 
 The agent must ask separately for transfer permission before reading the four
 files. The bridge cannot enforce this check. With permission, verify the local
@@ -237,11 +240,9 @@ can change repository code, including designated scripts or Git hooks, and
 `run_script` / `cli run` can execute that edited code with the SSH user's
 permissions. Treat the repository, selected scripts and edits as trusted parts
 of the authorized task. There is no arbitrary shell-command operation, but path
-containment does not isolate the effects of code that is executed. Prepare
-Git, the selected engine, accelerator runtime and model resources on the
-remote host. The bridge uses `python3` when it meets the 3.10 minimum and
-otherwise looks for a compatible versioned Python executable on the remote
-shell's PATH.
+containment does not isolate the effects of code that is executed. Prepare Python
+3.10+ as `python3` on the remote shell's PATH, along with Git, the selected
+engine, accelerator runtime and model resources.
 
 For `run_script`, supply `maxMinutes` from the task's remaining time budget.
 Long CLI operations can use the same explicit limit; `cli run` also retains its

@@ -28,6 +28,8 @@ the remote checkout before export. If the session is outside the root or these
 checks are unavailable, stop and use a separately authorized local delivery.
 Use the tested `inferrsi_remote` connection with operation `cli`
 and `args: ["export", "--input", "<session>", "--output", "<new-delivery>"]`.
+The remote export returns only an exit status. On failure, stop and use the
+agreed cleanup method. Do not retry just to retrieve diagnostics.
 The export is private and unredacted. Obtain separate transfer permission
 before reading it. The bridge does not enforce consent. Transfer `campaign-result.json`,
 `artifacts.json`, `report.md` and `report.html` only with permission, preserving

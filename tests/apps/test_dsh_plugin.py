@@ -398,7 +398,7 @@ def _check_remote_feedback(invoke_remote, target):
     outside = make_campaign(target.parent / "outside")
     for source, destination in ((outside, target / "rejected"), (campaign, outside.parent / "out")):
         result = invoke_remote("export", "--input", str(source), "--output", str(destination))
-        assert result.returncode == 2 and "Remote operation failed." in result.stderr
+        assert result.returncode == 2 and result.stdout == result.stderr == ""
         assert not destination.exists()
 
     def git(*args):
@@ -412,7 +412,8 @@ def _check_remote_feedback(invoke_remote, target):
         delivery = scratch / "delivery"
         git("check-ignore", "-q", "--", str(delivery))
         exported = invoke_remote("export", "--input", str(campaign), "--output", str(delivery))
-        assert exported.returncode == 0, exported.stderr
+        assert exported.returncode == 0
+        assert exported.stdout == exported.stderr == ""
         assert {file.name for file in delivery.iterdir()} == {
             "campaign-result.json", "artifacts.json", "report.md", "report.html",
         }
@@ -432,7 +433,9 @@ def test_packaged_feedback_transfer(tmp_path, dsh_archive, answer):
         bundle.extractall(tmp_path)
     package = tmp_path / "package"
     remote = (tmp_path / "remote").resolve()
-    session = make_campaign(remote, scores=(12, 5), final_verdict="FAIL")
+    session = make_campaign(
+        remote, scores=(12, 5), final_verdict="FAIL", benchmark=True, usage=True,
+    )
     original = {p: p.read_bytes() for p in session.rglob("*") if p.is_file()}
     subprocess.run(["git", "init", "-q"], cwd=remote, check=True)
     local = tmp_path / "private"
