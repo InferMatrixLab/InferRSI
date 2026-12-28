@@ -586,7 +586,8 @@ def validate_retained_service_protocol(root, plan, protocol_path):
     members(service_io.safe_path(root, protocol_path))
 
 
-def prepare_service(root, args, *, require_reference_guard=False, review_targets=None):
+def prepare_service(root, args, *, require_reference_guard=False, review_targets=None,
+                    validate_screening=None):
     from inferrsi import __version__
 
     settings = service_io.read(args.evaluation_config)
@@ -608,6 +609,10 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     transitions = stages(settings, protocol, args.rounds)
     policies = {}
     if multistage:
+        if validate_screening is not None:
+            validate_screening(settings)
+            for row in transitions:
+                validate_screening(row["settings"])
         initial = settings["staged_evaluation"]["initial_stage_id"] if transitions else "initial"
         _s4_isolated.validate_inputs(settings, protocol)
         policies[initial] = _s4_matrix.sampling_policy(settings)
