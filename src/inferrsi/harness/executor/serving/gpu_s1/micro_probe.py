@@ -21,7 +21,7 @@ from .contracts import (
     is_positive_finite,
 )
 from .des_calibrator import Observation, fit_des
-from .specs import get_hardware_spec
+from .specs import hardware_sku
 from .step_oracle import StepCostOracle
 from .worker import is_pd, parse_deployment
 
@@ -47,8 +47,8 @@ def probe_deployment(identity, custom_hw_path=None):
 def _check_device(sku, device):
     """Reject mismatches only when the hardware catalog recognizes both devices."""
     try:
-        expected = get_hardware_spec(sku).sku
-        measured = get_hardware_spec(device).sku
+        expected = hardware_sku(sku)
+        measured = hardware_sku(device)
     except ValueError:
         # Custom aliases and new device names have no reliable common identifier.
         return

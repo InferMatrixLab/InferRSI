@@ -26,6 +26,10 @@ class BackendUnavailableError(RuntimeError):
     """The optional physics backend is absent or cannot load its dependencies."""
 
 
+# Some dependencies are imported lazily by the first native operation.
+BACKEND_ERRORS = (BackendUnavailableError, ImportError)
+
+
 class StepPhysicsBackend(Protocol):
     """Minimal contract any open-source theoretical LLM estimator must satisfy."""
 
@@ -43,9 +47,12 @@ class StepPhysicsBackend(Protocol):
 def backend_available(backend: str = DEFAULT_BACKEND) -> bool:
     """Check discoverability only. Loading native dependencies belongs to prediction."""
     key = (backend or DEFAULT_BACKEND).strip().casefold()
-    if key == "genz":
+    if key != "genz":
+        return False
+    try:
         return importlib.util.find_spec("GenZ") is not None
-    return False
+    except (ImportError, OSError, ValueError):
+        return False
 
 
 def create_backend(

@@ -21,9 +21,13 @@ def _inferrsi_version() -> str:
 def predict(case: dict[str, Any]) -> list[dict[str, Any]]:
     """Evaluate the supplied shapes in-process using the same CPU oracle as session rounds."""
     from inferrsi.harness.executor.serving.gpu_s1 import predict_job
+    from inferrsi.harness.executor.serving.gpu_s1.base_model import BACKEND_ERRORS
 
     try:
         result = predict_job(dict(case, deadline=time.monotonic() + case["budget_seconds"]))
+    except BACKEND_ERRORS:
+        case["unavailable"] = "unavailable_gpu_s1_backend"
+        return []
     except TimeoutError:
         case["unavailable"] = "preparation_timeout"
         return []
@@ -48,6 +52,7 @@ def prepare(
         backend_available,
         extract_kineto_hotspots,
     )
+    from inferrsi.harness.executor.serving.gpu_s1.base_model import BACKEND_ERRORS
     from inferrsi.harness.executor.serving.gpu_s1.micro_probe import (
         anchor_modes,
         case_target,
@@ -101,7 +106,7 @@ def prepare(
                 {**cal_profile.to_dict(), "hotspot_shares": shares}
             )
     noise = float(case.get("noise", 0.03))
-    available = backend_available()
+    unavailable = None if backend_available() else "missing_gpu_s1_extra"
     anchors = case.get("step_anchors", [])
     prior = cal_profile
     probe_seconds = 0.0
@@ -112,10 +117,13 @@ def prepare(
         anchors = [sample.to_dict() for _, sample in modes]
         if probe is not None:
             probe_seconds = probe["elapsed_seconds"]
-        if available:
-            cal_profile = fit_step_anchors(
-                modes, prior, noise=noise, custom_hw_path=hw, hf_config_path=hf
-            )
+        if not unavailable:
+            try:
+                cal_profile = fit_step_anchors(
+                    modes, prior, noise=noise, custom_hw_path=hw, hf_config_path=hf
+                )
+            except BACKEND_ERRORS:
+                unavailable = "unavailable_gpu_s1_backend"
     cal_dict = cal_profile.to_dict()
 
     def table_shape(row):
@@ -154,8 +162,8 @@ def prepare(
         prepared["calibration_prior"] = prior.to_dict()
 
     # A missing timing history defers pricing to the round's budget.
-    if not available and (anchors or (missing and times)):
-        prepared["unavailable"] = "missing_gpu_s1_extra"
+    if unavailable and (anchors or (missing and times)):
+        prepared["unavailable"] = unavailable
     elif missing and times:
         limit = min(times) * case["reuse"] / 10.0 - probe_seconds - (time.monotonic() - started)
         if estimate < limit:

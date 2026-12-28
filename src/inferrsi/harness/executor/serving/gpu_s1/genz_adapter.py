@@ -37,6 +37,12 @@ _DTYPE_BYTES: dict[str, float] = {
     "int4": 0.53125,
 }
 
+GENZ_HARDWARE = {
+    "GH200": ("GH200_GPU", 90, 132, 50.0),
+    "GB200": ("GB200", 100, 160, 128.0),
+    "B100": ("B100", 100, 148, 96.0),
+}
+
 _CACHE_SCHEMA = 4
 _MAX_MEM_CACHE = 512
 _RAW_STEP_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
@@ -55,7 +61,7 @@ def _backend_import(*, measure=False):
     start = monotonic() if measure and "GenZ" not in sys.modules else None
     try:
         yield
-    except (ImportError, OSError, RuntimeError) as exc:
+    except (ImportError, OSError, RuntimeError, SyntaxError) as exc:
         raise BackendUnavailableError("Cannot load the GenZ backend") from exc
     finally:
         if start is not None:
@@ -194,27 +200,14 @@ def _to_genz_model_config(model: ModelSpec) -> Any:
     return ModelConfig(**kwargs)
 
 
-def resolve_genz_hardware(canonical_sku: str) -> HardwareSpec | None:
-    if not backend_available("genz"):
-        return None
-    genz_key_map = {
-        "A100_40G": ("A100_40GB_GPU", 80, 108, 40.0),
-        "A100_80G": ("A100_80GB_GPU", 80, 108, 40.0),
-        "H100_SXM": ("H100_GPU", 90, 132, 50.0),
-        "GH200": ("GH200_GPU", 90, 132, 50.0),
-        "GB200": ("GB200", 100, 160, 128.0),
-        "B100": ("B100", 100, 148, 96.0),
-    }
-    entry = genz_key_map.get(canonical_sku)
-    if entry is None:
-        return None
+def resolve_genz_hardware(canonical_sku: str) -> HardwareSpec:
     with _backend_import():
         from Systems.system_configs import system_configs
 
-    gz_name, sm_arch, num_sms, l2_mb = entry
+    gz_name, sm_arch, num_sms, l2_mb = GENZ_HARDWARE[canonical_sku]
     cfg = system_configs.get(gz_name)
     if not isinstance(cfg, dict):
-        return None
+        raise BackendUnavailableError(f"GenZ has no hardware data for {canonical_sku}")
     bf16 = float(cfg["Flops"])
     return HardwareSpec(
         sku=canonical_sku,

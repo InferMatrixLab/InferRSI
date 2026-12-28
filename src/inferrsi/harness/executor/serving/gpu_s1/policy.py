@@ -8,11 +8,11 @@ from typing import Any
 from ....records import service_io
 from ..hardware import supports_gpu_screening
 from . import _sched_sandbox, worker
-from .base_model import OP_FAMILIES, BackendUnavailableError
+from .base_model import OP_FAMILIES
 from .contracts import SCHEMA_VERSION, CalibrationProfile, StepSpec
 from .graph_diff import validate_trace
 from .micro_probe import anchor_modes, probe_deployment
-from .specs import get_hardware_spec, get_model_spec
+from .specs import get_model_spec, hardware_sku
 from .workload import matrix_steps
 
 _DEFAULT_AUTO_STEPS: tuple[dict[str, Any], ...] = (
@@ -65,8 +65,7 @@ def resolve_policy(settings, *, plan=None, settlement=False):
             worker.parse_deployment(identity, phase="decode", custom_hw_path=hw)
         identity = {**identity, **{k: getattr(dep, k) for k in ("tp", "pp", "dp", "ep")}}
         policy["identity"] = identity
-        if not settlement or hw is not None:
-            get_hardware_spec(dep.sku, custom_path=hw)
+        hardware_sku(dep.sku, hw)
         if hf is not None:
             get_model_spec(dep.model, hf_config_path=hf)
         policy.setdefault("history", {})
@@ -95,7 +94,7 @@ def resolve_policy(settings, *, plan=None, settlement=False):
         )
         policy.setdefault("calibrate_on_baseline", True)
         return policy
-    except (BackendUnavailableError, *INPUT_ERRORS):
+    except INPUT_ERRORS:
         return None
 
 

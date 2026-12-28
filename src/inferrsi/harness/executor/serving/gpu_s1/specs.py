@@ -11,6 +11,7 @@ from typing import Any
 
 from ...artifact_sandbox import read_regular
 from .contracts import HardwareSpec, ModelSpec
+from .genz_adapter import GENZ_HARDWARE, resolve_genz_hardware, resolve_genz_model
 
 # Compact supplement for GPUs missing from GenZ 0.0.16 Systems/system_configs
 # (consumer RTX cards, L-series inference GPUs, PCIe variants) and pure-Python
@@ -398,40 +399,62 @@ _NON_GATED_MODEL_TYPES = {"gpt2", "gpt_neox", "opt", "bloom", "falcon", "bert", 
 
 
 def _normalize_sku_key(sku: str) -> str:
+    if not isinstance(sku, str) or not sku.strip():
+        raise ValueError(f"Hardware SKU must be a non-empty string, got {sku!r}")
     tokens = [t for t in re.split(r"[^A-Za-z0-9]+", sku.strip().upper()) if t]
     while len(tokens) > 1 and tokens[0] in _VENDOR_PREFIXES:
         tokens.pop(0)
     return "_".join(tokens)
 
 
-def get_hardware_spec(sku: str, custom_path: Path | None = None) -> HardwareSpec:
-    """Resolve GPU SKU via custom JSON, GenZ upstream Systems, or compact supplement."""
-    if not isinstance(sku, str) or not sku.strip():
-        raise ValueError(f"Hardware SKU must be a non-empty string, got {sku!r}")
+def _custom_hardware(sku: str, path: Path) -> HardwareSpec:
     norm = _normalize_sku_key(sku)
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Custom hardware spec file not found: {p}")
+    raw = json.loads(read_regular(p, 1 << 20))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Custom hardware spec JSON must be an object: {p}")
+    if "num_sms" in raw and "hbm_bw_gb_s" in raw:
+        spec = HardwareSpec.from_dict(raw)
+        if _normalize_sku_key(spec.sku) != norm:
+            raise ValueError("Custom hardware SKU mismatch")
+        return spec
+    for k, v in raw.items():
+        if isinstance(v, dict) and _normalize_sku_key(k) == norm:
+            return HardwareSpec.from_dict({"sku": k, **v})
+    raise ValueError("Missing SKU in custom hardware file")
 
+
+def hardware_sku(sku: str, custom_path: Path | None = None) -> str:
+    """Deployment identity must remain verifiable without importing optional cost tables."""
     if custom_path is not None:
-        p = Path(custom_path)
-        if not p.is_file():
-            raise FileNotFoundError(f"Custom hardware spec file not found: {p}")
-        raw = json.loads(read_regular(p, 1 << 20))
-        if not isinstance(raw, dict):
-            raise ValueError(f"Custom hardware spec JSON must be an object: {p}")
-        if "num_sms" in raw and "hbm_bw_gb_s" in raw:
-            spec = HardwareSpec.from_dict(raw)
-            if _normalize_sku_key(spec.sku) != norm:
-                raise ValueError("Custom hardware SKU mismatch")
-            return spec
-        for k, v in raw.items():
-            if isinstance(v, dict) and (
-                _normalize_sku_key(str(k)) == norm or str(k).casefold() == sku.casefold()
-            ):
-                entry = dict(v)
-                entry.setdefault("sku", str(k))
-                return HardwareSpec.from_dict(entry)
-        raise ValueError("Missing SKU in custom hardware file")
-
+        return _custom_hardware(sku, custom_path).sku
+    norm = _normalize_sku_key(sku)
     if norm == "GENERIC":
+        return "generic"
+    canonical = _HARDWARE_ALIASES.get(norm, norm)
+    if canonical in HARDWARE_SPECS or canonical in GENZ_HARDWARE:
+        return canonical
+    for alias in sorted(_HARDWARE_ALIASES, key=len, reverse=True):
+        if norm.startswith(alias + "_"):
+            return _HARDWARE_ALIASES[alias]
+    raise ValueError(
+        f"Unknown hardware SKU: {sku!r} (normalized: {norm!r}). "
+        f"Provide custom_hw_path or use one of: {', '.join(sorted(HARDWARE_SPECS | GENZ_HARDWARE))}"
+    )
+
+
+def needs_genz_hardware(sku, custom_path):
+    return custom_path is None and hardware_sku(sku) in GENZ_HARDWARE
+
+
+def get_hardware_spec(sku: str, custom_path: Path | None = None) -> HardwareSpec:
+    """Resolve performance parameters only when the physics model needs them."""
+    if custom_path is not None:
+        return _custom_hardware(sku, custom_path)
+    canonical = hardware_sku(sku)
+    if canonical == "generic":
         rates = {
             f.name: median(getattr(hw, f.name) for hw in HARDWARE_SPECS.values())
             for f in fields(HardwareSpec)
@@ -439,26 +462,9 @@ def get_hardware_spec(sku: str, custom_path: Path | None = None) -> HardwareSpec
         }
         return HardwareSpec(sku="generic", **rates)
 
-    canonical = _HARDWARE_ALIASES.get(norm, norm)
-    if canonical not in HARDWARE_SPECS:
-        for alias in sorted(_HARDWARE_ALIASES, key=len, reverse=True):
-            if norm.startswith(alias + "_"):
-                canonical = _HARDWARE_ALIASES[alias]
-                break
-
     if canonical in HARDWARE_SPECS:
         return HARDWARE_SPECS[canonical]
-
-    from .genz_adapter import resolve_genz_hardware
-
-    genz_hw = resolve_genz_hardware(canonical)
-    if genz_hw is not None:
-        return genz_hw
-
-    raise ValueError(
-        f"Unknown hardware SKU: {sku!r} (normalized: {norm!r}). "
-        f"Provide custom_hw_path or use one of: {', '.join(sorted(HARDWARE_SPECS))}"
-    )
+    return resolve_genz_hardware(canonical)
 
 
 def _normalize_model_name(name: str) -> str:
@@ -594,8 +600,6 @@ def get_model_spec(model_or_path: str | Path, hf_config_path: Path | None = None
     norm = _normalize_model_name(model_str)
     if norm in MODEL_PRESETS:
         return MODEL_PRESETS[norm]
-
-    from .genz_adapter import resolve_genz_model
 
     for query in (model_str, norm):
         genz_model = resolve_genz_model(query)

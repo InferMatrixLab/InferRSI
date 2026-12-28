@@ -10,7 +10,7 @@ from dataclasses import fields
 from pathlib import Path
 
 from ..hardware import GPU_RUNTIMES, launch_parallelism
-from .base_model import BackendUnavailableError, backend_available
+from .base_model import BACKEND_ERRORS, BackendUnavailableError, backend_available
 from .contracts import (
     CalibrationProfile,
     DeploymentSpec,
@@ -20,7 +20,7 @@ from .contracts import (
     normalize_dtype,
 )
 from .genz_adapter import ColdPhysics
-from .specs import get_hardware_spec, needs_genz_model
+from .specs import hardware_sku, needs_genz_model
 from .step_oracle import StepCostOracle
 from .surrogate import AdaptiveStepSurrogate
 
@@ -116,8 +116,7 @@ def parse_deployment(identity, *, phase="prefill", custom_hw_path=None):
         raise ValueError("Model mismatch")
     expected_sku = configured_sku(conditions)
     if expected_sku and expected_sku != sku:
-        actual = get_hardware_spec(sku, custom_path=custom_hw_path)
-        if actual.sku != get_hardware_spec(expected_sku, custom_path=custom_hw_path).sku:
+        if hardware_sku(sku, custom_hw_path) != hardware_sku(expected_sku, custom_hw_path):
             raise ValueError("SKU mismatch")
     pd = "prefill" in profile or "decode" in profile
     if pd:
@@ -275,7 +274,7 @@ def _warm_job():
                     oracle.predict_step_components(StepSpec.from_dict(step))
             else:
                 AdaptiveStepSurrogate(oracle.backend)
-    except BackendUnavailableError:
+    except BACKEND_ERRORS:
         json.dump({"unavailable": True}, sys.stdout)
         return
     json.dump(dict(model=oracle.model.to_dict(), import_seconds=genz_import_seconds()), sys.stdout)

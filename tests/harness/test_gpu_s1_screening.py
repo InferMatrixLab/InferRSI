@@ -403,6 +403,10 @@ def _unexpected_gpu_s1(*args, **kwargs):
     [
         ("qwen3-8b", "raise ImportError('missing System')"),
         ("outside-presets", "import missing_genz_dependency"),
+        (
+            "outside-presets",
+            "class MODEL_DICT:\n    def list_models():\n        import missing_genz_dependency",
+        ),
     ],
 )
 def test_unloadable_genz_does_not_block_baseline_hot_switch_or_retry(
@@ -421,7 +425,9 @@ def test_unloadable_genz_does_not_block_baseline_hot_switch_or_retry(
     )
     spec = importlib.util.spec_from_file_location("GenZ", package / "__init__.py")
     monkeypatch.setitem(sys.modules, "GenZ", importlib.util.module_from_spec(spec))
-    monkeypatch.delitem(sys.modules, f"GenZ.{module}", raising=False)
+    # Restore even an initially absent submodule after a successful but incomplete import.
+    monkeypatch.setitem(sys.modules, f"GenZ.{module}", None)
+    del sys.modules[f"GenZ.{module}"]
     monkeypatch.setattr(genz_adapter, "_RAW_STEP_CACHE", {})
     assert screening.backend_available()
 
@@ -468,6 +474,14 @@ def test_unloadable_genz_does_not_block_baseline_hot_switch_or_retry(
             assert receipt["s1"]["reason"] == "unavailable_gpu_s1_backend" and marker.exists()
             assert receipt["s1"]["buckets"] == ["R3_model_graph"]
             assert receipt["total_elapsed_seconds"] >= hot_seconds
+
+    step = config["gpu_screening"]["metric_steps"]["a"]
+    case = dict(model=model, sku="L20X", reuse=2, history={"cold": [100]}, steps=[step])
+    for anchors in ([], [dict(step=step, observed_ms=10)]):
+        prepared = prepare.prepare(config, dict(case, step_anchors=anchors))
+        assert prepared["unavailable"] == "unavailable_gpu_s1_backend"
+        assert prepared["table"] == []
+        assert bool(prepared.get("step_anchors")) == bool(anchors)
 
 
 @pytest.mark.parametrize("level", [None, "l0", "l1"])
@@ -1199,14 +1213,22 @@ def test_multistage_box_keeps_scheduler_feedback_out_of_static_calibration(tmp_p
         box.retire_resident_box(root)
 
 
-def test_missing_gpu_s1_extra_skips_cleanly_like_mindie(gpu_task, tmp_path, monkeypatch):
+@pytest.mark.parametrize("failure", ["absent", "blocked", "no_spec"])
+def test_missing_gpu_s1_extra_skips_cleanly_like_mindie(gpu_task, tmp_path, monkeypatch, failure):
     plan, base, pending, _, case = gpu_task
     real_find_spec = importlib.util.find_spec
-    monkeypatch.setattr(
-        importlib.util,
-        "find_spec",
-        lambda name, *a, **kw: None if name == "GenZ" else real_find_spec(name, *a, **kw),
-    )
+
+    def find_spec(name, *args, **kwargs):
+        if name != "GenZ":
+            return real_find_spec(name, *args, **kwargs)
+        if failure == "blocked":
+            raise ModuleNotFoundError("GenZ disabled by the import hook")
+        return None
+
+    if failure == "no_spec":
+        monkeypatch.setitem(sys.modules, "GenZ", SimpleNamespace(__spec__=None))
+    else:
+        monkeypatch.setattr(importlib.util, "find_spec", find_spec)
 
     settings = json.loads(json.dumps(plan["evaluation_settings"]))
     validate_gpu_screening(settings)
@@ -1235,6 +1257,38 @@ def test_missing_gpu_s1_extra_skips_cleanly_like_mindie(gpu_task, tmp_path, monk
     auto_doc = _read_private(auto_root, "r01", "s1")
     assert auto_doc["s1"] == {"status": "skipped", "reason": "missing_gpu_s1_extra"}
     assert account.report(auto_root)["attempts"] == []
+
+
+def test_genz_only_sku_defers_hardware_lookup_until_prediction(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "Systems.system_configs", None)
+    monkeypatch.setattr(screening, "backend_available", lambda: True)
+    settings = _gpu_settings()
+    settings["conditions"]["effective_config"]["gpu_sku"] = "NVIDIA GH200"
+    settings["gpu_screening"] = {
+        "sku": "GH200",
+        "history": {"cold": [100.0]},
+        "metric_steps": {"a": {"phase": "prefill", "lengths": [17]}},
+    }
+    validate_gpu_screening(settings)
+    plan = dict(candidate_name="candidate", evaluation_settings=settings)
+    base = dict(kind="baseline", attempt_id="base", conditions=settings["conditions"], path="base")
+    screening.record_settlement(tmp_path, plan, _settled(base, measurements={"values": {"a": 8}}))
+    assert account.report(tmp_path)["baseline_calibrations"][0]["status"] == "pending"
+    pending = dict(base, kind="round", attempt_id="retry", parent=base, path="round")
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
+    assert _read_private(tmp_path, "retry", "s1")["s1"]["reason"] == "unavailable_gpu_s1_backend"
+
+    for mismatch in ("GB200", "unknown"):
+        settings["gpu_screening"]["sku"] = mismatch
+        with pytest.raises(ValueError, match="Invalid or incompatible"):
+            validate_gpu_screening(settings)
+
+
+@requires_genz
+@pytest.mark.parametrize("sku", ["GH200", "GB200", "B100"])
+def test_genz_hardware_table(sku):
+    hardware = get_hardware_spec(f"NVIDIA {sku}")
+    assert hardware.sku == sku and hardware.bf16_tflops > 0
 
 
 @pytest.mark.parametrize("chunk, prefix", [(False, True), (True, False)])

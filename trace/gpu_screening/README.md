@@ -16,10 +16,11 @@ with InferRSI calibration.
 pip install 'inferrsi[gpu-s1]'
 ```
 
-A missing extra yields `skipped / missing_gpu_s1_extra`. If the package is
-discoverable but a required module or native dependency fails to load,
-S1 reports `skipped / unavailable_gpu_s1_backend`. Both outcomes allow
-the service attempt and its settlement to continue.
+If Python cannot locate the extra, S1 reports `skipped / missing_gpu_s1_extra`.
+If a required module or native dependency fails to load, including on first use,
+S1 reports `skipped / unavailable_gpu_s1_backend`. Both outcomes allow the
+service attempt and its settlement to continue. Deployment validation checks
+known GPU names and aliases without loading GenZ performance tables.
 
 C2 policy and scheduler replay also require Linux, bubblewrap (`bwrap` on
 `PATH`) and permission to create the isolated namespaces. If the preflight

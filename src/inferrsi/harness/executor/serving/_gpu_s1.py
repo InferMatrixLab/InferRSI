@@ -20,7 +20,7 @@ from ._screening_window import window_ms
 from .gpu_s1 import _sched_sandbox, des_screening
 from .gpu_s1 import worker as _gpu_worker
 from .gpu_s1.adaptive import AdaptiveS1Engine, BoundAnchors
-from .gpu_s1.base_model import BackendUnavailableError, backend_available
+from .gpu_s1.base_model import BACKEND_ERRORS, backend_available
 from .gpu_s1.compiler_audit import compare_artifacts
 from .gpu_s1.contracts import (
     SCHEMA_VERSION,
@@ -35,7 +35,7 @@ from .gpu_s1.graph_diff import diff_graph_sources
 from .gpu_s1.hotspots import profile_binding, profile_shares
 from .gpu_s1.pipeline import S1Estimator
 from .gpu_s1.policy import INPUT_ERRORS, resolve_paths, resolve_policy
-from .gpu_s1.specs import get_model_spec, needs_genz_model
+from .gpu_s1.specs import get_model_spec, needs_genz_hardware, needs_genz_model
 from .gpu_s1.step_oracle import StepCostOracle
 from .gpu_s1.workload import matrix_steps, scheduler_latency
 
@@ -1023,7 +1023,7 @@ def begin(
                 )
             if time.monotonic() >= stop and result.get("status") == "completed":
                 raise TimeoutError
-        except BackendUnavailableError:
+        except BACKEND_ERRORS:
             result.update(_skip("unavailable_gpu_s1_backend"))
         except ColdPhysics:
             result = _inconclusive(result, "unavailable_input")
@@ -1167,7 +1167,7 @@ def _fit_anchors(root, record, policy, engine, deadline, *, cache_only):
         )
         if not cache_only:
             return _gpu_worker.step_oracle(dep, steps, deadline, **paths)
-        if needs_genz_model(dep.model, hf):
+        if needs_genz_model(dep.model, hf) or needs_genz_hardware(dep.sku, hw):
             raise ColdPhysics
         oracle = StepCostOracle(dep, **paths)
         oracle.backend.cache_only = True
@@ -1443,5 +1443,5 @@ def record_settlement(root, plan, record):
             except InterruptedError:
                 # The last round may have no later settlement to replay its checkpoint.
                 return _settle(root, plan, record)
-    except (BackendUnavailableError, *INPUT_ERRORS) as exc:
+    except (*BACKEND_ERRORS, *INPUT_ERRORS) as exc:
         _LOG.warning("GPU S1 settlement unavailable (%s)", type(exc).__name__)
