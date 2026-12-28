@@ -10,6 +10,7 @@ from ...records import service_io as io
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from . import _mindie_sim
 from ._mindie_sim import compatible as _compatible
+from ._screening_window import window_ms as _window_ms
 
 
 def _path(root, attempt, name):
@@ -132,32 +133,6 @@ def _budget(group, policy, mode):
         return 0.0
     share = policy["preparation_seconds"] / policy["reuse"]
     return max(0.0, median(costs) / 10 - share)
-
-
-def _window_ms(window, table, batches):
-    """Advance a single virtual device through one equal-work request window."""
-    remaining = dict(enumerate(window["requests"]))
-    if any(type(r["length"]) is not int or r["length"] < 1
-           or not io.finite_number(r.get("arrival_ms", 0)) or r.get("arrival_ms", 0) < 0
-           for r in remaining.values()):
-        raise ValueError("Invalid request window")
-    now = 0.0
-    for batch in batches:
-        if not isinstance(batch, list) or not batch or not all(
-                type(i) is int and i in remaining for i in batch):
-            raise ValueError("Invalid batch")
-        rows = [remaining.pop(i) for i in batch]
-        lengths = [r["length"] for r in rows]
-        start = max(now, max(r.get("arrival_ms", 0) for r in rows))
-        cost = next((row["ms"] for row in table if row["phase"] == window["phase"]
-                     and row["prefix"] == window.get("prefix", 0)
-                     and row["lengths"] == lengths), None)
-        if cost is None:
-            return None
-        now = start + cost
-    if remaining or not io.positive_number(now):
-        raise ValueError("Incomplete window")
-    return now
 
 
 def _prediction(root, plan, pending, policy, buckets, deadline):

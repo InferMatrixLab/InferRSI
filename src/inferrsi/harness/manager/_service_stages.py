@@ -31,6 +31,14 @@ def execute_attempt(root, directory, plan, pending, deadline, **options):
             options["advisory"] = _mindie.Attempt(
                 root, plan, pending, options.get("managed_search"),
             )
+    elif pending["kind"] == "round":
+        from ..executor.serving import _gpu_s1
+
+        managed = options.get("managed_search")
+        _gpu_s1.predict(
+            root, plan, pending, deadline=deadline, box=managed is not None,
+            hot=managed is not None and managed.reused,
+        )
     return executor.execute_service_attempt(root, directory, plan, pending, deadline, **options)
 
 

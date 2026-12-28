@@ -4,15 +4,18 @@ import io
 import re
 import sys
 import tarfile
+from collections import Counter
 from decimal import Decimal
 from pathlib import PurePosixPath
 
-from ...records.profile_evidence import MAX_PLANNED_RAW_BYTES, DecoderVersion
+from ...records.profile_evidence import MAX_PLANNED_RAW_BYTES, DecoderVersion, raw_limit
 from .kineto import (
     _KNOWN_CATS,
     _MISSING,
     _SHAPE_INVALID,
     COMPRESSED_PROFILE_ERRORS,
+    _accumulate_events,
+    _read_trace,
     _shapes_value,
     _SummaryAccumulator,
     iter_compressed_profile_events,
@@ -486,6 +489,28 @@ def _directory(raw, version, decoder):
 
 def kineto_directory(raw):
     return _directory(raw, DecoderVersion.KINETO_DIRECTORY, trace_summary)
+
+
+def kineto_device_times(raw, version, classify):
+    """Sum exclusive device times across independent traces before normalizing groups."""
+    version = DecoderVersion(version)
+    if version == DecoderVersion.KINETO_SUMMARY and isinstance(raw, dict):
+        return _accumulate_events(raw["traceEvents"]).device_times(classify)
+    if not 0 < len(raw) <= raw_limit(version):
+        raise ValueError("empty or oversized raw profile")
+
+    def decode(data):
+        acc, _ = _read_trace(data)
+        return acc.device_times(classify)
+
+    if version == DecoderVersion.KINETO_SUMMARY:
+        return decode(raw)
+    if version != DecoderVersion.KINETO_DIRECTORY:
+        raise ValueError("expected a Kineto capture")
+    times = Counter()
+    for trace in _directory(raw, version, decode)["traces"]:
+        times.update(trace["summary"])
+    return times
 
 
 def msprof(raw):

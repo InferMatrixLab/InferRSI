@@ -127,6 +127,10 @@ jobs:
           rg --version
       - name: Install dev deps
         run: python -m pip install -e ".[dev]"
+      - name: Install GPU S1 integration dependencies
+        # The GPU S1 tests belong to shard f in tests/repository/ready_shards.py.
+        if: ${{ matrix.shard == 'f' }}
+        run: python -m pip install -e ".[gpu-s1]"
       # Sample the temp filesystem without walking the parallel test tree or
       # adding commands to the pytest pipelines whose exit status we preserve.
       - name: Temp filesystem bytes before parallel pytest

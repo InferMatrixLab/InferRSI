@@ -28,6 +28,20 @@ def normalize_pd_plan(plan, *, error_cls=ValueError) -> tuple[tuple[str, str, di
     return tuple(instances)
 
 
+def launch_parallelism(args):
+    """Return only the parallel settings supplied by the launcher."""
+    options = {}
+    argv = iter(args)
+    for arg in argv:
+        flag, sep, value = arg.replace("_", "-").partition("=")
+        key = _FLAGS.get(flag)
+        if key:
+            options[_SIZES[key]] = int(value if sep else next(argv, ""))
+        elif flag in ("--enable-expert-parallel", "-ep", "--no-enable-expert-parallel"):
+            options["enable_expert_parallel"] = flag != "--no-enable-expert-parallel"
+    return options
+
+
 def _service_topology(service):
     if not isinstance(service, dict):
         raise ValueError("Missing hardware profile service")
@@ -45,17 +59,9 @@ def _service_topology(service):
 
     # Existing NPU profiles omit unit dimensions. Check the launcher's effective defaults
     # without rewriting its arguments or treating EP as another device multiplier.
-    sizes = dict.fromkeys(_SIZES, 1)
-    expert = False
-    argv = iter(args)
-    for arg in argv:
-        flag, sep, value = arg.replace("_", "-").partition("=")
-        key = _FLAGS.get(flag)
-        if key:
-            sizes[key] = int(value if sep else next(argv, ""))
-        elif flag in ("--enable-expert-parallel", "-ep", "--no-enable-expert-parallel"):
-            expert = flag != "--no-enable-expert-parallel"
-    if any(parallel[k] != v for k, v in sizes.items()) or parallel["expert_parallel"] != expert:
+    options = launch_parallelism(args)
+    if (any(parallel[k] != options.get(name, 1) for k, name in _SIZES.items())
+            or parallel["expert_parallel"] != options.get("enable_expert_parallel", False)):
         raise ValueError("Hardware profile parallelism differs from serve_args")
     return {"devices": devices, "parallelism": dict(parallel)}
 

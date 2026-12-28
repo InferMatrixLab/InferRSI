@@ -68,6 +68,7 @@ knowledge_grant = ".github/release-knowledge/grant.json"
 skills = ["PyYAML>=6.0"]
 dev = ["setuptools>=80", "pytest>=7.4", "pytest-xdist==3.8.0", "ruff>=0.6", "PyYAML>=6.0", "jsonschema>=4.18"]
 image = ["numpy>=1.24", "Pillow>=10", "scikit-image>=0.21"]
+gpu-s1 = ["genz-llm>=0.0.16"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

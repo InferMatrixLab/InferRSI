@@ -3355,6 +3355,9 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
                          stop_reason=record["hypothesis"] if record.get("end_search") else reason)
         elif not record.get("admission_failure"):
             state["state"] = "blocked"
+    from ..executor.serving import _gpu_s1
+
+    _gpu_s1.record_settlement(root, plan, record)
     _service_account_capture(root, state, pending, record["execution"])
     state["last_profiling_error"] = record["execution"].get("profiling_error")
     state["attempts"].append(record)
