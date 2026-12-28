@@ -203,42 +203,42 @@
       "ref": "checkout:diagnose-attention-bottlenecks.7ad48dfd.original",
       "reason": "Historical directory snapshot removed from active directory_resources bindings; retained as a frozen grant-pinned original",
       "consumers": [
-        "tools/knowledge/frozen_pins.json"
+        ".github/release-knowledge/grant.json"
       ]
     },
     {
       "ref": "checkout:kernel-writing-guide.7ad48dfd.original",
       "reason": "Historical directory snapshot removed from active directory_resources bindings; retained as a frozen grant-pinned original",
       "consumers": [
-        "tools/knowledge/frozen_pins.json"
+        ".github/release-knowledge/grant.json"
       ]
     },
     {
       "ref": "checkout:reason-hopper-kernels.7ad48dfd.original",
       "reason": "Historical directory snapshot removed from active directory_resources bindings; retained as a frozen grant-pinned original",
       "consumers": [
-        "tools/knowledge/frozen_pins.json"
+        ".github/release-knowledge/grant.json"
       ]
     },
     {
       "ref": "checkout:kernel-writing-guide.363c551f.original",
       "reason": "Historical directory snapshot removed from active directory_resources bindings; retained as a frozen grant-pinned original",
       "consumers": [
-        "tools/knowledge/frozen_pins.json"
+        ".github/release-knowledge/grant.json"
       ]
     },
     {
       "ref": "checkout:reason-blackwell-kernels.363c551f.original",
       "reason": "Historical directory snapshot removed from active directory_resources bindings; retained as a frozen grant-pinned original",
       "consumers": [
-        "tools/knowledge/frozen_pins.json"
+        ".github/release-knowledge/grant.json"
       ]
     },
     {
       "ref": "checkout:reason-hopper-kernels.363c551f.original",
       "reason": "Historical directory snapshot removed from active directory_resources bindings; retained as a frozen grant-pinned original",
       "consumers": [
-        "tools/knowledge/frozen_pins.json"
+        ".github/release-knowledge/grant.json"
       ]
     }
   ]

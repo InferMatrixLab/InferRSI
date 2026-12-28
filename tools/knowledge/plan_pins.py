@@ -21,10 +21,9 @@ from inferrsi.knowledge.atomic.json import member_spans
 from inferrsi.knowledge.atomic.skill_directory import skill_spans
 from tools.knowledge.git_read import GIT_READ
 from tools.knowledge.lifecycle_inputs import KNOWLEDGE, Incomplete, Tree, parse_json
-from tools.knowledge.lifecycle_release import ORPHAN_RETENTION
+from tools.knowledge.lifecycle_release import frozen_refs, is_frozen
 
 REPOSITORY = "https://github.com/InferMatrixLab/InferRSI"
-FROZEN_PINS = "tools/knowledge/frozen_pins.json"
 _FULL_OID = re.compile(r"[0-9a-f]{40}")
 _MAX_CANDIDATES = 10
 
@@ -70,58 +69,6 @@ def _load_documents(
 
 def _ref(document: dict) -> str:
     return document.get("authority", "package") + ":" + document["metadata"]["id"]
-
-
-def _frozen_refs(tree: Tree) -> set[str]:
-    frozen = set()
-    if ORPHAN_RETENTION in tree.files:
-        manifest = parse_json(tree.read([ORPHAN_RETENTION])[ORPHAN_RETENTION])
-        entries = manifest.get("retained") if isinstance(manifest, dict) else None
-        if not isinstance(entries, list):
-            raise ValueError("invalid orphan retention manifest")
-        frozen.update(
-            entry["ref"] for entry in entries
-            if isinstance(entry, dict) and isinstance(entry.get("ref"), str)
-        )
-    if FROZEN_PINS in tree.files:
-        document = parse_json(tree.read([FROZEN_PINS])[FROZEN_PINS])
-        entries = document.get("frozen") if isinstance(document, dict) else None
-        if (not isinstance(document, dict) or set(document) != {"schema_version", "frozen"}
-                or type(document["schema_version"]) is not int
-                or document["schema_version"] != 1 or not isinstance(entries, list)):
-            raise ValueError("invalid frozen pin manifest")
-        for entry in entries:
-            if (not isinstance(entry, dict) or set(entry) != {"ref", "reason"}
-                    or not isinstance(entry["ref"], str) or not isinstance(entry["reason"], str)):
-                raise ValueError("invalid frozen pin entry")
-            if entry["ref"] in frozen:
-                raise ValueError(f"duplicate frozen pin: {entry['ref']}")
-            frozen.add(entry["ref"])
-    prefix = KNOWLEDGE + "compositions/"
-    paths = sorted(
-        path for path in tree.files
-        if path.startswith(prefix) and path.endswith(".json")
-        and "/" not in path.removeprefix(prefix)
-    )
-    for path, raw in tree.read(paths).items():
-        document = parse_json(raw)
-        legacy = document.get("legacy_package_resources")
-        if not isinstance(legacy, dict):
-            continue
-        nodes = document.get("metadata", {}).get("composition", {}).get("nodes", {})
-        aliases = legacy.get("aliases")
-        if not isinstance(aliases, dict):
-            raise ValueError(f"invalid legacy package aliases: {path}")
-        for name in aliases.values():
-            node = nodes.get(name)
-            if not isinstance(node, dict) or not isinstance(node.get("ref"), str):
-                raise ValueError(f"missing legacy package node: {path}: {name}")
-            frozen.add(node["ref"])
-    return frozen
-
-
-def _is_frozen(document: dict, frozen: set[str]) -> bool:
-    return document.get("register_skills") is not True and _ref(document) in frozen
 
 
 def _part_problem(
@@ -370,7 +317,7 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
         raise ValueError("expected a full commit ID")
     tree = Tree.load(head)
     atom_docs, composition_docs = _load_documents(tree)
-    frozen = _frozen_refs(tree)
+    frozen = frozen_refs(tree)
     blocked = []
     atom_by_ref = {_ref(document): (path, document)
                    for path, (_raw, document) in atom_docs.items()}
@@ -400,7 +347,7 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
     updates, atom_changes = {}, []
     local = []
     for path, (_raw, document) in atom_docs.items():
-        if _is_frozen(document, frozen):
+        if is_frozen(document, frozen):
             continue
         metadata = document["metadata"]
         span = metadata["atom"]["source_span"]
@@ -437,7 +384,7 @@ def plan(head: str, *, apply: bool = False, checkout: Path | None = None) -> dic
             position += 1
             comp_path, comp_ref, members = directory_groups[index]
             frozen_members = sorted(
-                ref for ref in members if _is_frozen(atom_by_ref[ref][1], frozen)
+                ref for ref in members if is_frozen(atom_by_ref[ref][1], frozen)
             )
             if frozen_members:
                 blocked.append({

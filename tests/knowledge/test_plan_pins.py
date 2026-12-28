@@ -13,8 +13,8 @@ from inferrsi.knowledge.atomic.json import member_spans
 from inferrsi.knowledge.atomic.skill_directory import skill_spans
 from tests.knowledge.test_lifecycle_inputs import commit, git, put
 from tests.knowledge.test_lifecycle_inputs import repo as repo
-from tools.knowledge.lifecycle_release import ORPHAN_RETENTION
-from tools.knowledge.plan_pins import FROZEN_PINS, REPOSITORY, plan
+from tools.knowledge.lifecycle_release import FROZEN_PINS, ORPHAN_RETENTION
+from tools.knowledge.plan_pins import REPOSITORY, plan
 
 ATOMS = "src/inferrsi/knowledge/atoms/"
 COMPOSITIONS = "src/inferrsi/knowledge/compositions/"

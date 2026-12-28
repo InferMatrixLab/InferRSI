@@ -36,7 +36,109 @@ from tools.release.stage_release_knowledge import descriptor_withheld, rebuild_g
 
 REGISTRY = "src/inferrsi/knowledge/data/skill_library/skill-index.json"
 ORPHAN_RETENTION = "tools/knowledge/orphan_retention.json"
+FROZEN_PINS = "tools/knowledge/frozen_pins.json"
 _FULL_OID = re.compile(r"[0-9a-f]{40}")
+
+
+def frozen_refs(tree: Tree) -> set[str]:
+    """Return atoms whose pins are recorded as frozen historical snapshots."""
+    frozen = set()
+    if ORPHAN_RETENTION in tree.files:
+        manifest = parse_json(tree.read([ORPHAN_RETENTION])[ORPHAN_RETENTION])
+        entries = manifest.get("retained") if isinstance(manifest, dict) else None
+        if not isinstance(entries, list):
+            raise ValueError("invalid orphan retention manifest")
+        frozen.update(
+            entry["ref"] for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("ref"), str)
+        )
+    if FROZEN_PINS in tree.files:
+        document = parse_json(tree.read([FROZEN_PINS])[FROZEN_PINS])
+        entries = document.get("frozen") if isinstance(document, dict) else None
+        if (not isinstance(document, dict) or set(document) != {"schema_version", "frozen"}
+                or type(document["schema_version"]) is not int
+                or document["schema_version"] != 1 or not isinstance(entries, list)):
+            raise ValueError("invalid frozen pin manifest")
+        for entry in entries:
+            if (not isinstance(entry, dict) or set(entry) != {"ref", "reason"}
+                    or not isinstance(entry["ref"], str) or not isinstance(entry["reason"], str)):
+                raise ValueError("invalid frozen pin entry")
+            if entry["ref"] in frozen:
+                raise ValueError(f"duplicate frozen pin: {entry['ref']}")
+            frozen.add(entry["ref"])
+    prefix = KNOWLEDGE + "compositions/"
+    paths = sorted(
+        path for path in tree.files
+        if path.startswith(prefix) and path.endswith(".json")
+        and "/" not in path.removeprefix(prefix)
+    )
+    for path, raw in tree.read(paths).items():
+        document = parse_json(raw)
+        legacy = document.get("legacy_package_resources")
+        if not isinstance(legacy, dict):
+            continue
+        nodes = document.get("metadata", {}).get("composition", {}).get("nodes", {})
+        aliases = legacy.get("aliases")
+        if not isinstance(aliases, dict):
+            raise ValueError(f"invalid legacy package aliases: {path}")
+        for name in aliases.values():
+            node = nodes.get(name)
+            if not isinstance(node, dict) or not isinstance(node.get("ref"), str):
+                raise ValueError(f"missing legacy package node: {path}: {name}")
+            frozen.add(node["ref"])
+    return frozen
+
+
+def is_frozen(document: dict, frozen: set[str]) -> bool:
+    """The rolling registry marker is the only active marker exception."""
+    ref = document.get("authority", "package") + ":" + document["metadata"]["id"]
+    return document.get("register_skills") is not True and ref in frozen
+
+
+def validate_directory_groups(tree: Tree) -> dict:
+    """Reject current directory compositions that mix frozen and rolling members."""
+    described = descriptors(tree)
+    atom_paths = sorted({
+        row["path"] for row in described.values() if row["kind"] == "atom"
+    })
+    atoms = {}
+    for path, raw in tree.read(atom_paths).items():
+        document = parse_json(raw)
+        ref = document.get("authority", "package") + ":" + document["metadata"]["id"]
+        atoms[ref] = document
+    frozen = frozen_refs(tree)
+    composition_paths = sorted({
+        row["path"] for row in described.values() if row["kind"] == "composition"
+    })
+    groups = rolling = frozen_groups = 0
+    mixed = []
+    for path, raw in tree.read(composition_paths).items():
+        document = parse_json(raw)
+        bindings = document.get("directory_resources")
+        if not isinstance(bindings, dict) or "legacy_package_resources" in document:
+            continue
+        nodes = document.get("metadata", {}).get("composition", {}).get("nodes", {})
+        members = []
+        for node_name in bindings.values():
+            node = nodes.get(node_name) if isinstance(nodes, dict) else None
+            ref = node.get("ref") if isinstance(node, dict) else None
+            if not isinstance(ref, str) or ref not in atoms:
+                raise ValueError(f"directory group has unresolved member: {path}: {node_name}")
+            if ref not in members:
+                members.append(ref)
+        if not members:
+            continue
+        groups += 1
+        frozen_members = [ref for ref in members if is_frozen(atoms[ref], frozen)]
+        if not frozen_members:
+            rolling += 1
+        elif len(frozen_members) == len(members):
+            frozen_groups += 1
+        else:
+            mixed.append(f"{path}: {', '.join(frozen_members)}")
+    if mixed:
+        raise ValueError("mixed frozen directory groups: " + "; ".join(mixed))
+    return {"groups": groups, "rolling": rolling, "frozen": frozen_groups}
 
 
 def validate_registry_marker(tree: Tree) -> dict | None:
