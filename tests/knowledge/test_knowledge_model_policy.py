@@ -94,7 +94,7 @@ def test_default_attribution_is_admitted(policy):
 
 @pytest.mark.parametrize("model", ["claude-opus-5-5", "anthropic.claude-opus-5-5",
                                    "claude-fable-5-2", "gpt-6.2-astra", "gpt-6.2-sol",
-                                   "gpt-6.3-astra"])
+                                   "gpt-6.3-astra", "claude-opus-5-6"])
 @pytest.mark.parametrize("effort", ["xhigh", "max"])
 def test_verified_models_and_explicit_aliases_qualify(policy, model, effort):
     result = assess(pr(declared([attribution(model, effort)])), {KNOWLEDGE}, policy)
@@ -124,13 +124,16 @@ def test_removed_models_are_rejected_at_every_effort(policy, model, effort):
 @pytest.mark.parametrize("effort", ["low", "medium", "high", "ultra", "maximum", "unknown",
                                    "XHIGH", "xhigh ", "none", "minimal", "MAX", " max"])
 @pytest.mark.parametrize("model", ["claude-fable-5-2", "gpt-6.2-astra", "gpt-6.2-sol",
-                                   "gpt-6.3-astra", "gemini-4-neon"])
+                                   "gpt-6.3-astra", "gemini-4-neon", "claude-opus-5-6"])
 def test_effort_is_exact_set_membership(policy, model, effort):
     assert model_errors([attribution(model=model, effort=effort)], policy)
 
 
 @pytest.mark.parametrize("model", ["gpt-6-sol", "gpt-6-astra-latest", "GPT-6.1 Sol", "unknown",
                                    "claude-opus-5-5-extra", "gpt-6.1-terra-latest",
+                                   "claude-opus-5.6", "Claude Opus 5.6", "opus",
+                                   "claude-opus-5-6-latest", "claude-opus-5-6 ",
+                                   "anthropic.claude-opus-5-6", "global.anthropic.claude-opus-5-6",
                                    "GPT-6.1 Terra", "fable", "claude-fable-5-2-latest",
                                    "Claude Fable 5.2", "gpt-6.2", "astra", "sol",
                                    "GPT-6.2 Astra", "GPT-6.2 Sol", "GPT-6.2-SOL", "gpt-6.2-Astra",
@@ -147,6 +150,7 @@ def test_unknown_models_and_inferred_aliases_fail(policy, model):
 
 @pytest.mark.parametrize("canonical, identities", [
     ("claude-opus-5-5", ("claude-opus-5-5", "anthropic.claude-opus-5-5")),
+    ("claude-opus-5-6", ("claude-opus-5-6",)),
     ("claude-fable-5-2", ("claude-fable-5-2",)),
     ("gpt-6.2-astra", ("gpt-6.2-astra",)),
     ("gpt-6.2-sol", ("gpt-6.2-sol",)),
@@ -163,6 +167,7 @@ def test_suspension_overrides_canonical_and_alias(policy, canonical, identities)
                                  attribution("sol"), attribution("GPT-6.2-Sol"),
                                  attribution("gpt-6.2-astra", "high"),
                                  attribution("gpt-6.3-astra", "high"),
+                                 attribution("claude-opus-5-6", "high"),
                                  attribution("gemini-4-neon", "max")])
 def test_one_noncompliant_author_fails_a_mixed_declaration(policy, bad):
     good = attribution("gpt-6.2-astra", "max")
