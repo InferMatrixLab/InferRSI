@@ -245,6 +245,7 @@ def test_legacy_worker_boot_prefers_a_module_with_eager_targets(worker, tmp_path
         "from contextlib import contextmanager\n\n@contextmanager\ndef scope():\n    yield 1\n",
         encoding="utf-8",
     )
+    importlib.invalidate_caches()
     importlib.import_module(deferred_name)
     try:
         service = WorkerService(
