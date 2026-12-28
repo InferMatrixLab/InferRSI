@@ -46,7 +46,6 @@ def paired_baseline(root, directory, plan, pending, deadline):
     for launch in ("a1", "a2"):
         child = service_io.safe_path(root, job["path"])
         if launch == "a2":
-            # Recovery must never treat a clean A1 receipt as cleanup proof for an active A2.
             atomic_write_json(directory / "execution/execution.json", {
                 "status": "running", "cleanup_verified": False,
             })

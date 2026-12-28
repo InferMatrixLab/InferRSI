@@ -7,7 +7,7 @@ from ..records import service_io
 from . import _s4_matrix, project_objectives, s4, service
 
 
-def verify_launch(directory, record, owner, commands, settings, protocol):
+def verify_launch(directory, record, owner, commands, settings, protocol, *, operator_matches):
     """Bind the cold service and its clients to the frozen commands and lifetime."""
     def timestamp(key):
         value = datetime.strptime(owner[key], "%Y-%m-%dT%H:%M:%S.%fZ")
@@ -31,8 +31,21 @@ def verify_launch(directory, record, owner, commands, settings, protocol):
     reference = service.quality_reference(
         "baseline", record.get("reference_kind"), settings["quality"],
     )
-    if steps["quality"]["status"] == "skipped":
-        if execution.get("failed_stage") != "median_ci":
+    if not operator_matches:
+        skipped = ("measurement", "quality", "profile")
+        if (list(steps) != ["precheck", "service", "ready", *skipped, "stop"]
+                or any(steps[key]["status"] != "skipped"
+                       or steps[key]["reason"] != "cold_operator_mismatch" for key in skipped)
+                or execution["quality_score"] is not None or execution["profile"] is not None):
+            raise ValueError("Unexpected work after a cold operator mismatch")
+        s4.check_windows(directory, execution, {"warmups": 0})
+    elif steps["quality"]["status"] == "skipped":
+        probe_failure = (
+            settings.get("verify_cold_operator") is True
+            and steps["quality"]["reason"] == record["assessment"]["reason"]
+            == "cold_operator_incorrect"
+        )
+        if not probe_failure and execution.get("failed_stage") != "median_ci":
             raise ValueError("Missing baseline quality measurement")
     elif not reference:
         clients.append("quality")
@@ -44,7 +57,7 @@ def verify_launch(directory, record, owner, commands, settings, protocol):
         if step["argv"] != [arg.replace("{result}", step["result_path"]) for arg in command]:
             raise ValueError("Changed baseline client command")
         if name.startswith("measure-"):
-            continue  # The S4 reducer verifies the measurement process with its wave.
+            continue
         cwd = protocol if name == "quality" and _s4_matrix.builtin(settings) else workspace
         doc = service_io.read(service_io.safe_path(directory, f"execution/{name}/result.json"))
         s4.verify_client(directory, step, doc, cwd)
@@ -106,9 +119,7 @@ def failed(first, run, launch, cleaned):
     }
 
 
-def result(plan, first, second):
-    if plan["baseline_rule"] != s4.BASELINE_RULE:
-        raise ValueError("Unknown paired baseline rule")
+def verify_pair(first, second):
     a1, a2 = first["binding"], second["binding"]
     launches = [next(step for step in run["steps"] if step["id"] == "service")
                 for run in (first, second)]
@@ -119,6 +130,12 @@ def result(plan, first, second):
             or any(a1[k] == a2[k] for k in identities)
             or not service_io.same_json(a2, {**a1, **{k: a2[k] for k in identities}})):
         raise ValueError("Expected independent cold baseline launches under identical conditions")
+
+
+def result(plan, first, second):
+    if plan["baseline_rule"] != s4.BASELINE_RULE:
+        raise ValueError("Unknown paired baseline rule")
+    verify_pair(first, second)
     settings = plan["evaluation_settings"]
     measurements = merge(settings, first["measurements"], second["measurements"])
     targets = project_objectives.measured_targets(settings, plan["target_review"], measurements)
@@ -129,7 +146,8 @@ def result(plan, first, second):
         **first, "assessment": assessment, "measurements": measurements,
         "elapsed_seconds": first["elapsed_seconds"] + second["elapsed_seconds"],
         "baseline": {
-            "rule": s4.BASELINE_RULE, "a1": a1, "a2": a2, "measurements": measurements,
+            "rule": s4.BASELINE_RULE, "a1": first["binding"], "a2": second["binding"],
+            "measurements": measurements,
             "target_review": targets, "assessment": assessment,
         },
     }

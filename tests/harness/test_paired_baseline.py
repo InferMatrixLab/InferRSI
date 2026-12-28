@@ -118,7 +118,6 @@ def test_a2_cannot_recalibrate_on_top5_drift_with_identical_tokens(campaign, cli
     if client == "matrix":
         config = configuration()
         repetitions(config, 3)
-        # Change only the fifth token, within the existing TV tolerances.
         config["sampling"]["s4"].update(max_tv=0.1, mean_tv=0.1)
         source = Path(__file__).parents[1] / "fixtures/s4_client.py"
         (protocol / source.name).write_text(source.read_text().replace(
@@ -298,6 +297,19 @@ def test_clean_pair_requires_both_service_and_client_receipts(campaign):
     assert evaluation_reason(root, plan, row) is None
 
 
+def test_baseline_cannot_skip_quality_for_candidate_early_stop(campaign):
+    row = start(campaign, configuration())["latest_observation"]
+    root = campaign["root"]
+    plan = read(root / "plan.json")
+    path = root / row["path"] / "a2/execution/execution.json"
+    run = read(path)
+    assert evaluation_reason(root, plan, row) is None
+    quality, = (step for step in run["steps"] if step["id"] == "quality")
+    quality.update(status="skipped", reason="s4_early_stop")
+    path.write_text(json.dumps(run))
+    assert evaluation_reason(root, plan, row)
+
+
 def test_fixed_task_stops_dispatch_on_unbound_wave(campaign):
     task_start(campaign, """
 if phase == "measure" and result_path.parent.name == "measure-001":
@@ -384,6 +396,7 @@ def test_paired_matrix_uses_actual_launch_noise(campaign, profile, adaptive):
     pair = read(root / baseline["path"] / "baseline.json")
     reference = pair["measurements"]
     values = reference["samples"]["a"]
+    assert values[0] > values[1]
     assert pair["target_review"]["a"]["observed_noise"] == pytest.approx(
         100 * abs(values[0] - values[1]) / reference["values"]["a"]
     )

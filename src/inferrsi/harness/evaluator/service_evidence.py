@@ -665,6 +665,9 @@ def _paired_reason(root, directory, plan, record, operator):
             if (run["assessment"]["verdict"] == "PASS"
                     or evaluation_reason(root, plan, raw, operator=operator)):
                 return "unverifiable_paired_baseline"
+            if launch == "a2" and any(step["id"] == "service" and step.get("pid")
+                                      for step in run["steps"]):
+                _paired_baseline.verify_pair(first, run)
             expected = _paired_baseline.failed(first, run, launch, cleaned)
             break
         if not valid or run["assessment"]["verdict"] != "PASS":
@@ -827,6 +830,12 @@ def evaluation_reason(root, plan, record, *, operator=None):
                     return "unverifiable_evaluation_evidence"
             else:
                 owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
+            matches = cold_operator_matches(settings, ready)
+            if cold:
+                evidence = operator.verify_precheck(directory, execution, precheck, protocol)
+                operator.verify_service(
+                    directory, execution, ready, evidence, receipt("stop"), owner,
+                )
             if record.get("kind") == "baseline_launch":
                 values = command_values(root, directory, plan, directory / "workspace",
                                         directory / "service.json")
@@ -839,12 +848,7 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 commands["service"] = [*plan["evaluation_prefix"], *commands["service"]]
                 _paired_baseline.verify_launch(
                     directory, record, owner, commands, settings, values["protocol"],
-                )
-            matches = cold_operator_matches(plan["evaluation_settings"], ready)
-            if cold:
-                evidence = operator.verify_precheck(directory, execution, precheck, protocol)
-                operator.verify_service(
-                    directory, execution, ready, evidence, receipt("stop"), owner,
+                    operator_matches=matches,
                 )
             if (
                 not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"],
@@ -1135,7 +1139,8 @@ def service_settlement_reason(root, plan, state, record, *, operator=None, task_
     kind = record["kind"]
     assessed = record["assessment"]
     if kind == "baseline" and plan.get("baseline_rule") and (
-        "baseline" in record["execution"] or assessed["reason"] == "quality_gate_not_met"
+        "baseline" in record["execution"] or "failed_launch" in record["execution"]
+        or assessed["reason"] == "quality_gate_not_met"
     ):
         return evaluation_reason(root, plan, record, operator=operator)
     if (kind in ("baseline", "round", "final") and assessed["verdict"] == "INCONCLUSIVE"

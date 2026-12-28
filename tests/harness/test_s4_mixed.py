@@ -664,7 +664,6 @@ if phase in ("measure", "quality"):
 """)
     with pytest.raises(ValueError, match="mixed_review"):
         s4.mode(config, "multistage", new_campaign=True)
-    # Simulate admission before the paired protocol, then exercise unmodified legacy replay.
     mode = s4.mode
     with mock.patch.object(s4, "mode", side_effect=lambda *args, new_campaign=False: (
         None if new_campaign else mode(*args)

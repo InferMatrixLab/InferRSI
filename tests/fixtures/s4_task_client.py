@@ -44,7 +44,6 @@ for case in cases:
         top = [[t, -2] for t in range(5)]
         step = [chosen, top]
         if latency == 79:
-            # Retain the dropped anchor ID from the same prediction.
             anchor = context["anchor_ids"][str(case.ordinal)]
             assert anchor == [list(range(5))] * case.output_tokens
             top[-1] = [5, -2]
