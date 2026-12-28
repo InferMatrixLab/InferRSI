@@ -1,0 +1,250 @@
+{
+  "schema_version": 2,
+  "id": "vllm.ascend.llm.qwen3vl_serving_knob_boundaries",
+  "title": "Qwen3-VL-32B on 4x910B2 at 1 QPS: six engine launch knobs do not move E2E P99; tail is 512-token decode",
+  "tier": "contribution",
+  "repo": "vllm",
+  "backend": "ascend",
+  "component": "llm",
+  "scenario": "llm.*",
+  "tags": [
+    "vllm",
+    "vllm-ascend",
+    "ascend",
+    "910b2",
+    "qwen3-vl",
+    "serving",
+    "latency",
+    "p99",
+    "chunked-prefill",
+    "measurement"
+  ],
+  "summary": "On 4xAscend 910B2 with Qwen3-VL-32B-Instruct (vllm 0.35.0 + vllm-ascend 0.35.0rc1), a 1.0 QPS T workload with ~3.3k-token prompts and up to 512 completion tokens is dominated by 512-token decode (TPOT ~0.21 s; e2e ~ queue 0.25 + prefill 0.80 + decode 26.0 s; running ~28, waiting 0, preemptions 0). None of the six engine launch knobs reduced all-request E2E P99: max-num-seqs (128/256 inert; 32 lowers TPOT ~1.5% but raises queue 0.243->0.459 s), max-num-batched-tokens (step prefill ~840 tokens), gpu-memory-utilization (KV far from full), long-prefill-token-threshold (prefill wall 0.765->1.559 s at 1024), scheduling-policy (equals FCFS), enable-chunked-prefill=false (P99 117.074 s / 117.778 s vs 116.831 s reference). Conclude the knobs do not bind this workload; look elsewhere before tuning them.",
+  "status": "contribution",
+  "verification": {
+    "locally_verified": true,
+    "evidence_level": "measured"
+  },
+  "when": {},
+  "applicability": {
+    "hardware": [
+      "4x Ascend 910B2, TP4"
+    ],
+    "software": [
+      "vllm 0.35.0 + vllm-ascend 0.35.0rc1 (CANN 9.1.0)",
+      "Qwen3-VL-32B-Instruct (multimodal, Qwen3VLForConditionalGeneration)"
+    ],
+    "conditions": [
+      "1.0 QPS x 3600 requests (T workload), mean prompt ~3.3k tokens, max_tokens 512",
+      "client timeout 120 s, max-model-len 8192, max-num-batched-tokens 16384 (baseline A)"
+    ]
+  },
+  "limitations": [
+    "Negative result for the six launch knobs only; it does not prove a ceiling for the model or stack, and it does not test code-level or other-knob changes.",
+    "Single node with co-resident H3 work; same-config P99 spans 111.3-120.8 s (~8%) vs 0.36% for an isolated A/A baseline; effects below ~2.5% are not resolvable.",
+    "Client timeout 120 s censors timeouts: their latency is recorded at 120 s and included in all-request P99, so P99 is pinned near 120 s once timeouts exceed ~1%. A 5% improvement (<=110.99 s vs 116.831 s) is effectively unreachable in this configuration.",
+    "Single 1-hour window per candidate; candidate-to-candidate differences of ~1-3% are within noise.",
+    "The 'with InferRSI' arm only used knowledge lookup (find/read), not the managed session/advise loop; do not read this record as evidence that InferRSI has no value."
+  ],
+  "sources": [
+    {
+      "id": "vllm-arg-utils",
+      "url": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/engine/arg_utils.py#L3107-L3126",
+      "type": "source_code",
+      "commit": "4cc0dd4cb95e7cbe783e2532778520cfda95b914",
+      "accessed_at": "2026-12-28",
+      "locator": "_set_default_chunked_prefill_and_prefix_caching_args: warning when enable_chunked_prefill=False and default_chunked_prefill is True."
+    },
+    {
+      "id": "vllm-model-config",
+      "url": "https://github.com/vllm-project/vllm/blob/4cc0dd4cb95e7cbe783e2532778520cfda95b914/vllm/config/model.py#L2457-L2496",
+      "type": "source_code",
+      "commit": "4cc0dd4cb95e7cbe783e2532778520cfda95b914",
+      "accessed_at": "2026-12-28",
+      "locator": "is_chunked_prefill_supported returns True for generative non-encoder-decoder models."
+    },
+    {
+      "id": "issue-1835",
+      "url": "https://github.com/InferMatrixLab/InferRSI/issues/1835",
+      "type": "issue_report",
+      "accessed_at": "2026-12-28",
+      "content_sha256": "25fb43976746a38eeb6e93b9cee3d6a95832f54c690bf851d60ff045198c15dc",
+      "locator": "internal-validation-record.md sha256 25fb43976746a38eeb6e93b9cee3d6a95832f54c690bf851d60ff045198c15dc: PoC record sections 1-13 (A baseline, B/C arms, 18-window retest, C-prime, round-2 B-prime/C-prime2, chunked-prefill retest)."
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "do-not-tune-these-knobs-here",
+      "text": "Before tuning vLLM launch knobs for E2E P99 on this class of workload, measure queue/prefill/decode split and running/waiting counts. If the tail is long decode (completion near max_tokens) and queue/preemption are zero, these six knobs will not move P99; change the work point (QPS, client timeout, max_tokens) or the engine path instead.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": [
+        "issue-1835"
+      ],
+      "limitations": [
+        "Measured on one Ascend 910B2 node with a 1.0 QPS T workload; re-measure before applying to other models or loads."
+      ],
+      "review": {
+        "state": "active",
+        "checked_through": "2026-12-28T00:00:00Z",
+        "evidence": "measurement",
+        "time_sensitive": false,
+        "reason": "Six candidate measurements on two arms plus a targeted enable-chunked-prefill=false retest all failed the acceptance gate; queue/prefill/decode split shows long-decode tail.",
+        "revisit_when": [
+          "A vLLM/vllm-ascend change alters chunked-prefill or scheduler defaults on Ascend",
+          "The workload changes (QPS, client timeout, max_tokens)"
+        ]
+      }
+    },
+    {
+      "id": "measurement-caveats",
+      "text": "Treat 120 s client timeout as censoring: timeouts are entered at the timeout value and inflate/pin all-request quantiles. Use success-only quantiles or raise the timeout before claiming a tail improvement; keep a dedicated node or multiple paired rounds when effects are ~2-3%.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": [
+        "issue-1835"
+      ],
+      "limitations": [
+        "Observed on this PoC's loadgen; other harnesses may differ."
+      ],
+      "review": {
+        "state": "active",
+        "checked_through": "2026-12-28T00:00:00Z",
+        "evidence": "measurement",
+        "time_sensitive": false,
+        "reason": "Client 120 s timeout is recorded at the timeout value and inflates all-request P99; co-resident noise ~8% vs 0.36% isolated.",
+        "revisit_when": [
+          "The loadgen/harness timeout or quantile definition changes",
+          "The node is shared with other workloads"
+        ]
+      }
+    }
+  ],
+  "validation_plan": [
+    "Re-measure at a non-censored work point (client timeout >= 2x P99, or success-only quantiles / TTFT / ITL / throughput) on a dedicated node with repeated windows.",
+    "Re-test with the managed InferRSI session loop (diagnose -> round -> final) to measure whether knowledge-guided diagnosis changes candidate count or time-to-conclusion.",
+    "If the goal is P99 improvement on this workload, change the search space (code-level or model-level changes) rather than the six launch knobs."
+  ],
+  "translations": {},
+  "skill_documents": [],
+  "claims": [
+    {
+      "id": "knobs-do-not-bind",
+      "kind": "local_measurement",
+      "use": "effect",
+      "description": "At 1.0 QPS on the T workload all six engine launch knobs left all-request E2E P99 at 117.0-120.4 s vs the 116.831 s reference (best +0.21%); queue ~0.24 s, waiting 0, preemptions 0, running ~28; the tail is 512-token decode with TPOT ~0.21 s.",
+      "when": {},
+      "evidence_refs": [
+        "issue-1835"
+      ],
+      "limitations": [
+        "Single node, single 1-hour window per candidate; co-resident noise ~8% vs 0.36% isolated; effects below ~2.5% are not resolvable."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "measurement",
+        "checked_through": "2026-12-28T00:00:00Z",
+        "reason": "Measured on this PoC; see issue-1835 evidence document.",
+        "revisit_when": [
+          "A vLLM/vllm-ascend change alters these knobs or defaults",
+          "The workload changes (QPS, timeout, max_tokens)"
+        ],
+        "recheck_by": "2027-06-30T00:00:00Z"
+      }
+    },
+    {
+      "id": "chunked-prefill-off-no-gain",
+      "kind": "local_measurement",
+      "use": "effect",
+      "description": "Disabling chunked prefill (max-num-batched-tokens 16384) did not lower E2E P99 on this workload: 117.074 s and 117.778 s vs 116.831 s reference; it logs the vLLM 'does not officially support disabling chunked prefill' warning.",
+      "when": {},
+      "evidence_refs": [
+        "issue-1835"
+      ],
+      "limitations": [
+        "Measured at 1.0 QPS / max_tokens 512 only."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "measurement",
+        "checked_through": "2026-12-28T00:00:00Z",
+        "reason": "Measured on this PoC; see issue-1835 evidence document.",
+        "revisit_when": [
+          "A vLLM/vllm-ascend change alters these knobs or defaults",
+          "The workload changes (QPS, timeout, max_tokens)"
+        ],
+        "recheck_by": "2027-06-30T00:00:00Z"
+      }
+    },
+    {
+      "id": "long-prefill-and-seq-cap",
+      "kind": "local_measurement",
+      "use": "observation",
+      "description": "long-prefill-token-threshold=1024 raised per-request prefill wall from 0.765 to 1.559 s and timeouts 23->71; max-num-seqs=32 lowered TPOT ~1.5% but raised queue 0.243->0.459 s and timeouts 23->41.",
+      "when": {},
+      "evidence_refs": [
+        "issue-1835"
+      ],
+      "limitations": [
+        "One window each; differences between windows may include noise."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "measurement",
+        "checked_through": "2026-12-28T00:00:00Z",
+        "reason": "Measured on this PoC; see issue-1835 evidence document.",
+        "revisit_when": [
+          "A vLLM/vllm-ascend change alters these knobs or defaults",
+          "The workload changes (QPS, timeout, max_tokens)"
+        ]
+      }
+    },
+    {
+      "id": "p99-censored-at-120s",
+      "kind": "local_measurement",
+      "use": "observation",
+      "description": "Client timeout 120 s records timed-out requests at the timeout value and includes them in all-request quantiles; when timeouts are ~1% of requests, all-request P99 is pinned near 120 s, so a 5% P99 gain is unreachable in this configuration.",
+      "when": {},
+      "evidence_refs": [
+        "issue-1835"
+      ],
+      "limitations": [
+        "This harness's client behavior; other load generators may differ."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "measurement",
+        "checked_through": "2026-12-28T00:00:00Z",
+        "reason": "Measured on this PoC; see issue-1835 evidence document.",
+        "revisit_when": [
+          "A vLLM/vllm-ascend change alters these knobs or defaults",
+          "The workload changes (QPS, timeout, max_tokens)"
+        ]
+      }
+    },
+    {
+      "id": "chunked-prefill-warning-rule",
+      "kind": "source_observed",
+      "use": "mechanism",
+      "description": "vLLM 0.35.0 logs 'This model does not officially support disabling chunked prefill' for generate models whose default chunked prefill is supported; Qwen3-VL (Qwen3VLForConditionalGeneration) is a decoder generative model, so enabling enable-chunked-prefill=false triggers it.",
+      "when": {},
+      "evidence_refs": [
+        "vllm-arg-utils",
+        "vllm-model-config"
+      ],
+      "limitations": [
+        "Source reading of vLLM 0.35.0 tag; vllm-ascend may add its own constraints."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-28T00:00:00Z",
+        "reason": "Measured on this PoC; see issue-1835 evidence document.",
+        "revisit_when": [
+          "A vLLM/vllm-ascend change alters these knobs or defaults",
+          "The workload changes (QPS, timeout, max_tokens)"
+        ]
+      }
+    }
+  ]
+}
