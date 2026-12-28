@@ -1,11 +1,15 @@
 """Current directory Skill groups may be all rolling or all frozen, never mixed."""
 
+import subprocess
+from pathlib import Path
+
 import pytest
 
 from tests.knowledge.test_lifecycle_inputs import commit, put
 from tests.knowledge.test_lifecycle_inputs import repo as repo
 from tools.knowledge.lifecycle_inputs import Tree
 from tools.knowledge.lifecycle_release import FROZEN_PINS, validate_directory_groups
+from tools.knowledge.plan_pins import plan
 
 ATOMS = "src/inferrsi/knowledge/atoms/"
 COMPOSITIONS = "src/inferrsi/knowledge/compositions/"
@@ -106,3 +110,13 @@ def test_legacy_package_composition_is_not_a_directory_group(repo):
     assert validate_directory_groups(Tree.load(head)) == {
         "groups": 0, "rolling": 0, "frozen": 0,
     }
+
+
+def test_current_tree_directory_groups_and_pin_plan_are_clean(monkeypatch):
+    root = Path(__file__).resolve().parents[2]
+    monkeypatch.chdir(root)
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    groups = validate_directory_groups(Tree.load(head))
+    assert groups["groups"] == groups["rolling"]
+    assert groups["frozen"] == 0
+    assert plan(head)["status"] == "empty"
