@@ -433,8 +433,8 @@ AddRmsNorm Continuous Lane `lanes4_cl` driver (file locks, compile smoke,
 same-ticket repair, glob narrow) and `brain_tick.py` +
 `knowledge/lane_plan.json`.
 
-A later `skill_library` playbook must **defer to this contract** for
-acceptance wording. This PR does not add skill_library files.
+Playbook `skill_library/playbooks/planning/continuous-lane-campaign` must
+**defer to this contract** for acceptance wording.
 
 ## Open items for maintainer stamp
 
