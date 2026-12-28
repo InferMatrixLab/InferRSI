@@ -452,6 +452,52 @@ def test_h02_4_reentry_unknown_owner_and_replay_start_nothing_new(
     assert error_of(h.store.read, orphan["attempt_id"]).code == "NoCommittedRecord"
 
 
+def test_independent_stores_can_capture_the_same_attempt_in_one_work_root(
+    h: ExecutionFixture, tmp_path: Path, monkeypatch,
+) -> None:
+    other = ExecutionFixture(RunStore(tmp_path / "other", NAMESPACE), h.target)
+    first = make_spec(h, [step("print('first')")])
+    second = {**first, "output_root": "other", "steps": [step("print('second')")]}
+    commit = run_store.Claim.commit
+
+    def commit_after_other(claim, payload, artifacts):
+        # Interleave after the first process exits, while its stdout is still on disk.
+        monkeypatch.setattr(run_store.Claim, "commit", commit)
+        execute_attempt(other.store, other.target, second)
+        return commit(claim, payload, artifacts)
+
+    monkeypatch.setattr(run_store.Claim, "commit", commit_after_other)
+    execute_attempt(h.store, h.target, first)
+    for owner, expected in ((h, b"first"), (other, b"second")):
+        record = owner.store.read(first["attempt_id"])
+        stdout = next(a for a in record["artifacts"] if a["role"] == "stdout")
+        assert open_ref(owner, stdout["artifact"]).strip() == expected
+    assert not any((h.target.work_root / "captures").iterdir())
+
+
+def test_capture_creation_failure_preserves_existing_files(
+    h: ExecutionFixture, monkeypatch,
+) -> None:
+    spec = make_spec(h, [step("pass")])
+    root = h.target.work_root / "captures"
+    root.mkdir(parents=True)
+    mkdir = Path.mkdir
+
+    def create_first(path, *args, **kwargs):
+        # Force a real directory collision regardless of how the name was chosen.
+        if path.parent == root:
+            mkdir(path)
+            (path / "step-0.stdout").write_bytes(b"pending")
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", create_first)
+    error = error_of(execute_attempt, h.store, h.target, spec)
+    assert (error.code, error.started) == ("ExecutionPersistenceError", False)
+    assert [p.read_bytes() for p in root.glob("*/step-0.stdout")] == [b"pending"]
+    assert error_of(h.store.read, spec["attempt_id"]).code == "NoCommittedRecord"
+    assert error_of(execute_attempt, h.store, h.target, spec).code == "RecoveryRequired"
+
+
 def test_h02_5_budget_facts_leases_and_persistence_start_state(
     h: ExecutionFixture, tmp_path, monkeypatch
 ) -> None:
@@ -502,6 +548,7 @@ def test_h02_5_budget_facts_leases_and_persistence_start_state(
         patch.setattr(input_binding, "copy_stream", no_space)
         before = error_of(partial(execute_attempt, h.store, h.target), broken)
     assert (before.code, before.started) == ("ExecutionPersistenceError", False)
+    assert not any((h.target.work_root / "captures").iterdir())
     assert starts(marker) == 1
     assert error_of(h.store.read, broken["attempt_id"]).code == "NoCommittedRecord"
     assert error_of(partial(execute_attempt, h.store, h.target), broken).code == "RecoveryRequired"
@@ -519,6 +566,7 @@ def test_h02_5_budget_facts_leases_and_persistence_start_state(
         "ExecutionPersistenceError", True, None,
     )
     assert after.partial_record.started is True and after.retained_refs == []
+    assert not any((h.target.work_root / "captures").iterdir())
     assert starts(marker) == 2
     assert error_of(h.store.read, after_spec["attempt_id"]).code == "NoCommittedRecord"
 
