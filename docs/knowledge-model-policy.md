@@ -76,6 +76,7 @@ conflicting declarations and stale coverage fail. PR text is never shell input.
 | Owner label | Canonical ID | Explicit aliases | Allowed effort |
 | --- | --- | --- | --- |
 | Claude Opus 5.5 | `claude-opus-5-5` | `anthropic.claude-opus-5-5` (Bedrock) | `xhigh`, `max` |
+| Claude Opus 5.6 | `claude-opus-5-6` | None | `xhigh`, `max` |
 | Claude Fable 5.2 | `claude-fable-5-2` | None | `xhigh`, `max` |
 | GPT-6.2 Astra | `gpt-6.2-astra` | None | `xhigh`, `max` |
 | GPT-6.2 Sol | `gpt-6.2-sol` | None | `xhigh`, `max` |
@@ -91,6 +92,12 @@ Actual client settings still need truthful declaration. OpenAI uses
 `thinking_level`. Identity is resolved first,
 then effort uses explicit set membership. Default, `high`, `ultra` and unknown
 settings do not qualify. Aliases are never inferred. Suspension also denies aliases.
+
+On 2026-12-28 we verified `claude-opus-5-6` against Anthropic's
+[model overview](https://platform.claude.com/docs/en/models/opus-5-6/overview)
+and its effort levels against the [migration guide](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide).
+Only the exact Claude API ID at `xhigh` or `max` qualifies. The Bedrock ID
+`global.anthropic.claude-opus-5-6` is not an admitted alias.
 
 Claude Fable 5.2's canonical ID and support for `xhigh` and `max` were checked on
 2026-11-14 against its [official model documentation](https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2).
