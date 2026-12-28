@@ -106,6 +106,17 @@ def _match(path: str, patterns: list[str]) -> bool:
     return any(fnmatch(path, pattern) for pattern in patterns)
 
 
+def _ticket_globs_are_literal(ticket: dict) -> bool:
+    """Narrowed ownership stores exact relative paths, not fnmatch patterns."""
+    return bool(ticket.get("globs_narrowed"))
+
+
+def _path_in_scope(path: str, globs: list[str], *, literal: bool) -> bool:
+    if literal:
+        return path in globs
+    return _match(path, globs)
+
+
 def _plan_path(campaign_dir: Path) -> Path:
     return campaign_dir / "campaign-plan.json"
 
@@ -403,14 +414,16 @@ def _beats(metric: float, baseline: float, better: str, threshold: float) -> boo
     return _delta_pct(metric, baseline, better) < -abs(threshold)
 
 
-def _changed_relpaths(work: Path, base: Path, globs: list[str]) -> dict[str, Path]:
+def _changed_relpaths(
+    work: Path, base: Path, globs: list[str], *, literal: bool = False
+) -> dict[str, Path]:
     """Map relative path -> work file for in-glob files that differ from base."""
     out: dict[str, Path] = {}
     for path in work.rglob("*"):
         if not path.is_file() or _tree_noise(path, work):
             continue
         rel = path.relative_to(work).as_posix()
-        if not _match(rel, globs):
+        if not _path_in_scope(rel, globs, literal=literal):
             continue
         other = base / rel
         if other.is_file() and other.read_bytes() == path.read_bytes():
@@ -419,14 +432,16 @@ def _changed_relpaths(work: Path, base: Path, globs: list[str]) -> dict[str, Pat
     return out
 
 
-def _managed_deletes(work: Path, base: Path, globs: list[str]) -> list[str]:
+def _managed_deletes(
+    work: Path, base: Path, globs: list[str], *, literal: bool = False
+) -> list[str]:
     """In-glob files present on base but missing on work (M0 refuses these)."""
     deleted: list[str] = []
     for path in base.rglob("*"):
         if not path.is_file() or _tree_noise(path, base):
             continue
         rel = path.relative_to(base).as_posix()
-        if not _match(rel, globs):
+        if not _path_in_scope(rel, globs, literal=literal):
             continue
         if not (work / rel).is_file():
             deleted.append(rel)
@@ -531,13 +546,24 @@ def _ticket_scope_globs(ticket: dict) -> list[str]:
     return list(ticket.get("globs") or [])
 
 
-def _owned_relpaths(work: Path, base: Path, globs: list[str]) -> list[str]:
+def _owned_relpaths(
+    work: Path, base: Path, globs: list[str], *, literal: bool = False
+) -> list[str]:
     """Changed and deleted paths under ``globs`` — the live ownership set."""
     if not work.is_dir() or not base.is_dir() or not globs:
         return []
-    owned = set(_changed_relpaths(work, base, globs))
-    owned.update(_managed_deletes(work, base, globs))
+    owned = set(_changed_relpaths(work, base, globs, literal=literal))
+    owned.update(_managed_deletes(work, base, globs, literal=literal))
     return sorted(owned)
+
+
+def _ticket_owned_relpaths(ticket: dict) -> list[str]:
+    return _owned_relpaths(
+        Path(ticket["work_tree"]),
+        Path(ticket["base_tree"]),
+        list(ticket.get("globs") or []),
+        literal=_ticket_globs_are_literal(ticket),
+    )
 
 
 def _live_tickets(campaign_dir: Path) -> list[dict]:
@@ -561,11 +587,7 @@ def _ownership_clash(campaign_dir: Path, ticket: dict, owned: list[str]) -> list
     for other in _live_tickets(campaign_dir):
         if other.get("ticket_id") == ticket.get("ticket_id"):
             continue
-        other_work = Path(other.get("work_tree") or "")
-        other_base = Path(other.get("base_tree") or "")
-        other_owned = set(
-            _owned_relpaths(other_work, other_base, list(other.get("globs") or []))
-        )
+        other_owned = set(_ticket_owned_relpaths(other))
         clash.update(mine & other_owned)
     return sorted(clash)
 
@@ -1001,11 +1023,7 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
             )
         if ticket.get("measure_budget_started"):
             return {"ok": True, "ticket": ticket, "charged": False}
-        owned = _owned_relpaths(
-            Path(ticket["work_tree"]),
-            Path(ticket["base_tree"]),
-            list(ticket.get("globs") or []),
-        )
+        owned = _ticket_owned_relpaths(ticket)
         clash = _ownership_clash(campaign_dir, ticket, owned)
         if clash:
             return _refusal(
@@ -1070,7 +1088,12 @@ def narrow_continuous_lane_ticket_globs(
         scope = list(globs) if globs is not None else _ticket_scope_globs(ticket)
         work = Path(ticket["work_tree"])
         base = Path(ticket["base_tree"])
-        owned = _owned_relpaths(work, base, scope)
+        owned = _owned_relpaths(
+            work,
+            base,
+            scope,
+            literal=_ticket_globs_are_literal(ticket) and globs is None,
+        )
         if not owned:
             return _refusal(reason="no_edit", ticket=ticket, attempt_charged=False)
         clash = _ownership_clash(campaign_dir, ticket, owned)
@@ -1084,6 +1107,7 @@ def narrow_continuous_lane_ticket_globs(
         if "recommended_globs" not in ticket:
             ticket["recommended_globs"] = list(ticket.get("globs") or [])
         ticket["globs"] = list(owned)
+        ticket["globs_narrowed"] = True
         write_json(path, ticket)
         return {"ok": True, "ticket": ticket, "globs": list(owned)}
 
@@ -1103,7 +1127,9 @@ def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
         work = Path(ticket["work_tree"])
         base = Path(ticket["base_tree"])
         scope = list(ticket.get("globs") or [])
-        owned = _owned_relpaths(work, base, scope)
+        owned = _owned_relpaths(
+            work, base, scope, literal=_ticket_globs_are_literal(ticket)
+        )
         if not owned:
             return _refusal(
                 reason="no_edit",
@@ -1121,6 +1147,7 @@ def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
         if "recommended_globs" not in ticket:
             ticket["recommended_globs"] = list(scope)
         ticket["globs"] = list(owned)
+        ticket["globs_narrowed"] = True
         write_json(path, ticket)
         return {"ok": True, "ticket": ticket}
 
@@ -1151,7 +1178,12 @@ def serve_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
     better = plan["metric"]["better"]
     threshold = float(plan["metric"]["min_improvement_pct"])
     work = Path(ticket["work_tree"])
-    deletes = _managed_deletes(work, Path(ticket["base_tree"]), list(ticket["globs"]))
+    deletes = _managed_deletes(
+        work,
+        Path(ticket["base_tree"]),
+        list(ticket["globs"]),
+        literal=_ticket_globs_are_literal(ticket),
+    )
     measure_error = None
     metric = None
     if deletes:
@@ -1386,13 +1418,14 @@ def drain_continuous_lane_merge(
                 work_tree = Path(ticket["work_tree"])
                 base_tree = Path(ticket["base_tree"])
                 globs = list(ticket["globs"])
-                deletes = _managed_deletes(work_tree, base_tree, globs)
+                literal = _ticket_globs_are_literal(ticket)
+                deletes = _managed_deletes(work_tree, base_tree, globs, literal=literal)
                 if deletes:
                     # Refuse before measure/receipt — do not silently keep HEAD
                     # copies of paths the candidate deleted under its globs.
                     conflict_paths.extend(f"delete:{rel}" for rel in deletes)
                     continue
-                changes = _changed_relpaths(work_tree, base_tree, globs)
+                changes = _changed_relpaths(work_tree, base_tree, globs, literal=literal)
                 for rel, src in changes.items():
                     head_file = current_head_tree / rel
                     base_file = base_tree / rel

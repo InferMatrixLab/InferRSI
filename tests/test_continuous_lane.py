@@ -387,6 +387,32 @@ class ContinuousLaneAPITests(unittest.TestCase):
             budget = json.loads((camp / "budget.json").read_text())
             self.assertEqual(budget["attempt_count"], 0)
 
+    def test_serve_keeps_bracket_filename_ownership(self) -> None:
+        """Narrowed ownership paths are literals, including fnmatch metacharacters."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            (seed / "score[1].txt").write_text("keep\n")
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(lanes=[{"id": "L_a", "globs": ["*"]}]),
+                seed,
+                camp,
+            )
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            ticket_id = claimed["ticket"]["ticket_id"]
+            work = Path(claimed["ticket"]["work_tree"])
+            (work / "score[1].txt").write_text("edited\n")
+            (work / "score.txt").write_text("80\n")
+            served = serve_continuous_lane_ticket(camp, ticket_id)
+            self.assertTrue(served["ok"], served)
+            self.assertEqual(served["ticket"]["status"], "queued_merge")
+            self.assertIn("score[1].txt", served["ticket"]["globs"])
+            drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(drained.get("promoted"), drained)
+            head = Path(drained["head"]["tree"])
+            self.assertEqual((head / "score[1].txt").read_text(), "edited\n")
+
     def test_narrow_ticket_globs_before_serve(self) -> None:
         """Narrow records changed paths, including allowlist files outside claim globs."""
         with tempfile.TemporaryDirectory() as tmp:
