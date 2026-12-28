@@ -490,6 +490,38 @@ class ContinuousLaneAPITests(unittest.TestCase):
             self.assertEqual((head / "score.txt").read_text(), "80\n")
             self.assertEqual((head / "extra.txt").read_text(), "orig\n")
 
+    def test_serve_survives_racy_live_tree_read(self) -> None:
+        """Ownership scan must not crash if another live work tree changes mid-read."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(
+                    lanes=[
+                        {"id": "L_a", "globs": ["*"]},
+                        {"id": "L_b", "globs": ["*"]},
+                    ]
+                ),
+                seed,
+                camp,
+            )
+            a = claim_continuous_lane_ticket(camp, "L_a")
+            b = claim_continuous_lane_ticket(camp, "L_b")
+            Path(a["ticket"]["work_tree"], "score.txt").write_text("80\n")
+            Path(b["ticket"]["work_tree"], "lane_b/y.txt").write_text("b2\n")
+            b_score = Path(b["ticket"]["work_tree"], "score.txt")
+            original = Path.read_bytes
+
+            def flaky(self: Path) -> bytes:
+                if self == b_score:
+                    raise FileNotFoundError(self)
+                return original(self)
+
+            with patch.object(Path, "read_bytes", flaky):
+                served = serve_continuous_lane_ticket(camp, a["ticket"]["ticket_id"])
+            self.assertIn("ok", served, served)
+
     def test_narrow_refuses_durable_charge_without_ticket_flag(self) -> None:
         """Crash after budget write must not let narrow expand frozen ownership."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -1095,6 +1127,7 @@ class ContinuousLaneAPITests(unittest.TestCase):
             self.assertTrue(ok_results[0].get("enqueued"), results)
             self.assertEqual(len(refused), 1, results)
             self.assertIn("no longer servable", refused[0].get("reason", ""))
+            self.assertTrue(refused[0].get("attempt_charged"), refused[0])
             st = continuous_lane_ticket_status(camp, tid)["ticket"]
             self.assertEqual(st["status"], "merged")
             queue = json.loads((camp / "merge-queue.json").read_text())["tickets"]

@@ -94,6 +94,12 @@ def _refusal(**fields) -> dict:
     return body
 
 
+def _ticket_attempt_charged(campaign_dir: Path, ticket_id: str, ticket: dict | None = None) -> bool:
+    if ticket and ticket.get("measure_budget_started"):
+        return True
+    return ticket_id in _load_budget(campaign_dir).get("attempts", {})
+
+
 def _segment(value: object) -> bool:
     return (
         isinstance(value, str)
@@ -426,8 +432,14 @@ def _changed_relpaths(
         if not _path_in_scope(rel, globs, literal=literal):
             continue
         other = base / rel
-        if other.is_file() and other.read_bytes() == path.read_bytes():
-            continue
+        try:
+            if other.is_file() and other.read_bytes() == path.read_bytes():
+                continue
+        except OSError:
+            # Concurrent editors can replace or delete a file between is_file
+            # and read_bytes. Treat the path as changed so ownership stays
+            # conservative and the campaign lock holder does not crash.
+            pass
         out[rel] = path
     return out
 
@@ -1147,6 +1159,7 @@ def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
             return _refusal(
                 reason=f"ticket not servable: {ticket.get('status')}",
                 ticket=ticket,
+                attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, ticket),
             )
         charged = (
             ticket.get("measure_budget_started")
@@ -1192,7 +1205,11 @@ def serve_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
         return _refusal(reason="unknown ticket", ticket_id=ticket_id)
     ticket = _read_json(path)
     if ticket.get("status") not in {"claimed", "measuring"}:
-        return _refusal(reason=f"ticket not servable: {ticket.get('status')}", ticket=ticket)
+        return _refusal(
+            reason=f"ticket not servable: {ticket.get('status')}",
+            ticket=ticket,
+            attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, ticket),
+        )
 
     prepared = _prepare_serve_ownership(campaign_dir, ticket_id)
     if not prepared.get("ok"):
@@ -1238,6 +1255,7 @@ def serve_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
             return _refusal(
                 reason=f"ticket no longer servable: {current.get('status')}",
                 ticket=current,
+                attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, current),
             )
         if measure_error is not None:
             current["status"] = "failed"
