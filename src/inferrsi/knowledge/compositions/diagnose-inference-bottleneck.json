@@ -13,9 +13,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "cd79716d97699e4b769844f133c280f21c5cc88e",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md",
-        "sha256": "19fd01f8183b1ae10c2cc4bf1d863f12b805354331f4a3fb7fda67e3f02d16d2"
+        "sha256": "2c873dd4e1ce583005b78a87e57605e04a79a58905869b6d88c3e4947c32e7b6"
       },
       {
         "type": "git",
@@ -101,26 +101,26 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:diagnose-inference-bottleneck.original.navigation",
-          "revision": "sha256:5b8db3c0d41ca0f4f9f4a99cce179b50e37605a2c66b80cf693d7e92648b0e4e"
+          "revision": "sha256:985c951f2ea8012a4db8d4cb40e932efe8d754a29b7d5deaa35e80fd270a6674"
         },
         "decision": {
           "ref": "checkout:diagnose-inference-bottleneck.original.decision",
-          "revision": "sha256:1f9e9f8f107dfceca99cd5fa32d7b42ee85ec3c6ac9be8365a20025e2a501516"
+          "revision": "sha256:4f261c85d3738485244e860e89e3415699f4a620d3a23845685edb7e38b55d11"
         },
         "procedure": {
           "ref": "checkout:diagnose-inference-bottleneck.original.procedure",
-          "revision": "sha256:c57e9a144a1c610166d67063e6e97e0e4ebe751728b248f9adeefd0807ede4c5",
+          "revision": "sha256:33a58a3098dca671e303163a0be3fc8e8df703e650c9c8942d5343a370085941",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:diagnose-inference-bottleneck.original",
-          "revision": "sha256:e0a228c276c2be34b685a812ec11e87caa01d849569b30ed5f2d036307930d78"
+          "revision": "sha256:e8619f1672eac52412fb58a1fafd207c05285e3a05f85e81f8a830c6095d5100"
         },
         "trace-evidence": {
           "ref": "checkout:diagnose-inference-bottleneck.trace-evidence",
-          "revision": "sha256:dad9de27cf197772e08404e97485a80fb2992d07c0552c0b5ad2e3da7174fd68"
+          "revision": "sha256:55cad8bfef1df2b9283f0d7f34d0c7e2b650aad0901349a126f9c32f18011e05"
         }
       },
       "routes": {

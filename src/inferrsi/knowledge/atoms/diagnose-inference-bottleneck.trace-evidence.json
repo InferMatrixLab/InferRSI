@@ -13,7 +13,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "cd79716d97699e4b769844f133c280f21c5cc88e",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/references/trace-evidence.md",
         "sha256": "8135413a96ddbb35a3bb01bd42f71aeb7ba5bcdaeda419e54778dcba1b4c335e"
       },

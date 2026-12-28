@@ -45,7 +45,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "2696436b07765009545c976872e019515cd2d25f",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/scripts/verify_kernel.py",
         "sha256": "b0adeb4dde79ef7244773d7a16e67b4690cccacf5b40935021975da0f9b61815"
       }

@@ -23,7 +23,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/cases/sglang-gdn-source-contract.json",
         "sha256": "5237ac437eb76e910bb1d08bfcc364b87dea1b947de5e67eebce511ea1ef1d23"
       },

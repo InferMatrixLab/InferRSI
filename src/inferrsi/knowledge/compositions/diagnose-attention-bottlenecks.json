@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/diagnose-attention-bottlenecks/SKILL.md",
-        "sha256": "dabb1e8f06875a72dfa78c4d684fb4bf380667d34151dbc1a6355b355a432df9"
+        "sha256": "9b5e366134a7700fbe8a3b1fb9dc95aa78eccb3428c51c298383c98c774433bc"
       },
       {
         "type": "unknown",
@@ -60,58 +60,58 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:diagnose-attention-bottlenecks.original.navigation",
-          "revision": "sha256:9751d1103a0208e715c8bf5f61a74aedd8db629ce3cd9e09dce635b8ea927437"
+          "revision": "sha256:bd681fc0998b0ed1824696465355981853cd486d914eb7f9797b21cfc30bce19"
         },
         "decision": {
           "ref": "checkout:diagnose-attention-bottlenecks.original.decision",
-          "revision": "sha256:0b0c07e73244b021119e69e59fe0ee26a9b9d71f1d3bf8b8a295674560fb1976"
+          "revision": "sha256:fe7e60749cd04df43bed90a5ad45531f75ed9d7dedf92615cd22764a93231ef6"
         },
         "procedure": {
           "ref": "checkout:diagnose-attention-bottlenecks.original.procedure",
-          "revision": "sha256:30fc68fe3c61ab679d9886a45d95b6c54d54c7a4ca0ae4ed3345ebaed5f3044c",
+          "revision": "sha256:988256c5c53de8a046fdc09104f365c5f8c17b5de5e21c248330d680f1b27ee0",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:diagnose-attention-bottlenecks.original",
-          "revision": "sha256:e5c49df1b4b9adafe7da3e8ea8de84e2adfde1901691f4791bfc7dd577e6be77"
+          "revision": "sha256:222a0ce2a87b7e7d1817c5c01d1a74814aeb72d832924fc700c31176ef5310b5"
         },
         "mechanisms": {
           "ref": "checkout:diagnose-attention-bottlenecks.mechanisms",
-          "revision": "sha256:16f088404ae391e16a06894abe9c7861841b4539c533f0e37d014841633262b0"
+          "revision": "sha256:5e3e046054ba6c4dd42a7ebe7ee4b04695987124da43bba807d1f8c89f239e71"
         },
         "integration-notes": {
           "ref": "checkout:diagnose-attention-bottlenecks.integration-notes",
-          "revision": "sha256:7e3eb31ff902021ffdf38d2c8602f721900379dbe700a8ad25e1b31060f5d734"
+          "revision": "sha256:dabfcf67652b8091f12f4a9fb9861b9aa7651281089c5dc1eb3f9465412b13bc"
         },
         "next-gate-leads": {
           "ref": "checkout:diagnose-attention-bottlenecks.next-gate-leads",
-          "revision": "sha256:8c2a02b879f6e21c9d2fa00337ada169c9529ddce1608f60abfd26ae2741a01a"
+          "revision": "sha256:4f13c3378ab2cee580114d7457f8a4e5bf7cd7a476febfad561dce459a7a8b9e"
         },
         "readme": {
           "ref": "checkout:diagnose-attention-bottlenecks.readme",
-          "revision": "sha256:0f82bdaf988c8eee11659050765f6894583bd1ac180c8f91cc4b12c630060835"
+          "revision": "sha256:b539165a30d25f7bfdf18b6f46abc6dd62cc994c6217dc75a024e4e09a9c6f2a"
         },
         "io-reduction-can-plateau": {
           "ref": "checkout:diagnose-attention-bottlenecks.io-reduction-can-plateau",
-          "revision": "sha256:f90211ce38587c2d2f01e0827a56c23a420ee24850bad15e02db2c06708da4d3"
+          "revision": "sha256:38da6f223b3d650c46694d9a9eb959759d4d38176d72fdef5889a0df4e6cc7b2"
         },
         "overlap-and-fp8-counter-signals": {
           "ref": "checkout:diagnose-attention-bottlenecks.overlap-and-fp8-counter-signals",
-          "revision": "sha256:f9d4203aad922e7ce03f2618230e47c80a975d625e77afebefe5938965ae0cb9"
+          "revision": "sha256:f635bbe1016a5ca388a91666ec733f4949cddbe698e7d6fa6ec883de74b927c5"
         },
         "partitioning-after-fusion": {
           "ref": "checkout:diagnose-attention-bottlenecks.partitioning-after-fusion",
-          "revision": "sha256:40d355908eed79fac9d0a3367d0d8c8d42834aee19231b0bd5ff31812e295f4d"
+          "revision": "sha256:1a48c61ef59c8292df44718fa7110759775428f5ab24d52f484a53cca8d708e7"
         },
         "attention-cost-model-boundaries": {
           "ref": "checkout:diagnose-attention-bottlenecks.attention-cost-model-boundaries",
-          "revision": "sha256:7928be115e65e9f01a69465fad64eb8ade41a6e24ee00c8d18060790c147dbba"
+          "revision": "sha256:ed11df2b8567dbecf1fac7309272a2ba4a6cd757ef4c669751dd756588c6d3b3"
         },
         "sources": {
           "ref": "checkout:diagnose-attention-bottlenecks.sources",
-          "revision": "sha256:01b28fcd61e6b11bce2e771c18fa149e8264499ac4bb2821e9579ac7000e8d03"
+          "revision": "sha256:5205c04eba5fd72b784733d7c6d4b084ffe597b8806f8f3fe6cc1484296751bb"
         }
       },
       "routes": {

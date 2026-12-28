@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/SKILL.md",
-        "sha256": "dd9539c5189582df0ffac7cf24461e377298507566cec44ca3bb9dec1def4b8d"
+        "sha256": "b04be48d0e4621f6cb11236dfd4ebd19eb69b31cccd2d1f98a1f6b9f5c090c2c"
       },
       {
         "type": "git",
@@ -207,62 +207,62 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:audit-h3-runtime-residency.directory-original.navigation",
-          "revision": "sha256:c551429ff643cd57d01835aa692ea37b32635c006d39051f82452fba7ad2ac07"
+          "revision": "sha256:3f8f73a3aae1939bc497e04510b6432b4a3806fbd9dec52773953361c281948d"
         },
         "decision": {
           "ref": "checkout:audit-h3-runtime-residency.directory-original.decision",
-          "revision": "sha256:17b855bd0d477d66f6af4955e9472e95cdb62126c38f8bfb156dce428f810236"
+          "revision": "sha256:5f5d9daadc83bd1f8c4f9aa569d62236dbc7bf186cbfe845aa1f7bcff27f7009"
         },
         "procedure": {
           "ref": "checkout:audit-h3-runtime-residency.directory-original.procedure",
-          "revision": "sha256:486f56bbe5bd73f8b980b88d38c20d007e7cd8361a40e9504ec91651b0ace79f",
+          "revision": "sha256:ca629590e493d9cf194e8b16d3b7e5cbd3eeffdbccdca392c01597b2f9d90241",
           "requires": [
             "decision"
           ]
         },
         "license": {
           "ref": "checkout:audit-h3-runtime-residency.license",
-          "revision": "sha256:a56bddf60226eb9601a4bf7e3952b97c53dcaaefeb6499b3b58286f277988216"
+          "revision": "sha256:60c4e14c3a63ddd6d17db0d2293a0bf9d742a8d4f30fd9767f3a47456ef77b83"
         },
         "original": {
           "ref": "checkout:audit-h3-runtime-residency.directory-original",
-          "revision": "sha256:76304b695b24527ddd6de42258bd7decdb95c545d757c704bf1ae96f94e0ad29"
+          "revision": "sha256:151339a902935d80cedc9861accb2641fbc3a40b36d65ddc9cbdca50720ef676"
         },
         "third-party-notices": {
           "ref": "checkout:audit-h3-runtime-residency.third-party-notices",
-          "revision": "sha256:fca859578b200a63dcdb60d49c19369913311a8282ca8a5473d3433be36ee0f9"
+          "revision": "sha256:38ef7843c70af4e612ca889a60cdff998ac59beaf28cc106b4084536186e0bd3"
         },
         "minimax-h3-apple": {
           "ref": "checkout:audit-h3-runtime-residency.minimax-h3-apple",
-          "revision": "sha256:0e0a1c2c95310cc1687ac211392fe16ae2849745ec7702930279e273ee45e76d"
+          "revision": "sha256:c03eabb51ff8381ab404dc674c469a0ab06845db0c3a91e506e5e7504de8506d"
         },
         "minimax-h3-weight-inventory": {
           "ref": "checkout:audit-h3-runtime-residency.minimax-h3-weight-inventory",
-          "revision": "sha256:957520ca938bd9e5d8f6948f6db50c4896f2d63dd092c15f8545e01f44ca9647"
+          "revision": "sha256:e8573ed02c6a2472e3d77c0b65790a9c2d74aa838df45030a3ccb2ba95588079"
         },
         "phase-residency": {
           "ref": "checkout:audit-h3-runtime-residency.phase-residency",
-          "revision": "sha256:29cf0a3969ae39d6a14d422ef6e05ed4162efbda52c0974a4685e8039ca59328"
+          "revision": "sha256:4d44506949c1633f45e7d6ce94a4d734aef7ca04ae71f926b6b5464301e3ba0a"
         },
         "precision-and-streaming": {
           "ref": "checkout:audit-h3-runtime-residency.precision-and-streaming",
-          "revision": "sha256:da0aaa4432987834281a31b4fd4a7ab69aee95d3b8b81c8ae1b2bbe187fb5512"
+          "revision": "sha256:e72e6640a5309e6843031fe0e434aa9a80eb0b89ab844027526d4970ee7cf120"
         },
         "source-identity": {
           "ref": "checkout:audit-h3-runtime-residency.source-identity",
-          "revision": "sha256:6c97869da1f20ffe994c41af029fb21fe9ff8c29441ebedb7385ce8c50b89b73"
+          "revision": "sha256:51ddaa733bd4e319d065635f3b3b35705c9dcae62ced8fe03bf96c43384b8c14"
         },
         "source-notes": {
           "ref": "checkout:audit-h3-runtime-residency.source-notes",
-          "revision": "sha256:a6b925a4f326bde39b8dc3994956b1422140249aff5f3fade4dcc31127050df0"
+          "revision": "sha256:bc757b48e8acb11f1f44515a5a24586865ec72a460fd7932944f2bf2b7a4794d"
         },
         "validation": {
           "ref": "checkout:audit-h3-runtime-residency.validation",
-          "revision": "sha256:15afdcb78f01c81708533d085d45e728c2d715dbaa9081676aa493ecc7e562fa"
+          "revision": "sha256:845319edf3db0420041c06d31da94cca986fe2d010c83901622f9cd62c121cb2"
         },
         "minimax-h3-profile": {
           "ref": "checkout:audit-h3-runtime-residency.minimax-h3-profile",
-          "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          "revision": "sha256:863b3780a63514e2d81cd8b4e1cb344bc650d4c2fefc310fd6d0ebe5e705b48c"
         }
       },
       "routes": {

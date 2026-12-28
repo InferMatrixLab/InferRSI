@@ -57,7 +57,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "7ad48dfd939de5df84430aaf3b8f09414941911e",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/references/block-scaled-fp4-fp8.md",
         "sha256": "d7f676eae44e46197e621954671c19031bc4da8f840b846117401d9ffbcf3ed0"
       },

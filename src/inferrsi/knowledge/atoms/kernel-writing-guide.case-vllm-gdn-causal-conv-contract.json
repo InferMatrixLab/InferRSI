@@ -24,7 +24,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/cases/vllm-gdn-causal-conv-contract.md",
         "sha256": "2f3dcee66e2dfe7a98bee21a36b892538998de5de3caf1bc63257137f9984236"
       },

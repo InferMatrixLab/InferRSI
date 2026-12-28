@@ -61,9 +61,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "7ad48dfd939de5df84430aaf3b8f09414941911e",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
-        "sha256": "3591f2b23bdb1e96fbc125b24a14702fb194ab45a44c8883bfb892e7b95072e2"
+        "sha256": "16992b486c394a48109f50925645508ada6e8828933ba045f37086946d0f7eec"
       },
       {
         "type": "document",
@@ -102,54 +102,54 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:reason-blackwell-kernels.original.navigation",
-          "revision": "sha256:49fd14b857feca8a1a4cfcbdc33e334108e428cfd38e221f4160370df7eb52cf"
+          "revision": "sha256:4608a0d65076ce219747155b27b5e97541d41305d4e864750e1e22c22aaba6fa"
         },
         "decision": {
           "ref": "checkout:reason-blackwell-kernels.original.decision",
-          "revision": "sha256:6425e5d795fb55d58e6bba34a584e61203a6bfe4645cab60b5013b2f1a398632"
+          "revision": "sha256:b5d7b2b03cd26f7a7a5f8678ddcc5bef2a374a3a04e19f0bb8a5c58d1c27b1df"
         },
         "procedure": {
           "ref": "checkout:reason-blackwell-kernels.original.procedure",
-          "revision": "sha256:e6ffff388883a6e8fb27afd7e0da7cefb98ece165fba86f5778b3a83c9c7d70a",
+          "revision": "sha256:6d62a0409b6ad4fc3ded57a428bcde16ae6fe30b3b38a2827aaa308a731a225c",
           "requires": [
             "decision"
           ]
         },
         "reason-hopper-kernels": {
           "ref": "checkout:reason-hopper-kernels.original",
-          "revision": "sha256:b1d678b65ba664ed1800473ea6fa7ffcdc34896a1819b4bd605390834de05893"
+          "revision": "sha256:d655f9297d525afcd7cb6ae05c2ed5ac6fc9f2cb6700c83dc1c67f325ef094ef"
         },
         "diagnose-attention-bottlenecks": {
           "ref": "checkout:diagnose-attention-bottlenecks.original",
-          "revision": "sha256:c405cf111ecba0f407c3cd2582c88ac2224091cdacb167db0b4cefc9aa0ee472"
+          "revision": "sha256:222a0ce2a87b7e7d1817c5c01d1a74814aeb72d832924fc700c31176ef5310b5"
         },
         "kernel-writing-guide": {
           "ref": "checkout:kernel-writing-guide.original",
-          "revision": "sha256:6e2cf79ae67ec49933d114022cb796f11f8dca9ecb83cbfa85ff2d11a54b4562"
+          "revision": "sha256:723957de80e304066df9300137fe0791085cbbfa128dfb62df61738924c955a4"
         },
         "original": {
           "ref": "checkout:reason-blackwell-kernels.original",
-          "revision": "sha256:ba21cc321abd298231288f7dc99a24ef6f3fe9f5f04da303f6ccb3033e65c91f"
+          "revision": "sha256:d6367a8066d574e30c748273e3133b9345ffa546c0987e1b4f8c5fb1c1176efc"
         },
         "block-scaled-fp4-fp8": {
           "ref": "checkout:reason-blackwell-kernels.block-scaled-fp4-fp8",
-          "revision": "sha256:06f9dcda70f24d0c823bc8e9ae8f4e11e25cffe7b4ae00bce8cf2ca14232f6af"
+          "revision": "sha256:e371551460b4c1c30c300ec222ff78ff75ac3283aa7104322bdb28ee9d6ee2a6"
         },
         "clc-and-scheduling": {
           "ref": "checkout:reason-blackwell-kernels.clc-and-scheduling",
-          "revision": "sha256:87947825e94ceafbdf30082226e10cfb3806b0ccf8c2848269c0c3231a7f4201"
+          "revision": "sha256:b65950265609cc1fe838378101fb8cfda4fa13b49c013a3a4ec806e0ebc14e81"
         },
         "tcgen05-and-tmem": {
           "ref": "checkout:reason-blackwell-kernels.tcgen05-and-tmem",
-          "revision": "sha256:1902f6d4225d49d787dfc96ef7700c4bfe68f9d4ad7dfce75d7387c438c2594e"
+          "revision": "sha256:fa83b8bab0af4f1a53c9509542f6cdc77f87d774ea0bd0421ba529c437fb1afe"
         },
         "reason-moe-kernels": {
           "ref": "checkout:reason-moe-kernels.original",
-          "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          "revision": "sha256:f7561bbf8e2a3074e336fd629d7597f5257f1d626e2ae4e3c78fe2a01b61927a"
         },
         "reason-mla-kernels": {
           "ref": "checkout:reason-mla-kernels.original",
-          "revision": "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          "revision": "sha256:7fbabbef353868402f5d3eae1eb43af1ede6d65f7695f11ff9b67704cdd58ec1"
         }
       },
       "routes": {

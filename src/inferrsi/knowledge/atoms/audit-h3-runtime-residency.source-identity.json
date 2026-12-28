@@ -102,7 +102,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/references/source-identity.json",
         "sha256": "730f8dd23648a3f8f47b9726cc613d893a79d1817d515eec609a9b06d8a9ff90"
       },

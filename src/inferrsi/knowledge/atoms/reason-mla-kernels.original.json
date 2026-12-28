@@ -103,7 +103,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "196dcd68c63905b65038be6c2d240782ef5497d7",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-mla-kernels/SKILL.md",
         "sha256": "01036747ba4d8a7a9bd8bea320f9e8edda3e0a3ca7e2853d528d197dee3c52af"
       },

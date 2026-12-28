@@ -115,7 +115,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "363c551f4922444c328b2bf4c4805b27dadd5873",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-moe-kernels/references/moe-dispatch-and-ep-overlap.md",
         "sha256": "1165ce930d10a48942c3746524cc403b0e2ea356b0cbcffc26f97b1cbc7c870c"
       },

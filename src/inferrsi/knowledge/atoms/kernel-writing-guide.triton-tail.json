@@ -45,7 +45,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "2696436b07765009545c976872e019515cd2d25f",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/scripts/triton_tail.py",
         "sha256": "0475301380b074022736bb88b0dea3933d76749690786a83615de8f3915a2499"
       }

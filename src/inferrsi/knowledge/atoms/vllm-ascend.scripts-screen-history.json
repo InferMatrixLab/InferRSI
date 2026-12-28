@@ -116,7 +116,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-ascend/scripts/screen_history.py",
         "sha256": "922aa44cc796503628edaff3779d69e5560cf73fa8175859e2fbd701e9ad69e6"
       },

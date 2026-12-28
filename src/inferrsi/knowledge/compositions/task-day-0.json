@@ -48,7 +48,7 @@
       "nodes": {
         "navigation": {
           "ref": "package:task-day-0-navigation",
-          "revision": "sha256:90a46e63daf878e5c9d86afd3626276ef425efa0ecdb00dfcd5e0f257ddc285b"
+          "revision": "sha256:6188cb2744e1dee0f55eb9eed21df82fff9c20847603db357913e4edc7a5df29"
         },
         "condition": {
           "ref": "package:task-day-0-condition",
@@ -56,7 +56,7 @@
         },
         "procedure": {
           "ref": "package:task-day-0-procedure",
-          "revision": "sha256:19d25196b9a8ada22a8d4eee4e62f2cc2e155574b3f74e7da32ad9af98ff1c06",
+          "revision": "sha256:df0d1f5598612f516282adaff734d8bd551ef74e0f20914c48383e9e9d07e6cd",
           "requires": [
             "condition",
             "capture"
@@ -64,11 +64,11 @@
         },
         "support": {
           "ref": "package:task-day-0-support",
-          "revision": "sha256:1a2072dbb25d0603f19d5be4a1955d890e7c55b3711f7d6a867242fe8f336e89"
+          "revision": "sha256:bd3ac1af9534cc1741a41071a938d6cf74eb313f3a2ebbe592977fb17cdfe90e"
         },
         "acceptance": {
           "ref": "package:task-day-0-acceptance",
-          "revision": "sha256:46751e02cef6af11bb9c0d2525a442a69dd9dd35df9fba3693d680e7e7bf4393"
+          "revision": "sha256:f924a2bb25ceab53242c526c5abe6d9d09f9dc9756f0732336fc91ee6ad5f1de"
         },
         "route-card": {
           "ref": "package:task-day-0-route-card",

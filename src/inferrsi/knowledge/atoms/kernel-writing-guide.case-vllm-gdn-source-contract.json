@@ -24,7 +24,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/cases/vllm-gdn-source-contract.md",
         "sha256": "7f9ebe8de7e55d3db2a119b6a56e15c37448fd7d4e022a47122a143206d31687"
       },

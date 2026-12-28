@@ -105,9 +105,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/SKILL.md",
-        "sha256": "dd9539c5189582df0ffac7cf24461e377298507566cec44ca3bb9dec1def4b8d"
+        "sha256": "b04be48d0e4621f6cb11236dfd4ebd19eb69b31cccd2d1f98a1f6b9f5c090c2c"
       },
       {
         "type": "git",
@@ -197,9 +197,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/SKILL.md",
         "byte_range": [
           0,
-          12556
+          12719
         ],
-        "sha256": "dd9539c5189582df0ffac7cf24461e377298507566cec44ca3bb9dec1def4b8d"
+        "sha256": "b04be48d0e4621f6cb11236dfd4ebd19eb69b31cccd2d1f98a1f6b9f5c090c2c"
       }
     }
   },
@@ -232,9 +232,9 @@
       "layer": "L2",
       "byte_range": [
         7352,
-        12556
+        12719
       ],
-      "sha256": "238797133c2c6fdb92f4b8ecc48e60c14a00a67c790af7e95d6a6c5f11697803"
+      "sha256": "8fbe0608e3cfdccb2b34d3be4c587d49c32531923524f05f056c9fb9be4e5e77"
     }
   }
 }

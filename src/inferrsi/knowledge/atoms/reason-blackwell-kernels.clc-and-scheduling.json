@@ -57,7 +57,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "7ad48dfd939de5df84430aaf3b8f09414941911e",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/references/clc-and-scheduling.md",
         "sha256": "e85f687961ffec426b5b5ef9a2a38d7ccb2d3389706e96a269ed53273a7b58c1"
       },

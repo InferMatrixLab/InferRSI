@@ -61,9 +61,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "7ad48dfd939de5df84430aaf3b8f09414941911e",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
-        "sha256": "3591f2b23bdb1e96fbc125b24a14702fb194ab45a44c8883bfb892e7b95072e2"
+        "sha256": "16992b486c394a48109f50925645508ada6e8828933ba045f37086946d0f7eec"
       },
       {
         "type": "document",
@@ -94,9 +94,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
         "byte_range": [
           0,
-          12865
+          13393
         ],
-        "sha256": "3591f2b23bdb1e96fbc125b24a14702fb194ab45a44c8883bfb892e7b95072e2"
+        "sha256": "16992b486c394a48109f50925645508ada6e8828933ba045f37086946d0f7eec"
       }
     }
   },
@@ -111,27 +111,27 @@
       "layer": "L0",
       "byte_range": [
         0,
-        490
+        499
       ],
-      "sha256": "9c8c83ea3d9db98e726fbe6a740f0ee0884d9a0d6203a87d3ca5478f6ad10e17"
+      "sha256": "3770fb3e1f50d157b9a3b3d0bf20d5a40430f685ae5f742c4c05ea0db968fb3b"
     },
     "decision": {
       "skill_section": "decision",
       "layer": "L1",
       "byte_range": [
         0,
-        6906
+        7039
       ],
-      "sha256": "d2c4044566118c58686060271a01061b6913269983a179092cd56b39ed5713d3"
+      "sha256": "d4426cddc898846421c9b0ed5e7e055f269930195921a3a15307cf29187cd73f"
     },
     "procedure": {
       "skill_section": "procedure",
       "layer": "L2",
       "byte_range": [
-        6906,
-        12865
+        7039,
+        13393
       ],
-      "sha256": "4760a3ea8dc5bfbdd65142e87ddd81451230aa9b3276e15d1e31fb979fda024d"
+      "sha256": "06a500ecc7428943f3fb05605c6171e5b58f2dfcb707925f4a902bcf7f3df251"
     }
   }
 }

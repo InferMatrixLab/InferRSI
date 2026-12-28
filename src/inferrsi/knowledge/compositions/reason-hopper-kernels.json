@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-hopper-kernels/SKILL.md",
-        "sha256": "1bbc5031877458f771482d5faf5e2bfa040a2c7f52c63ed43aa847325b7405eb"
+        "sha256": "41ae3d90b200d72e1047c6872d827ffd7321ca3fc47b43eec93873541efadcbc"
       },
       {
         "type": "git",
@@ -311,66 +311,66 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:reason-hopper-kernels.original.navigation",
-          "revision": "sha256:5531c8383c958844d4e829daf27584f6d64042aa6298c42e6503b32dc73d2f52"
+          "revision": "sha256:8e191251aea551b455131421778d790ef478e78a9aa0e0761474121025f71c7e"
         },
         "decision": {
           "ref": "checkout:reason-hopper-kernels.original.decision",
-          "revision": "sha256:061f3227266a6fc944b06c7164dae20e156d549e44a4ff1025026f86657cd50d"
+          "revision": "sha256:c3343fa29982e3964bdf7f39eedbdaa8e643c8da404121f429e281c94bd807d1"
         },
         "procedure": {
           "ref": "checkout:reason-hopper-kernels.original.procedure",
-          "revision": "sha256:4f71a9da05ff86cd02d5e9f403059103a46b2f87172681749e36e6b711656dab",
+          "revision": "sha256:58b70fe2a2f483e8bfa19489b94fecd6e3f6afc352e697d93bc4ba87f0633baa",
           "requires": [
             "decision"
           ]
         },
         "kernel-writing-guide": {
           "ref": "checkout:kernel-writing-guide.original",
-          "revision": "sha256:887627d152a1e262be907313f5ae0915fd57d5a1804548cc55560ebd2d8f03f3"
+          "revision": "sha256:723957de80e304066df9300137fe0791085cbbfa128dfb62df61738924c955a4"
         },
         "diagnose-attention-bottlenecks": {
           "ref": "checkout:diagnose-attention-bottlenecks.original",
-          "revision": "sha256:e5c49df1b4b9adafe7da3e8ea8de84e2adfde1901691f4791bfc7dd577e6be77"
+          "revision": "sha256:222a0ce2a87b7e7d1817c5c01d1a74814aeb72d832924fc700c31176ef5310b5"
         },
         "original": {
           "ref": "checkout:reason-hopper-kernels.original",
-          "revision": "sha256:ce72891d2c4a31eeeda1935a5f7789aa09d998dc5fd7add89ffc6bf94bd7daba"
+          "revision": "sha256:d655f9297d525afcd7cb6ae05c2ed5ac6fc9f2cb6700c83dc1c67f325ef094ef"
         },
         "fp8": {
           "ref": "checkout:reason-hopper-kernels.fp8",
-          "revision": "sha256:0ea6f50a76598bc3d75964584c870a23ae9175a82919bcbf5ca4c415bb5d4c9f"
+          "revision": "sha256:ac0751c4ee1645b41410ae940eeffe18cb4e6ddc241438109ba42f250f3e8a4f"
         },
         "cutlass-bsd": {
           "ref": "checkout:reason-hopper-kernels.cutlass-bsd",
-          "revision": "sha256:088c719d527cb730b31170b66584dc6129916a9ea6a440a5838ec8112a7a445f"
+          "revision": "sha256:9550480abc4e495e432d2622f7c317be5b34657c1f5f7f3d3777204d096e6fe7"
         },
         "deepgemm-mit": {
           "ref": "checkout:reason-hopper-kernels.deepgemm-mit",
-          "revision": "sha256:2a368a8e008d3ecae36979682d509585c8b0bc4a8c10365e876d8788ae440312"
+          "revision": "sha256:540a189270446c257d002ec71b39ca5d4b381fb00cfd761ede4d46a5712e97ab"
         },
         "kernelwiki-kda-mit": {
           "ref": "checkout:reason-hopper-kernels.kernelwiki-kda-mit",
-          "revision": "sha256:428da0101ce4767f00676625fbdc5f09b1f56a5685404ea14843c41425b925f5"
+          "revision": "sha256:054380ff25c88a376ecf49c61d2c87380d976e47888c06a4d995679fdbc8737b"
         },
         "notices": {
           "ref": "checkout:reason-hopper-kernels.notices",
-          "revision": "sha256:0c50c71ee4a2997cf38ced3a3d9bb5b35ef7c68dea37b20fb858993c901d627c"
+          "revision": "sha256:2e23cc0a9ef3b4e2f1c2ad35b20d473b504b45202d9b5b4703bbdd96326393cb"
         },
         "resources-and-scheduling": {
           "ref": "checkout:reason-hopper-kernels.resources-and-scheduling",
-          "revision": "sha256:6bdc7652ba0c6d40dbd1dd4491c99fc3ca706f4cd3ed6bf9c91a9aba9c8efb49"
+          "revision": "sha256:e606ec9ec60307e900a5dd889ec7be1de20dd11811c762a8a5e8aa80d1f4697c"
         },
         "source-inventory": {
           "ref": "checkout:reason-hopper-kernels.source-inventory",
-          "revision": "sha256:69f3484aadae97c8b493ed5dc326a9e172f8877f3e6d4f74d994755475327480"
+          "revision": "sha256:2890faa60352e12eb8bd67c4b8b7346a28a9c1e5abd21aaff59026d5c18167f8"
         },
         "sources": {
           "ref": "checkout:reason-hopper-kernels.sources",
-          "revision": "sha256:f2ad505303125914eccd3245bf26cacfa4d6b43e35bef2171ae4c02504e7b24f"
+          "revision": "sha256:9b609aca42075d28ddb79ea8301e2b19eec61c95e04b245bdf7fe1f2eeda23ef"
         },
         "synchronization": {
           "ref": "checkout:reason-hopper-kernels.synchronization",
-          "revision": "sha256:9b4387109b8a4050decd71165e739964a4af66512f65e2d5a734823de32ca166"
+          "revision": "sha256:f27d701000befad60c310394b78aec242a4602f2371c387d3f1c02ffa4681703"
         }
       },
       "routes": {

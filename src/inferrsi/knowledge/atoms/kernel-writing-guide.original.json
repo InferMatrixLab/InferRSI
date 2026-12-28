@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/SKILL.md",
-        "sha256": "c6a4ef16ca5b0daf3b69221788eceafac33709a063a0885cd2e3dff315c81643"
+        "sha256": "3f0085381ae5370f981a92dd0a1103905d575f43c78b19ee03b0b4cb52a77b4e"
       },
       {
         "type": "git",
@@ -321,9 +321,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/SKILL.md",
         "byte_range": [
           0,
-          27927
+          34855
         ],
-        "sha256": "c6a4ef16ca5b0daf3b69221788eceafac33709a063a0885cd2e3dff315c81643"
+        "sha256": "3f0085381ae5370f981a92dd0a1103905d575f43c78b19ee03b0b4cb52a77b4e"
       }
     }
   },
@@ -347,18 +347,18 @@
       "layer": "L1",
       "byte_range": [
         0,
-        15808
+        14980
       ],
-      "sha256": "ab456772f1de3dfec67c40cc4509a21d204de5de60f762aba15a2bea2fb10b76"
+      "sha256": "3b04bb26d9d0683fc8d1004d65bc81aef2d3f611e12155e751cb5b92701994ee"
     },
     "procedure": {
       "skill_section": "procedure",
       "layer": "L2",
       "byte_range": [
-        15808,
-        27927
+        14980,
+        34855
       ],
-      "sha256": "f4f59cc0398d32b55f0d5aae79fbc561f08667e4e6633af7bc5c39aeef2de41c"
+      "sha256": "ee1dfc65dbcc4aafe244694b6ab268da638fdc3ba6660e07f5753baa6212938a"
     }
   }
 }
