@@ -21,11 +21,23 @@ REPO = FIXTURES.parents[2]
 HISTORY_COMMIT = "e2f3be102c66c358803ed2186ed67bf627ebcbdf"
 REPIN_COMMIT = "d608a8bce3e7192e7da53528336a4b3d27533ddb"
 R4C_COMMIT = "1e58d1c3f0279c5e9d5fb7e472d67db9c5b108f8"
-HISTORY_DESCRIPTORS = (
-    "r3-v0.3.4-descriptors.zip",
-    "r4c-v0.3.4-descriptors.zip",
-    "r5-v0.3.4-descriptors.zip",
-)
+HISTORY_DESCRIPTORS = ("r3-v0.3.4-descriptors.zip", "r4c-v0.3.4-descriptors.zip")
+HISTORICAL_COMPOSITIONS = "r5-v0.3.4-compositions.zip"
+HISTORICAL_ATOM_COMMITS = {
+    "ascend-optimization-casebook": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+    "audit-h3-runtime-residency": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+    "diagnose-attention-bottlenecks": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+    "diagnose-inference-bottleneck": "cd79716d97699e4b769844f133c280f21c5cc88e",
+    "kernel-writing-guide": "80d0a33f24517e0cf4ab725786d380592b758a70",
+    "reason-blackwell-kernels": "7ad48dfd939de5df84430aaf3b8f09414941911e",
+    "reason-hopper-kernels": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+    "reason-moe-kernels": "363c551f4922444c328b2bf4c4805b27dadd5873",
+    "vllm-ascend": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+}
+HISTORICAL_ATOM_COMMIT_OVERRIDES = {
+    "kernel-writing-guide.original": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+}
+ROLLED_COMMIT = "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500"
 HISTORICAL_SKILL_SOURCES = {
     "weight-loading-optimization": (
         "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/"
@@ -164,6 +176,16 @@ def historical_composition(descriptor: dict) -> dict:
     return result
 
 
+def _historical_atom_commit(atom_id: str, source: dict) -> str:
+    if source["commit"] != ROLLED_COMMIT:
+        return _historical_commit(source)
+    group = atom_id.split(".", 1)[0]
+    return (
+        HISTORICAL_ATOM_COMMIT_OVERRIDES.get(atom_id)
+        or HISTORICAL_ATOM_COMMITS[group]
+    )
+
+
 def historical_descriptor(path: Path) -> dict:
     """Return the v0.3.4 descriptor for a live or retired atom/composition path."""
     family = path.parent.name
@@ -172,12 +194,18 @@ def historical_descriptor(path: Path) -> dict:
         archived = _archive_members(archive_name)
         if member in archived:
             return json.loads(archived[member])
+    if family == "compositions":
+        archived = _archive_members(HISTORICAL_COMPOSITIONS)
+        if member in archived:
+            return json.loads(archived[member])
     current = json.loads(path.read_bytes())
     if family == "atoms":
         span = current["metadata"]["atom"]["source_span"]
         source = current["metadata"]["sources"][span["source_index"]]
-        commit = _historical_commit(source)
-        return historical_atom(current, historical_source_bytes(source["path"], commit))
+        commit = _historical_atom_commit(current["metadata"]["id"], source)
+        result = copy.deepcopy(current)
+        result["metadata"]["sources"][span["source_index"]]["commit"] = commit
+        return historical_atom(result, historical_source_bytes(source["path"], commit))
     if family == "compositions":
         return historical_composition(current)
     raise ValueError(f"Unsupported descriptor family: {family}")
