@@ -140,6 +140,16 @@ def check_target(state, before):
         require(content(state["rounds"]) == content(before["rounds"]), "round_history_changed")
 
 
+def check_final_receipt(state, row, summary):
+    assessment = row.get("assessment") or {}
+    require(content(state["latest_observation"]) == content(row)
+            and summary["observation"] == row["path"] + "/observation.json"
+            and summary["candidate_id"] == row["candidate_id"]
+            and summary["revision"] == row["revision"]
+            and summary["verdict"] == assessment.get("verdict")
+            and summary["reason"] == assessment.get("reason"), "inconsistent_final_history")
+
+
 def check_attempt(row, record):
     target, before = record["selection"], record["before"]
     best = before["best"]

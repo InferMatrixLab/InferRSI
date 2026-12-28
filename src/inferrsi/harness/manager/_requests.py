@@ -137,6 +137,7 @@ class BaselineSession(_Retryable):
 @dataclass(frozen=True, kw_only=True)
 class EvaluateSessionRound(_Retryable):
     action: ClassVar[str] = "round"
+    dispatch_id: str | None = None
     candidate: Path
     hypothesis: str
     strategy: str | None = None
@@ -181,6 +182,7 @@ class ScreenServiceCandidates(_Session):
 
 @dataclass(frozen=True, kw_only=True)
 class FinalizeSession(_Retryable):
+    dispatch_id: str | None = None
     end_search: bool = False
     action: ClassVar[str] = "final"
     usage_export: Path | None = None

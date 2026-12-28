@@ -1,0 +1,346 @@
+"""One synchronous CPU search across two independent service sessions."""
+
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+from ...records.stream_pool.candidates import root_chains
+from ...records.stream_pool.observation import root_id
+from ...records.stream_pool.operations import operation
+from ...records.stream_pool.projection import fields
+from ...records.stream_pool.receipts import content
+from .. import (
+    EvaluateSessionRound,
+    FinalizeSession,
+    SessionStatus,
+    WaitSession,
+    bind_service_sessions,
+    observe_service_records,
+    unbind_service_sessions,
+)
+from .comparison import choose, common_protocol, conditions, domain, freeze, live_protocol
+from .final_evidence import check_final_receipt, require
+from .settlement import collect_settlement, multistage_candidates
+
+
+class PairedSearch:
+    """The host supplies the same typed Manager runner as the single-slot rehearsal."""
+
+    def __init__(self, pool: Path, sessions: dict[str, Path], *, run):
+        require(len(sessions) == 2, "expected_two_slots")
+        self.pool = pool.absolute()
+        self.sessions = {slot: path.resolve() for slot, path in sessions.items()}
+        self.run = run
+
+    @contextmanager
+    def _operation(self, *, start=False, abandon=False):
+        with operation(self.pool, ()) as (chains, record, _, save):
+            if record is None:
+                require(start, "unknown_search")
+                root_chains(self.pool, tuple(self.sessions.values()))
+                slots = {s: root_id(root) for s, root in self.sessions.items()}
+                record = {"roots": chains, "search_id": uuid.uuid4().hex, "slots": slots,
+                          "phase": "binding", "operations": {}, "best": None, "final": None}
+            require(record["slots"].keys() == self.sessions.keys(), "wrong_search")
+            require(start or abandon or record["phase"] != "binding", "search_not_bound")
+            require(abandon or record["phase"] != "abandoned", "search_abandoned")
+            record.pop("dispatch", None)
+            for slot in {job["slot_id"] for job in record["operations"].values()}:
+                require(root_id(self.sessions[slot]) == record["slots"][slot], "wrong_session")
+            yield record, save
+
+    def start(self, *, devices, calibration=None):
+        """Bind both native histories before dispatch. Reopening cannot change the plan."""
+        with self._operation(start=True) as (record, save):
+            if record["phase"] == "binding":
+                domains = {}
+                exact = {}
+                for slot, session in self.sessions.items():
+                    require(root_id(session) == record["slots"][slot], "wrong_session")
+                    try:
+                        plan, state, summary, _ = observe_service_records(session)
+                    except (OSError, ValueError, KeyError, RuntimeError):
+                        # Native validation can reject an unavailable protocol before freeze.
+                        if live_protocol(session):
+                            raise
+                        domains[slot] = {}
+                        continue
+                    require(not state["pending"] and not state["rounds"]
+                            and not summary["final_attempts"], "search_already_started")
+                    domains[slot] = domain(plan)
+                    if plan["round_mode"] == "exact":
+                        exact[slot] = plan["round_limit"]
+                plan = freeze(self.sessions, domains, devices, calibration)
+                record.update(plan=plan, comparison=fields(plan, "status", "fallback", "reason"),
+                              exact=exact)
+                save(record)
+                bind_service_sessions(self.sessions.values(), record["search_id"],
+                                      self.pool / "control/operation.json")
+                record["phase"] = "open"
+                save(record)
+            elif (record["phase"] != "closed" and record["comparison"]["status"] == "comparable"
+                  and content(record["plan"]["devices"]) != content(devices)):
+                record["comparison"] = {"status": "INCONCLUSIVE", "reason": "device_group_changed",
+                                        "fallback": record["plan"]["order"][0]}
+                save(record)
+            return record
+
+    def abandon(self):
+        """Retire an unused search, including an interrupted initial binding."""
+        with self._operation(abandon=True) as (record, save):
+            require(not record["operations"], "search_already_started")
+            for slot, session in self.sessions.items():
+                require(root_id(session) == record["slots"][slot], "wrong_session")
+            # A restart may finish releasing sessions but must never dispatch from this pool.
+            record["phase"] = "abandoned"
+            save(record)
+            unbind_service_sessions(self.sessions.values(), record["search_id"],
+                                    self.pool / "control/operation.json")
+
+    def _dispatch(self, record, save, request):
+        dispatch = {"session": str(request.session), "action": request.action,
+                    "dispatch_id": request.dispatch_id}
+        if request.action == "final":
+            dispatch["target"] = record["best"]
+        else:
+            dispatch["excluded_snapshots"] = [
+                job["snapshot_id"] for job in record["operations"].values()
+                if "snapshot_id" in job and job.get("verdict") != "INCONCLUSIVE"
+            ]
+        save({**record, "dispatch": dispatch})
+        try:
+            return self.run(request)
+        finally:
+            save(record)
+
+    def _status(self, slot):
+        root = self.sessions[slot]
+        status = self.run(SessionStatus(session=root))
+        require(status["session"] == str(root), "wrong_session")
+        return status
+
+    def _bind(self, record, job, status):
+        row = status["pending"] or status["latest_observation"]
+        require(row and row["kind"] == "round" and row["hypothesis"] == job["hypothesis"]
+                and status["session"] == str(self.sessions[job["slot_id"]])
+                and row.get("dispatch_id") == job["dispatch_id"]
+                and row["reference_epoch"] == job["reference_epoch"]
+                and row.get("retry_of") == job["retry_of"]
+                and not any(other.get("attempt_id") == row["attempt_id"]
+                            and other["slot_id"] == job["slot_id"]
+                            for other in record["operations"].values()), "unbound_round")
+        job.update(fields(row, "attempt_id", "revision", "round_number"))
+        if (status["pending"] or row["attempt_id"] in status["accepted_attempt_ids"]
+                or row["assessment"]["verdict"] == "FAIL" and row["execution"].get("measurements")):
+            require(row.get("snapshot_id"), "missing_candidate_snapshot")
+            job["snapshot_id"] = row["snapshot_id"]
+
+    def _fallback_slot(self, record):
+        used = {job["slot_id"] for job in record["operations"].values()}
+        if used:
+            return next(s for s in record["plan"]["order"] if s in used)
+        for slot in record["plan"]["order"]:
+            if "local" in record["plan"] and not record["plan"]["local"][slot]:
+                continue
+            try:
+                if (root_id(self.sessions[slot]) != record["slots"][slot]
+                        or not live_protocol(self.sessions[slot])):
+                    continue
+                status = self._status(slot)
+            except (OSError, ValueError):
+                continue
+            if (status["state"] == "active" and not status["pending"]
+                    and status["remaining_search_seconds"] > 0):
+                return slot
+        return None
+
+    def submit(self, slot: str, operation_id: str, **options):
+        """Reserve before calling the session. Lost replies are resolved from its history."""
+        root = self.sessions[slot]
+        request = EvaluateSessionRound(session=root, dispatch_id=uuid.uuid4().hex, **options)
+        with self._operation() as (record, save):
+            jobs = record["operations"]
+            identity = {"search_id": record["search_id"], "slot_id": slot,
+                        "session_id": record["slots"][slot], "candidate": str(request.candidate),
+                        "hypothesis": request.hypothesis, "retry_of": request.retry_of}
+            if operation_id in jobs:
+                job = jobs[operation_id]
+                require(fields(job, *identity) == identity, "conflicting_operation")
+                if "attempt_id" not in job:
+                    self._bind(record, job, self._status(slot))
+                    save(record)
+                return job
+            require(record["phase"] == "open", "search_closed")
+            if record["comparison"]["status"] == "INCONCLUSIVE":
+                fallback = self._fallback_slot(record)
+                require(fallback == slot, "single_slot_fallback")
+                record["comparison"]["fallback"] = fallback
+            require(root_id(root) == record["slots"][slot], "wrong_session")
+            require(all("attempt_id" in j for j in jobs.values()), "unresolved_submission")
+            status = self._status(slot)
+            require(not status["pending"] and not status["final_attempts"], "session_busy")
+            job = jobs[operation_id] = {**identity, "reference_epoch": status["reference_epoch"],
+                                        "dispatch_id": request.dispatch_id}
+            try:
+                reply = self._dispatch(record, save, request)
+            except ValueError:
+                # A rejected request with no native attempt must not strand the slot.
+                after = self._status(slot)
+                if (not after["pending"]
+                        and after["latest_observation"] == status["latest_observation"]):
+                    del jobs[operation_id]
+                    save(record)
+                raise
+            self._bind(record, job, reply)
+            save(record)
+            return job
+
+    def _wait(self, record, save):
+        for job in record["operations"].values():
+            if "verdict" in job:
+                continue
+            slot = job["slot_id"]
+            if "attempt_id" not in job:
+                self._bind(record, job, self._status(slot))
+                save(record)
+            attempt = job["attempt_id"]
+            result = self.run(WaitSession(session=self.sessions[slot], attempt=attempt))
+            require(result.get("authoritative") and result.get("reached") == "settled"
+                    and result["session"] == str(self.sessions[slot])
+                    and result["attempt_id"] == attempt
+                    and result["round_number"] == job["round_number"], "round_pending")
+            job["verdict"] = result["verdict"]
+            if (job["verdict"] == "FAIL"
+                    and not result["observation"]["execution"].get("measurements")):
+                # Release an in-flight reservation if screening stopped before measurement.
+                job.pop("snapshot_id", None)
+            save(record)
+
+    def _select(self, record):
+        candidates = {}
+        snapshots = set()
+        plan = record["plan"]
+        for slot, session in self.sessions.items():
+            jobs = {j["attempt_id"]: j for j in record["operations"].values()
+                    if j["slot_id"] == slot}
+            if not jobs:
+                continue
+            index = collect_settlement(session)
+            require(index["status"] == "observed"
+                    and index["session_id"] == record["slots"][slot], "session_unsettled")
+            rounds = {r["attempt_id"]: r for r in index["records"] if r["kind"] == "round"}
+            require(rounds.keys() == jobs.keys()
+                    and not any(r["kind"] == "final" for r in index["records"]), "foreign_attempt")
+            for attempt, row in rounds.items():
+                job = jobs[attempt]
+                keys = ("revision", "round_number", "reference_epoch", "dispatch_id")
+                require(job["search_id"] == record["search_id"]
+                        and job["session_id"] == index["session_id"]
+                        and fields(row, *keys) == fields(job, *keys)
+                        and row["assessment"]["verdict"] == job["verdict"], "changed_round")
+            rows = list(multistage_candidates(session, index))
+            for row in rows:
+                snapshot = row.get("snapshot_id")
+                require(snapshot and snapshot == jobs[row["attempt_id"]].get("snapshot_id"),
+                        "changed_snapshot")
+                require(snapshot not in snapshots, "snapshot_already_measured")
+                snapshots.add(snapshot)
+            if not rows:
+                continue
+            require(index["best"] is not None, "target_changed")
+            candidates[slot] = [
+                {"slot_id": slot, "search_id": record["search_id"],
+                 "holder_attempt_id": index["best"]["attempt_id"], **row} for row in rows
+            ]
+            if plan["status"] == "comparable":
+                scope = plan["domain"]
+                current = conditions(index["best"]["conditions"])
+                if (index["protocol_id"] != scope["protocol_id"]
+                        or content(current) != content(scope["conditions"])):
+                    record["comparison"] = {
+                        "status": "INCONCLUSIVE", "reason": "conditions_changed",
+                        "fallback": plan["order"][0],
+                    }
+        # A native retry can retain a repaired protocol after calibration.
+        if record["comparison"]["status"] == "comparable" and not common_protocol(self.sessions):
+            record["comparison"] = {"status": "INCONCLUSIVE", "reason": "protocol_changed",
+                                    "fallback": plan["order"][0]}
+        if record["comparison"]["status"] == "INCONCLUSIVE" and record["operations"]:
+            record["comparison"]["fallback"] = self._fallback_slot(record)
+        return choose({**plan, **record["comparison"]}, candidates, record["best"])
+
+    def settle(self, *, end_search=False):
+        """Close submissions before draining the last batch. No settlement invokes Final."""
+        with self._operation() as (record, save):
+            if record["phase"] == "closed":
+                return record
+            if end_search:
+                record["phase"] = "draining"
+                save(record)
+            self._wait(record, save)
+            record["best"] = self._select(record)
+            if record["phase"] == "draining":
+                for slot, limit in record["exact"].items():
+                    if (record["comparison"]["status"] == "INCONCLUSIVE"
+                            and slot != record["comparison"]["fallback"]):
+                        continue
+                    if self._status(slot)["completed_rounds"] < limit:
+                        record["phase"] = "open"
+                        save(record)
+                        raise ValueError("incomplete_round_policy")
+                record["phase"] = "closed"
+                if not record["best"]:
+                    record["final"] = {"status": "skipped", "reason": "no_candidate"}
+            save(record)
+            return record
+
+    def finalize(self, slot: str):
+        """Consume the search right before calling the winning session, even on reply loss."""
+        with self._operation() as (record, save):
+            require(record["phase"] == "closed", "search_not_drained")
+            target = record["best"]
+            if not target:
+                return record["final"]
+            require(target["slot_id"] == slot, "not_search_winner")
+            if record["final"] is None:
+                require(self._select(record) == target, "target_changed")
+                before = self._status(slot)
+                require(before["can_finalize"] and not before["final_attempts"] and before["best"]
+                        and before["best"]["attempt_id"] == target["holder_attempt_id"]
+                        and target["attempt_id"] in before["accepted_attempt_ids"], "final_blocked")
+                dispatch_id = uuid.uuid4().hex
+                reason = "Complete the paired search"
+                record["final"] = {"status": "reserved", "dispatch_id": dispatch_id,
+                                   "request_reason": reason, "slot_id": slot,
+                                   "source_attempt_id": target["attempt_id"]}
+                request = FinalizeSession(session=self.sessions[slot], reason=reason,
+                                          dispatch_id=dispatch_id)
+                self._dispatch(record, save, request)
+            final = record["final"]
+            status = self._status(slot)
+            row = status["final"] or status["pending"]
+            require(final["status"] != "settled" or not status["pending"],
+                    "changed_final_receipt")
+            if not row:
+                require(not status["final_attempts"] and "attempt_id" not in final,
+                        "attempt_disappeared")
+                return final
+            require(row.get("hypothesis") == final["request_reason"]
+                    and row.get("dispatch_id") == final["dispatch_id"]
+                    and row.get("source_attempt_id") == target["attempt_id"],
+                    "unbound_final_attempt")
+            require(row["kind"] == "final" and row["revision"] == target["revision"]
+                    and row["candidate_id"] == target["candidate_id"]
+                    and row["reference_epoch"] == target["reference_epoch"]
+                    and row["protocol_path"] == target["protocol_path"]
+                    and final.setdefault("attempt_id", row["attempt_id"]) == row["attempt_id"],
+                    "final_mismatch")
+            if not status["pending"]:
+                receipt, = status["final_attempts"]
+                check_final_receipt(status, row, receipt)
+                require(receipt["attempt_id"] == row["attempt_id"]
+                        and (final["status"] != "settled" or fields(final, *receipt) == receipt),
+                        "changed_final_receipt")
+                final.update(receipt, status="settled")
+            save(record)
+            return final

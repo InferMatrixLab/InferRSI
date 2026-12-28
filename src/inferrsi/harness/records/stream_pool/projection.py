@@ -204,7 +204,7 @@ def project(root: Path, plan: dict, state: dict, row: dict, *, unrun: bool) -> d
     result = fields(
         row, "attempt_id", "kind", "role", "path", "candidate_id", "revision", "reference_epoch",
         "conditions", "protocol_path", "round_number", "selected", "assessment",
-        "assessment_before_settlement", "switch_target",
+        "assessment_before_settlement", "switch_target", "dispatch_id", "source_attempt_id",
     )
     result.update(
         category=kind, parent=reference(row.get("parent")), initial=reference(row.get("initial")),

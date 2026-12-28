@@ -14,6 +14,7 @@ from .final_evidence import (
     Conflict,
     admission,
     check_attempt,
+    check_final_receipt,
     check_target,
     cleanup,
     execution_proof,
@@ -163,13 +164,7 @@ def _observe(record, state):
     # evidence. Pin both before waiting for the pending entry to disappear.
     require(row is not None and settled, "incomplete_final_history")
     summary = settled[0]
-    assessment = row.get("assessment") or {}
-    require(content(state["latest_observation"]) == content(row)
-            and summary["observation"] == row["path"] + "/observation.json"
-            and summary["candidate_id"] == row["candidate_id"]
-            and summary["revision"] == row["revision"]
-            and summary["verdict"] == assessment.get("verdict")
-            and summary["reason"] == assessment.get("reason"), "inconsistent_final_history")
+    check_final_receipt(state, row, summary)
     result["reported_verdict"] = summary["verdict"]
     require(content(record.setdefault("observed_final", row)) == content(row),
             "changed_final_receipt")

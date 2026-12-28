@@ -6,6 +6,7 @@ from .. import evaluator, executor
 from ..evaluator import _paired_baseline, _s4_isolated, _s4_matrix, _screening_evidence, s4
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
 from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
+from ..executor.serving.hardware import supports_gpu_screening
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
 
@@ -17,6 +18,20 @@ def operator_verifier(plan):
 
         return _cold_operator
     return None
+
+
+def validate_screening(settings):
+    """Keep optional GPU model validation outside the generic executor's import graph."""
+    if "gpu_screening" in settings:
+        from ..executor.serving.gpu_s1.policy import validate_gpu_screening
+
+        validate_gpu_screening(settings)
+
+
+def gpu_s1_enabled(plan):
+    """Apply the frozen screening mode before loading the estimator or recording feedback."""
+    return (plan.get("candidate_pre_check") == _screening_evidence.LEVEL
+            and supports_gpu_screening(plan["evaluation_settings"]))
 
 
 def execute_attempt(root, directory, plan, pending, deadline, **options):
@@ -31,6 +46,14 @@ def execute_attempt(root, directory, plan, pending, deadline, **options):
             options["advisory"] = _mindie.Attempt(
                 root, plan, pending, options.get("managed_search"),
             )
+    elif gpu_s1_enabled(plan) and pending["kind"] == "round":
+        from ..executor.serving import _gpu_s1
+
+        managed = options.get("managed_search")
+        _gpu_s1.predict(
+            root, plan, pending, deadline=deadline, box=managed is not None,
+            hot=managed is not None and managed.reused,
+        )
     return executor.execute_service_attempt(root, directory, plan, pending, deadline, **options)
 
 
@@ -170,6 +193,7 @@ def append(root, plan, state, path):
     _check_reference_guard(plan, row["settings"])
     if plan.get("candidate_pre_check") == _screening_evidence.LEVEL:
         _screening_evidence.validate_stage(plan["evaluation_settings"], row["settings"])
+        validate_screening(row["settings"])
     if plan.get("baseline_rule"):
         s4.mode(row["settings"], plan["candidate_pre_check"], new_campaign=True)
         _s4_isolated.validate_inputs(row["settings"], protocol)

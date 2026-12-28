@@ -346,7 +346,7 @@ def _scope_tree(scopes, invalid_scopes):
     return rows, not invalid_scopes
 
 
-def _rank_operators(operators, invalid_operators):
+def _operator_totals(operators, invalid_operators):
     totals, calls = {}, {}
     totals_get = totals.get
     calls_get = calls.get
@@ -455,6 +455,11 @@ def _rank_operators(operators, invalid_operators):
                 elif key not in totals:
                     totals[key] = 0
                 calls[key] = calls_get(key, 0) + 1
+    return totals, calls, not invalid_operators
+
+
+def _rank_operators(operators, invalid_operators):
+    totals, calls, complete = _operator_totals(operators, invalid_operators)
     ranked = sorted(totals, key=lambda k: (-totals[k], k[0], k[1], k[2] is None, k[2] or ()))
     top = []
     for key in ranked[:_TOP]:
@@ -464,7 +469,7 @@ def _rank_operators(operators, invalid_operators):
             row["input_shapes"] = [list(dims) for dims in shape]
         top.append(row)
 
-    return top, not invalid_operators, max(0, len(ranked) - _TOP)
+    return top, complete, max(0, len(ranked) - _TOP)
 
 
 def _host_lanes(host):
@@ -693,6 +698,17 @@ class _SummaryAccumulator:
             self.host[lane].append((t, end))
             self.preparation.append((lane[0], t, end))
 
+    def device_times(self, classify):
+        """Group exclusive device durations before the diagnostic ranking discards operators."""
+        lanes = {key: spans for key, spans in self.operators.items() if key[0] == "device"}
+        totals, _, complete = _operator_totals(lanes, self.invalid_device)
+        if not complete:
+            raise ValueError("incomplete Kineto device operators")
+        times = Counter()
+        for (_, name, _), duration in totals.items():
+            times[classify(name)] += duration
+        return times
+
     def finalize(self):
         if not self.lanes:
             raise ValueError("trace has no supported complete duration events")
@@ -742,7 +758,7 @@ class _SummaryAccumulator:
         }
 
 
-def _read_events(events):
+def _accumulate_events(events):
     acc = _SummaryAccumulator()
     scopes = acc.scopes
     operators = acc.operators
@@ -906,7 +922,11 @@ def _read_events(events):
             host[lane].append((t, end))
             preparation.append((lane[0], t, end))
     acc.ignored = ignored
-    return acc.finalize()
+    return acc
+
+
+def _read_events(events):
+    return _accumulate_events(events).finalize()
 
 
 def summarize(raw: bytes) -> ProfileSummary:
@@ -932,13 +952,19 @@ def iter_compressed_profile_events(raw, *, metadata):
     )
 
 
-def trace_summary(raw):
+def _read_trace(raw):
     metadata = {"distributedInfo": None}
     events = iter_compressed_profile_events(raw, metadata=metadata)
-    summary = _read_events(events)
+    acc = _accumulate_events(events)
     info = metadata["distributedInfo"]
     rank = info.get("rank") if isinstance(info, dict) else None
     if rank is not None and (type(rank) is not int or rank < 0):
         raise ValueError("invalid distributed trace rank")
+    return acc, rank
+
+
+def trace_summary(raw):
+    acc, rank = _read_trace(raw)
+    summary = acc.finalize()
     summary["coverage"]["rank"] = rank
     return summary
