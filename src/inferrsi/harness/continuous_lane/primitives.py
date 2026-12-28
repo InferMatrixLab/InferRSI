@@ -1064,6 +1064,9 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
         if budget["attempt_count"] >= plan["budget_total"]:
             return _refusal(reason="budget exhausted", ticket_id=ticket_id)
         _freeze_ticket_globs(ticket, owned)
+        # Persist frozen ownership before the durable budget charge so a crash
+        # between budget.json and the ticket flag cannot re-derive wildcards.
+        write_json(path, ticket)
         # Charge budget first (durable), then stamp the ticket flag.
         budget["attempts"][ticket_id] = True
         budget["attempt_count"] = len(budget["attempts"])

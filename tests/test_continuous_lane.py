@@ -9,6 +9,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from inferrsi.harness.continuous_lane import (
     cancel_continuous_lane_ticket,
@@ -434,6 +435,52 @@ class ContinuousLaneAPITests(unittest.TestCase):
             self.assertTrue(charged["ticket"].get("globs_narrowed"), charged)
             self.assertEqual(charged["ticket"]["globs"], ["score.txt"])
             (work / "extra.txt").write_text("post-charge\n")
+            served = serve_continuous_lane_ticket(camp, ticket_id)
+            self.assertTrue(served["ok"], served)
+            self.assertEqual(served["ticket"]["globs"], ["score.txt"])
+            drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(drained.get("promoted"), drained)
+            head = Path(drained["head"]["tree"])
+            self.assertEqual((head / "score.txt").read_text(), "80\n")
+            self.assertEqual((head / "extra.txt").read_text(), "orig\n")
+
+    def test_charge_persists_freeze_before_budget_write(self) -> None:
+        """Crash after budget write must resume the pre-charge frozen path set."""
+        import inferrsi.harness.continuous_lane.primitives as prim
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            (seed / "extra.txt").write_text("orig\n")
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(lanes=[{"id": "L_a", "globs": ["*"]}]),
+                seed,
+                camp,
+            )
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            ticket_id = claimed["ticket"]["ticket_id"]
+            work = Path(claimed["ticket"]["work_tree"])
+            (work / "score.txt").write_text("80\n")
+            real_save = prim._save_budget
+
+            def crash_after_budget(campaign_dir: Path, budget: dict) -> None:
+                real_save(campaign_dir, budget)
+                raise RuntimeError("crash after budget")
+
+            with patch.object(prim, "_save_budget", crash_after_budget):
+                with self.assertRaises(RuntimeError):
+                    mark_measure_budget_started(camp, ticket_id)
+            ticket = json.loads((camp / "tickets" / f"{ticket_id}.json").read_text())
+            self.assertEqual(ticket["globs"], ["score.txt"])
+            self.assertTrue(ticket.get("globs_narrowed"), ticket)
+            self.assertFalse(ticket.get("measure_budget_started"))
+            budget = json.loads((camp / "budget.json").read_text())
+            self.assertIn(ticket_id, budget.get("attempts", {}))
+            (work / "extra.txt").write_text("post-charge\n")
+            resumed = mark_measure_budget_started(camp, ticket_id)
+            self.assertTrue(resumed["ok"], resumed)
+            self.assertEqual(resumed["ticket"]["globs"], ["score.txt"])
             served = serve_continuous_lane_ticket(camp, ticket_id)
             self.assertTrue(served["ok"], served)
             self.assertEqual(served["ticket"]["globs"], ["score.txt"])
