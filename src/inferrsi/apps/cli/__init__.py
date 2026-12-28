@@ -1220,9 +1220,14 @@ def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_
             from .research import report
 
             raw = report_bytes(report(args))
-            sys.stdout.flush()
-            sys.stdout.buffer.write(raw)
-            sys.stdout.buffer.flush()
+            stream = sys.stdout
+            buffer = getattr(stream, "buffer", None)
+            stream.flush()
+            if buffer is None:
+                stream.write(raw.decode("utf-8"))
+            else:
+                buffer.write(raw)
+            stream.flush()
             return 0
         if args.command == "corsi":
             from .corsi import dispatch

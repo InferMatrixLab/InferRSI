@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import redirect_stdout
 
 import pytest
 
@@ -361,6 +362,25 @@ def test_cli_stdout_preserves_canonical_bytes_with_text_newline_translation(
     assert stdout == output.read_bytes()
     assert stdout == report_bytes(research_history(repo, query="cache", max_bytes=max_bytes))
     assert len(stdout) <= max_bytes
+
+
+@pytest.mark.parametrize("save_report", [False, True])
+def test_cli_supports_stringio_stdout(repo, tmp_path, save_report):
+    output = tmp_path / "report.json"
+    arguments = ["research", "history", "--repo", str(repo), "--query", "cache",
+                 "--max-bytes", "4096"]
+    if save_report:
+        arguments.extend(["--output", str(output)])
+    capture = io.StringIO()
+    with redirect_stdout(capture):
+        assert main(arguments) == 0
+    raw = capture.getvalue().encode("utf-8")
+    assert raw == report_bytes(research_history(repo, query="cache", max_bytes=4096))
+    assert len(raw) <= 4096
+    if save_report:
+        assert raw == output.read_bytes()
+    else:
+        assert not output.exists()
 
 
 def test_invalid_filename_is_not_silently_replaced():
