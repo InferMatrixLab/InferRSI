@@ -1023,6 +1023,15 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
             )
         if ticket.get("measure_budget_started"):
             return {"ok": True, "ticket": ticket, "charged": False}
+        plan = _load_plan(campaign_dir)
+        budget = _load_budget(campaign_dir)
+        # Resume: budget durable but ticket flag missing after a crash.
+        # This must run before clash/no_edit: the attempt is already charged.
+        if ticket_id in budget.get("attempts", {}):
+            ticket["measure_budget_started"] = True
+            ticket["status"] = "measuring"
+            write_json(path, ticket)
+            return {"ok": True, "ticket": ticket, "charged": False, "budget": budget}
         owned = _ticket_owned_relpaths(ticket)
         clash = _ownership_clash(campaign_dir, ticket, owned)
         if clash:
@@ -1032,14 +1041,6 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
                 paths=clash,
                 attempt_charged=False,
             )
-        plan = _load_plan(campaign_dir)
-        budget = _load_budget(campaign_dir)
-        # Resume: budget durable but ticket flag missing after a crash.
-        if ticket_id in budget.get("attempts", {}):
-            ticket["measure_budget_started"] = True
-            ticket["status"] = "measuring"
-            write_json(path, ticket)
-            return {"ok": True, "ticket": ticket, "charged": False, "budget": budget}
         if not owned:
             return _refusal(
                 reason="no_edit",
@@ -1127,6 +1128,10 @@ def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
                 ticket=ticket,
             )
         if ticket.get("measure_budget_started") or ticket.get("status") == "measuring":
+            return {"ok": True, "ticket": ticket}
+        if ticket_id in _load_budget(campaign_dir).get("attempts", {}):
+            # Crash after durable charge, before the ticket flag: resume, do not
+            # re-apply uncharged ownership refusals.
             return {"ok": True, "ticket": ticket}
         work = Path(ticket["work_tree"])
         base = Path(ticket["base_tree"])

@@ -760,6 +760,40 @@ class ContinuousLaneAPITests(unittest.TestCase):
             self.assertEqual(budget_after["attempt_count"], 1)
             self.assertIn(tid, budget_after["attempts"])
 
+    def test_charge_resume_skips_overlap_refuse(self) -> None:
+        """Durable charge without ticket flag must resume even if another ticket overlaps."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(
+                    lanes=[
+                        {"id": "L_a", "globs": ["*"]},
+                        {"id": "L_b", "globs": ["*"]},
+                    ]
+                ),
+                seed,
+                camp,
+            )
+            a = claim_continuous_lane_ticket(camp, "L_a")
+            tid = a["ticket"]["ticket_id"]
+            Path(a["ticket"]["work_tree"], "score.txt").write_text("80\n")
+            budget = json.loads((camp / "budget.json").read_text())
+            budget["attempts"][tid] = True
+            budget["attempt_count"] = len(budget["attempts"])
+            write_json(camp / "budget.json", budget)
+            b = claim_continuous_lane_ticket(camp, "L_b")
+            Path(b["ticket"]["work_tree"], "score.txt").write_text("70\n")
+            resumed = mark_measure_budget_started(camp, tid)
+            self.assertTrue(resumed["ok"], resumed)
+            self.assertFalse(resumed.get("charged"))
+            served = serve_continuous_lane_ticket(camp, tid)
+            self.assertTrue(served["ok"], served)
+            self.assertEqual(served["ticket"]["status"], "queued_merge")
+            budget_after = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget_after["attempt_count"], 1)
+
     def test_cancel_wins_over_serve_before_charge(self) -> None:
         """Cancel after serve's unlocked read → no resurrect, attempt_count 0."""
         import inferrsi.harness.continuous_lane.primitives as prim
