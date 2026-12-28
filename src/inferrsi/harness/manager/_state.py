@@ -20,7 +20,7 @@ from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _l1_timing as timing
 from ..evaluator import _screening, reference_guard
-from ..evaluator.service_evidence import service_round_choice
+from ..evaluator.service_evidence import service_final_source, service_round_choice
 from ..executor import TaskProtocolError, _service_snapshot_git, candidates
 from ..executor._ordinary import validate_frozen_files
 from ..indexer import find as indexer_find
@@ -37,7 +37,7 @@ from . import _async_round as async_round
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
 from . import _direction_policy as direction_policy
-from . import _l1_manifest, _round_worker
+from . import _l1_manifest, _round_worker, _service_controller
 from . import _l1_round as l1_round
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
@@ -3077,7 +3077,7 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
         **{k: plan[k] for k in ("baseline_rule", "s4_policy") if k in plan},
         "planned_rounds": plan["round_limit"],
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
-        "selected_candidate": state["best"],
+        "selected_candidate": (state["final"] or {}).get("selected_at_final", state["best"]),
         "selection": plan["selection"],
         **_service_final_view(state, stage),
         "final_attempts": _service_final_attempts(state),
@@ -3783,6 +3783,8 @@ def service_command(root, request, *, ranking_policy_for=None):
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
         _, live_control = _control(root)
+        dispatch = _service_controller.admission(root, live_control, request)
+        target = dispatch.get("target") if dispatch else None
         live_pending = async_round.live_async_pending(root, live_control)
         if live_pending and not (
             getattr(request, "cancel_static_check", None)
@@ -4149,6 +4151,13 @@ def service_command(root, request, *, ranking_policy_for=None):
             if end_search:
                 admission = admission or "search_ended"
             selected = state["best"]
+            if target is not None:
+                selected = service_final_source(
+                    root, plan, state, target["attempt_id"], target,
+                    operator=stages.operator_verifier(plan),
+                )
+                if not selected:
+                    raise ValueError("target_changed")
             source = (
                 service_io.safe_path(root, selected["path"])
                 if selected
@@ -4167,15 +4176,16 @@ def service_command(root, request, *, ranking_policy_for=None):
         directory = service_io.safe_path(root, relative)
         # Timed admission counts input preparation against the search budget, but
         # must not publish an attempt directory before the last budget check.
+        controlled_round = kind == "round" and dispatch is not None
         prepared = (
             Path(scratch.enter_context(TemporaryDirectory(prefix=".admission-", dir=root)))
             / directory.name
-            if timeout else directory
+            if timeout or controlled_round else directory
         )
         prepared.mkdir(parents=True)
         protocol_path = "frozen/protocol" if transition else state["protocol_path"]
-        if kind == "final" and state["best"] is not None:
-            protocol_path = state["best"]["protocol_path"]
+        if kind == "final" and selected is not None:
+            protocol_path = selected["protocol_path"]
         if repaired_protocol:
             candidates.retain(repaired_protocol, prepared / "protocol", fingerprint=False)
             protocol_path = relative + "/protocol"
@@ -4205,6 +4215,11 @@ def service_command(root, request, *, ranking_policy_for=None):
                 if executor.service_revision(source, plan["candidate_includes"]) != commit:
                     raise ValueError("Candidate revision changed while retaining inputs")
                 source_repo = str(source)
+            if controlled_round:
+                if snapshot_id is None:
+                    raise ValueError("missing_candidate_snapshot")
+                if snapshot_id in dispatch["excluded_snapshots"]:
+                    raise ValueError("snapshot_already_measured")
         elif kind == "final" and selected:
             source_repo = selected.get("source_repo")
         else:
@@ -4235,6 +4250,11 @@ def service_command(root, request, *, ranking_policy_for=None):
             "contexts": list(state["contexts"]),
             "admission_failure": admission,
         }
+        if getattr(request, "dispatch_id", None) is not None:
+            pending["dispatch_id"] = request.dispatch_id
+        if kind == "final" and target is not None:
+            pending["source_attempt_id"] = selected["attempt_id"]
+            pending["selected_at_final"] = selected
         if refs is not None:
             pending["knowledge_refs"] = refs
         pending.update(stages.binding(state, plan))
@@ -4255,9 +4275,11 @@ def service_command(root, request, *, ranking_policy_for=None):
             needed = timeout + (transition["first_round_timeout_seconds"] if transition else 0)
             if remaining < needed:
                 raise ValueError("Insufficient search time at stage admission")
+        if timeout or controlled_round:
             directory.parent.mkdir(parents=True, exist_ok=True)
             prepared.rename(directory)
             scratch.close()
+        if timeout:
             pending["stage_timeout_seconds"] = timeout
             pending["evaluation_deadline"] = min(search_end, pending["started_at"] + timeout)
         if transition:
@@ -4297,8 +4319,9 @@ def service_command(root, request, *, ranking_policy_for=None):
             pending.update(diagnosis)
             if state.get("reference_guard_state") is not None:
                 pending["reference_guard_before"] = dict(state["reference_guard_state"])
-            if async_mode:
+            if async_mode or controlled_round:
                 pending["snapshot_id"] = snapshot_id
+            if async_mode:
                 pending["async_round"] = True
                 pending["caller_lock_path"] = f"{relative}/{_round_worker.LOCK}"
                 pending.setdefault("evaluation_deadline", _service_deadline(state) - reserve)

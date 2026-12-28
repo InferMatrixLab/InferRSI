@@ -251,9 +251,18 @@ def collect_settlement(root: Path, request: dict | None = None) -> dict:
     return _collect(root, request)[1]
 
 
-def _classification_receipt(root: Path, indexed: dict, rule: dict) -> dict | None:
+def _multistage_pass(root: Path, row: dict) -> dict | None:
     from ...evaluator.screening_replay import replay_screening_attempt_evidence
 
+    verified = replay_screening_attempt_evidence(root, row["path"])
+    if (verified.get("status") == "verified" and verified.get("level") == "multistage"
+            and verified.get("attempt_id") == row["attempt_id"]
+            and verified.get("verdict") == "PASS"):
+        return verified
+    return None
+
+
+def _classification_receipt(root: Path, indexed: dict, rule: dict) -> dict | None:
     if (indexed.get("status") != "observed" or not indexed.get("binding")
             or len(indexed["records"]) != 1 or indexed["gaps"]):
         return None
@@ -264,10 +273,7 @@ def _classification_receipt(root: Path, indexed: dict, rule: dict) -> dict | Non
             or domain.get("protocol_path") != row.get("protocol_path")
             or content(domain.get("conditions")) != content(row.get("conditions"))):
         return None
-    verified = replay_screening_attempt_evidence(root, row["path"])
-    if (verified.get("status") != "verified" or verified.get("level") != "multistage"
-            or verified.get("attempt_id") != row["attempt_id"]
-            or verified.get("verdict") != "PASS"):
+    if not (verified := _multistage_pass(root, row)):
         return None
     buckets = (verified.get("l1_plan") or {}).get("matched_buckets", [])
     if len(buckets) != 1:
@@ -332,3 +338,19 @@ def collect_settlements(inputs: list[tuple[Path | None, dict | None]], *,
         if sessions[key]["status"] != "observed":
             sessions[key]["request_indices"] = positions
     return {"version": 1, "sessions": list(sessions.values())}
+
+
+def multistage_candidates(root: Path, index: dict):
+    """Replay accepted rounds independently of the session's exact local ranking."""
+    for row in index["records"]:
+        if not row["current_eligible"]:
+            continue
+        check = _multistage_pass(root, row)
+        if check and check["allow_downstream"] and check["recorded_verdict"] == "PASS":
+            yield {
+                **fields(row, "candidate_id", "attempt_id", "revision", "round_number",
+                         "reference_epoch", "protocol_path"),
+                **fields(index, "session_id", "protocol_id"),
+                **fields(check, "snapshot_id"),
+                "values": row["execution"]["measurements"]["values"],
+            }
