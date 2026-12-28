@@ -7,7 +7,6 @@ import json
 import math
 import os
 import urllib.request
-import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
@@ -213,6 +212,36 @@ def _summarize_dev_baseline(report: Mapping) -> dict:
     }
 
 
+def _evolver_usage(usage: object) -> dict[str, int] | None:
+    if usage is None:
+        return None
+    if not isinstance(usage, dict):
+        raise ValueError("Invalid provider usage")
+    for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        if key == "total_tokens" and key not in usage:
+            continue
+        count = usage.get(key)
+        if type(count) is not int or count < 0:
+            raise ValueError(f"Invalid provider usage: {key}")
+    return {"input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"]}
+
+
+def _check_proposal_json(value: object, depth: int = 0) -> None:
+    """Check persistence limits before passing provider-controlled JSON to Harness."""
+    if isinstance(value, (dict, list)):
+        if depth > 128:
+            raise ValueError("Proposal nesting exceeds 128")
+        if isinstance(value, dict):
+            for key in value:
+                key.encode("utf-8")
+        for child in value.values() if isinstance(value, dict) else value:
+            _check_proposal_json(child, depth + 1)
+    elif isinstance(value, str):
+        value.encode("utf-8")
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("Non-finite proposal number")
+
+
 def make_openai_compatible_provider(
     *,
     base_url: str,
@@ -293,23 +322,34 @@ def make_openai_compatible_provider(
             request, timeout=timeout_seconds, direct_only=direct_only,
         ) as response:
             raw = json.loads(response.read().decode("utf-8"))
-        choice = raw["choices"][0]["message"]["content"]
-        proposal = json.loads(choice)
-        raw_usage = raw.get("usage")
-        usage = None
-        if isinstance(raw_usage, dict):
-            prompt_tokens = raw_usage.get("prompt_tokens")
-            completion_tokens = raw_usage.get("completion_tokens")
-            if type(prompt_tokens) is int and type(completion_tokens) is int:
-                usage = {"input_tokens": prompt_tokens, "output_tokens": completion_tokens}
-        session_id = str(raw.get("id") or f"llm-{uuid.uuid4().hex[:12]}")
+        if not isinstance(raw, dict):
+            raise ValueError("Expected a provider response object")
+        session_id = raw.get("id")
+        if not isinstance(session_id, str) or not session_id.strip() or len(session_id) > 16384:
+            raise ValueError("Invalid provider response id")
+        session_id.encode("utf-8")
+        usage = _evolver_usage(raw.get("usage"))
+        receipt = {"job_id": job_id, "response_id": session_id, "model": model}
+
+        # A confirmed, billed completion can still contain an unusable proposal.
+        native_receipt = receipt.copy()
+        try:
+            proposal = json.loads(raw["choices"][0]["message"]["content"])
+            if not isinstance(proposal, dict):
+                raise ValueError("Expected a proposal object")
+            _check_proposal_json(proposal)
+        except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
+            if usage is None:
+                raise
+            proposal = None
+            native_receipt["proposal_parse_error"] = type(exc).__name__
         return {
             "job_id": job_id,
             "host": "openai_compatible",
             "session_id": session_id,
             "state": "completed",
-            "creation_receipt": {"job_id": job_id, "response_id": session_id, "model": model},
-            "native_receipt": {"job_id": job_id, "response_id": session_id, "model": model},
+            "creation_receipt": receipt,
+            "native_receipt": native_receipt,
             "usage": usage,
             "budget_units_used": fixed_units,
             "proposal": proposal,
