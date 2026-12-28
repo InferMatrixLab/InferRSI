@@ -1,11 +1,13 @@
+import io
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
 from inferrsi.apps.cli import main
-from inferrsi.apps.host.targets.history import research_history
+from inferrsi.apps.host.targets.history import report_bytes, research_history
 
 
 def git(repo, *args, date="2026-01-01T00:00:00+0000"):
@@ -321,24 +323,44 @@ def test_new_report_does_not_overwrite_diagnosis(repo, tmp_path):
 
 
 def test_real_cli_entrypoint_matches_python(repo, tmp_path):
-    import sys
-
     output = tmp_path / "report.json"
     result = subprocess.run([
         sys.executable, "-m", "inferrsi", "research", "history", "--repo", str(repo),
         "--query", "cache", "--path", "src", "--topic", "allocation=allocation|allocator",
-        "--limit", "2", "--output", str(output), "--json",
-    ], capture_output=True, text=True, check=False)
+        "--limit", "2", "--max-bytes", "4096", "--output", str(output), "--json",
+    ], capture_output=True, check=False)
     assert result.returncode == 0, result.stderr
     report = json.loads(result.stdout)
     assert report == research_history(repo, query="cache", paths=["src"],
-                                     topics={"allocation": "allocation|allocator"}, limit=2)
-    assert result.stdout.encode() == output.read_bytes()
+                                     topics={"allocation": "allocation|allocator"}, limit=2,
+                                     max_bytes=4096)
+    assert result.stdout == output.read_bytes()
+    assert len(result.stdout) <= 4096
     if os.name != "nt":
         assert output.stat().st_mode & 0o077 == 0
     print(json.dumps({"synthetic_cli": "ok", "status": report["status"],
                       "visited_commits": report["scan"]["visited_commits"],
                       "candidate_items": len(report["items"])}))
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_cli_stdout_preserves_canonical_bytes_with_text_newline_translation(
+    repo, tmp_path, monkeypatch, newline,
+):
+    commit(repo, "src/unicode.py", "cache = 1\n", "cache 字符\n\n" + "x" * 2048)
+    max_bytes = len(report_bytes(research_history(repo, query="cache")))
+    output = tmp_path / "report.json"
+    raw = io.BytesIO()
+    with io.TextIOWrapper(raw, encoding="utf-8", newline=newline) as stream:
+        with monkeypatch.context() as patch:
+            patch.setattr(sys, "stdout", stream)
+            assert main(["research", "history", "--repo", str(repo), "--query", "cache",
+                         "--max-bytes", str(max_bytes), "--output", str(output)]) == 0
+        stream.flush()
+        stdout = raw.getvalue()
+    assert stdout == output.read_bytes()
+    assert stdout == report_bytes(research_history(repo, query="cache", max_bytes=max_bytes))
+    assert len(stdout) <= max_bytes
 
 
 def test_invalid_filename_is_not_silently_replaced():

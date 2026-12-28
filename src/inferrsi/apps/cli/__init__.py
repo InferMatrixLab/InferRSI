@@ -1219,7 +1219,10 @@ def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_
             from ..host.targets.history import report_bytes
             from .research import report
 
-            print(report_bytes(report(args)).decode("utf-8"), end="")
+            raw = report_bytes(report(args))
+            sys.stdout.flush()
+            sys.stdout.buffer.write(raw)
+            sys.stdout.buffer.flush()
             return 0
         if args.command == "corsi":
             from .corsi import dispatch
