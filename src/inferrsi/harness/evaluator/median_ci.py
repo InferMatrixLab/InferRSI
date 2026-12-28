@@ -73,7 +73,10 @@ def verify(rates, policy):
     target = policy["ci_half_width_pct"]
     if len(rates) > policy["max_pilots"]:
         raise ValueError("Measurement budget exceeded")
-    if any(interval(rates[:n], target)["converged"] for n in range(MIN_WAVES, len(rates))):
+    minimum = policy.get("minimum_waves", MIN_WAVES)
+    if len(rates) < minimum and "minimum_waves" in policy:
+        raise ValueError("Missing required measurement waves")
+    if any(interval(rates[:n], target)["converged"] for n in range(minimum, len(rates))):
         raise ValueError("Extra measurements after convergence")
     result = interval(rates, target)
     if not result["converged"]:

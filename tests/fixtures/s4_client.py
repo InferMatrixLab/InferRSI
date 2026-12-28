@@ -18,6 +18,7 @@ decode_pair = Barrier(2, timeout=3)
 
 
 def send(request, top_k, emit):
+    started = time.monotonic()
     connection = HTTPConnection(endpoint.hostname, endpoint.port, timeout=3)
     request_id = uuid4().hex
     try:
@@ -29,7 +30,7 @@ def send(request, top_k, emit):
     if latency == 61:
         payload["binding"]["service_id"] = "another-service"
     if latency == 100:
-        time.sleep(0.008)
+        time.sleep(max(0, 0.014 - (time.monotonic() - started)))
     if latency == 500:
         time.sleep(0.060)
     if latency in (70, 71) and "measure-004" in os.environ["INFERRSI_S4_CONTEXT"]:
@@ -47,6 +48,8 @@ def send(request, top_k, emit):
         "input_tokens": request.input_tokens - int(latency == 60),
         "top_k": top_k,
         "cached_tokens": request.prefix_tokens if request.kind == "P" else 0,
+        **({"media": request.media, "media_tokens": 64, "media_owner": request.ordinal}
+           if request.media else {}),
         "chunks": 2,
         "kv_tokens": request.input_tokens,
         "overlap_steps": 4,

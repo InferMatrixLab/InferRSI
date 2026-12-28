@@ -8,7 +8,7 @@ from statistics import mean, median
 from ..records import service_io
 from . import _s4_matrix as matrix
 from . import _s4_precision as precision
-from . import median_ci
+from . import median_ci, mixed
 from .service import (
     service_assessment,
     service_client_completed,
@@ -16,33 +16,66 @@ from .service import (
     service_metric_change,
 )
 
+BASELINE_RULE = "paired-service/v1"
+
+
+def request_level(sampling):
+    """Both clients with private output samples require isolation and exact Box counts."""
+    return "s4" in sampling or "request_profile" in sampling
+
+
+def request_count(sampling, document):
+    if "request_profile" in sampling:
+        ids = document.get("request_ids")
+        return len(ids) if isinstance(ids, list) else None
+    summary = document.get("s4")
+    return summary.get("requests") if isinstance(summary, dict) else None
+
 
 def mode(settings, level, *, new_campaign=False):
     """Select the terminal service stage from the frozen screening level."""
     sampling = settings["sampling"]
     configured = "s4" in sampling
     if level != "multistage":
-        if configured or "mixed_review" in sampling:
+        if request_level(sampling) or "mixed_review" in sampling:
             raise ValueError("S4 requires --multistage")
         return None
     if new_campaign:
-        task = "mixed_review" in sampling or settings.get("verify_cold_operator") is True
+        if "mixed_review" in sampling:
+            raise ValueError("New multistage sessions do not accept sampling.mixed_review")
+        task = settings.get("verify_cold_operator") is True
         selected = sampling.get("s4_mode", "task" if task else "matrix")
         if selected == "matrix" and not configured:
             raise ValueError("Multistage requires a sampling.s4 matrix or explicit "
                              "sampling.s4_mode='task' for a task-owned workload")
-        if selected not in ("matrix", "task") or (selected == "task" and configured):
+        if (selected not in ("matrix", "task") or (selected == "task" and configured)
+                or (selected == "matrix" and "request_profile" in sampling)):
             raise ValueError("Incompatible sampling.s4_mode and S4 matrix")
+        if "kl_limits" in sampling:
+            if "request_profile" not in sampling:
+                raise ValueError("Task KL limits require sampling.request_profile")
+            mixed.validate_kl_limits(sampling["kl_limits"])
+        if selected == "task" and "request_profile" not in sampling and any(
+            "bucket_regression_pct" in obj for obj in settings["objectives"]
+        ):
+            raise ValueError("Task bucket limits require sampling.request_profile")
+        if ("request_profile" in sampling or sampling.get("s4", {}).get("top_k")) and (
+            sampling["baseline"]["repetitions"] < 2
+        ):
+            raise ValueError("Top-5 calibration needs at least two baseline waves")
     return "matrix" if configured else "task"
 
 
 def sampling_policy(plan, role, stage_id=None):
+    if "baseline_rule" in plan and plan["baseline_rule"] != BASELINE_RULE:
+        raise ValueError("Unknown multistage sampling protocol")
     policy = matrix.frozen_policy(plan, stage_id)
     if not policy or policy["sampling"] == "fixed":
         return None
     return {
         "ci_half_width_pct": policy["ci_half_width_pct"],
         "max_pilots": plan["evaluation_settings"]["sampling"][role]["repetitions"],
+        **({"minimum_waves": policy["minimum_waves"]} if "minimum_waves" in policy else {}),
     }
 
 
@@ -67,8 +100,8 @@ def stop_assessment(summary):
 
 def exhausted(settings, binding, docs, policy):
     if len(docs) != policy["max_pilots"]:
-        raise ValueError("Adaptive matrix stopped before exhausting its budget")
-    if matrix.builtin(settings):
+        raise ValueError("Adaptive measurement stopped before exhausting its budget")
+    if "s4" in settings["sampling"] and matrix.builtin(settings):
         quality = quality_result(settings, binding, docs)
         if quality["violations"]:
             return service_assessment(
@@ -80,7 +113,8 @@ def exhausted(settings, binding, docs, policy):
 
 
 def context(
-    root, directory, settings, attempt, binding, previous, *, controlled, final_baseline=None
+    root, directory, settings, attempt, binding, previous, *, controlled, final_baseline=None,
+    calibration=False,
 ):
     """Anchor precision to the initial run and performance to the comparison parent."""
     config = settings["sampling"]["s4"]
@@ -125,6 +159,7 @@ def context(
         "repetitions": settings["sampling"][attempt["role"]]["repetitions"],
         "candidate": candidate,
         "binding_quality": matrix.builtin(settings),
+        "calibration": calibration,
         "enforce": (
             controlled and candidate and matrix.builtin(settings) and config["stop"] == "enforce"
         ),
@@ -372,10 +407,11 @@ class Measurement:
             if len(sample) != request.output_tokens:
                 raise ValueError("Incomplete S4 sample")
             reference = self.scope["reference"]
+            base = reference[str(index)] if reference else sample
             self.comparisons[index] = precision.compare(
                 self.config,
                 sample,
-                reference[str(index)] if reference else sample,
+                None if self.scope.get("calibration") else base,
                 binding=self.scope["binding_quality"],
             )
         self.request_ids.add(physical)
@@ -569,8 +605,30 @@ def verify(scope, doc, request_ids):
 def converged(scope, document, rates, policy):
     if policy is None:
         return False
-    rates.append(document["scenarios"][scope["scenario"]["id"]][matrix.GEOMEAN_RATE])
-    return median_ci.interval(rates, policy["ci_half_width_pct"])["converged"]
+    primary = next(obj for obj in scope["objectives"] if obj["id"] == scope["ranking"][0])
+    rates.append(service_measurement_metric(primary, document["scenarios"][primary["scenario"]]))
+    return (len(rates) >= policy.get("minimum_waves", median_ci.MIN_WAVES)
+            and median_ci.interval(rates, policy["ci_half_width_pct"])["converged"])
+
+
+def check_windows(directory, execution, sampling):
+    """Account for every measured and warmup process, including hidden trailing waves."""
+    for prefix in ("warmup-", "measure-"):
+        names = [s["id"] for s in execution["steps"] if s["id"].startswith(prefix)]
+        count = sampling["warmups"] if prefix == "warmup-" else len(names)
+        if (names != [f"{prefix}{i + 1:03d}" for i in range(count)]
+                or {p.name for p in (directory / "execution").glob(prefix + "*")} != set(names)):
+            raise ValueError("Missing or extra S4 measurement or warmup")
+
+
+def verify_client(directory, step, doc, cwd):
+    path = service_io.safe_path(directory, f"execution/{step['id']}/execution.json")
+    process = service_io.read(path)
+    if (step["status"] != "completed" or not service_io.same_json(step["result"], doc)
+            or not service_client_completed(step, process)
+            or process["result_path"] != str(path.with_name("result.json"))
+            or (cwd is not None and process["cwd"] != str(cwd))):
+        raise ValueError("Unverified S4 client process")
 
 
 def replay_measurements(root, directory, settings, record, receipt, *, policy=None):
@@ -579,25 +637,31 @@ def replay_measurements(root, directory, settings, record, receipt, *, policy=No
     repetitions = settings["sampling"][record["role"]]["repetitions"]
     measured = [s for s in execution["steps"] if s["id"].startswith("measure-")]
     count = execution.get("s4_stop", {}).get("repetition", len(measured) if policy else repetitions)
-    if (execution.get("client_cleanup_verified") is not True
+    sampling = settings["sampling"]
+    private = request_level(sampling)
+    if ((private and execution.get("client_cleanup_verified") is not True)
             or type(count) is not int or not 1 <= count <= repetitions or len(measured) != count):
         raise ValueError("Unverified S4 client or repetition count")
-    protocol = service_io.safe_path(root, record.get("protocol_path", "frozen/protocol"))
+    cwd = None
+    if private:
+        cwd = service_io.safe_path(root, record.get("protocol_path", "frozen/protocol"))
+    elif record["kind"] == "baseline_launch":
+        cwd = directory / "workspace"
     docs, request_ids = [], set()
     for i, step in enumerate(measured, 1):
         name = f"measure-{i:03d}"
         doc = receipt(name)
-        path = service_io.safe_path(directory, f"execution/{name}/execution.json")
-        process = service_io.read(path)
-        if (step["id"] != name or step["result"] != doc
-                or process["cwd"] != str(protocol)
-                or process["result_path"] != str(path.with_name("result.json"))
-                or not service_client_completed(step, process)):
-            raise ValueError("Unverified S4 measurement process")
+        if step["id"] != name:
+            raise ValueError("Missing or reordered S4 measurement")
+        verify_client(directory, step, doc, cwd)
+        if "s4" not in sampling:
+            docs.append(doc)
+            continue
         scope = context(
             root, directory, settings, record, execution["binding"], docs,
             controlled=controlled(record, execution),
             final_baseline=execution.get("final_baseline"),
+            calibration=execution.get("s4_calibration", False),
         )
         summary = verify(scope, doc, request_ids)
         if summary["interrupted"]:
@@ -620,19 +684,24 @@ def replay_measurements(root, directory, settings, record, receipt, *, policy=No
     return docs
 
 
-def quality_result(settings, binding, documents):
+def quality_result(settings, binding, documents, *, review=None):
     expected = settings["quality"]
-    if not documents or any(
-        not doc["s4"]["complete"]
-        or doc["s4"]["interrupted"]
-        or doc["s4"]["samples"] != expected["samples"]
-        or doc["binding"] != binding
-        for doc in documents
-    ):
+    if not documents or any(doc["binding"] != binding for doc in documents):
         raise ValueError("Incomplete S4 quality evidence")
+    violations = int((review or {}).get("review_required", False))
+    if "request_profile" in settings["sampling"]:
+        if review is None:
+            raise ValueError("Missing S4 task review")
+    else:
+        for doc in documents:
+            wave = doc["s4"]
+            if (not wave["complete"] or wave["interrupted"]
+                    or wave["samples"] != expected["samples"]):
+                raise ValueError("Incomplete S4 quality evidence")
+            violations += wave["violations"]
     return {
         "binding": binding,
         "status": "completed",
         **{key: expected[key] for key in ("dataset", "scorer", "samples", "unit")},
-        "violations": sum(doc["s4"]["violations"] for doc in documents),
+        "violations": violations,
     }

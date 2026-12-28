@@ -198,6 +198,12 @@ def _wave(document, ids, binding, workload, *, allow_extra):
     observed = geomean_rate({case.kind: scenario[case.kind]["e2e"] for case in cases})
     if not finite_number(rate) or rate <= 0 or not math.isclose(rate, observed):
         raise ValueError("Invalid mixed rate")
+    samples, excess = request_samples(cases, rows, ids, allow_extra=allow_extra)
+    return rate, samples, excess
+
+
+def request_samples(cases, rows, ids, *, allow_extra):
+    """Validate task rows before comparing the selected outputs across activations."""
     samples, excess = {}, 0
     for case, row in zip(cases, rows, strict=True):
         key = row["request_id"]
@@ -223,7 +229,7 @@ def _wave(document, ids, binding, workload, *, allow_extra):
             excess += sum(errors)
     if len(samples) != len(cases):
         check_selection(cases, list(map(int, samples)))
-    return rate, samples, excess
+    return samples, excess
 
 
 def _compare(reference, wave, *, track_divergence=False):
@@ -364,22 +370,8 @@ def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=Fal
             raise median_ci.Unconverged(median_ci.interval(rates, policy.ci_half_width_pct))
         raise ValueError("INCONCLUSIVE: mixed pilots did not stabilize within budget")
 
-    # Clients need the anchor IDs before the performance window stabilizes.
-    reference = waves[0]
-    comparisons = [_compare(reference, wave) for wave in waves[1:]]
-    overlaps = [c["overlap"] for c in comparisons]
-    average = mean(overlaps)
-    if average <= 0:
-        raise ValueError("INCONCLUSIVE: no baseline top-5 agreement")
-    pilot_kl = None
-    if kl_limits is None:
-        pilot_kl = [_wave_kl(reference, wave, c["compared"])
-                    for wave, c in zip(waves[1:], comparisons, strict=True)]
-        kl_limits = _pilot_limits(pilot_kl)
     return {
         "schema": policy.schema,
-        "kl_limits": kl_limits,
-        "pilot_kl": pilot_kl,
         "pilot_binding": pilot_binding,
         "workload": workload,
         "workload_sha256": workload_sha256,
@@ -388,15 +380,42 @@ def calibrate(next_wave, *, workload_sha256, policy=Policy(), accuracy_first=Fal
         **schedule,
         "pilot_rates": rates,
         "mass_excess_steps": excess,
-        "reference": {
-            k: [[chosen, [[i, scores[i]] for i in sorted(scores)]] for chosen, scores, _ in steps]
-            for k, steps in reference.items()
-        },
+        **calibrate_outputs(waves, policy.top5_coefficient, kl=True, kl_limits=kl_limits),
+    }
+
+
+def calibrate_outputs(waves, coefficient, *, kl=False, kl_limits=None):
+    """Compare the fixed window to its first wave without scoring the anchor against itself."""
+    if len(waves) < 2:
+        raise ValueError("Calibration requires a reference and an independent observation")
+    reference = waves[0]
+    comparisons = [_compare(reference, wave) for wave in waves[1:]]
+    overlaps = [c["overlap"] for c in comparisons]
+    average = mean(overlaps)
+    if average <= 0:
+        raise ValueError("INCONCLUSIVE: no baseline top-5 agreement")
+    result = {
+        "reference": reference,
         "retained_tokens": sum(map(len, reference.values())),
         "overlaps": overlaps,
         "mean_overlap": average,
-        "threshold": average * policy.top5_coefficient,
+        "threshold": average * coefficient,
     }
+    if kl:
+        pilot_kl = None
+        if kl_limits is None:
+            pilot_kl = [_wave_kl(reference, wave, c["compared"])
+                        for wave, c in zip(waves[1:], comparisons, strict=True)]
+            kl_limits = _pilot_limits(pilot_kl)
+        result.update(kl_limits=kl_limits, pilot_kl=pilot_kl, reference={
+            k: [[chosen, [[i, scores[i]] for i in sorted(scores)]] for chosen, scores, _ in steps]
+            for k, steps in reference.items()
+        })
+    return result
+
+
+def kl_reference(reference):
+    return {k: [_prediction(step)[0] for step in steps] for k, steps in reference.items()}
 
 
 def review_prefixes(prefixes, outputs):
@@ -476,7 +495,7 @@ def validate_plan(plan):
         elif (not isinstance(pilots, list) or len(pilots) != len(overlaps)
               or not same_json(_pilot_limits(pilots), plan["kl_limits"])):
             raise ValueError("Mixed KL limits differ from calibration evidence")
-        return {k: [_prediction(step)[0] for step in steps] for k, steps in reference.items()}
+        return kl_reference(reference)
     prefixes = plan["prefixes"]
     if (
         prefixes.keys() != reference.keys()
@@ -570,22 +589,28 @@ def review_window(plan, waves):
     if not waves or (not adaptive(plan) and len(waves) != plan["sampling"]["repetitions"]):
         raise ValueError("Wrong mixed repetition count")
     kl = plan["schema"] == KL_SCHEMA
-    ids, comparisons, samples, excess, rates = set(), [], [], [], []
+    ids, samples, excess, rates = set(), [], [], []
     for doc in waves:
         rate, sample, errors = _wave(
             doc, ids, waves[0]["binding"], plan["workload"], allow_extra=kl
         )
-        comparisons.append(_compare(reference, sample, track_divergence=kl))
         samples.append(sample)
         excess.append(errors)
         rates.append(rate)
-    below = [i for i, c in enumerate(comparisons, 1) if c["overlap"] < plan["threshold"]]
-    alert = 2 * len(below) >= len(waves)
-    report = {
+    return {
         "rates": rates,
         "median": median(rates),
         **({"median_ci": median_ci.verify(rates, plan["policy"])} if adaptive(plan) else {}),
         "spread_pct": _spread(rates),
+        **review_outputs(plan, reference, samples, excess, kl=kl),
+    }
+
+
+def review_outputs(plan, reference, samples, excess, *, kl):
+    comparisons = [_compare(reference, sample, track_divergence=kl) for sample in samples]
+    below = [i for i, c in enumerate(comparisons, 1) if c["overlap"] < plan["threshold"]]
+    alert = 2 * len(below) >= len(samples)
+    report = {
         "threshold": plan["threshold"],
         "comparisons": comparisons,
         "below_threshold": below,

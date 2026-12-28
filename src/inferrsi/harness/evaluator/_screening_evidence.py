@@ -85,7 +85,7 @@ def service_incomplete(root, record, task_checks=None):
                 return result
 
             evidence = receipt("quality")
-            if execution.get("s4_mode") == "matrix" and evidence.get("scorer") == "s4-v1":
+            if evidence.get("scorer") == "s4-v1":
                 evidence = receipt("screening_checks")
             assessment = {**assessment, "screening_checks": evidence.get("screening_checks")}
         except (OSError, ValueError, KeyError, TypeError, RecursionError):

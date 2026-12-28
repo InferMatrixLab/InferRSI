@@ -281,7 +281,7 @@ def run_session(
                 settings = prepare_service(
                     root, request, require_reference_guard=request.evaluation_mode is None,
                     review_targets=partial(
-                        review_service_targets, request.target_review,
+                        review_service_targets, request.target_review, defer=request.multistage,
                         python=request.python, evaluation_prefix=evaluation_prefix,
                     ),
                 )

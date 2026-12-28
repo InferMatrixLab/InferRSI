@@ -4,6 +4,7 @@ import json
 import math
 from random import Random
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 
@@ -23,7 +24,7 @@ from inferrsi.harness.manager.stream_pool.settlement import collect_settlement
 from tests.fixtures.service_reuse import call, settings
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.fixtures.serving_comparison import create_plan
-from tests.harness.test_s4 import start, submit
+from tests.harness.test_s4 import start, submit, task_profile
 
 CORPUS = "a" * 64
 CASES = _s4_matrix.matrix("mixed")
@@ -481,7 +482,7 @@ def test_incomplete_kl_pilots_are_diagnostic_only_for_business_quality(tmp_path,
 
 
 @pytest.mark.parametrize("fault", ["legacy", "different_limits", None])
-def test_new_campaign_validates_mixed_formal_stage_at_freeze(campaign, fault):
+def test_new_campaign_rejects_mixed_review_in_formal_stage(campaign, fault):
     from tests.apps.test_staged_evaluation import configure as configure_stages
 
     configure_stages(campaign, limit=2, boundaries=(1,))
@@ -505,18 +506,16 @@ def test_new_campaign_validates_mixed_formal_stage_at_freeze(campaign, fault):
         evaluation_config=path, repo=campaign["repo"], protocol=protocol, multistage=True,
         instructions=path.parent / "TASK.md", include=["engine.py"], rounds=2,
     )
-    if fault:
-        with pytest.raises(ValueError, match="mixed KL calibration|baseline changed"):
-            prepare_service(campaign["root"], args)
-        assert not campaign["root"].exists()
-    else:
-        prepared = prepare_service(campaign["root"], args)
-        assert prepared["stage_transitions"][0]["settings"] == formal
+    with pytest.raises(ValueError, match="mixed_review|mixed KL calibration"):
+        prepare_service(campaign["root"], args)
+    assert not campaign["root"].exists()
 
 
-def test_single_sample_comparison_rejects_kl_window_gate_before_dispatch(tmp_path):
+@pytest.mark.parametrize("paired", [False, True])
+def test_single_sample_comparison_rejects_kl_before_dispatch(tmp_path, campaign, paired):
     plan = create_plan(tmp_path / "fixture")
-    plan["evaluation_settings"] = configuration(tmp_path, calibrate())
+    plan["evaluation_settings"] = (task_profile(campaign, 3, "mixed", False) if paired
+                                   else configuration(tmp_path, calibrate()))
     with pytest.raises(ComparisonError, match="window"):
         validate_comparison_plan(plan)
     plan["evaluation_settings"]["quality"] = settings()["quality"]
@@ -663,7 +662,14 @@ if phase in ("measure", "quality"):
                    samples=32, unit="%", quality=80 if config["a"] == 80 else 100)
     write(result_path, doc)
 """)
-    start(campaign, config)
+    with pytest.raises(ValueError, match="mixed_review"):
+        s4.mode(config, "multistage", new_campaign=True)
+    # Simulate admission before the paired protocol, then exercise unmodified legacy replay.
+    mode = s4.mode
+    with mock.patch.object(s4, "mode", side_effect=lambda *args, new_campaign=False: (
+        None if new_campaign else mode(*args)
+    )):
+        start(campaign, config)
     root = campaign["root"]
     gate, _ = task_intake.campaign_gate(root / "intake.json")
     description = gate["task_brief"]["quality_gate"]

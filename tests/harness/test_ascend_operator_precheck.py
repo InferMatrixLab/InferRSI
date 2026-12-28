@@ -580,6 +580,18 @@ def cold(campaign, tmp_path, monkeypatch, request):
     shutil.copyfile(Path(__file__).parents[1] / "fixtures/stream_pool/ascend_driver.py",
                     protocol / "cann.py")
     campaign["start"][campaign["start"].index("engine.py")] = "hotspot.cpp"
+    if "--multistage" in campaign["start"]:
+        from inferrsi.harness.executor import service_revision
+        from tests.fixtures.target_review import service_review
+
+        # The CPU driver returns two seconds on baseline and one on the candidate.
+        policy["objectives"][0]["gain_threshold"] = 1
+        revision = service_revision(campaign["repo"], ["hotspot.cpp"])
+        review = service_review(
+            campaign["root"], policy["conditions"], revision, policy, protocol,
+            python=sys.executable, evaluation_prefix=[], attainable_value=1,
+        )
+        campaign["start"].extend(["--target-review", review])
     campaign["config"].write_text(json.dumps(policy))
     if getattr(request, "param", None) == "deferred":
         call(campaign, "start")

@@ -59,7 +59,9 @@ NEW_H_CLOSURE = {
 # Importing execute_attempt in a fresh process is checked against the smaller H01/H02 set above.
 OPTIONAL_PROTOCOL_MODULES = {
     "inferrsi.harness.evaluator",
+    "inferrsi.harness.evaluator._paired_baseline",
     "inferrsi.harness.evaluator._s4_matrix",
+    "inferrsi.harness.evaluator._s4_review",
     "inferrsi.harness.evaluator._s4_precision",
     "inferrsi.harness.evaluator._screening_evidence",
     "inferrsi.harness.evaluator.measurement",
@@ -67,6 +69,7 @@ OPTIONAL_PROTOCOL_MODULES = {
     "inferrsi.harness.evaluator.mixed",
     "inferrsi.harness.evaluator.mixed_task",
     "inferrsi.harness.evaluator.project",
+    "inferrsi.harness.evaluator.project_objectives",
     "inferrsi.harness.evaluator.project_replay",
     "inferrsi.harness.evaluator.reference_guard",
     "inferrsi.harness.evaluator.s4",

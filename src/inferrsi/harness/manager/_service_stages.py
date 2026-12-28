@@ -1,10 +1,13 @@
 """Stage boundaries inside the existing service campaign lock and round ledger."""
 
+import time
+
 from .. import evaluator, executor
-from ..evaluator import _screening_evidence
+from ..evaluator import _paired_baseline, _s4_matrix, _screening_evidence, s4
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
 from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
 from ..records import service_io
+from ..records.atomic_json import atomic_write_json
 
 
 def operator_verifier(plan):
@@ -29,6 +32,45 @@ def execute_attempt(root, directory, plan, pending, deadline, **options):
                 root, plan, pending, options.get("managed_search"),
             )
     return executor.execute_service_attempt(root, directory, plan, pending, deadline, **options)
+
+
+def paired_baseline(root, directory, plan, pending, deadline):
+    """Re-use the normal attempt lifecycle, releasing the first owner before launching A2."""
+    deadline = min(deadline, pending["started_at"] + plan["evaluation_timeout_seconds"])
+    job = {**pending, "kind": "baseline_launch"}
+    advisory = None
+    if "mindie_screening" in plan["evaluation_settings"]:
+        from ..executor.serving import _mindie
+
+        advisory = _mindie.Attempt(root, plan, pending, None)
+    for launch in ("a1", "a2"):
+        child = service_io.safe_path(root, job["path"])
+        if launch == "a2":
+            # Recovery must never treat a clean A1 receipt as cleanup proof for an active A2.
+            atomic_write_json(directory / "execution/execution.json", {
+                "status": "running", "cleanup_verified": False,
+            })
+            child.mkdir()
+            run = execute_attempt(root, child, plan, job, deadline)
+        else:
+            first = run = execute_attempt(root, directory, plan, job, deadline, advisory=advisory)
+            atomic_write_json(directory / "execution/a1.json", first)
+        cleaned, valid = evaluator.service_reference_result(
+            root, child, plan, job, run, operator=operator_verifier(plan),
+        )
+        if not valid or run["assessment"]["verdict"] != "PASS":
+            return _paired_baseline.failed(first, run, launch, cleaned)
+        if launch == "a1":
+            if time.time() >= deadline:
+                return {**first, "measurements": None, "assessment": evaluator.service_assessment(
+                    "INCONCLUSIVE", "baseline_budget_exhausted",
+                )}
+            job = _paired_baseline.confirmation(job, evaluator.service_choice(job, first))
+    result = _paired_baseline.result(plan, first, run)
+    atomic_write_json(directory / "baseline.json", result["baseline"])
+    if advisory and result["assessment"]["verdict"] == "PASS":
+        advisory.finish(first, deadline)
+    return result
 
 
 def preparation_pending(root, attempt):
@@ -129,6 +171,9 @@ def append(root, plan, state, path):
     _check_reference_guard(plan, row["settings"])
     if plan.get("candidate_pre_check") == _screening_evidence.LEVEL:
         _screening_evidence.validate_stage(plan["evaluation_settings"], row["settings"])
+    if plan.get("baseline_rule"):
+        s4.mode(row["settings"], plan["candidate_pre_check"], new_campaign=True)
+        _s4_matrix.sampling_policy(row["settings"])
     ids = {r["stage_id"] for r in state["stage_transitions"]}
     ids.update(a["stage_id"] for a in state["attempts"])
     if row["stage_id"] in ids:
@@ -198,8 +243,6 @@ def report(plan, state, remaining):
 
 def references(root, plan, state, pending, *, deadline=None):
     """With no deadline, reconcile retained child runs only. Never launch on recovery."""
-    import time
-
     if pending.get("switch_target"):
         row = next_stage(state)
         plan = settings_for(root, plan, {**pending, "settings": row["settings"]})

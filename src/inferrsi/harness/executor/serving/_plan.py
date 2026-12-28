@@ -597,7 +597,7 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     validate_service_settings(
         settings, new_campaign=True, require_reference_guard=require_reference_guard,
     )
-    matrix = s4.mode(settings, level, new_campaign=True) == "matrix"
+    multistage = s4.mode(settings, level, new_campaign=True) is not None
     source, protocol = args.repo.resolve(), args.protocol.resolve()
     if args.repo.is_symlink() or args.protocol.is_symlink():
         raise ValueError("Project and protocol roots cannot be symbolic")
@@ -607,25 +607,20 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
 
     transitions = stages(settings, protocol, args.rounds)
     policies = {}
-    if matrix:
+    if multistage:
         initial = settings["staged_evaluation"]["initial_stage_id"] if transitions else "initial"
-        policies[initial] = _s4_matrix.freeze_policy(settings)
+        policies[initial] = _s4_matrix.sampling_policy(settings)
     for row in transitions:
         if level == _screening_evidence.LEVEL:
             _screening_evidence.validate_stage(settings, row["settings"])
-        if "mixed_review" in row["settings"]["sampling"]:
-            mixed_task.validate(row["settings"], new_campaign=True)
-            mixed_task.load(row["settings"], protocol)
-        if s4.mode(row["settings"], level, new_campaign=True) == "matrix":
-            policies[row["stage_id"]] = _s4_matrix.freeze_policy(row["settings"])
+        if s4.mode(row["settings"], level, new_campaign=True) is not None:
+            policies[row["stage_id"]] = _s4_matrix.sampling_policy(row["settings"])
     if any("reference_guard" in row["settings"]
            and row["settings"]["reference_guard"] != settings.get("reference_guard")
            for row in transitions):
         raise ValueError("A stage cannot change the frozen reference guard")
     commit = service_revision(source, args.include)
     members(protocol)
-    if "mixed_review" in settings["sampling"]:
-        mixed_task.load(settings, protocol)
     if not args.instructions.is_file() or args.instructions.is_symlink():
         raise ValueError("Regular task instructions required")
     with stage_frozen_inputs(root) as frozen:
@@ -646,7 +641,7 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
         "runtime_version": __version__,
         **reviewed,
         "evaluation_settings": settings,
-        **({"s4_policy": policies} if policies else {}),
+        **({"baseline_rule": s4.BASELINE_RULE, "s4_policy": policies} if policies else {}),
         **({"profiler": settings["profiler"]} if "profiler" in settings else {}),
         **({"stage_transitions": transitions, "stage_refresh_final_baseline": True}
            if transitions else {}),
