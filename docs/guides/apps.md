@@ -20,6 +20,14 @@ owns grading rules and Harness owns execution and retained run facts.
   supplies Engine and Skill evaluators, and [`search_roles.py`](../../src/inferrsi/apps/workflows/search_roles.py)
   implements the trainable CPU roles.
 
+## Local repository history
+
+`apps.api.research_history` exposes the bounded, read-only Git scanner in
+[`host/targets/history.py`](../../src/inferrsi/apps/host/targets/history.py).
+The thin `research history --repo` CLI accepts an explicit query or diagnosis file;
+there is no session integration. See the [input, ranking, limits and privacy contract](operations.md#research-local-repository-history).
+[CPU synthetic-repository tests](../../tests/apps/test_repository_research.py) cover this entry.
+
 ## Benchmark launcher
 
 [`workflows/benchmark_operations.py`](../../src/inferrsi/apps/workflows/benchmark_operations.py)

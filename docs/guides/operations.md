@@ -105,6 +105,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Run and grade a public-suite task | CLI `benchmarks external list` / `run` / `selfcheck`; Python `apps.workflows.external_benchmark` | Experiment-executing / local records | Lands a reference control, candidate patch or agent command in a [Φ-Bench task](../benchmarks/public-benchmarks.md) and scores it with the suite's own grader. Docker delegates to the suite runner; `rootless` replays the image layout under proot and records its fidelity. `--suite openrsi` delegates [OpenRSI oracle and agent runs](../benchmarks/public-benchmarks.md#openrsi-ai-infra-bench) to RSI-Harness |
 | Inspect [RSIBench-Infra Lite](../benchmarks/public-benchmarks.md#rsibench-infra-lite) | `benchmarks external list` / `run --print-config` with `--suite rsibench-infra`; Python `benchmark.external.rsibench_infra.read_result` | Local read / preview file | List a pinned checkout, compile a config in a network namespace, or inspect an existing trial. No cloud job or formal score. |
 | Run [one approved RSIBench-Infra trial](../benchmarks/public-benchmarks.md#authorize-one-codex-score-trial) | `benchmarks external run --suite rsibench-infra --live`, Python `benchmark.external.rsibench_trial.summarize` for offline rechecks | Billable Modal job and model calls, private files | Requires an explicit task, Codex, a built plugin and one-use runner approval. Retain the controlled trial and verify resource cleanup. |
+| Research local repository history | CLI `research history --repo`; Python `apps.api.research_history`; [history contract](#research-local-repository-history) | Read-only (explicit new report via `--output`) | Opt-in, bounded local Git discovery; unvalidated commit leads only, no session integration or managed Read receipt |
 | Find relevant cases, skills and records | CLI `find` | Read-only standalone / local records with `--session` | Find returns hits with read commands. A scoped read records a delivery for the round |
 | Browse the L0 Knowledge directory | CLI `knowledge find` | Read-only | Lists the seven Task entries and supporting material grouped on the installed generation |
 | Inspect catalog records | CLI `knowledge find --records` / `knowledge read ID --metadata`; catalog API | Read-only | Filtered inventory and ID lookup in the current checkout or installed snapshot |
@@ -356,6 +357,86 @@ inferrsi knowledge find --records --repo-type vllm_omni --backend ascend --json
 
 For a ranked question over knowledge use `find`. The [catalog guide](../../src/inferrsi/knowledge/data/skill_library/records/README.md)
 explains the three package tiers.
+
+### Research local repository history
+
+Use explicit local history when a query or measured diagnosis suggests a mechanism worth
+investigating. This Apps operation is separate from Knowledge Find/Read. It requires a
+non-shallow checkout root, Git 2.45 or newer and an explicit `--query` or `--diagnosis` file.
+It never fetches, checks out, modifies the index/worktree, launches a candidate or calls an LLM.
+It disables replacement objects, lazy fetching, optional locks, global/system Git configuration,
+external diffs, text conversion and filesystem-monitor hooks. Missing local objects fail closed.
+Diff stats use each commit's pinned attributes, Myers diff and no indent heuristic, not dirty
+worktree attributes. Local `info/attributes` overrides are rejected rather than silently
+changing historical stats; no attributes file is edited or removed by this operation.
+
+```sh
+inferrsi research history --repo <repo-dir> --revision HEAD \
+  --query "scheduler batch latency" --path src \
+  --topic 'scheduling=scheduler|batch' --limit 20 --json
+inferrsi research history --repo <repo-dir> --diagnosis <diagnosis.json> \
+  --output <new-report.json>
+```
+
+Python callers use `from inferrsi.apps.api import research_history`, then
+`research_history(repo, query="cache memory")`. The same operation owns input validation,
+ranking and output safety. `diagnosis` accepts a UTF-8 text file or a `.json` object with
+string `bottleneck` and/or `measurement_summary` fields; it does not read session state.
+Supplying a query as well combines the terms and records `diagnosis+argument` as the source.
+
+**First-slice contract** ([scope decision](https://github.com/InferMatrixLab/InferRSI/issues/1978#issuecomment-8145522778)):
+
+- Resolve `--revision` (default `HEAD`) once to a full commit SHA. Walk depth-first from
+  that commit, visiting parents in ascending SHA order, with duplicate SHAs counted once.
+  The window is deterministic even for equal timestamps, but is not a newest-first window.
+  All parent chains are eligible; merges count toward the cap but are not ranked. Changes
+  made only during merge resolution are missed. Do not treat a revert or historical fix
+  as a current recommendation without inspecting the current source and validating it.
+- Defaults and hard ceilings are 500 visited commits, 1 MiB of serialized JSON including
+  the final newline, and 30 seconds for the scan. `--max-commits` (1–500), `--max-bytes`
+  (4096–1048576) and `--timeout` (positive, at most 30) can reduce these bounds.
+  `--limit` returns at most 1–500 items (default 20). Bound the window before filtering.
+- Path filters are literal repository-relative files/directories, with OR semantics.
+  Topic filters are up to 16 `NAME=REGEX` expressions (256 UTF-8 bytes each): at least one
+  topic must match subject/body/paths if topics are supplied. A query-term match is also
+  required. Regex evaluation runs in an isolated Python subprocess under the remaining
+  scan deadline, so pathological regexes fail with a timeout rather than hanging the caller.
+- Case-fold and tokenize query and fields into Unicode word runs of 2–64 characters;
+  deduplicate at most 128 query terms. Each matched term scores once per field: subject +4,
+  body excerpt +2, changed paths +1. Matched topics add +3 each; a supplied matching path
+  filter adds +2. Generic matched optimization terms (`batch`, `cache`, `fusion`, `latency`,
+  `memory`, `parallel`, `scheduler`, `throughput`) add +1 each. Reasons expose each increment.
+  Rank by score descending, committer timestamp descending, then SHA ascending.
+- Subjects/body excerpts retain at most 512/2048 characters; lexical scoring uses those
+  excerpts, while topics search the full bounded message and paths. Binary changes count
+  as files with a separate `binary_files` count and no invented line counts. Renames are
+  represented as delete/add. Submodule contents are not traversed. Invalid UTF-8 filenames
+  are rejected; message bytes are decoded as UTF-8 with replacement for invalid sequences.
+- Diagnosis input is at most 16 KiB. Each commit object is at most 256 KiB, each Git response
+  at most 1 MiB, each commit at most 64 parents, and cumulative searchable text at most
+  16 MiB. Oversized inputs/objects fail explicitly, not as a successful partial scan.
+- JSON schema version 1 is Apps-local: `repository` records the resolved revision;
+  `scan` records limits, unique visited and merge counts, candidates and truncation flags;
+  `items` include SHA, UTC date, subject/body excerpt, paths, stats, matched terms/topics,
+  signals, score and reasons. History-window truncation, result-limit truncation and
+  serialized-output truncation are distinct. Output truncation removes lowest-ranked
+  complete items until the report fits; metadata that cannot fit is an error. Timeout
+  returns an error, never a speed-dependent partial ranking. Invalid input exits with 2.
+- Stdout is JSON by default (`--json` is explicit documentation of that choice). An explicit
+  `--output` creates only a **new** report outside the target checkout and its Git metadata;
+  existing files and symlinks are refused, parents must already exist, and no directories
+  are created. New reports use owner-only permissions on POSIX. Treat source and destination
+  directories as caller-controlled, not a sandbox
+  against concurrent filesystem retargeting. Output-file I/O is separate from scan timing.
+
+**Privacy and non-goals.** Repository paths, remotes and raw query/diagnosis text are omitted;
+`remote`, `source_url` and query `text` are deliberately `null`. Commit text, matched terms,
+relative paths and filters can still contain private information. Keep reports private and
+review/redact before sharing; this is not a general-purpose secret sanitizer. No report is
+published automatically. Results stay `candidate_unvalidated`: there is no performance or
+accuracy claim, managed Read receipt, `--knowledge-ref`, knowledge promotion or automatic
+candidate acceptance. There is no `--session`, automatic diagnosis selection, roadmap change
+or implicit permission to inspect history in a restricted benchmark.
 
 ### Research a model one question at a time
 
