@@ -341,102 +341,102 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:kernel-writing-guide.directory-original.navigation",
-          "revision": "sha256:c2e8cc46bd554440fba835bc83e5eb7958d28e99fbcc49483e32fafd09654e5e"
+          "revision": "sha256:0aaa405ee0cf20f1b8b473bd001cb56738d0527eafad3fa0b5c914691301719a"
         },
         "decision": {
           "ref": "checkout:kernel-writing-guide.directory-original.decision",
-          "revision": "sha256:30b2fb913d76857c6f10b7a3cad1d414b622bc929ba0d7f75dc9d007d9b88ffb"
+          "revision": "sha256:facd483e646e9eb49362708d35663d1c2db74a03f41dce9837912503a6f0fd54"
         },
         "procedure": {
           "ref": "checkout:kernel-writing-guide.directory-original.procedure",
-          "revision": "sha256:eb1ef62ac67a3fdc2650672cb0a930b7953ac185d2c0996c7bc5ae1f7fafe1ba",
+          "revision": "sha256:cc545909083f49ace70259215ae095f7a39e069505098eb420483d0f9a5f2b0a",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:kernel-writing-guide.directory-original",
-          "revision": "sha256:d49e90bf5fd94787ff33fc773d85d0264e0cd54555bf7b48b41575c248d4412b"
+          "revision": "sha256:7572c02e9dc0f906df8929cab47f9c3f9923a93fd4f3fe116f9670ff646368dd"
         },
         "case-causal-conv1d-dispatch-state": {
           "ref": "checkout:kernel-writing-guide.case-causal-conv1d-dispatch-state",
-          "revision": "sha256:041b4845b87810dadd951442f626b77e66735660a473600720b9c280e18d5c18"
+          "revision": "sha256:17182bcfa3f663cdc3fb85ebc140159be67e2f293dacc3c9cb0482eba4ad198b"
         },
         "case-hf-qwen35-gdn-binding": {
           "ref": "checkout:kernel-writing-guide.case-hf-qwen35-gdn-binding",
-          "revision": "sha256:17c581a4b1001f59162e5c985dc56116f04507f35f049974e3182b78ccb19f71"
+          "revision": "sha256:4b7d2adf2ea03485d236ec8fdf4361f7877bbefb8bd5a020b27063a5bf98ff39"
         },
         "case-sglang-gdn-source-contract-data": {
           "ref": "checkout:kernel-writing-guide.case-sglang-gdn-source-contract-data",
-          "revision": "sha256:91c825b18c6041de16ab61e8de67c4f3e8a5e17d2e14550dcf01c4499b745ac9"
+          "revision": "sha256:ef56a71d5bc5bd66f4444f2394746b20434053c7d4a114f47370694716426f21"
         },
         "case-sglang-gdn-source-contract": {
           "ref": "checkout:kernel-writing-guide.case-sglang-gdn-source-contract",
-          "revision": "sha256:f4701c86c5b2ab35d48cedfd7d0cc058e44173588ace1c06ea7280316cd58887"
+          "revision": "sha256:1deaa2d72347b6c883c5f3eac9de6e650cafabad798b9cd43045c94c64a15614"
         },
         "case-vllm-gdn-causal-conv-contract": {
           "ref": "checkout:kernel-writing-guide.case-vllm-gdn-causal-conv-contract",
-          "revision": "sha256:65cb71204eef56ed88687387208d819990bf7aed6af52effde759d8f8c11e902"
+          "revision": "sha256:c62e33ec83498a8b2535262292bbc90f04d97ea1b2348292290dcd87f11c5014"
         },
         "case-vllm-gdn-source-contract-data": {
           "ref": "checkout:kernel-writing-guide.case-vllm-gdn-source-contract-data",
-          "revision": "sha256:4e1c34fb7fabe1849a6b77122caa495199b54c61c7e46b60784b0459c5a3ce2f"
+          "revision": "sha256:37d70e664edcfc02afea36fdbc70f1546ad556cf4aa509cf5c09032c3c15a426"
         },
         "case-vllm-gdn-source-contract": {
           "ref": "checkout:kernel-writing-guide.case-vllm-gdn-source-contract",
-          "revision": "sha256:6068bd08ca35ef3b475f6b079cfae87718815d3c9b565b61d41db35b4b24f18e"
+          "revision": "sha256:78ac8223f5dd2f259857112dd237e0c49add051a4bce60fefad73ffb31e3b122"
         },
         "akg-affine-tail-guards": {
           "ref": "checkout:kernel-writing-guide.akg-affine-tail-guards",
-          "revision": "sha256:4309d5e7a7ede2bac2ac7c58123a59778335b03588a45d2b177c457c56f1beeb"
+          "revision": "sha256:ed6d80a88fe4b4bd0254014027b8489ff21fa26a5ad1feff1fb57c0cf06570a8"
         },
         "causal-conv1d-contract": {
           "ref": "checkout:kernel-writing-guide.causal-conv1d-contract",
-          "revision": "sha256:9acc4caedf401dfce76b90160a4b710775302ef579e6d80b4d7b930822c0ede1"
+          "revision": "sha256:d4ed2fce78f6ff48fa3031e6f11704060b2142cfc222e81235efc954e731d607"
         },
         "hf-qwen35-gdn-binding": {
           "ref": "checkout:kernel-writing-guide.hf-qwen35-gdn-binding",
-          "revision": "sha256:47c0c5dedbe612919ce05662e6d6dd88a0e37ee6419262f540d7abc4d0bbee08"
+          "revision": "sha256:b9bf7fce0bdf8fdc425eff5495360f2dfda1c11980bdc45a33057ba038dee73a"
         },
         "hf-qwen35-gdn-source-data": {
           "ref": "checkout:kernel-writing-guide.hf-qwen35-gdn-source-data",
-          "revision": "sha256:a975906b264776ee414477389fe819a4ac240e004f04fe550a5793e3d153404e"
+          "revision": "sha256:e770d3d5324391f6893da607d7cb1844c25e3a7a78a57f5f6f6e059819367699"
         },
         "sglang-license": {
           "ref": "checkout:kernel-writing-guide.sglang-license",
-          "revision": "sha256:9f71f6c2f28c8d624c55c0a7bd470981ef56786df9d01e3694d2f48cf711595f"
+          "revision": "sha256:a095f543d746d9e53f27f1f248da6aeaf3ba9c69cfb6e4eb7f0cb85ecd6da727"
         },
         "pplx-gdn-caller-context-data": {
           "ref": "checkout:kernel-writing-guide.pplx-gdn-caller-context-data",
-          "revision": "sha256:54f4bb6fabb6252f9bf288e25e883da6828c854069e53b85c954f39548fe76c6"
+          "revision": "sha256:bf1008e059200ffdde5078f08451c96edc769e65077569ca50f171f0f1904299"
         },
         "sglang-gdn-causal-conv-contract": {
           "ref": "checkout:kernel-writing-guide.sglang-gdn-causal-conv-contract",
-          "revision": "sha256:ee2d7e8bb2d11f87e8edc1d578d2e99e46847caa8da46cf98d3ba3b6d19fb6f2"
+          "revision": "sha256:634402faf558f704b74118f13852f47274825e37f139acc99b9994697675f3c4"
         },
         "sglang-gdn-source-files-data": {
           "ref": "checkout:kernel-writing-guide.sglang-gdn-source-files-data",
-          "revision": "sha256:5233708d0d245a223ad570a2fc7147ed4aad4be4d53b327c4b7ac2971cd2ed1d"
+          "revision": "sha256:7ed837530dd91ce773fe7919f4d375b43ede3617a2d652f935e14d52c0f7f692"
         },
         "vllm-gdn-causal-conv-contract": {
           "ref": "checkout:kernel-writing-guide.vllm-gdn-causal-conv-contract",
-          "revision": "sha256:2f54426b9c18aee1ad1a319cccbd78fdee9e3e956dec8382b4464022540652e8"
+          "revision": "sha256:11664b8336cbdc3565a6ee8f8f91e74161a75ae8fab4c48439e20510d3941502"
         },
         "cann-custom-operator-development": {
           "ref": "checkout:kernel-writing-guide.cann-custom-operator-development",
-          "revision": "sha256:0da2082deb98f95d1f3e3a288c4a51fdd99c915c4e7ab3e2caeb9751b4c42173"
+          "revision": "sha256:45a1f458f8d114e6b43d537e7e209757aeb817be08d2456eaab016d05486f9ec"
         },
         "vllm-ascend-custom-operator-development": {
           "ref": "checkout:kernel-writing-guide.vllm-ascend-custom-operator-development",
-          "revision": "sha256:f2106121826a4f5cef9407439ae1dbea038f9a0c402b844d8020d1fd96041c45"
+          "revision": "sha256:1c99c3ccb0941aff907ac2fc7eda16a2ae956abf1ce7f0b387c17e772d1c4571"
         },
         "triton-tail-script": {
           "ref": "checkout:kernel-writing-guide.triton-tail",
-          "revision": "sha256:4e9bd08f4c1d14ab265fa35e155e503dfe5d440812080af3c6ba70a82cda43e4"
+          "revision": "sha256:da65d431a06bdb85cfc69e71b35e11b6458b2ce0879bccddc4d9dcce514ddc18"
         },
         "verify-kernel-script": {
           "ref": "checkout:kernel-writing-guide.verify-kernel",
-          "revision": "sha256:8a012697f5ae36fa338dfddeb21cd364e144b62e755fddc3ff086d6dbe4aa3ac"
+          "revision": "sha256:596c3a9ce3e44eb577767e100c68b0c14546acbdb85cf09fb07b38600354ffbb"
         }
       },
       "routes": {

@@ -60,58 +60,58 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:diagnose-attention-bottlenecks.original.navigation",
-          "revision": "sha256:bd681fc0998b0ed1824696465355981853cd486d914eb7f9797b21cfc30bce19"
+          "revision": "sha256:35df72b1c61f2fc70b8f61dc0ee762d43fa87506e762ec160cced939aa9ea350"
         },
         "decision": {
           "ref": "checkout:diagnose-attention-bottlenecks.original.decision",
-          "revision": "sha256:fe7e60749cd04df43bed90a5ad45531f75ed9d7dedf92615cd22764a93231ef6"
+          "revision": "sha256:92aa987f828ef9da1b3f41eb62b965eff949a3f2368b287aa4a823716d801dce"
         },
         "procedure": {
           "ref": "checkout:diagnose-attention-bottlenecks.original.procedure",
-          "revision": "sha256:988256c5c53de8a046fdc09104f365c5f8c17b5de5e21c248330d680f1b27ee0",
+          "revision": "sha256:397ffc5031f6b9383ced7f0255bc33662b978b5135966c42f3fc6ebcf8bc1e9e",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:diagnose-attention-bottlenecks.original",
-          "revision": "sha256:222a0ce2a87b7e7d1817c5c01d1a74814aeb72d832924fc700c31176ef5310b5"
+          "revision": "sha256:01cc3b04448683e442f92dd084f64d231d157b04e7e14185545305baf52b7d49"
         },
         "mechanisms": {
           "ref": "checkout:diagnose-attention-bottlenecks.mechanisms",
-          "revision": "sha256:5e3e046054ba6c4dd42a7ebe7ee4b04695987124da43bba807d1f8c89f239e71"
+          "revision": "sha256:0f7a04949853656243b68b299a78a5630a1bc861293aafff0b491c9047cc3a00"
         },
         "integration-notes": {
           "ref": "checkout:diagnose-attention-bottlenecks.integration-notes",
-          "revision": "sha256:dabfcf67652b8091f12f4a9fb9861b9aa7651281089c5dc1eb3f9465412b13bc"
+          "revision": "sha256:e3a97356552fc34e6f4860890773310fd2b22bfd740cb89dbbc34dd6b0352e39"
         },
         "next-gate-leads": {
           "ref": "checkout:diagnose-attention-bottlenecks.next-gate-leads",
-          "revision": "sha256:4f13c3378ab2cee580114d7457f8a4e5bf7cd7a476febfad561dce459a7a8b9e"
+          "revision": "sha256:cd2ed0ea512e85293a1fad1b7bcb8567b6893134676af760dba357cb34add96c"
         },
         "readme": {
           "ref": "checkout:diagnose-attention-bottlenecks.readme",
-          "revision": "sha256:b539165a30d25f7bfdf18b6f46abc6dd62cc994c6217dc75a024e4e09a9c6f2a"
+          "revision": "sha256:f445f2bde749badc570a55783be25d8080280c5173ee972c5fa2c0028efb887f"
         },
         "io-reduction-can-plateau": {
           "ref": "checkout:diagnose-attention-bottlenecks.io-reduction-can-plateau",
-          "revision": "sha256:38da6f223b3d650c46694d9a9eb959759d4d38176d72fdef5889a0df4e6cc7b2"
+          "revision": "sha256:94c08d9d2de06c04a386a4effcfcf53448f5209877c2d0e7df3c481a5a5c8ab8"
         },
         "overlap-and-fp8-counter-signals": {
           "ref": "checkout:diagnose-attention-bottlenecks.overlap-and-fp8-counter-signals",
-          "revision": "sha256:f635bbe1016a5ca388a91666ec733f4949cddbe698e7d6fa6ec883de74b927c5"
+          "revision": "sha256:ca8305f6b167a2d363669f8fe1ab4410b32c56f3813ceddbb326e7f0be1e8985"
         },
         "partitioning-after-fusion": {
           "ref": "checkout:diagnose-attention-bottlenecks.partitioning-after-fusion",
-          "revision": "sha256:1a48c61ef59c8292df44718fa7110759775428f5ab24d52f484a53cca8d708e7"
+          "revision": "sha256:2f83bef977ae3d4a53ef55a502835187dd66a3dff92a3712fd18c69641b31020"
         },
         "attention-cost-model-boundaries": {
           "ref": "checkout:diagnose-attention-bottlenecks.attention-cost-model-boundaries",
-          "revision": "sha256:ed11df2b8567dbecf1fac7309272a2ba4a6cd757ef4c669751dd756588c6d3b3"
+          "revision": "sha256:4adc654425ce57f13dc74f0aaaf9edbe2ba79e73fe44004c2586c9244d187e4d"
         },
         "sources": {
           "ref": "checkout:diagnose-attention-bottlenecks.sources",
-          "revision": "sha256:5205c04eba5fd72b784733d7c6d4b084ffe597b8806f8f3fe6cc1484296751bb"
+          "revision": "sha256:e996772c91927fe9833d6fbf651a95eed7bbedd4d513183782eb765ac68e66b0"
         }
       },
       "routes": {

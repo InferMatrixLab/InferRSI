@@ -239,66 +239,66 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:vllm-ascend.original.navigation",
-          "revision": "sha256:6c61226d6631e1929b98a96cf77fd7f1fa38043f8a22031f9b1c2cad02799fdf"
+          "revision": "sha256:539f24129b2698ce98e500fba0fd8d60f2ef71584a77fcec68080f80fd1240be"
         },
         "decision": {
           "ref": "checkout:vllm-ascend.original.decision",
-          "revision": "sha256:5a7517216081d05652c3fcb55ad176d01507a06e7214fc4646958c1497e2218b"
+          "revision": "sha256:ccf986bc46afbbcb9ba31af45c0bd93a3c2a30c15febc642f76ee8c74fd67aba"
         },
         "procedure": {
           "ref": "checkout:vllm-ascend.original.procedure",
-          "revision": "sha256:421ac8dbb5b758dde0dc2326c676ee5d3a8ec6fe68eed75479083839bd21064e",
+          "revision": "sha256:1f6404f16dfe6a2c4b08ad31327b4f7ad48080fb69a13398a741a72e660dff08",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:vllm-ascend.original",
-          "revision": "sha256:8e34d69383c8e9cd9a86f186db10b4d00a3d08a72d26bf52f35a4046a123a901"
+          "revision": "sha256:5bec420010c182ed113c59b5e674dca65c5f77df31773b36e8b097436daa125b"
         },
         "references-communication-config": {
           "ref": "checkout:vllm-ascend.references-communication-config",
-          "revision": "sha256:a76c194f0519df56628a2a2e7d5fb1241141fdadfcea1b4ea8966555518842ea"
+          "revision": "sha256:32c750114f9473e16af8d0ebe03525cea83753f8574f6c3b49d2cefe6eba5199"
         },
         "references-deepseek-v4-evolution": {
           "ref": "checkout:vllm-ascend.references-deepseek-v4-evolution",
-          "revision": "sha256:8d7b315bafa5432e7a9428b712c507e48f42b82064394c9231b99ac956750db6"
+          "revision": "sha256:48a3224f1631cce205072a85cccb963ff00516c5c3111ae042d5013a42e5e37f"
         },
         "references-dspark-pd": {
           "ref": "checkout:vllm-ascend.references-dspark-pd",
-          "revision": "sha256:5c55bb6a4f7388abc182887696912df9fcf9b949b877536c62010133d2cc323f"
+          "revision": "sha256:18b46fb2578d86388014f2bbfbcaa05fbaa8d6f243875d162bc351c9401ad3f6"
         },
         "references-fused-operators": {
           "ref": "checkout:vllm-ascend.references-fused-operators",
-          "revision": "sha256:633762b61d6a58dcdb345cc3ae9c2c17de90c61c9936e5a2961e019943db9a1b"
+          "revision": "sha256:f399fab309cf0db0b2bff4e6696877928c0e0b881cebe750e702b862df3b09de"
         },
         "references-history-reviewed": {
           "ref": "checkout:vllm-ascend.references-history-reviewed",
-          "revision": "sha256:08d7db87d71d5485601e866194180f412a63099e6ad72ff94ac2bef5f71294dc"
+          "revision": "sha256:3d58b145a0d14e86bc3d5b3ded7fb75de5ae3dcf36518d306bc357d131391d0b"
         },
         "references-history-scope": {
           "ref": "checkout:vllm-ascend.references-history-scope",
-          "revision": "sha256:1aedc650231e8d4573447280b76a6b5a57a620ce19e2f830ab8956ec2ed6d97c"
+          "revision": "sha256:98d801773f27ef73f7c075a9bd71cf8d07f01e54b941619a5e348f06b7e8e57b"
         },
         "references-minimax-cache": {
           "ref": "checkout:vllm-ascend.references-minimax-cache",
-          "revision": "sha256:466d0a741af7aa042911e33201f9fdcddba83e6b6c6e454fbb0e6681893c45ed"
+          "revision": "sha256:169c90a17caec0eaf6f1eda29a5d2e84f306f91bcec3aca90f3ab74fce492d20"
         },
         "references-model-performance": {
           "ref": "checkout:vllm-ascend.references-model-performance",
-          "revision": "sha256:3ae667ab18fb02d8c0db856397c7c6f5a86f5a86079e8257255f1168851184e2"
+          "revision": "sha256:77470a42afe1673317f5afb7496ca93a86ad838553854462a4887c6551b6e6dd"
         },
         "references-plugin-registration": {
           "ref": "checkout:vllm-ascend.references-plugin-registration",
-          "revision": "sha256:a7f74fe92909b7bdfd9b432fac9f1eccb29be8f6d6791b3d04e1994fae2e9802"
+          "revision": "sha256:13e968090c3da6223b7c6a78ace347e4dbbbca2b601c7af5e1a28c04a3103bb3"
         },
         "references-sources": {
           "ref": "checkout:vllm-ascend.references-sources",
-          "revision": "sha256:689f8595e0d2d61b49a2ac8236d409084f956ac03624f255ea7b7581a0c5d2c1"
+          "revision": "sha256:c7867b3da80579b2b0f411e74525b8afe736062316872fef567a6cf307f7f30a"
         },
         "scripts-screen-history": {
           "ref": "checkout:vllm-ascend.scripts-screen-history",
-          "revision": "sha256:346c750392d5366617c126496364cdfe570c02d727e10c609609d60c342e4536"
+          "revision": "sha256:17f587a3b40e952378d332c84efe0790544110a74d15ea7c727bf4bf31732678"
         }
       },
       "routes": {

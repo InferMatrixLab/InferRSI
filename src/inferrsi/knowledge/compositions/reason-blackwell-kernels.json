@@ -102,54 +102,54 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:reason-blackwell-kernels.original.navigation",
-          "revision": "sha256:4608a0d65076ce219747155b27b5e97541d41305d4e864750e1e22c22aaba6fa"
+          "revision": "sha256:e09459eed80f00946c10df903e8f4d991df6a2dc7f8237a5e9fa2b521bd8dd23"
         },
         "decision": {
           "ref": "checkout:reason-blackwell-kernels.original.decision",
-          "revision": "sha256:b5d7b2b03cd26f7a7a5f8678ddcc5bef2a374a3a04e19f0bb8a5c58d1c27b1df"
+          "revision": "sha256:1726328dd1b1a6bba4c10838c2783e37349c74d11d9883e83f97eb610bf18b14"
         },
         "procedure": {
           "ref": "checkout:reason-blackwell-kernels.original.procedure",
-          "revision": "sha256:6d62a0409b6ad4fc3ded57a428bcde16ae6fe30b3b38a2827aaa308a731a225c",
+          "revision": "sha256:2b3d2409e791ec6e7fdf7c7b74235ad7bd428d1da3c81104a9ae1b929e04fd63",
           "requires": [
             "decision"
           ]
         },
         "reason-hopper-kernels": {
           "ref": "checkout:reason-hopper-kernels.original",
-          "revision": "sha256:d655f9297d525afcd7cb6ae05c2ed5ac6fc9f2cb6700c83dc1c67f325ef094ef"
+          "revision": "sha256:ca8ed858c551c6b3acfbf91c94f5ed07b9521d1559e9c7d9af78d80e0282757c"
         },
         "diagnose-attention-bottlenecks": {
           "ref": "checkout:diagnose-attention-bottlenecks.original",
-          "revision": "sha256:222a0ce2a87b7e7d1817c5c01d1a74814aeb72d832924fc700c31176ef5310b5"
+          "revision": "sha256:01cc3b04448683e442f92dd084f64d231d157b04e7e14185545305baf52b7d49"
         },
         "kernel-writing-guide": {
           "ref": "checkout:kernel-writing-guide.original",
-          "revision": "sha256:723957de80e304066df9300137fe0791085cbbfa128dfb62df61738924c955a4"
+          "revision": "sha256:4437f64ef47f67943e69bd0ac8f1f4333218169af28b4bfce4ada32cb7d78589"
         },
         "original": {
           "ref": "checkout:reason-blackwell-kernels.original",
-          "revision": "sha256:d6367a8066d574e30c748273e3133b9345ffa546c0987e1b4f8c5fb1c1176efc"
+          "revision": "sha256:83b20709854cd3cb530e822d482e8f32a6df0bcb21d9e69108eef54279cde319"
         },
         "block-scaled-fp4-fp8": {
           "ref": "checkout:reason-blackwell-kernels.block-scaled-fp4-fp8",
-          "revision": "sha256:e371551460b4c1c30c300ec222ff78ff75ac3283aa7104322bdb28ee9d6ee2a6"
+          "revision": "sha256:b0d7d7b42a2069e998928100fb86d342ac34b1826fdb83be30bf6f2547ff3202"
         },
         "clc-and-scheduling": {
           "ref": "checkout:reason-blackwell-kernels.clc-and-scheduling",
-          "revision": "sha256:b65950265609cc1fe838378101fb8cfda4fa13b49c013a3a4ec806e0ebc14e81"
+          "revision": "sha256:8560c39baa4c73c33a95a0cd4582c28f0e648b37ddb2872145efbc9e80c85bb2"
         },
         "tcgen05-and-tmem": {
           "ref": "checkout:reason-blackwell-kernels.tcgen05-and-tmem",
-          "revision": "sha256:fa83b8bab0af4f1a53c9509542f6cdc77f87d774ea0bd0421ba529c437fb1afe"
+          "revision": "sha256:b13f639698231c735ffbaaf5a3393c4e388f752733dca259b1ae8d22e5500488"
         },
         "reason-moe-kernels": {
           "ref": "checkout:reason-moe-kernels.original",
-          "revision": "sha256:f7561bbf8e2a3074e336fd629d7597f5257f1d626e2ae4e3c78fe2a01b61927a"
+          "revision": "sha256:dec23894d2801290a20e5f0cabd342cb8e72db80ef7281cff3aaf0c9babe4584"
         },
         "reason-mla-kernels": {
           "ref": "checkout:reason-mla-kernels.original",
-          "revision": "sha256:7fbabbef353868402f5d3eae1eb43af1ede6d65f7695f11ff9b67704cdd58ec1"
+          "revision": "sha256:826f7959a28d3b2e7141737dc68795e516ea837c92917463bbf7e7b40842aaa8"
         }
       },
       "routes": {

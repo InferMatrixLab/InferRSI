@@ -101,26 +101,26 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:diagnose-inference-bottleneck.original.navigation",
-          "revision": "sha256:985c951f2ea8012a4db8d4cb40e932efe8d754a29b7d5deaa35e80fd270a6674"
+          "revision": "sha256:673a3a0ff5f6db7cb9fe50a26ce9fba5f367ee722ecaa7edd70dd7e131494449"
         },
         "decision": {
           "ref": "checkout:diagnose-inference-bottleneck.original.decision",
-          "revision": "sha256:4f261c85d3738485244e860e89e3415699f4a620d3a23845685edb7e38b55d11"
+          "revision": "sha256:cbd3b021878325fc88d8f1cfddcb2352a4ba53b89229d8abfb0af4f5c7fa6777"
         },
         "procedure": {
           "ref": "checkout:diagnose-inference-bottleneck.original.procedure",
-          "revision": "sha256:33a58a3098dca671e303163a0be3fc8e8df703e650c9c8942d5343a370085941",
+          "revision": "sha256:3932f2d76b29ae46dce5471145d10fc2b21681200b53e7eafea4997e59749bf0",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:diagnose-inference-bottleneck.original",
-          "revision": "sha256:e8619f1672eac52412fb58a1fafd207c05285e3a05f85e81f8a830c6095d5100"
+          "revision": "sha256:eabc531779c32b4e52d0dda15af210d36ec4cc85cfc843a9e4586aad327475b1"
         },
         "trace-evidence": {
           "ref": "checkout:diagnose-inference-bottleneck.trace-evidence",
-          "revision": "sha256:55cad8bfef1df2b9283f0d7f34d0c7e2b650aad0901349a126f9c32f18011e05"
+          "revision": "sha256:80dcc0beb8054366e7fd69d3efb3b844c309dbc24c0d631fad258c45c06a7037"
         }
       },
       "routes": {

@@ -311,66 +311,66 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:reason-hopper-kernels.original.navigation",
-          "revision": "sha256:8e191251aea551b455131421778d790ef478e78a9aa0e0761474121025f71c7e"
+          "revision": "sha256:922477b25dd64690e2d2e7cd2b24404eb036539cffe324c328b48f241d291fc3"
         },
         "decision": {
           "ref": "checkout:reason-hopper-kernels.original.decision",
-          "revision": "sha256:c3343fa29982e3964bdf7f39eedbdaa8e643c8da404121f429e281c94bd807d1"
+          "revision": "sha256:c75558f91898b44d3ff7d88279fda5c9ae791d14e9f00514bb7dadc6556b047d"
         },
         "procedure": {
           "ref": "checkout:reason-hopper-kernels.original.procedure",
-          "revision": "sha256:58b70fe2a2f483e8bfa19489b94fecd6e3f6afc352e697d93bc4ba87f0633baa",
+          "revision": "sha256:eed386cf52fb20ac6e6d94c955f6e6cfa9d0a8e47cccab622c85c34ff001abc1",
           "requires": [
             "decision"
           ]
         },
         "kernel-writing-guide": {
           "ref": "checkout:kernel-writing-guide.original",
-          "revision": "sha256:723957de80e304066df9300137fe0791085cbbfa128dfb62df61738924c955a4"
+          "revision": "sha256:4437f64ef47f67943e69bd0ac8f1f4333218169af28b4bfce4ada32cb7d78589"
         },
         "diagnose-attention-bottlenecks": {
           "ref": "checkout:diagnose-attention-bottlenecks.original",
-          "revision": "sha256:222a0ce2a87b7e7d1817c5c01d1a74814aeb72d832924fc700c31176ef5310b5"
+          "revision": "sha256:01cc3b04448683e442f92dd084f64d231d157b04e7e14185545305baf52b7d49"
         },
         "original": {
           "ref": "checkout:reason-hopper-kernels.original",
-          "revision": "sha256:d655f9297d525afcd7cb6ae05c2ed5ac6fc9f2cb6700c83dc1c67f325ef094ef"
+          "revision": "sha256:ca8ed858c551c6b3acfbf91c94f5ed07b9521d1559e9c7d9af78d80e0282757c"
         },
         "fp8": {
           "ref": "checkout:reason-hopper-kernels.fp8",
-          "revision": "sha256:ac0751c4ee1645b41410ae940eeffe18cb4e6ddc241438109ba42f250f3e8a4f"
+          "revision": "sha256:a7755402232b41a33e9aeaba6e6d8ddc783f453ad0edd91a4b4ac38b207073f7"
         },
         "cutlass-bsd": {
           "ref": "checkout:reason-hopper-kernels.cutlass-bsd",
-          "revision": "sha256:9550480abc4e495e432d2622f7c317be5b34657c1f5f7f3d3777204d096e6fe7"
+          "revision": "sha256:ec63e11e6f9ad0f978ce117dca028060568473f149a88002682dcf822df4d244"
         },
         "deepgemm-mit": {
           "ref": "checkout:reason-hopper-kernels.deepgemm-mit",
-          "revision": "sha256:540a189270446c257d002ec71b39ca5d4b381fb00cfd761ede4d46a5712e97ab"
+          "revision": "sha256:51e0785c66b423bfea40a466b804574fe98e3e26df5b8bdf61a549939e1bcbb7"
         },
         "kernelwiki-kda-mit": {
           "ref": "checkout:reason-hopper-kernels.kernelwiki-kda-mit",
-          "revision": "sha256:054380ff25c88a376ecf49c61d2c87380d976e47888c06a4d995679fdbc8737b"
+          "revision": "sha256:66f551b9bb2d5bfb4f1a42e8ff152d930044c8a41dbe5fc94fe73b33339aa513"
         },
         "notices": {
           "ref": "checkout:reason-hopper-kernels.notices",
-          "revision": "sha256:2e23cc0a9ef3b4e2f1c2ad35b20d473b504b45202d9b5b4703bbdd96326393cb"
+          "revision": "sha256:d8df3c0b68ea50501fd17c4a378896097172e4dce27d31d98b724f049ee2a373"
         },
         "resources-and-scheduling": {
           "ref": "checkout:reason-hopper-kernels.resources-and-scheduling",
-          "revision": "sha256:e606ec9ec60307e900a5dd889ec7be1de20dd11811c762a8a5e8aa80d1f4697c"
+          "revision": "sha256:28b39952933a3776ed311a677074c6a3cbab67e67e75f2b819056d57c4cc3a67"
         },
         "source-inventory": {
           "ref": "checkout:reason-hopper-kernels.source-inventory",
-          "revision": "sha256:2890faa60352e12eb8bd67c4b8b7346a28a9c1e5abd21aaff59026d5c18167f8"
+          "revision": "sha256:16bc4edaf072206346b92283529a36859ba2ed1f74cdb6f72af7e73220178314"
         },
         "sources": {
           "ref": "checkout:reason-hopper-kernels.sources",
-          "revision": "sha256:9b609aca42075d28ddb79ea8301e2b19eec61c95e04b245bdf7fe1f2eeda23ef"
+          "revision": "sha256:ad9a17802d92e3bf064c77a4d7b2ad64207b2808dade5accebbf4e7700dba98b"
         },
         "synchronization": {
           "ref": "checkout:reason-hopper-kernels.synchronization",
-          "revision": "sha256:f27d701000befad60c310394b78aec242a4602f2371c387d3f1c02ffa4681703"
+          "revision": "sha256:84271b9819c01f94ac8f36e085cdf21f1d0c5823b4741ab9c96a6184a81b957d"
         }
       },
       "routes": {
