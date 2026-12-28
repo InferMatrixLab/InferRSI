@@ -959,7 +959,7 @@ def evaluation_reason(root, plan, record, *, operator=None):
             )
             if not service_io.same_json(execution["s4_review"], s4_review):
                 return "unverifiable_evaluation_evidence"
-        if (record["kind"] == "round" and "isolated_mixed" in settings["sampling"]
+        if ("isolated_mixed" in settings["sampling"] and record["kind"] == "round"
                 and service.service_profile_eligible(assessed["reason"])):
             decision = _s4_diagnostic.diagnostic_plan(root, settings, record, assessed, measured)
             if not service_io.same_json(execution.get("profile_decision"), decision):

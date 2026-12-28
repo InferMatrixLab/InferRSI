@@ -296,7 +296,10 @@ def _execute_stages(
         read_only = name == "quality" and s4_context is not None
         if managed_search and bound and not read_only:
             try:
-                scope = managed_search.begin_stage(name, stage_end, requests=requests)
+                if requests is None:
+                    scope = managed_search.begin_stage(name, stage_end)
+                else:
+                    scope = managed_search.begin_stage(name, stage_end, requests=requests)
             except BaseException:
                 if screening:
                     screening_unsettled = True

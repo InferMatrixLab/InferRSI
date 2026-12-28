@@ -140,6 +140,7 @@ def gain_cutoff(obj, parent):
 
 
 def assess_service_performance(settings, measured, parent, initial, *, screening=False, final=None):
+    sampling = settings.get("sampling", {})
     metrics, limits, gain, actual_gain = {}, True, False, False
     for obj in settings["objectives"]:
         name = obj["id"]
@@ -155,14 +156,12 @@ def assess_service_performance(settings, measured, parent, initial, *, screening
             thresholds["cumulative_regression_limit"] = obj["cumulative_regression_limit"]
             bounded &= change >= -obj["cumulative_regression_limit"]
             cumulative["initial_change"] = change
-        if (not screening and "bucket_regression_pct" in obj
-                and _has_buckets(settings["sampling"])):
+        if not screening and "bucket_regression_pct" in obj and _has_buckets(sampling):
             report = _s4_matrix.compare_buckets(obj, measured, parent, initial, final=final)
             bounded &= all(row["limits_passed"] for row in report["buckets"].values())
             cumulative.update(report)
         improved = obj["gain"] and p is not None and p > 0
-        if improved and (settings["sampling"].get("early_reject")
-                         or "isolated_mixed" in settings["sampling"]):
+        if improved and (sampling.get("early_reject") or "isolated_mixed" in sampling):
             meets_gain = measured["values"][name] >= gain_cutoff(obj, parent["values"][name])
         else:
             meets_gain = improved and p >= obj["gain_threshold"]
