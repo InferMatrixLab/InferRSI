@@ -12,7 +12,16 @@ from pathlib import Path
 from subprocess import SubprocessError
 
 from ... import evaluator
-from ...evaluator import _s4_matrix, _s4_review, median_ci, mixed, mixed_task, s4, service_evidence
+from ...evaluator import (
+    _s4_diagnostic,
+    _s4_matrix,
+    _s4_review,
+    median_ci,
+    mixed,
+    mixed_task,
+    s4,
+    service_evidence,
+)
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from ..candidates import members, private_git_environment, retain
@@ -142,6 +151,8 @@ def _execute_stages(
     environment.pop("INFERRSI_BOX_SERVICE", None)
     environment.pop("INFERRSI_BOX_STAGE", None)
     environment.pop("INFERRSI_S4_CONTEXT", None)
+    environment.pop("INFERRSI_S4_LOAD", None)
+    environment.pop("INFERRSI_S4_DIAGNOSTIC", None)
     environment.pop("INFERRSI_S4_PRIVATE", None)
     private_s4 = s4.request_level(settings["sampling"])
     if private_s4:
@@ -253,7 +264,8 @@ def _execute_stages(
     class OperatorRejected(Exception):
         pass
 
-    def stage(name, *, bound=True, argv=None, s4_context=None):
+    def stage(name, *, bound=True, argv=None, s4_context=None, task_load=None,
+              extra=None, requests=None):
         nonlocal screening_unsettled
         screening = name.startswith("screening-")
         definition = {
@@ -284,7 +296,10 @@ def _execute_stages(
         read_only = name == "quality" and s4_context is not None
         if managed_search and bound and not read_only:
             try:
-                scope = managed_search.begin_stage(name, stage_end)
+                if requests is None:
+                    scope = managed_search.begin_stage(name, stage_end)
+                else:
+                    scope = managed_search.begin_stage(name, stage_end, requests=requests)
             except BaseException:
                 if screening:
                     screening_unsettled = True
@@ -294,6 +309,10 @@ def _execute_stages(
         stage_environment = environment
         if scope is not None:
             stage_environment = {**environment, "INFERRSI_BOX_STAGE": scope[0]}
+        if extra:
+            stage_environment = {**stage_environment, **extra}
+        if task_load is not None:
+            stage_environment = {**stage_environment, "INFERRSI_S4_LOAD": json.dumps(task_load)}
         if s4_context is not None:
             context_path = s4.private_directory(root, directory) / f"{name}-context.json"
             atomic_write_json(context_path, s4_context)
@@ -550,6 +569,7 @@ def _execute_stages(
             progress.enter("measuring", window_started_at=measure_started)
         if s4_mode:
             record["s4_mode"] = s4_mode
+        task = None
         if s4_mode == "matrix" or plan.get("baseline_rule"):
             if plan.get("baseline_rule") and role == "baseline" and not initial:
                 record["s4_calibration"] = True
@@ -573,7 +593,10 @@ def _execute_stages(
         except median_ci.Unconverged as error:
             if not policy:
                 raise
-            assessment, quality = s4.exhausted(settings, expected, docs, policy)
+            review = _s4_review.probability_review(task, settings)
+            if review:
+                record["s4_review"] = review
+            assessment, quality = s4.exhausted(settings, expected, docs, policy, review=review)
             if quality:
                 if progress is not None:
                     progress.enter_quality()
@@ -685,6 +708,11 @@ def _execute_stages(
         return record["external_cleanup_verified"]
 
     def checkpoint_candidate():
+        if ("isolated_mixed" in sampling and pending["kind"] == "round"
+                and evaluator.service_profile_eligible(record["assessment"]["reason"])):
+            record["profile_decision"] = _s4_diagnostic.diagnostic_plan(
+                root, settings, pending, record["assessment"], measured,
+            )
         quality_step = next(step for step in record["steps"] if step["id"] == "quality")
         record["checkpoint"] = {
             "assessment": record["assessment"],
@@ -718,7 +746,7 @@ def _execute_stages(
             step.update(status="failed", reason=diagnostic["message"])
         save()
 
-    def planned_capture():
+    def planned_capture(diagnostic):
         from ...profiler.capture import (
             HttpCapture,
             ScriptCapture,
@@ -802,6 +830,8 @@ def _execute_stages(
             if process.poll() is not None:
                 raise ValueError("Service exited during diagnostic workload")
             phase_dir = output / "profile" / name
+            if diagnostic:
+                extra["INFERRSI_S4_DIAGNOSTIC"] = json.dumps(diagnostic)
             scope = http_scope if name == "active" else None
             if managed_search:
                 if scope is None:
@@ -841,6 +871,9 @@ def _execute_stages(
                 finish_phase(name, scope, document)
                 if profiler.driver == "script" and name == "active":
                     record["profile_cleanup_verified"] = document.get("profiler_stopped") is True
+            if diagnostic:
+                _s4_diagnostic.check(document, diagnostic["load"], diagnostic["kinds"],
+                                     json.loads(extra["INFERRSI_PROFILE_WINDOW"]))
             return document
 
         active_scope = native_http_capture() if use_uds_http else None
@@ -867,6 +900,16 @@ def _execute_stages(
 
     def capture_profile():
         nonlocal profile, prepared_profile, profile_ready_deadline
+        diagnostic = None
+        if not standalone and "isolated_mixed" in sampling:
+            if pending["kind"] != "round":
+                skipped(("profile",), "diagnostic_search")
+                return
+            kinds = record["profile_decision"]["kinds"]
+            if not kinds:
+                skipped(("profile",), "not_due")
+                return
+            diagnostic = _s4_diagnostic.context(settings, values["protocol"], kinds)
         if profiler is None and "profile" not in settings["commands"]:
             skipped(("profile",), "not_configured")
             return
@@ -878,7 +921,12 @@ def _execute_stages(
                 begin_capture()
             if managed_search:
                 record["profile_cleanup_verified"] = False
-            trace = planned_capture() if profiler else stage("profile")
+            if profiler:
+                trace = planned_capture(diagnostic)
+            else:
+                trace = stage("profile", **_s4_diagnostic.inline_options(diagnostic))
+                if diagnostic:
+                    _s4_diagnostic.check(trace, diagnostic["load"], kinds, {})
             if managed_search and profiler is None and trace.get("profiler_stopped") is True:
                 record["profile_cleanup_verified"] = True
             args = root, directory, pending["attempt_id"], conditions, expected, record["steps"][-1]

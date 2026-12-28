@@ -5,6 +5,8 @@ from pathlib import Path
 from ..records import service_io
 from . import (
     _paired_baseline,
+    _s4_diagnostic,
+    _s4_isolated,
     _s4_matrix,
     _s4_review,
     _screening_evidence,
@@ -481,7 +483,7 @@ def _box_ready(root, plan, record, execution, ready, receipt):
         if name.startswith(("profile", "screening-")):
             continue
         audit = steps[name]["box_request_audit"]
-        if private_s4 and name.startswith("measure-"):
+        if s4.counted_load(sampling) and name.startswith("measure-"):
             if name in measured or steps[name]["status"] != "completed":
                 return False
             measured.add(name)
@@ -917,6 +919,7 @@ def evaluation_reason(root, plan, record, *, operator=None):
             task = _s4_review.TaskWindow(
                 root, directory, settings["sampling"]["request_profile"],
                 execution.get("final_baseline") or record.get("initial"), replay=True,
+                load=_s4_isolated.options(settings),
             )
             for doc in docs:
                 task.append(doc)
@@ -928,7 +931,10 @@ def evaluation_reason(root, plan, record, *, operator=None):
         except median_ci.Unconverged as error:
             if not policy:
                 raise
-            assessment, quality = s4.exhausted(settings, expected, docs, policy)
+            diagnostics = _s4_review.probability_review(task, settings)
+            if not service_io.same_json(execution.get("s4_review"), diagnostics):
+                return "unverifiable_evaluation_evidence"
+            assessment, quality = s4.exhausted(settings, expected, docs, policy, review=diagnostics)
             step, = (s for s in execution["steps"] if s["id"] == "quality")
             if (execution.get("failed_stage") != "median_ci"
                     or not service_io.same_json(execution["median_ci"], error.result)
@@ -956,6 +962,14 @@ def evaluation_reason(root, plan, record, *, operator=None):
             )
             if not service_io.same_json(execution["s4_review"], s4_review):
                 return "unverifiable_evaluation_evidence"
+        if ("isolated_mixed" in settings["sampling"] and record["kind"] == "round"
+                and service.service_profile_eligible(assessed["reason"])):
+            decision = _s4_diagnostic.diagnostic_plan(root, settings, record, assessed, measured)
+            if not service_io.same_json(execution.get("profile_decision"), decision):
+                return "unverifiable_evaluation_evidence"
+            if not decision["kinds"] and ("capture" in execution or execution.get("profile")):
+                return "unverifiable_evaluation_evidence"
+            _s4_diagnostic.verify(directory, settings, execution)
         if measured != execution["measurements"]:
             return "unverifiable_evaluation_evidence"
         gate = service.service_trial_gate(

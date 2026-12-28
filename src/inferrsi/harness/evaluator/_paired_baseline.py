@@ -65,7 +65,7 @@ def verify_launch(directory, record, owner, commands, settings, protocol, *, ope
             raise ValueError("Unverified baseline cleanup")
 
 
-def merge(settings, first, second):
+def merge(settings, first, second, *, legacy=False):
     def average(left, right):
         if left.keys() != right.keys():
             raise ValueError("Incompatible baseline metrics")
@@ -83,6 +83,7 @@ def merge(settings, first, second):
             average(left, right)
             for left, right in zip(first["s4_groups"], second["s4_groups"], strict=True)
         ]
+    if "s4_e2e_ms" in result and (not legacy or "s4" in settings["sampling"]):
         for obj in settings["objectives"]:
             if obj["key"] == _s4_matrix.GEOMEAN_RATE:
                 rate = _s4_matrix.geomean_rate(result["s4_e2e_ms"])
@@ -133,11 +134,12 @@ def verify_pair(first, second):
 
 
 def result(plan, first, second):
-    if plan["baseline_rule"] != s4.BASELINE_RULE:
+    if plan["baseline_rule"] not in s4.PAIRED_RULES:
         raise ValueError("Unknown paired baseline rule")
     verify_pair(first, second)
     settings = plan["evaluation_settings"]
-    measurements = merge(settings, first["measurements"], second["measurements"])
+    measurements = merge(settings, first["measurements"], second["measurements"],
+                         legacy=plan["baseline_rule"] == "paired-service/v1")
     targets = project_objectives.measured_targets(settings, plan["target_review"], measurements)
     supported = any(row["decision"] == "supported" for row in targets.values())
     assessment = (first["assessment"] if supported
@@ -146,7 +148,7 @@ def result(plan, first, second):
         **first, "assessment": assessment, "measurements": measurements,
         "elapsed_seconds": first["elapsed_seconds"] + second["elapsed_seconds"],
         "baseline": {
-            "rule": s4.BASELINE_RULE, "a1": first["binding"], "a2": second["binding"],
+            "rule": plan["baseline_rule"], "a1": first["binding"], "a2": second["binding"],
             "measurements": measurements,
             "target_review": targets, "assessment": assessment,
         },

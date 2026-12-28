@@ -43,6 +43,30 @@ def probabilities(top, k):
     return values
 
 
+def projection(top, k, binding):
+    """Snapshot the adapter's buffer and preserve anomalies without serializing NaNs."""
+    if not k:
+        if top is not None:
+            raise ValueError("Unexpected S4 probabilities")
+        return None
+    try:
+        values = probabilities(top, k)
+    except ValueError:
+        if binding:
+            raise
+        return "invalid"
+    return "nonfinite" if values is None else [[i, v] for i, v in top]
+
+
+def check_error(row, sampled, config, binding):
+    if "probability_error" in row and (
+        sampled or not config["top_k"]
+        or row["probability_error"] not in ("invalid", "nonfinite")
+        or (row["probability_error"] == "invalid" and binding)
+    ):
+        raise ValueError("Invalid S4 probability diagnostic")
+
+
 def _exceeds(value, limit):
     # Exponentiation and subtraction of two unit-scale masses can round a
     # boundary value upward even when the configured tolerance is small.

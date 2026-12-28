@@ -43,6 +43,10 @@ def service_measurement_metric(obj, result, *, optimistic=False):
     return metric
 
 
+def _has_buckets(sampling):
+    return not {"s4", "mixed_review", "request_profile", "isolated_mixed"}.isdisjoint(sampling)
+
+
 def aggregate_service_measurements(
     settings, documents, role, *, screening=False, matrix_policy=None, baseline_launch=False,
 ):
@@ -79,7 +83,7 @@ def aggregate_service_measurements(
     matrix = "s4" in sampling
     if matrix_policy:
         result["median_ci"] = interval
-    if not screening and (matrix or "mixed_review" in sampling or "request_profile" in sampling):
+    if not screening and _has_buckets(sampling):
         primary = next(obj for obj in settings["objectives"] if obj["id"] == settings["ranking"][0])
         reduce_group = median if primary["aggregate"] == "median" else mean
         if "bucket_regression_pct" in primary:
@@ -128,7 +132,10 @@ def service_metric_change(obj, candidate, reference):
     return delta
 
 
-def assess_service_performance(settings, measured, parent, initial, *, screening=False, final=None):
+def assess_service_performance(
+    settings, measured, parent, initial, *, screening=False, final=None, legacy_buckets=False,
+):
+    sampling = settings.get("sampling", {})
     metrics, limits, gain, actual_gain = {}, True, False, False
     for obj in settings["objectives"]:
         name = obj["id"]
@@ -144,20 +151,28 @@ def assess_service_performance(settings, measured, parent, initial, *, screening
             thresholds["cumulative_regression_limit"] = obj["cumulative_regression_limit"]
             bounded &= change >= -obj["cumulative_regression_limit"]
             cumulative["initial_change"] = change
-        if (not screening and "bucket_regression_pct" in obj
-                and ("s4" in settings["sampling"] or "mixed_review" in settings["sampling"]
-                     or "request_profile" in settings["sampling"])):
-            report = _s4_matrix.compare_buckets(obj, measured, parent, initial, final=final)
+        if not screening and "bucket_regression_pct" in obj and _has_buckets(sampling):
+            report = _s4_matrix.compare_buckets(
+                obj, measured, parent, initial, final=final, legacy=legacy_buckets,
+            )
             bounded &= all(row["limits_passed"] for row in report["buckets"].values())
             cumulative.update(report)
         improved = obj["gain"] and p is not None and p > 0
+        if improved and "isolated_mixed" in sampling:
+            meets_gain = meets_target(
+                {"target_kind": "relative_improvement_pct", "target_value": obj["gain_threshold"]},
+                baseline=parent["values"][name], candidate=measured["values"][name],
+                direction=obj["direction"],
+            )
+        else:
+            meets_gain = improved and p >= obj["gain_threshold"]
         metrics[name] = {
             "value": measured["values"][name],
             "unit": obj["unit"],
             "parent_change": p,
             **cumulative,
             "limits_passed": bounded,
-            "gain_passed": improved and p >= obj["gain_threshold"],
+            "gain_passed": meets_gain,
             "thresholds": thresholds,
         }
         limits &= bounded
@@ -186,6 +201,7 @@ def service_trial_gate(plan, attempt, measured, *, final_baseline=None):
         "mixed_review" in sampling or _s4_matrix.frozen_policy(plan, attempt.get("stage_id"))
     ) and any("bucket_regression_pct" in obj for obj in settings["objectives"])
     final = final_baseline["measurements"] if bucket_limits and final_baseline is not None else None
+    legacy_buckets = plan.get("baseline_rule") in (None, "paired-service/v1")
     gate = {"passed": True, "metrics": {}}
     if parent is not None:
         if not plan.get("stage_parent_only") and initial is None:
@@ -193,6 +209,7 @@ def service_trial_gate(plan, attempt, measured, *, final_baseline=None):
         gate = assess_service_performance(
             settings, measured, parent["measurements"],
             initial["measurements"] if initial else None, final=final,
+            legacy_buckets=legacy_buckets,
         )
     elif attempt["role"] == "final" and (
         final is not None
@@ -201,7 +218,8 @@ def service_trial_gate(plan, attempt, measured, *, final_baseline=None):
         )
     ):
         gate = assess_service_performance(
-            settings, measured, None, initial["measurements"] if initial else None, final=final
+            settings, measured, None, initial["measurements"] if initial else None, final=final,
+            legacy_buckets=legacy_buckets,
         )
     if not gate["passed"]:
         return gate

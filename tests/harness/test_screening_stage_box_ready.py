@@ -334,10 +334,10 @@ def test_async_task_box_audits_measurements_but_quality_is_offline(tmp_path, mon
         assert record["selected"], record["assessment"]
         execution = record["execution"]
         assert execution["s4_mode"] == "task" and execution["evaluation_path"] == "box"
-        assert execution["measurements"]["median_ci"]["n"] == 7
+        assert execution["measurements"]["median_ci"]["n"] == 5
         stages = execution["box"]["drain_window_verification"]["stages"]
         assert [(s["stage"], s["requests_verified"]) for s in stages] == [
-            ("warmup-001", 1), *[(f"measure-{i:03d}", 32) for i in range(1, 8)],
+            ("warmup-001", 1), *[(f"measure-{i:03d}", 32) for i in range(1, 6)],
         ]
         assert replay_screening_attempt_evidence(root, record["path"])["status"] == "verified"
     finally:
@@ -1439,3 +1439,26 @@ def test_box_ready_checks_metadata_modules_alongside_execution_witness(tmp_path)
         "model.types": {"Fields.total": ["class"]},
     }
     assert not service_evidence._box_ready(root, plan, record, execution, ready, receipt)
+
+
+@pytest.mark.parametrize("plain", [False, True])
+def test_native_s4_isolated_counts_guards_and_prime(native_s4_stage, plain):
+    from inferrsi.harness.executor.serving.s4 import configure_isolated
+    from tests.harness.test_s4 import configuration
+
+    search, proxy = native_s4_stage
+    config = configuration(builtin=not plain)
+    if plain:
+        del config["sampling"]["s4"]
+        config["sampling"]["s4_mode"] = "task"
+    search.settings = configure_isolated(config)
+    scope = search.begin_stage("measure-001", search.end)
+    assert scope[2] == 7 * (3 * 8 + 16 * 4) + 1
+    for _ in range(175):
+        request = proxy._enter_counted_request()
+        proxy._record_completed(request)
+        proxy._exit_counted_request(request)
+    step = {"id": "measure-001"}
+    doc = {"status": "completed", "physical_requests": 175}
+    search.finish_stage(scope, doc, search.end, step)
+    assert step["box_request_audit"]["requests_required"] == 175
