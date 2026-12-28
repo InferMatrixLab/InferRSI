@@ -1,6 +1,7 @@
 """CPU-only paired service searches with synthetic S2 and interference observations."""
 
 import json
+import math
 import shutil
 import time
 
@@ -60,6 +61,24 @@ def pair(tmp_path, capsys, monkeypatch, request):
     if mode == "exact":
         for campaign in (first, second):
             campaign["start"].extend(["--round-mode", "exact"])
+    if mode in ("service", "ready", "measure"):
+        config = json.loads(second["config"].read_text())
+        config["commands"][mode].append("--backend=other")
+        second["config"].write_text(json.dumps(config))
+        for campaign in (first, second):
+            script = campaign["repo"].parent / "protocol/protocol.py"
+            script.write_text(script.read_text().replace("sys.argv[1:]", "sys.argv[1:5]"))
+    if mode in ("biased", "retry"):
+        script = tmp_path / "A/protocol/protocol.py"
+        change = (
+            'if config["version"] == "trial1" and "B" in attempt.parts:\n'
+            '    config.update(a=70, b=70)\n'
+            if mode == "biased" else
+            'if config["version"] == "trial1" and attempt.parent.name == "round-01":\n'
+            '    config["missing_metric"] = len(list(attempt.parent.glob("attempt-*"))) == 1\n'
+        )
+        script.write_text(script.read_text().replace("def write(", change + "def write("))
+        shutil.copyfile(script, tmp_path / "B/protocol/protocol.py")
     if mode == "noise":
         for campaign in (first, second):
             script = campaign["repo"].parent / "protocol/protocol.py"
@@ -312,6 +331,112 @@ def test_invalid_screening_evidence_only_removes_that_candidate(pair):
     assert search.settle()["final"] is None
 
 
+@pytest.mark.parametrize(("pair", "first", "settle_early"), [
+    ("biased", "A", True), (None, "A", True), ("biased", "B", False),
+], indirect=["pair"])
+def test_first_valid_snapshot_owns_score_across_restart(pair, first, settle_early):
+    pool, sessions = pair
+    second = "B" if first == "A" else "A"
+    search = PairedSearch(pool, sessions, run=native)
+    search.start(devices=DEVICES, calibration=calibration(sessions))
+    x = submit(search, first, 1, 80)
+    y = submit(search, "A", 2, 75)
+    if settle_early:
+        assert search.settle()["best"]["attempt_id"] == y["attempt_id"]
+    reopened = PairedSearch(pool, dict(reversed(sessions.items())), run=native)
+    repo = sessions[first].parent / "repo"
+    assert reopened.submit(first, f"{first}-1", candidate=repo,
+                           hypothesis=x["hypothesis"])["attempt_id"] == x["attempt_id"]
+    with pytest.raises(Conflict, match="conflicting_operation"):
+        reopened.submit(second, f"{first}-1", candidate=repo, hypothesis=x["hypothesis"])
+    with pytest.raises(ValueError, match="snapshot_already_measured"):
+        submit(reopened, second, 1, 80)
+    with pytest.raises(ValueError, match="snapshot_already_measured"):
+        reopened.submit(second, "another", candidate=sessions[second].parent / "repo",
+                        hypothesis="Same bytes under another name")
+    closed = reopened.settle(end_search=True)
+    jobs = closed["operations"]
+    assert [job["verdict"] for job in jobs.values()] == ["PASS"] * 2
+    expected = y if first == "A" else x
+    assert closed["best"]["attempt_id"] == expected["attempt_id"]
+    assert closed["best"]["values"]["a"] == (75 if first == "A" else 70)
+    assert jobs[f"{first}-1"]["snapshot_id"] != jobs["A-2"]["snapshot_id"]
+    assert len(list(sessions[second].glob("rounds/*/attempt-*"))) == (0 if first == "A" else 1)
+    assert reopened.finalize(expected["slot_id"])["source_attempt_id"] == expected["attempt_id"]
+
+
+@pytest.mark.parametrize("pair", ["biased"], indirect=True)
+def test_lost_first_reply_and_missing_evidence_do_not_unlock_a_rescore(pair):
+    pool, sessions = pair
+
+    def lose_reply(request):
+        result = native(request)
+        if isinstance(request, manager.EvaluateSessionRound):
+            raise TimeoutError("lost submission")
+        return result
+
+    search = PairedSearch(pool, sessions, run=lose_reply)
+    search.start(devices=DEVICES, calibration=calibration(sessions))
+    with pytest.raises(TimeoutError, match="lost submission"):
+        submit(search, "A", 1, 80)
+    search = PairedSearch(pool, sessions, run=native)
+    with pytest.raises(Conflict, match="unresolved_submission"):
+        submit(search, "B", 1, 80)
+    assert search.settle()["best"]["slot_id"] == "A"
+    row = native(manager.SessionStatus(session=sessions["A"]))["latest_observation"]
+    (sessions["A"] / row["path"] / "execution/quality/result.json").unlink()
+    with pytest.raises(ValueError, match="snapshot_already_measured"):
+        submit(search, "B", 1, 80)
+    closed = search.settle(end_search=True)
+    assert "B-1" not in closed["operations"]
+    assert closed["best"] is None and closed["final"]["reason"] == "no_candidate"
+
+
+def test_snapshot_binding_checks_retained_input_and_replay(pair):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    search.start(devices=DEVICES, calibration=calibration(sessions))
+    x = submit(search, "A", 1, 80)
+    row = native(manager.SessionStatus(session=sessions["A"]))["latest_observation"]
+    retained = sessions["A"] / row["path"]
+    receipt = json.loads((retained / "l1-accepted.json").read_text())
+    assert x["snapshot_id"] == receipt["snapshot_id"]
+
+    def replace_input(request):
+        if isinstance(request, manager.EvaluateSessionRound):
+            shutil.copyfile(retained / "candidate/models/layer.py",
+                            request.candidate / "models/layer.py")
+        return native(request)
+
+    search.run = replace_input
+    with pytest.raises(ValueError, match="snapshot_already_measured"):
+        submit(search, "B", 2, 75)
+    search.run = native
+    y = submit(search, "B", 2, 75)
+    assert search.settle()["best"]["attempt_id"] == y["attempt_id"]
+    journal = pool / "control/operation.json"
+    record = json.loads(journal.read_text())
+    record["operations"]["B-2"]["snapshot_id"] = x["snapshot_id"]
+    journal.write_text(json.dumps(record))
+    with pytest.raises(Conflict, match="changed_snapshot"):
+        search.settle(end_search=True)
+
+
+@pytest.mark.parametrize("pair", ["retry"], indirect=True)
+def test_inconclusive_attempt_does_not_lock_snapshot_before_native_retry(pair):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    search.start(devices=DEVICES, calibration=calibration(sessions))
+    first = submit(search, "A", 1, 80)
+    settled = search.settle()
+    assert settled["best"] is None and settled["operations"]["A-1"]["verdict"] == "INCONCLUSIVE"
+    retry = search.submit("A", "retry", candidate=sessions["A"].parent / "repo",
+                          hypothesis=first["hypothesis"], retry_of=first["attempt_id"],
+                          repair_reason="Recovered missing metric")
+    assert search.settle(end_search=True)["best"]["attempt_id"] == retry["attempt_id"]
+    assert search.finalize("A")["source_attempt_id"] == retry["attempt_id"]
+
+
 def test_reuse_requires_matching_calibration_domain_and_validity(pair, tmp_path):
     _, sessions = pair
     inputs = calibration(sessions)
@@ -331,6 +456,28 @@ def test_reuse_requires_matching_calibration_domain_and_validity(pair, tmp_path)
     assert freeze()["reason"] == "incompatible_sessions"
     domains["B"]["conditions"]["workload"] = "changed"
     assert freeze()["reason"] == "incompatible_baseline"
+
+
+@pytest.mark.parametrize("pair", ["service", "ready", "measure"], indirect=True)
+def test_command_mismatch_prevents_live_and_reused_comparison(pair, tmp_path):
+    pool, sessions = pair
+    inputs = {**calibration(sessions), "valid_until": time.time() + 60}
+    search = PairedSearch(pool, sessions, run=native)
+    plan = search.start(devices=DEVICES, calibration=inputs)["plan"]
+    assert plan["status"] == "INCONCLUSIVE" and plan["reason"] == "incompatible_sessions"
+    with pytest.raises(Conflict, match="single_slot_fallback"):
+        submit(search, "B", 1, 70)
+    local = submit(search, "A", 1, 80)
+    best = search.settle(end_search=True)["best"]
+    assert best["attempt_id"] == local["attempt_id"] and "gains" not in best
+
+    fresh = {s: tmp_path / f"fresh-{s}" for s in sessions}
+    for path in fresh.values():
+        path.mkdir()
+    domain = comparison.domain(manager.observe_service_records(sessions["A"])[0])
+    reused = comparison.freeze(fresh, dict.fromkeys(fresh, domain), DEVICES, inputs)
+    assert reused["status"] == "INCONCLUSIVE" and reused["reason"] == "incompatible_baseline"
+    assert reused["fallback"] == "A"
 
 
 @pytest.fixture
@@ -363,6 +510,7 @@ def test_common_gain_incumbent_and_frozen_slot_order(observed):
     assert plan["reference"] == {"a": 100, "b": 100}
     assert plan["metrics"]["a"] == {
         "noise": {"A": 2, "B": 2}, "bias": 1, "interference": {"A": 0, "B": 0}, "tie": 2,
+        "tie_native": "2",
     }
 
     def pick(a, b, incumbent=None, latency=100):
@@ -379,6 +527,74 @@ def test_common_gain_incumbent_and_frozen_slot_order(observed):
     assert pick(118, 115, incumbent)["slot_id"] == "A"
     assert pick(115, 115, latency=110)["slot_id"] == "B"
     assert pick(115, 115, latency=90)["gains"]["b"] == 10
+
+
+@pytest.mark.parametrize(("means", "incumbent", "edge"), [
+    ((100.5, 101.5), 117, 119),
+    ((81, 81), 88, 90),
+])
+def test_noise_boundary_keeps_incumbent_on_common_scale(observed, means, incumbent, edge):
+    freeze, _, samples = observed
+    for sample, mean in zip(samples.values(), means, strict=True):
+        measurements = sample["measurements"]
+        measurements["values"]["a"] = mean
+        measurements["samples"]["a"] = [mean - 1, mean + 1]
+    plan = json.loads(json.dumps(freeze()))
+    assert plan["status"] == "comparable"
+
+    def pick(value, current=None):
+        return comparison.choose(plan, {
+            s: [{"slot_id": s, "attempt_id": str(a), "values": {"a": a, "b": 100}}]
+            for s, a in (("A", value), ("B", incumbent))
+        }, current)
+
+    current = pick(incumbent - 7)
+    assert current["slot_id"] == "B"
+    assert [pick(a, current)["slot_id"] for a in (edge - 1, edge, edge + 1)] == ["B", "B", "A"]
+    assert pick(math.nextafter(edge, math.inf), current)["slot_id"] == "A"
+
+
+def test_decimal_latency_tie_preserves_priority_and_minimization(observed):
+    freeze, _, samples = observed
+    for sample in samples.values():
+        sample["measurements"]["values"]["b"] = 90
+        sample["measurements"]["samples"]["b"] = [89.9, 90.1]
+    plan = json.loads(json.dumps(freeze()))
+    incumbent = {"slot_id": "B", "attempt_id": "x", "values": {"a": 115, "b": 75.3}}
+
+    def pick(latency, rate=117):
+        other = {"slot_id": "A", "attempt_id": "y", "values": {"a": rate, "b": latency}}
+        return comparison.choose(plan, {"A": [other], "B": [incumbent]}, incumbent)["slot_id"]
+
+    assert pick(75.1) == "B"
+    assert pick(math.nextafter(75.1, 0)) == "A"
+    assert pick(70, 112) == "B"
+
+
+def test_bias_boundary_uses_common_reference(observed):
+    freeze, _, samples = observed
+    for slot, value in (("A", 89.55), ("B", 90.45)):
+        samples[slot]["measurements"]["values"]["a"] = value
+        samples[slot]["measurements"]["samples"]["a"] = [value, value]
+    assert freeze()["status"] == "comparable"
+    samples["B"]["measurements"]["values"]["a"] = math.nextafter(90.45, math.inf)
+    assert freeze()["reason"] == "slot_bias"
+
+
+@pytest.mark.parametrize(("value", "expected"), [
+    (90.89, "comparable"), (90.90, "comparable"), (90.91, "INCONCLUSIVE"),
+    (math.nextafter(90.90, math.inf), "INCONCLUSIVE"),
+    (89.10, "comparable"), (math.nextafter(89.10, -math.inf), "INCONCLUSIVE"),
+])
+def test_interference_boundary_uses_serial_control(observed, value, expected):
+    freeze, inputs, _ = observed
+    inputs["controls"]["parallel"]["B"]["values"]["a"] = value
+    plan = freeze()
+    assert plan["status"] == expected
+    if expected == "INCONCLUSIVE":
+        assert plan["reason"] == "interference" and plan["fallback"] == "A"
+    elif value in (90.90, 89.10):
+        assert plan["metrics"]["a"]["interference"]["B"] == 1
 
 
 @pytest.mark.parametrize("fault", [
@@ -590,7 +806,9 @@ def test_comparison_domain_tracks_scoring_commands_and_ignores_condition_label()
     alternate = settings()
     alternate["conditions"]["id"] = "slot-b"
     assert domain(alternate) == initial
-    for phase in ("measure", "quality"):
+    for phase in ("service", "ready", "measure", "quality"):
         alternate = settings()
         alternate["commands"][phase][1] = "{protocol}/other.py"
         assert domain(alternate) != initial
+    for key, value in (("python", "other-python"), ("evaluation_prefix", ["wrapper"])):
+        assert comparison.domain({"evaluation_settings": settings(), key: value}) != initial

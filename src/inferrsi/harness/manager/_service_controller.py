@@ -72,5 +72,4 @@ def admission(root, state, request):
         target = dispatch["target"]
         if (state["best"] or {}).get("attempt_id") != target["holder_attempt_id"]:
             raise ValueError("target_changed")
-        return target
-    return None
+    return dispatch

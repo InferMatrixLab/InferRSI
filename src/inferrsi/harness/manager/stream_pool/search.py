@@ -95,6 +95,11 @@ class PairedSearch:
                     "dispatch_id": request.dispatch_id}
         if request.action == "final":
             dispatch["target"] = record["best"]
+        else:
+            dispatch["excluded_snapshots"] = [
+                job["snapshot_id"] for job in record["operations"].values()
+                if "snapshot_id" in job and job.get("verdict") in (None, "PASS")
+            ]
         save({**record, "dispatch": dispatch})
         try:
             return self.run(request)
@@ -118,6 +123,9 @@ class PairedSearch:
                             and other["slot_id"] == job["slot_id"]
                             for other in record["operations"].values()), "unbound_round")
         job.update(fields(row, "attempt_id", "revision", "round_number"))
+        if status["pending"] or row["attempt_id"] in status["accepted_attempt_ids"]:
+            require(row.get("snapshot_id"), "missing_candidate_snapshot")
+            job["snapshot_id"] = row["snapshot_id"]
 
     def _fallback_slot(self, record):
         used = {job["slot_id"] for job in record["operations"].values()}
@@ -157,8 +165,7 @@ class PairedSearch:
                 require(fallback == slot, "single_slot_fallback")
                 record["comparison"]["fallback"] = fallback
             require(root_id(root) == record["slots"][slot], "wrong_session")
-            require(all("attempt_id" in j or j["slot_id"] != slot for j in jobs.values()),
-                    "unresolved_submission")
+            require(all("attempt_id" in j for j in jobs.values()), "unresolved_submission")
             status = self._status(slot)
             require(not status["pending"] and not status["final_attempts"], "session_busy")
             job = jobs[operation_id] = {**identity, "reference_epoch": status["reference_epoch"],
@@ -196,6 +203,7 @@ class PairedSearch:
 
     def _select(self, record):
         candidates = {}
+        snapshots = set()
         plan = record["plan"]
         for slot, session in self.sessions.items():
             jobs = {j["attempt_id"]: j for j in record["operations"].values()
@@ -216,6 +224,12 @@ class PairedSearch:
                         and fields(row, *keys) == fields(job, *keys)
                         and row["assessment"]["verdict"] == job["verdict"], "changed_round")
             rows = list(multistage_candidates(session, index))
+            for row in rows:
+                snapshot = row.get("snapshot_id")
+                require(snapshot and snapshot == jobs[row["attempt_id"]].get("snapshot_id"),
+                        "changed_snapshot")
+                require(snapshot not in snapshots, "snapshot_already_measured")
+                snapshots.add(snapshot)
             if not rows:
                 continue
             require(index["best"] is not None, "target_changed")

@@ -351,5 +351,6 @@ def multistage_candidates(root: Path, index: dict):
                 **fields(row, "candidate_id", "attempt_id", "revision", "round_number",
                          "reference_epoch", "protocol_path"),
                 **fields(index, "session_id", "protocol_id"),
+                **fields(check, "snapshot_id"),
                 "values": row["execution"]["measurements"]["values"],
             }

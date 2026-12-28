@@ -1,6 +1,7 @@
 """Freeze one paired calibration before comparing multi-stage service rounds."""
 
 import time
+from fractions import Fraction
 from pathlib import Path
 
 from ...evaluator import (
@@ -26,11 +27,12 @@ def domain(plan):
     settings = plan["evaluation_settings"]
     return {
         **fields(plan, "task", "baseline_revision", "candidate_includes", "baseline_rule",
-                 "candidate_pre_check"),
+                 "candidate_pre_check", "python", "evaluation_prefix"),
         **fields(settings, "protocol_id", "scenarios", "objectives", "ranking", "quality",
                  "verify_cold_operator"),
         "conditions": conditions(settings["conditions"]),
-        "commands": fields(settings["commands"], "precheck", "warmup", "measure", "quality"),
+        "commands": fields(settings["commands"], "precheck", "service", "ready", "warmup",
+                           "measure", "quality", "screening_checks"),
         "sampling": {k: v for k, v in settings["sampling"].items() if k != "stage_timeout_seconds"},
     }
 
@@ -72,10 +74,24 @@ def _number(value):
 
 
 def _change(obj, value, reference):
-    # Normalized percentage points, retaining native absolute units at an absolute zero.
     if reference:
         obj = {**obj, "threshold_type": "relative_percent"}
     return service_metric_change(obj, _number(value), _number(reference))
+
+
+def _exact(value):
+    return Fraction(str(_number(value)))
+
+
+def _span(left, right):
+    return abs(_exact(left) - _exact(right))
+
+
+def _scale(obj, span, reference):
+    if reference:
+        return span * 100 / abs(_exact(reference))
+    require(not span or obj["threshold_type"] != "relative_percent", "undefined_relative_gain")
+    return span
 
 
 def _group(devices):
@@ -122,25 +138,23 @@ def _calibrate(plan, sessions, devices, calibration):
         key = obj["id"]
         if key not in scope["ranking"]:
             continue
-        base = reference[key]
+        base = _number(reference[key])
         require(base or obj["threshold_type"] != "relative_percent", "undefined_relative_gain")
-
-        def spread(samples):
-            a, b = samples
-            return abs(_change(obj, a, base) - _change(obj, b, base))
-
-        noise = {s: spread(pair[s]["measurements"]["samples"][key]) for s in order}
-        bias = spread([first["values"][key], second["values"][key]])
-        interference = {
-            s: abs(_change(obj, concurrent["values"][key], alone["values"][key]))
-            for s, alone, concurrent in zip(order, serial, parallel, strict=True)
-        }
+        spans = {s: _span(*pair[s]["measurements"]["samples"][key]) for s in order}
+        noise = {s: float(_scale(obj, span, base)) for s, span in spans.items()}
+        bias = _scale(obj, _span(first["values"][key], second["values"][key]), base)
+        interference = {}
+        for s, alone, concurrent in zip(order, serial, parallel, strict=True):
+            control = alone["values"][key]
+            interference[s] = _scale(obj, _span(concurrent["values"][key], control), control)
         limits = plan["limits"][key]
         plan["metrics"][key] = {
-            "noise": noise, "bias": bias, "interference": interference, "tie": max(noise.values()),
+            "noise": noise, "bias": float(bias),
+            "interference": {s: float(value) for s, value in interference.items()},
+            "tie": max(noise.values()), "tie_native": str(max(spans.values())),
         }
-        require(bias <= _number(limits["bias"]), "slot_bias")
-        require(max(interference.values()) <= _number(limits["interference"]), "interference")
+        require(bias <= _exact(limits["bias"]), "slot_bias")
+        require(max(interference.values()) <= _exact(limits["interference"]), "interference")
 
 
 def freeze(sessions, domains, devices, calibration):
@@ -182,9 +196,10 @@ def choose(plan, candidates, incumbent):
             for key in scope["ranking"]
         }
     for key in scope["ranking"]:
-        top = max(row["gains"][key] for row in ranked)
-        ranked = [row for row in ranked
-                  if top - row["gains"][key] <= plan["metrics"][key]["tie"]]
+        leading = max if objectives[key]["direction"] == "maximize" else min
+        top = leading(row["values"][key] for row in ranked)
+        band = Fraction(plan["metrics"][key]["tie_native"])
+        ranked = [row for row in ranked if _span(top, row["values"][key]) <= band]
     if incumbent:
         for row in ranked:
             if (row["slot_id"], row["attempt_id"]) == (

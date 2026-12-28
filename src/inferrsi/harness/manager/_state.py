@@ -3783,7 +3783,8 @@ def service_command(root, request, *, ranking_policy_for=None):
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
         _, live_control = _control(root)
-        target = _service_controller.admission(root, live_control, request)
+        dispatch = _service_controller.admission(root, live_control, request)
+        target = dispatch.get("target") if dispatch else None
         live_pending = async_round.live_async_pending(root, live_control)
         if live_pending and not (
             getattr(request, "cancel_static_check", None)
@@ -4175,10 +4176,11 @@ def service_command(root, request, *, ranking_policy_for=None):
         directory = service_io.safe_path(root, relative)
         # Timed admission counts input preparation against the search budget, but
         # must not publish an attempt directory before the last budget check.
+        controlled_round = kind == "round" and dispatch is not None
         prepared = (
             Path(scratch.enter_context(TemporaryDirectory(prefix=".admission-", dir=root)))
             / directory.name
-            if timeout else directory
+            if timeout or controlled_round else directory
         )
         prepared.mkdir(parents=True)
         protocol_path = "frozen/protocol" if transition else state["protocol_path"]
@@ -4213,6 +4215,11 @@ def service_command(root, request, *, ranking_policy_for=None):
                 if executor.service_revision(source, plan["candidate_includes"]) != commit:
                     raise ValueError("Candidate revision changed while retaining inputs")
                 source_repo = str(source)
+            if controlled_round:
+                if snapshot_id is None:
+                    raise ValueError("missing_candidate_snapshot")
+                if snapshot_id in dispatch["excluded_snapshots"]:
+                    raise ValueError("snapshot_already_measured")
         elif kind == "final" and selected:
             source_repo = selected.get("source_repo")
         else:
@@ -4268,9 +4275,11 @@ def service_command(root, request, *, ranking_policy_for=None):
             needed = timeout + (transition["first_round_timeout_seconds"] if transition else 0)
             if remaining < needed:
                 raise ValueError("Insufficient search time at stage admission")
+        if timeout or controlled_round:
             directory.parent.mkdir(parents=True, exist_ok=True)
             prepared.rename(directory)
             scratch.close()
+        if timeout:
             pending["stage_timeout_seconds"] = timeout
             pending["evaluation_deadline"] = min(search_end, pending["started_at"] + timeout)
         if transition:
@@ -4310,8 +4319,9 @@ def service_command(root, request, *, ranking_policy_for=None):
             pending.update(diagnosis)
             if state.get("reference_guard_state") is not None:
                 pending["reference_guard_before"] = dict(state["reference_guard_state"])
-            if async_mode:
+            if async_mode or controlled_round:
                 pending["snapshot_id"] = snapshot_id
+            if async_mode:
                 pending["async_round"] = True
                 pending["caller_lock_path"] = f"{relative}/{_round_worker.LOCK}"
                 pending.setdefault("evaluation_deadline", _service_deadline(state) - reserve)

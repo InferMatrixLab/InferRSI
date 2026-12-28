@@ -51,11 +51,21 @@ rounds or Final attempts bound to their original search.
 
 Reuse the operation ID after a lost reply. Recovery matches the dispatch ID
 and original session before waiting for that attempt. An uncertain dispatch
-without a matching native record stays unresolved.
+without a matching native record blocks fresh submissions on both slots.
+
+The first accepted attempt reserves its snapshot for this search. The
+Manager compares the retained candidate files against the journal before
+publishing a new round. Reusing those files under a new operation ID on
+either slot raises `snapshot_already_measured` without spending a round.
+An inconclusive attempt can still use the native `retry_of` path. The
+serial and parallel calibration controls are separate from candidate rounds.
 
 Settlement uses the native acceptance chain, current reference epoch, formal
 measurement and quality receipts, and multi-stage replay including applicable
-S0 and S2 checks. It considers every eligible acceptance in the current
+S0 and S2 checks. Replay verifies the retained snapshot against the screening
+receipts and the pool checks its identity against the original operation.
+Losing evidence can disqualify a result without freeing its snapshot for
+another score. Settlement considers every eligible acceptance in the current
 epoch, including earlier candidates displaced in local ranking. The
 original single-round audit index retains its own gap reporting.
 
@@ -80,8 +90,11 @@ shows the input shape. Supply a device group per slot and designate the
 two serial baseline sessions explicitly. The initial sessions may serve both
 purposes. Reusing a previous pair also requires a valid `valid_until` Unix
 timestamp, matching devices, original revision, task, workload, quality and
-scoring protocol. Comparison checks the measurement and quality commands
-and ignores the display label `conditions.id`. Reopening an active search
+scoring protocol. Live sessions and reused baselines must agree on the
+interpreter, evaluation prefix and command templates for precheck, service
+launch, readiness, warmup, measurement, quality and any screening checks.
+Keep slot bindings in `devices`. Session paths expand locally from the same
+templates. The display label `conditions.id` may differ. Reopening an active search
 with changed devices disables cross-slot ranking in `comparison`. The
 original calibration stays in `plan` for inspection.
 
@@ -106,7 +119,11 @@ slot, fallback stays there even if an earlier slot becomes available.
 Native metric priorities select among its eligible candidates. An unused
 slot can go offline without blocking settlement. No cross-slot gains are reported.
 
-The plan freezes metric order and directions. Each metric retains candidates
-within its noise band of the leading gain. Ties keep the eligible search
+The plan freezes metric order, directions and the largest cold-launch
+spread in native units (`tie_native`, an exact fraction). A shared reference
+gives all candidates the same scale, so comparing their original values
+against this spread preserves normalized gain order. The pool uses the
+decimal observations for inclusive tie, bias and interference comparisons.
+Rounded percentages are for reporting. Ties keep the eligible search
 incumbent across slots, then follow the declared slot order. Local parent
 changes and refreshes never replace the common reference.
