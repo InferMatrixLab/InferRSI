@@ -70,6 +70,25 @@ def test_unknown_cleanup_or_usage_retains_reservation_and_never_relaunches(contr
     assert reopened.read("campaign")["operations"]["work"]["status"] == "unknown"
 
 
+def test_expired_unknown_usage_cannot_be_admitted_after_clock_rollback(control, clock):
+    claim(control)
+    ticket = control.launch("campaign", "work")
+    clock[0] = ticket["deadline"] + 1
+    control.settle("campaign", "work", {}, actual_ms=None, cleanup_verified=True)
+    reopened = WorkControl(RunStore(control.store.root, control.store.namespace))
+    assert reopened.available(reopened.read("campaign")) == 700
+    clock[0] = ticket["deadline"] - 0.05
+    for _ in range(2):
+        doc = reopened.settle(
+            "campaign", "work", {"proof": "bound"}, actual_ms=50, cleanup_verified=True,
+            transition=lambda _: pytest.fail("Expired work was admitted"),
+        )
+    assert doc["state"]["incumbent"] == "root"
+    assert doc["spent_ms"] == 50 and not doc["blocked"]
+    assert doc["operations"]["work"]["receipt"] == {"proof": "bound"}
+    claim(reopened, "next")
+
+
 def test_known_overrun_with_unknown_cleanup_blocks_other_domains_and_reconciles_once(
     control, clock
 ):

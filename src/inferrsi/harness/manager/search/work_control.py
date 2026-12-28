@@ -260,7 +260,10 @@ class WorkControl:
             raise ValueError("Deadline expired before launch")
         return op
 
-    def settle(self, campaign, operation, receipt, *, actual_ms, cleanup_verified, transition=None):
+    def settle(
+        self, campaign, operation, receipt, *, actual_ms, cleanup_verified,
+        transition=None, on_expired=None,
+    ):
         """Only authenticated, owner-scoped receipts may be passed by the adapter.
 
         Receipt replay is idempotent. Evidence and accounting commit together.
@@ -281,6 +284,8 @@ class WorkControl:
             else:
                 if op["status"] not in ("launched", "unknown"):
                     raise ValueError("Cannot settle an unlaunched operation")
+                if time.time() >= op["deadline"]:
+                    op["expired"] = True
                 known_ms = max(op.get("known_ms", 0), actual_ms or 0)
                 if cleanup_verified is True and actual_ms is not None and actual_ms < known_ms:
                     raise ValueError("Final usage cannot be below previously known usage")
@@ -302,8 +307,9 @@ class WorkControl:
                     body["spent_ms"] += actual_ms
                     if body["spent_ms"] > body["cap_ms"]:
                         body["blocked"] = True
-                    if transition is not None and not body["blocked"]:
-                        body["state"] = transition(body["state"])
+                    apply = on_expired if op.get("expired") else transition
+                    if apply is not None and not body["blocked"]:
+                        body["state"] = apply(body["state"])
                     db.execute(
                         "DELETE FROM work_domains WHERE campaign=? AND operation=?",
                         (campaign, operation),

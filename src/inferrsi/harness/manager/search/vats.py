@@ -339,11 +339,28 @@ class Search:
 
         self.control.update(self.campaign, doc["revision"], transition)
 
-    def _change(self, state, operation, result):
+    def _settle(self, operation, result):
+        return self.control.settle(
+            self.campaign,
+            operation,
+            result,
+            actual_ms=result.get("elapsed_ms"),
+            cleanup_verified=result.get("cleanup_verified"),
+            transition=lambda state: self._change(state, operation, result),
+            on_expired=lambda state: self._change(state, operation, result, expired=True),
+        )
+
+    def _change(self, state, operation, result, *, expired=False):
         search = state["searches"][self.search_id]
         pending = search["pending"]
         if pending is None or pending["operation"] != operation:
             raise ValueError("Late result does not match the active work identity")
+        if expired:
+            result = {
+                "elapsed_ms": result["elapsed_ms"],
+                "verdict": "INCONCLUSIVE",
+                "evidence_digest": digest(result),
+            }
         current = decode(search["tree"])
         if pending["kind"] == "draft":
             search["draft_attempts"] += 1
@@ -381,7 +398,9 @@ class Search:
             )
             current = tree.record_receipt(current, receipt, expected_revision=current.revision)
         search["tree"] = encode(current)
-        if tree.complete_candidates(current) and tree.evidence(current, current.root_id):
+        if expired:
+            search.setdefault("discarded_operations", []).append(operation)
+        elif tree.complete_candidates(current) and tree.evidence(current, current.root_id):
             try:
                 search["selected"] = tree.accept(current).candidate_id
             except ValueError:
@@ -487,15 +506,7 @@ class Search:
         result = self.adapter.recover(pending["operation"], pending)
         if result is None:
             raise ValueError("Unknown execution: retain reservation and do not relaunch")
-        self.control.settle(
-            self.campaign,
-            pending["operation"],
-            result,
-            actual_ms=result.get("elapsed_ms"),
-            cleanup_verified=result.get("cleanup_verified"),
-            transition=lambda state: self._change(state, pending["operation"], result),
-        )
-        settled = self.control.read(self.campaign)
+        settled = self._settle(pending["operation"], result)
         if (settled["blocked"]
                 and settled["operations"][pending["operation"]]["status"] == "settled"):
             self.recover()
@@ -560,14 +571,7 @@ class Search:
             )
         else:
             result = self.adapter.verify(node, check.check_id, operation, claim["deadline"])
-        self.control.settle(
-            self.campaign,
-            operation,
-            result,
-            actual_ms=result.get("elapsed_ms"),
-            cleanup_verified=result.get("cleanup_verified"),
-            transition=lambda state: self._change(state, operation, result),
-        )
+        self._settle(operation, result)
         _, updated, _ = self.read()
         if updated["pending"] is not None:
             raise ValueError("Execution or cleanup remains unknown")

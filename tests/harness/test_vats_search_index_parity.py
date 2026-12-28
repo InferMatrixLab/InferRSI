@@ -918,7 +918,8 @@ def _run_golden_search_configs(monkeypatch):
             return copy.deepcopy(op)
 
         def settle(
-            self, campaign, operation, receipt, *, actual_ms, cleanup_verified, transition=None
+            self, campaign, operation, receipt, *, actual_ms, cleanup_verified,
+            transition=None, on_expired=None,
         ):
             doc = self.docs[campaign]
             op = doc["operations"][operation]

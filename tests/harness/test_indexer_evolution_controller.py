@@ -428,17 +428,16 @@ def test_interrupted_call_budget_reservation_and_recovery_without_resend(tmp_pat
     check_events([lost, new], [lost, new], [new])
 
 
-def test_next_round_with_exact_budget_while_original_job_is_unknown(tmp_path, monkeypatch):
+@pytest.mark.parametrize("can_query", [True, False], ids=["unknown", "no-lookup"])
+def test_next_round_with_exact_budget_while_original_job_is_unknown(
+    tmp_path, monkeypatch, can_query,
+):
     restarted, inputs, lost, replies, check_events = _interrupted_round(tmp_path, monkeypatch, 12)
     original = restarted.status()
     queries = []
-    step = restarted.run_round(**inputs, provider_reconcile_fn=queries.append)
-    assert queries == [lost]
-    if step["outcome"] == "frozen_for_holdout":
-        restarted.run_holdout_gate(
-            evaluate_holdout_fn=lambda cand: _make_report("heldout", "improved"),
-            gate_holdout_fn=evaluate_holdout_gate,
-        )
+    lookup = queries.append if can_query else None
+    step = restarted.run_round(**inputs, provider_reconcile_fn=lookup)
+    assert queries == ([lost] if can_query else [])
 
     pending = restarted.status()
     first = original["rounds"][0]
@@ -448,6 +447,7 @@ def test_next_round_with_exact_budget_while_original_job_is_unknown(tmp_path, mo
     assert pending["budget"]["active_reservations"] == original["budget"]["active_reservations"]
     assert pending["budget"]["uncertain_calls"] == original["budget"]["uncertain_calls"]
     check_events([lost], [], [])
+    assert step["outcome"] == "declined" and step["reason"] == "budget_reservation_held"
     assert pending["current_round"] == original["current_round"]
     assert pending["frozen_candidate"] is None
     assert not pending["holdout_claimed"]
@@ -458,6 +458,57 @@ def test_next_round_with_exact_budget_while_original_job_is_unknown(tmp_path, mo
     replay = restarted.reconcile_uncertain_calls(reconcile_fn=replies.get)
     assert replay == {"reconciled": [], "state": recovered["state"]}
     check_events([lost], [lost], [])
+
+
+@pytest.mark.parametrize("stale_budget", [False, True])
+def test_restarted_holdout_waits_for_original_job_settlement(tmp_path, monkeypatch, stale_budget):
+    controller, _, lost, replies, check_events = _interrupted_round(tmp_path, monkeypatch, 12)
+    root = controller.root
+    candidate = SPACE.apply("frozen", {"applicability": 5.0}).receipt()
+    frozen = {
+        "schema_version": controller.frozen_plan()["schema_version"],
+        "round": 2,
+        "parent_receipt": H0_RECEIPT,
+        "candidate_receipt": candidate,
+    }
+    if stale_budget:
+        budget = json.loads((root / "state.json").read_text(encoding="utf-8"))["budget"]
+        frozen["budget_snapshot"] = budget | {"active_reservations": {}, "uncertain_calls": []}
+    (root / "frozen_candidate.json").write_text(json.dumps(frozen), encoding="utf-8")
+    evaluations = []
+
+    def evaluate(receipt):
+        evaluations.append(receipt)
+        return _make_report("heldout", "improved")
+
+    gate = dict(evaluate_holdout_fn=evaluate, gate_holdout_fn=evaluate_holdout_gate)
+    restarted = IndexerEvolutionController(root)
+    with pytest.raises(ValueError, match="unresolved"):
+        restarted.run_holdout_gate(**gate)
+    pending = restarted.status()
+    assert pending["frozen_candidate"] == frozen
+    assert not pending["holdout_claimed"] and pending["budget"]["holdout_evaluations"] == 0
+    assert not (root / "holdout_claim.json").exists()
+    assert not (root / "holdout_result.json").exists()
+    assert not (root / "selected_policy.json").exists()
+    assert evaluations == []
+    check_events([lost], [], [])
+    state_path = root / "state.json"
+    unresolved = state_path.read_bytes()
+
+    restarted.reconcile_uncertain_calls(reconcile_fn=replies.get)
+    check_events([lost], [lost], [])
+    recovered = IndexerEvolutionController(root)
+    accepted = recovered.run_holdout_gate(**gate)
+    assert accepted["decision"] == "accept_h1" and accepted["selected_rule"] == candidate
+    assert accepted["state"]["budget"]["holdout_evaluations"] == 1
+    with pytest.raises(ValueError, match="single-use"):
+        recovered.run_holdout_gate(**gate)
+    state_path.write_bytes(unresolved)
+    replay = IndexerEvolutionController(root).run_holdout_gate(**gate)
+    assert replay["reconciled"] and replay["selected_rule"] == candidate
+    assert lost in replay["state"]["budget"]["active_reservations"]
+    assert evaluations == [candidate]
 
 
 def test_out_of_range_inconclusive_rerun_failure_and_single_use_holdout(tmp_path):
@@ -1568,16 +1619,16 @@ def test_provider_settlement_crash_boundary_is_idempotent_and_never_free(
         return orig_save_3(state)
 
     monkeypatch.setattr(c3, "_save_state", _crash_on_settlement_save_3)
+    inputs = dict(
+        evidence_inputs=evidence,
+        validate_proposal_fn=_validate_prop,
+        build_candidate_fn=_build_cand,
+        evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
+        select_dev_fn=select_development_candidate,
+        check_rerun_fn=check_rerun_agreement,
+    )
     with pytest.raises(RuntimeError, match="crash"):
-        c3.run_round(
-            evidence_inputs=evidence,
-            validate_proposal_fn=_validate_prop,
-            build_candidate_fn=_build_cand,
-            evaluate_dev_fn=lambda cand, stage: _make_report("development", "improved"),
-            select_dev_fn=select_development_candidate,
-            check_rerun_fn=check_rerun_agreement,
-            provider_submit_fn=_reply_2_units,
-        )
+        c3.run_round(**inputs, provider_submit_fn=_reply_2_units)
     (run_missing / "evolver_jobs" / "round_001" / "settlement.json").unlink()
     r3 = IndexerEvolutionController(run_missing)
     held = r3.reconcile_uncertain_calls(reconcile_fn=lambda jid: None)
@@ -1585,6 +1636,13 @@ def test_provider_settlement_crash_boundary_is_idempotent_and_never_free(
     assert held["state"]["budget"]["reserved_units"] == pytest.approx(6.0)
     assert held["state"]["budget"]["effective_remaining_units"] == pytest.approx(4.0)
     assert held["state"]["budget"]["usage_tokens_known"] is False
+    declined = r3.run_round(
+        **inputs,
+        provider_submit_fn=lambda *args: pytest.fail("Missing settlement allowed dispatch"),
+        call_reservation_units=4.0,
+    )
+    assert declined["reason"] == "budget_reservation_held"
+    assert declined["state"]["budget"] == held["state"]["budget"]
 
 
 def test_settlement_receipt_recovers_dispatching_and_running_native_jobs_without_callback(

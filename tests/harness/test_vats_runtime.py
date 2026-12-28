@@ -811,7 +811,7 @@ def test_resume_after_receipt_before_state_commit_never_executes_twice(runtime, 
 
 
 @pytest.mark.parametrize(
-    "delivery", ["normal", "recovery", "overrun", "late-return", "late-recovery"]
+    "delivery", ["normal", "recovery", "overrun", "late-return", "late-recovery", "late-unknown"]
 )
 def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
     from inferrsi.harness.manager.search import vats, work_control
@@ -849,18 +849,32 @@ def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
         assert deadline + 0.25 < doc["deadline"]
         if delivery.startswith("late-"):
             advance_past_deadline(deadline)
+        if delivery == "late-unknown":
+            return result | {"cleanup_verified": False}
         if delivery.endswith("recovery"):
             raise ConnectionError("lost quality response")
         return result
 
     monkeypatch.setattr(adapter, "verify", verify)
     monkeypatch.setattr(adapter, "_save", save_and_deliver)
-    if delivery.endswith("recovery"):
-        with pytest.raises(ConnectionError, match="lost quality response"):
-            search.run()
+    if delivery.endswith("recovery") or delivery == "late-unknown":
+        if delivery == "late-unknown":
+            with pytest.raises(ValueError, match="cleanup remains unknown"):
+                search.run()
+            original, previous, operation, _, _ = before
+            retained, pending, current = search.read()
+            assert retained["operations"][operation]["status"] == "unknown"
+            assert retained["spent_ms"] == original["spent_ms"]
+            assert control.available(retained) == control.available(original)
+            assert pending["pending"]["operation"] == operation
+            assert pending["selected"] == root.root_id and current == previous
+        else:
+            with pytest.raises(ConnectionError, match="lost quality response"):
+                search.run()
+            retained = before[0]
         control = WorkControl(RunStore(control.store.root, control.store.namespace))
         search = Search(control, "campaign", root.contract.search_id, snapshot, settings, adapter)
-        assert search.read()[0] == before[0]
+        assert search.read()[0] == retained
         search.recover()
     elif delivery == "overrun":
         with pytest.raises(ValueError, match="cleanup remains unknown"):
@@ -879,6 +893,8 @@ def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
     assert ticket["receipt"] == result
     assert ticket["actual_ms"] == result["elapsed_ms"] > 0
     assert after["spent_ms"] - original["spent_ms"] == ticket["actual_ms"]
+    old_record = original["state"]["searches"][root.contract.search_id]
+    assert record["spent_ms"] - old_record["spent_ms"] == ticket["actual_ms"]
     release, = (
         event for event in after["events"]
         if event["operation"] == operation and event["kind"] == "released"
@@ -911,8 +927,13 @@ def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
     assert verify.call_args.args[2] == operation
     if delivery.startswith("late-"):
         assert ("quality" in evidence, record["selected"] == child) == (False, False)
+        assert not after["blocked"]
         assert evidence == tree.evidence(previous, child)
         assert record["selected"] == root.root_id
+        assert tree.accept(current).candidate_id == root.root_id
+        assert [r.verdict.value for r in current.receipts if r.attempt.attempt_id == operation] == [
+            "INCONCLUSIVE"
+        ]
 
 
 def test_durable_accept_recovers_without_another_policy_decision(runtime, monkeypatch):
