@@ -2,13 +2,6 @@
   "schema_version": 1,
   "retained": [
     {
-      "ref": "checkout:performance-ceiling-analysis.acceptance-criteria",
-      "reason": "v0.3.4 Playbook replay resolves this resource atom dynamically from its released navigation target",
-      "consumers": [
-        "tests/knowledge/test_atomic_playbook_resources.py"
-      ]
-    },
-    {
       "ref": "package:engine-directory.sglang.architecture-and-memory",
       "reason": "v0.3.4 SGLang engine replay stages the package resource listed by its release fixture",
       "consumers": [
