@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import shutil
 import time
 
@@ -58,6 +59,11 @@ def pair(tmp_path, capsys, monkeypatch, request):
     second = {**first, "root": tmp_path / "B/campaign", "repo": tmp_path / "B/repo",
               "config": tmp_path / "B/evaluation.json", "start": list(map(other, first["start"]))}
     mode = getattr(request, "param", None)
+    if mode == "scorer":
+        script = tmp_path / "B/protocol/protocol.py"
+        script.write_text(script.read_text().replace(
+            'quality=config.get("quality", 1)', 'quality=config.get("score", 1)',
+        ))
     if mode == "exact":
         for campaign in (first, second):
             campaign["start"].extend(["--round-mode", "exact"])
@@ -437,14 +443,83 @@ def test_inconclusive_attempt_does_not_lock_snapshot_before_native_retry(pair):
     assert search.finalize("A")["source_attempt_id"] == retry["attempt_id"]
 
 
+@pytest.mark.parametrize("pair", ["retry"], indirect=True)
+@pytest.mark.parametrize("both", [False, True])
+def test_repaired_protocol_cannot_use_the_old_calibration(pair, both):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    start = search.start(devices=DEVICES, calibration=calibration(sessions))
+    assert start["plan"]["status"] == "comparable"
+    first = {"A": submit(search, "A", 1 if both else 2, 80), "B": submit(search, "B", 1, 70)}
+    assert search.settle()["operations"]["B-1"]["verdict"] == "INCONCLUSIVE"
+    for slot in (("A", "B") if both else ("B",)):
+        repair = sessions[slot].parent / "protocol"
+        (repair / "extra").touch()
+        search.submit(slot, f"retry-{slot}", candidate=sessions[slot].parent / "repo",
+                      hypothesis=first[slot]["hypothesis"], retry_of=first[slot]["attempt_id"],
+                      repair_protocol=repair, repair_reason="Repair measurement inputs")
+    closed = search.settle(end_search=True)
+    assert closed["operations"]["retry-B"]["verdict"] == "PASS"
+    assert closed["comparison"] == {
+        "status": "INCONCLUSIVE", "reason": "protocol_changed", "fallback": "A",
+    }
+    winner = closed["operations"]["retry-A"] if both else first["A"]
+    assert closed["best"]["attempt_id"] == winner["attempt_id"] and "gains" not in closed["best"]
+    assert search.finalize("A")["source_attempt_id"] == winner["attempt_id"]
+
+
+@pytest.mark.parametrize(("pair", "expected"), [
+    (None, "comparable"), ("scorer", "INCONCLUSIVE"),
+], indirect=["pair"])
+def test_retained_scorer_controls_comparison_and_final(pair, expected):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    plan = search.start(devices=DEVICES, calibration=calibration(sessions))["plan"]
+    assert plan["status"] == expected
+    winner = submit(search, "A", 1, 80)
+    if expected == "comparable":
+        submit(search, "B", 1, 70, quality=0)
+        assessment = manager.observe_service_records(sessions["B"])[1]["attempts"][-1]["assessment"]
+        assert assessment["reason"] == "quality_gate_not_met"
+    else:
+        assert plan["reason"] == "incompatible_sessions" and plan["fallback"] == "A"
+        with pytest.raises(Conflict, match="single_slot_fallback"):
+            submit(search, "B", 1, 70, quality=0)
+    best = search.settle(end_search=True)["best"]
+    assert best["slot_id"] == "A" and best["attempt_id"] == winner["attempt_id"]
+    assert ("gains" in best) == (expected == "comparable")
+    assert search.finalize("A")["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("fault", ["missing", "symbolic"])
+def test_unverifiable_live_protocol_keeps_only_the_usable_slot(pair, fault):
+    pool, sessions = pair
+    script = sessions["A"] / "frozen/protocol/protocol.py"
+    script.unlink()
+    if fault == "symbolic":
+        script.symlink_to(sessions["B"] / "frozen/protocol/protocol.py")
+    search = PairedSearch(pool, sessions, run=native)
+    plan = search.start(devices=DEVICES, calibration=calibration(sessions))["plan"]
+    assert plan["status"] == "INCONCLUSIVE"
+    submit(search, "B", 1, 80)
+    closed = search.settle(end_search=True)
+    assert closed["comparison"]["fallback"] == "B" and "gains" not in closed["best"]
+
+
+def fresh_sessions(tmp_path, original):
+    fresh = {s: tmp_path / f"fresh-{s}" for s in DEVICES}
+    for path in fresh.values():
+        shutil.copytree(original / "frozen/protocol", path / "frozen/protocol")
+        (path / "state.json").write_text(json.dumps({"protocol_path": "frozen/protocol"}))
+    return fresh
+
+
 def test_reuse_requires_matching_calibration_domain_and_validity(pair, tmp_path):
     _, sessions = pair
     inputs = calibration(sessions)
     domains = {s: comparison.domain(manager.observe_service_records(path)[0])
                for s, path in sessions.items()}
-    fresh = {s: tmp_path / f"fresh-{s}" for s in sessions}
-    for path in fresh.values():
-        path.mkdir()
+    fresh = fresh_sessions(tmp_path, sessions["A"])
 
     def freeze():
         return comparison.freeze(fresh, domains, DEVICES, inputs)
@@ -458,10 +533,11 @@ def test_reuse_requires_matching_calibration_domain_and_validity(pair, tmp_path)
     assert freeze()["reason"] == "incompatible_baseline"
 
 
-@pytest.mark.parametrize("pair", ["service", "ready", "measure"], indirect=True)
-def test_command_mismatch_prevents_live_and_reused_comparison(pair, tmp_path):
+@pytest.mark.parametrize("pair", ["service", "ready", "measure", "scorer"], indirect=True)
+def test_protocol_mismatch_prevents_live_and_reused_comparison(pair, tmp_path):
     pool, sessions = pair
     inputs = {**calibration(sessions), "valid_until": time.time() + 60}
+    fresh = fresh_sessions(tmp_path, sessions["A"])
     search = PairedSearch(pool, sessions, run=native)
     plan = search.start(devices=DEVICES, calibration=inputs)["plan"]
     assert plan["status"] == "INCONCLUSIVE" and plan["reason"] == "incompatible_sessions"
@@ -471,20 +547,40 @@ def test_command_mismatch_prevents_live_and_reused_comparison(pair, tmp_path):
     best = search.settle(end_search=True)["best"]
     assert best["attempt_id"] == local["attempt_id"] and "gains" not in best
 
-    fresh = {s: tmp_path / f"fresh-{s}" for s in sessions}
-    for path in fresh.values():
-        path.mkdir()
     domain = comparison.domain(manager.observe_service_records(sessions["A"])[0])
     reused = comparison.freeze(fresh, dict.fromkeys(fresh, domain), DEVICES, inputs)
     assert reused["status"] == "INCONCLUSIVE" and reused["reason"] == "incompatible_baseline"
     assert reused["fallback"] == "A"
 
 
+def test_reused_baselines_must_match_live_inputs_even_when_they_match_each_other(pair, tmp_path):
+    _, sessions = pair
+    fresh = fresh_sessions(tmp_path, sessions["A"])
+    inputs = {**calibration(sessions), "valid_until": time.time() + 60}
+    domain = comparison.domain(manager.observe_service_records(sessions["A"])[0])
+
+    def freeze():
+        return comparison.freeze(fresh, dict.fromkeys(fresh, domain), DEVICES, inputs)
+
+    assert freeze()["status"] == "comparable"
+    script = sessions["A"] / "frozen/protocol/protocol.py"
+    moved = script.rename(tmp_path / "removed")
+    assert freeze()["status"] == "INCONCLUSIVE"
+    moved.rename(script)
+    for path in fresh.values():
+        (path / "frozen/protocol/data").mkdir()
+        (path / "frozen/protocol/data/labels.bin").write_bytes(b"\x00\xff")
+    assert freeze()["reason"] == "incompatible_baseline"
+
+
 @pytest.fixture
 def observed(tmp_path, monkeypatch):
     sessions = {s: tmp_path / s for s in DEVICES}
     for session in sessions.values():
-        session.mkdir()
+        protocol = session / "frozen/protocol/data"
+        protocol.mkdir(parents=True)
+        (protocol / "labels.bin").write_bytes(b"\x00\xff")
+        (session / "state.json").write_text(json.dumps({"protocol_path": "frozen/protocol"}))
     domain = settings()
     domain["objectives"][0]["direction"] = "maximize"
 
@@ -495,13 +591,37 @@ def observed(tmp_path, monkeypatch):
                                  "samples": {"a": [mean - 1, mean + 1], "b": [100, 100]}}}
 
     samples = {"A": sample("A", -2, 99.5), "B": sample("B", -1, 100.5)}
-    monkeypatch.setattr(comparison, "_baseline", lambda path, scope: samples[path.name])
+    monkeypatch.setattr(comparison, "_baseline", lambda path, scope, protocol: samples[path.name])
     inputs = calibration(sessions)
 
     def freeze(devices=DEVICES):
         return comparison.freeze(sessions, dict.fromkeys(sessions, domain), devices, inputs)
 
     return freeze, inputs, samples
+
+
+@pytest.mark.parametrize("change", ["bytes", "rename", "extra", "missing", "both_missing", "fifo"])
+def test_complete_retained_protocol_required_for_ranking(observed, tmp_path, change):
+    freeze, _, _ = observed
+    assert freeze()["status"] == "comparable"
+    labels = tmp_path / "B/frozen/protocol/data/labels.bin"
+    if change == "bytes":
+        labels.write_bytes(b"\x00\xfe")
+    elif change == "rename":
+        labels.rename(labels.with_name("other.bin"))
+    elif change == "extra":
+        labels.with_name("extra").touch()
+    elif change in ("missing", "both_missing"):
+        labels.unlink()
+        if change == "both_missing":
+            (tmp_path / "A/frozen/protocol/data/labels.bin").unlink()
+    else:
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("Requires named pipes")
+        os.mkfifo(labels.with_name("pipe"))
+    plan = freeze()
+    assert plan["status"] == "INCONCLUSIVE" and plan["fallback"] == "A"
+    assert "reference" not in plan
 
 
 def test_common_gain_incumbent_and_frozen_slot_order(observed):

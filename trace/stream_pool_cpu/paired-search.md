@@ -93,6 +93,12 @@ timestamp, matching devices, original revision, task, workload, quality and
 scoring protocol. Live sessions and reused baselines must agree on the
 interpreter, evaluation prefix and command templates for precheck, service
 launch, readiness, warmup, measurement, quality and any screening checks.
+Because `{protocol}` expands inside each session, the pool compares the
+relative file names and bytes of both live protocols and both serial baseline
+attempts. Missing, unsafe or different inputs force single-slot fallback.
+The journal stores neither protocol contents nor file fingerprints. Settlement
+checks the live protocols again and compares any repaired inputs with the
+original reference, even when both slots made the same repair.
 Keep slot bindings in `devices`. Session paths expand locally from the same
 templates. The display label `conditions.id` may differ. Reopening an active search
 with changed devices disables cross-slot ranking in `comparison`. The

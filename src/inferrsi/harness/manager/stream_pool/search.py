@@ -18,7 +18,7 @@ from .. import (
     observe_service_records,
     unbind_service_sessions,
 )
-from .comparison import choose, conditions, domain, freeze
+from .comparison import choose, common_protocol, conditions, domain, freeze, live_protocol
 from .final_evidence import check_final_receipt, require
 from .settlement import collect_settlement, multistage_candidates
 
@@ -57,7 +57,14 @@ class PairedSearch:
                 exact = {}
                 for slot, session in self.sessions.items():
                     require(root_id(session) == record["slots"][slot], "wrong_session")
-                    plan, state, summary, _ = observe_service_records(session)
+                    try:
+                        plan, state, summary, _ = observe_service_records(session)
+                    except (OSError, ValueError, KeyError, RuntimeError):
+                        # Native validation can reject an unavailable protocol before freeze.
+                        if live_protocol(session):
+                            raise
+                        domains[slot] = {}
+                        continue
                     require(not state["pending"] and not state["rounds"]
                             and not summary["final_attempts"], "search_already_started")
                     domains[slot] = domain(plan)
@@ -132,8 +139,11 @@ class PairedSearch:
         if used:
             return next(s for s in record["plan"]["order"] if s in used)
         for slot in record["plan"]["order"]:
+            if "local" in record["plan"] and not record["plan"]["local"][slot]:
+                continue
             try:
-                if root_id(self.sessions[slot]) != record["slots"][slot]:
+                if (root_id(self.sessions[slot]) != record["slots"][slot]
+                        or not live_protocol(self.sessions[slot])):
                     continue
                 status = self._status(slot)
             except (OSError, ValueError):
@@ -246,6 +256,10 @@ class PairedSearch:
                         "status": "INCONCLUSIVE", "reason": "conditions_changed",
                         "fallback": plan["order"][0],
                     }
+        # A native retry can retain a repaired protocol after calibration.
+        if record["comparison"]["status"] == "comparable" and not common_protocol(self.sessions):
+            record["comparison"] = {"status": "INCONCLUSIVE", "reason": "protocol_changed",
+                                    "fallback": plan["order"][0]}
         if record["comparison"]["status"] == "INCONCLUSIVE" and record["operations"]:
             record["comparison"]["fallback"] = self._fallback_slot(record)
         return choose({**plan, **record["comparison"]}, candidates, record["best"])

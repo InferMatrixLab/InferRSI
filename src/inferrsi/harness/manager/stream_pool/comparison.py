@@ -1,5 +1,6 @@
 """Freeze one paired calibration before comparing multi-stage service rounds."""
 
+import stat
 import time
 from fractions import Fraction
 from pathlib import Path
@@ -12,6 +13,7 @@ from ...evaluator import (
     service_settlement_reason,
 )
 from ...records import service_io
+from ...records.evidence import bounded_record_bytes
 from ...records.stream_pool.observation import root_id
 from ...records.stream_pool.projection import fields
 from ...records.stream_pool.receipts import content, identifier
@@ -37,11 +39,51 @@ def domain(plan):
     }
 
 
-def _baseline(session, expected):
+def _protocol_inputs(session, relative):
+    """Compare the actual {protocol} tree without adding file identities to the journal."""
+    root = service_io.safe_path(session, relative)
+    pending = [root]
+    files = {}
+    while pending:
+        path = pending.pop()
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            pending.extend(path.iterdir())
+            continue
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "unverified_protocol")
+        data, _ = bounded_record_bytes(session, path.relative_to(session).as_posix(), info.st_size)
+        require(data is not None and len(data) == info.st_size, "unverified_protocol")
+        files[path.relative_to(root).as_posix()] = data
+    require(files, "unverified_protocol")
+    return files
+
+
+def live_protocol(session):
+    try:
+        state = service_io.read(service_io.safe_path(session, "state.json"))
+        path = state["protocol_path"]
+        files = _protocol_inputs(session, path)
+        # Both sessions could retry with the same repair after calibration.
+        initial = state.get("initial_reference")
+        if initial and initial["protocol_path"] != path:
+            require(files == _protocol_inputs(session, initial["protocol_path"]),
+                    "protocol_changed")
+        return files
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+        return None
+
+
+def common_protocol(sessions):
+    first, second = map(live_protocol, sessions.values())
+    return first if first == second else None
+
+
+def _baseline(session, expected, protocol):
     plan, state, _, _ = observe_service_records(session)
     require(content(domain(plan)) == content(expected), "incompatible_baseline")
     row = next(r for r in state["attempts"]
                if r["kind"] == "baseline" and r["assessment"]["verdict"] == "PASS")
+    require(_protocol_inputs(session, row["protocol_path"]) == protocol, "incompatible_baseline")
     operator = _cold_operator if expected.get("verify_cold_operator") else None
     require("baseline" in row["execution"]
             and not service_settlement_reason(session, plan, state, row, operator=operator),
@@ -108,7 +150,10 @@ def _calibrate(plan, sessions, devices, calibration):
             and _group(devices[order[0]]).isdisjoint(_group(devices[order[1]])),
             "device_group_changed")
     scope = plan["domain"]
-    pair = {s: _baseline(Path(calibration["baselines"][s]).resolve(), scope) for s in order}
+    protocol = common_protocol(sessions)
+    require(protocol, "incompatible_sessions")
+    pair = {s: _baseline(Path(calibration["baselines"][s]).resolve(), scope, protocol)
+            for s in order}
     left, right = pair.values()
     require(left["session_id"] != right["session_id"] and not _overlap(left, right),
             "missing_serial_baseline")
@@ -162,10 +207,11 @@ def freeze(sessions, domains, devices, calibration):
     first, second = sessions
     plan = {"order": list(sessions), "devices": devices, "domain": domains[first]}
     try:
-        require(content(domains[first]) == content(domains[second]), "incompatible_sessions")
+        require(domains[first] and content(domains[first]) == content(domains[second]),
+                "incompatible_sessions")
         _calibrate(plan, sessions, devices, calibration)
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, StopIteration,
-            ArithmeticError, OSError) as exc:
+            ArithmeticError, OSError, RuntimeError) as exc:
         reason = str(exc) if isinstance(exc, Conflict) else "incomplete_calibration"
         details = plan if reason in ("slot_bias", "interference") else {
             "order": list(sessions),
