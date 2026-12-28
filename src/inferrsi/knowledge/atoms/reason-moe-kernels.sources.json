@@ -115,7 +115,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-moe-kernels/references/sources.md",
         "sha256": "8e87a6d57c22500c84606ef050ef8411c76fa1612ccca4e3b1355141ae6db4d4"
       },

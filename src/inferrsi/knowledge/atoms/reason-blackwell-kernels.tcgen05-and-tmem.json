@@ -57,7 +57,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/references/tcgen05-and-tmem.md",
         "sha256": "74fc92bea8627d97d11218be4b1268e4bd9a6c4ab19331c51d68be82642cf6b9"
       },

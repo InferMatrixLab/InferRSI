@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/SKILL.md",
         "sha256": "3f0085381ae5370f981a92dd0a1103905d575f43c78b19ee03b0b4cb52a77b4e"
       },

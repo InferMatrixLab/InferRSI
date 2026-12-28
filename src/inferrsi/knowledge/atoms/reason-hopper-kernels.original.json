@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-hopper-kernels/SKILL.md",
         "sha256": "41ae3d90b200d72e1047c6872d827ffd7321ca3fc47b43eec93873541efadcbc"
       },

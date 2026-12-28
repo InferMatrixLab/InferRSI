@@ -116,7 +116,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-ascend/references/plugin-registration.md",
         "sha256": "ab1b090f22bd0315d2a2e14324064a1c04653fd4eabeffa60de80b9e606de75c"
       },

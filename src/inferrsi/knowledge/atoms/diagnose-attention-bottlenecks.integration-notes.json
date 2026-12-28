@@ -25,7 +25,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "f15886e25e615467926fec8701a4d6e9c5d334e3",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/diagnose-attention-bottlenecks/references/papers-20261015/INTEGRATION_NOTES.md",
         "sha256": "371b01ee201ef51fecbfd6da892d517aaba295930b9395025f03f34e21c030a1"
       },
