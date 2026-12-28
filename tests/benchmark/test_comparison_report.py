@@ -7,7 +7,13 @@ from pathlib import Path
 import pytest
 
 from inferrsi.apps.views.comparison_report import write_comparison_report
-from inferrsi.benchmark.comparison import DEFAULT_POLICY, attempt_accounting, summarize
+from inferrsi.benchmark.comparison import (
+    DEFAULT_POLICY,
+    attempt_accounting,
+    final_performance,
+    summarize,
+)
+from inferrsi.benchmark.summary import POLICY, comparison
 
 
 def report():
@@ -54,6 +60,8 @@ def test_json_markdown_and_offline_html_describe_one_snapshot(tmp_path):
     html = Path(paths["html"]).read_text(encoding="utf-8")
     for document in (markdown, html):
         assert digest in document
+        assert "Final performance" not in document
+        assert "Joint pairs" not in document
         assert "Efficiency improved" in document
         assert "rejected fusion" in document
         assert "Independent final" in document
@@ -96,6 +104,62 @@ def test_duplex_final_separates_ttfp_rtf_and_transport_overlap(tmp_path):
         assert "Duplex overlap passed" in document
     assert "| 1800.5 | 1200.25 | 1.25 | 1.01 | no | yes |" in markdown
     assert "<td>1.25</td><td>1.01</td><td>no</td><td>yes</td>" in html
+
+
+@pytest.mark.parametrize(("treatment", "minimum", "label"), [
+    (1.0000000000000002, 1, "Higher"),
+    (1.0, 1, "Within tolerance"),
+    (0.8, 1, "Lower"),
+    (2.0, 2, "Insufficient evidence"),
+])
+def test_report_preserves_final_precision_and_the_frozen_minimum(
+        tmp_path, treatment, minimum, label):
+    value = report()
+    value["policy"] = {**DEFAULT_POLICY, "minimum_pairs": minimum}
+    for trial, speed in zip(value["trials"], (treatment, 1)):
+        trial["metrics"]["speedup"] = speed
+        trial["metrics_comparable"] = True
+        trial["benchmark_metrics"] = {"metrics_schema_version": 1, "final_speedup": speed}
+    value["assessment"] = summarize(value["trials"], value["tasks"], 1, value["policy"])
+    metrics = comparison(value["trials"], value["tasks"], 1, POLICY)
+    value["final_performance"] = final_performance(metrics, value["policy"])
+    paths = write_comparison_report(value, tmp_path)
+    raw = Path(paths["json"]).read_bytes()
+    assert json.loads(raw)["final_performance"] == value["final_performance"]
+    markdown = Path(paths["markdown"]).read_text(encoding="utf-8")
+    html = Path(paths["html"]).read_text(encoding="utf-8")
+    assert f"| task | {treatment}× | 1/1 | {label} |" in markdown
+    assert f"<td>task</td><td>{treatment}×</td><td>1/1</td><td>{label}</td>" in html
+    for document in (markdown, html):
+        assert hashlib.sha256(raw).hexdigest() in document
+        assert f"minimum of {minimum}" in document
+        assert document.index("Final performance") < document.index("Efficiency on selected")
+        assert "Joint pairs with value" in document
+        assert ("minimum_pairs_not_met" in document.replace("\\_", "_")) == (minimum == 2)
+
+
+def test_missing_final_shows_coverage_and_escaped_reasons_without_an_observed_direction(tmp_path):
+    value = report()
+    value["repeats"] = 2
+    for trial in value["trials"]:
+        trial["metrics_comparable"] = True
+        trial["benchmark_metrics"] = {"metrics_schema_version": 1,
+                                      "final_speedup": trial["metrics"]["speedup"]}
+    value["assessment"] = summarize(value["trials"], value["tasks"], 2, value["policy"])
+    metrics = comparison(value["trials"], value["tasks"], 2, POLICY)
+    performance = final_performance(metrics, value["policy"])
+    performance["tasks"][0]["missing_reasons"].append("<unverified> | missing")
+    value["final_performance"] = performance
+    paths = write_comparison_report(value, tmp_path)
+    markdown = Path(paths["markdown"]).read_text(encoding="utf-8")
+    html = Path(paths["html"]).read_text(encoding="utf-8")
+    assert "| task | unknown | 1/2 | Insufficient evidence |" in markdown
+    assert "<td>task</td><td>unknown</td><td>1/2</td><td>Insufficient evidence</td>" in html
+    assert r"&lt;unverified&gt; \| missing" in markdown
+    assert "&lt;unverified&gt; | missing" in html
+    for document in (markdown, html):
+        assert "repeat 2 on" in document and "repeat 2 off" in document
+        assert "<unverified>" not in document
 
 
 def test_report_shows_campaign_overlap_and_renders_legacy_pair(tmp_path):
@@ -233,12 +297,26 @@ def test_attempts_section_shows_failed_attempts_and_unknown_tokens(tmp_path):
         assert "not attempt boundaries" in document
     row = next(line for line in markdown.splitlines() if "1: blocked; 2: completed" in line)
     assert row == ("| task | on | 1 | 2 | 1 | 1: blocked; 2: completed | 10.00 | 110.00 "
-                   "| unknown | partial | tokens: attempt 1: "
+                   "| 50 | unknown | partial | tokens: attempt 1: "
                    "complete\\_session\\_usage\\_unavailable |")
     # Older snapshots without accounting still render, with unknown attempt fields.
     legacy = next(line for line in markdown.splitlines() if line.startswith("| task | off | 1 |"))
     assert legacy == ("| task | off | 1 | unknown | unknown | unknown | unknown | unknown "
-                      "| unknown | unknown | unknown |")
+                      "| unknown | unknown | unknown | unknown |")
+
+
+@pytest.mark.parametrize("observed", [0, 37])
+def test_attempt_accounting_counts_each_observation_once(observed):
+    covered = _attempt(1, "completed", tokens=15, observed_tokens=15)
+    partial = _attempt(2, "failed", tokens=None, observed_tokens=observed)
+    missing = _attempt(3, "blocked", tokens=None)
+    result = attempt_accounting([covered, partial, missing])
+    assert result["tokens"] is None and result["token_coverage"] == "partial"
+    assert result["observed_tokens"] == 15 + observed
+    assert result["missing_reasons"]["tokens"] == [
+        "attempt 2: complete_session_usage_unavailable",
+        "attempt 3: complete_session_usage_unavailable",
+    ]
 
 
 def test_attempts_section_separates_recorded_status_from_current_evidence(tmp_path):
@@ -327,3 +405,47 @@ def test_attempt_accounting_keeps_unknown_bounds_and_partial_tokens():
         attempt_accounting([_attempt(2, "completed")])
     with pytest.raises(ValueError):
         attempt_accounting([])
+
+
+def test_comparison_dashboard_only_projects_review_fields(tmp_path):
+    private = "</script><script>private-sentinel()</script>"
+    value = report()
+    for trial in value["trials"]:
+        trial["attempts"] = [_attempt(1, "completed", native_session={"session_id": private})]
+        trial["attempts"][0]["campaign_ownership"] = private
+        trial["attempts"][0]["reverification"] = {
+            "status": "completed", "eligible": True, "verified": True, "added_gaps": [private],
+        }
+        trial["observed_settings"] = {"model": private}
+        trial["trace"][0].update(strategy=private, hypothesis=private, quality=True,
+                                 knowledge_refs=[private], available_contexts=[private])
+        trial["trace"][1].update(adopted=False, quality=False, best_speedup=2)
+        trial["final"] = {"speedup": None, "selected_candidate": {
+            "kind": "candidate", "candidate_id": private, "path": private},
+            "assessment": {"reason": private, "status": "completed", "quality_passed": True,
+                           "verdict": "FAIL", "target_met": False, "score": 2}}
+    paths = write_comparison_report(value, tmp_path / "out", case_trace=True)
+    assert private in Path(paths["json"]).read_text(encoding="utf-8")
+    for key in ("trace", "dashboard"):
+        assert "private-sentinel" not in Path(paths[key]).read_text(encoding="utf-8")
+    case = json.loads(Path(paths["trace"]).read_bytes())["cases"][0]
+    assert case["extensions"]["comparison"]["attempts"][0]["campaign_ownership"] is None
+    accepted, other, final = case["attempts"]
+    assert accepted["extensions"]["quality_passed"] is True and accepted["verdict"] is None
+    assert other["extensions"]["quality_passed"] is False and not other["metrics"]
+    assert other["decision"] is None and other["extensions"]["adopted"] is False
+    assert final["verdict"] == "FAIL" and final["candidate_id"] is None
+    assert final["extensions"]["quality_passed"] is True
+    assert final["extensions"]["target_met"] is False
+    assert not final["metrics"] and case["coverage"]["measured_attempts"] == 1
+
+
+def test_comparison_dashboard_refuses_to_overwrite_existing_files(tmp_path):
+    value = report()
+    for trial in value["trials"]:
+        trial["attempts"] = [_attempt(1, "completed")]
+    existing = tmp_path / "dashboard.html"
+    existing.write_bytes(b"unrelated")
+    with pytest.raises(ValueError, match="new comparison report directory"):
+        write_comparison_report(value, tmp_path, case_trace=True)
+    assert list(tmp_path.iterdir()) == [existing] and existing.read_bytes() == b"unrelated"

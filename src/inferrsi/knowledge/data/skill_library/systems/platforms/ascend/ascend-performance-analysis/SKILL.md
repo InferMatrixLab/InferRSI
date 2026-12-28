@@ -1,8 +1,6 @@
 ---
 name: ascend-performance-analysis
-description: 'Diagnose performance bottlenecks on Ascend NPU systems using CANN profiling data. Maps GPU profiling concepts (nsys, ncu, SOL%, roofline) to their NPU equivalents (msprof, torch_npu.profiler, CSV/JSON outputs, AI Core utilization, HCCL communication analysis). Covers measurement discipline on shared NPU machines and evidence acceptance for automated NPU optimization stages. Use when profiling data is available or a stage report needs its execution and validation evidence checked.
-
-  '
+description: 'Diagnose performance bottlenecks on Ascend NPU systems using CANN profiling data. Maps GPU profiling concepts (nsys, ncu, SOL%, roofline) to their NPU equivalents (msprof, torch_npu.profiler, CSV/JSON outputs, AI Core utilization, HCCL communication analysis). Covers measurement discipline on shared NPU machines. Use when profiling data is available and needs a bottleneck verdict.'
 metadata:
   inferrsi: |
     {
@@ -21,33 +19,6 @@ metadata:
         "external"
       ],
       "sources": [
-        {
-          "type": "git",
-          "url": "https://gitcode.com/cann/cannbot",
-          "commit": "c0e2ad23ee1a73e3c0f84c8df1cc459e2aae3110",
-          "paths": [
-            "LICENSE",
-            "README.md",
-            ".gitmodules",
-            "plugins-official/LICENSE",
-            "plugins-official/README.md",
-            "plugins-official/model-infer-optimize/.claude-plugin/plugin.json",
-            "plugins-official/model-infer-optimize/.codex-plugin/plugin.json",
-            "plugins-official/model-infer-optimize/AGENTS.md",
-            "plugins-official/model-infer-optimize/plugin-sources.json",
-            "plugins-official/model-infer-optimize/plugin-install.json",
-            "plugins-official/model-infer-optimize/workflows/optimize-workflow.md",
-            "plugins-official/model-infer-optimize/agents/model-infer-analyzer.md",
-            "plugins-official/model-infer-optimize/agents/model-infer-implementer.md",
-            "plugins-official/model-infer-optimize/agents/model-infer-reviewer.md",
-            "plugins-official/model-infer-optimize/hooks/hooks.json",
-            "plugins-official/model-infer-optimize/hooks/pre_tool_use.py",
-            "plugins-official/model-infer-optimize/hooks/post_tool_use.py",
-            "plugins-official/model-infer-optimize/hooks/subagent_stop.py",
-            "plugins-official/model-infer-optimize/workflows/scripts/archive_progress.py"
-          ],
-          "readset": "references/cannbot-stage-evidence.md"
-        },
         {
           "type": "git",
           "url": "https://github.com/Ascend/msserviceprofiler",
@@ -72,19 +43,17 @@ metadata:
       "limitations": [
         "Source-derived candidate; no local efficacy validation.",
         "Original typed source inventory is not normalized; retain source identities and limits in the procedure/readsets.",
-        "The CannBot stage and MindStudio service readsets identify their respective sources. Inherited MindIE-SD guidance retains its historical attribution.",
-        "CannBot callback predicates do not establish numerical accuracy or performance; dependent skills, agent-host integration and NPU execution are unverified."
+        "The MindStudio service readset identifies its source. Inherited MindIE-SD guidance retains its historical attribution."
       ],
       "provenance_readsets": [
-        "references/cannbot-stage-evidence.md",
         "references/mindstudio-service-attribution.md"
       ],
       "consumption_mode": "packaged",
       "applicability": {
-        "scope": "Interpret Ascend CANN profiling evidence from step breakdown through kernel/utilization/communication analysis, and assess execution/validator evidence in automated optimization-stage reports.",
+        "scope": "Interpret Ascend CANN profiling evidence from step breakdown through kernel/utilization/communication analysis.",
         "prerequisites": "Usable warm-state captures with representative steps, required files and non-null utilization columns; healthy cards and a consistent valid topology for multi-card comparisons.",
-        "input_contract": "CANN step/kernel/utilization/communication outputs with verified column semantics; for stage acceptance, the loaded candidate, baseline, quality-validator output and comparable measurements.",
-        "produced_artifact": "An evidence-qualified bottleneck classification and optimization direction; stage conclusions retain missing-execution/validator INCONCLUSIVE or observed gate-failure FAIL.",
+        "input_contract": "CANN step/kernel/utilization/communication outputs with verified column semantics.",
+        "produced_artifact": "An evidence-qualified bottleneck classification and optimization direction.",
         "failure_modes": "Summing concurrent communication durations double-counts overlap; misidentified columns can drop communication, and a successful export can still lack usable utilization data."
       },
       "recommendations": [
@@ -102,21 +71,6 @@ claims are unverified locally (no NPU on this machine). Verify against CANN docs
 and actual profiler outputs before using.
 
 For a vLLM-Ascend request with elevated first-token or inter-token latency, follow the [MindStudio service attribution procedure](references/mindstudio-service-attribution.md). Match the request, scheduler batch and worker time window before interpreting kernel or HCCL activity.
-
-## Accepting an automated optimization stage
-
-For a CannBot fixed-stage model-inference report, first use the
-[stage-evidence reference](references/cannbot-stage-evidence.md). Bind the model,
-current stage and loaded candidate code to the baseline, actual quality-validator
-output and comparable measurement artifacts before accepting a stage conclusion.
-Progress-file markers and self-check keywords establish only the conditions
-their callbacks inspect; they do not establish numerical accuracy or a speedup.
-Missing execution or validator evidence leaves the conclusion `INCONCLUSIVE`;
-an observed validator failure remains `FAIL` under the frozen campaign gate.
-
-This source-derived candidate rule adds no device result or new numeric bar.
-The existing five-layer analysis and shared-machine measurement procedure below
-remain the path for interpreting valid profiling evidence.
 
 ## GPU→NPU concept mapping
 

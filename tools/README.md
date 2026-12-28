@@ -79,9 +79,12 @@ seven days. Incomplete comparisons fail and require investigation. Findings do n
 | [knowledge/lifecycle_inputs.py](knowledge/lifecycle_inputs.py) | support | Read immutable lifecycle inputs and inventory | — |
 | [knowledge/lifecycle_records.py](knowledge/lifecycle_records.py) | support | Assess authored and pinned Record items | — |
 | [knowledge/lifecycle_release.py](knowledge/lifecycle_release.py) | support | Verify and reconcile the installed generation | — |
+| [knowledge/orphan_retention.json](knowledge/orphan_retention.json) | input | List retained unreachable atoms with reason and consumers | — |
+| [knowledge/frozen_pins.json](knowledge/frozen_pins.json) | input | List intentionally frozen historical atom refs excluded from re-pinning | — |
 | [knowledge/lifecycle_submission.py](knowledge/lifecycle_submission.py) | support | Check proposal scope and evidence exceptions | — |
 | [knowledge/lifecycle_capacity.py](knowledge/lifecycle_capacity.py) | support | Compare tracked and installed sizes with the baseline | — |
 | [knowledge/lifecycle_retirement.py](knowledge/lifecycle_retirement.py) | support | Trace consumers and preview grant withdrawal | — |
+| [knowledge/plan_pins.py](knowledge/plan_pins.py) | file | Plan and apply mechanical atom re-pins for changed local sources | — |
 | [knowledge/check_skill_layout_migration.py](knowledge/check_skill_layout_migration.py) | file | Compare two on-disk skill layouts | `check_skill_layout_migration.py` |
 | [knowledge/check_vllm_ascend_source_anchors.py](knowledge/check_vllm_ascend_source_anchors.py) | file | Match source claims against local Git objects | `check_vllm_ascend_source_anchors.py` |
 | [knowledge/compare_find_layouts.py](knowledge/compare_find_layouts.py) | file | Compare Find results and timing on pinned worktrees | `compare_find_layouts.py` |
@@ -277,13 +280,14 @@ benchmark session. Results are copied out before cleanup. Run
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
 | [experiments/continuous_lane.py](experiments/continuous_lane.py) | file | Coordinate Continuous Lane open/claim/serve/drain offline | — |
-| [experiments/corsi_evaluation.py](experiments/corsi_evaluation.py) | module | [Send snapshot bytes to CPU evaluation and verify receipts](../docs/examples/corsi-evaluation.md) offline | — |
+| [experiments/corsi_evaluation.py](experiments/corsi_evaluation.py) | module | Migration notice for [inferrsi corsi evaluate and verify](../docs/examples/corsi-evaluation.md). Retire after one release cycle without regressions | — |
 | [experiments/direction_alpha_replay.py](experiments/direction_alpha_replay.py) | file | Replay UCB choices on synthetic rewards and print JSON offline | — |
 | [experiments/indexer_replay.py](experiments/indexer_replay.py) | module | Replay the [fixed inference queries](../tests/fixtures/indexer/inference/README.md) on local Harness Find | — |
 | [experiments/measurement_simulation.py](experiments/measurement_simulation.py) | file | Simulate paired measurement statistics on CPU | `measurement_simulation.py` |
 | [experiments/mindie_diagnosis.py](experiments/mindie_diagnosis.py) | module | Compatibility launcher for [inferrsi mindie import](../docs/examples/mindie-diagnosis.md). Retire after one release cycle without regressions | — |
 | [experiments/parallel_round.py](experiments/parallel_round.py) | file | Coordinate a synthetic round with local processes and files | `parallel_round.py` |
 | [experiments/qwen_http_container.sh](experiments/qwen_http_container.sh) | shell | Run a Qwen HTTP measurement or open a session workspace on Ascend | — |
+| [experiments/minimax_h3_container.sh](experiments/minimax_h3_container.sh) | shell | Prepare the pinned MiniMax-H3 image and engine, measure a baseline or open an Ascend A2 optimization session | — |
 | [experiments/realtime_venus_lifecycle.py](experiments/realtime_venus_lifecycle.py) | file | Send audio over WebSocket and report protocol outcomes | `realtime_venus_lifecycle.py` |
 | [experiments/reproduce_external_skill.py](experiments/reproduce_external_skill.py) | file | Reproduce a pinned synthetic Git skill over loopback | `reproduce_external_skill.py` |
 | [experiments/video_gate_replay.py](experiments/video_gate_replay.py) | module | Compare video screens with independent scores on one frozen target | — |

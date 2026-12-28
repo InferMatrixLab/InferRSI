@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm/audit-vllm-kv-lifetimes/SKILL.md",
         "sha256": "10f7ad0b6c04089fa32e9d08b2e0b45b159659ac0e42de8fb91eb19bfe07bb06"
       },
@@ -71,26 +71,26 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:audit-vllm-kv-lifetimes.original.navigation",
-          "revision": "sha256:a0e8d9fddcddf0452a7229ae19d57f2ebd14c328c2886fa63361ef56082050e7"
+          "revision": "sha256:66f787d5d03b30406d39d78b0860e61a5865a70c5bff38a551cf63e8420971ee"
         },
         "decision": {
           "ref": "checkout:audit-vllm-kv-lifetimes.original.decision",
-          "revision": "sha256:54c5b1cc14389e25b1e34d9f6cf5582bfec7cf04d8d886756c49bd335da5ed43"
+          "revision": "sha256:4f61c4341369395b918815e0e006022639778ef591fbf240d4ff87e984a824eb"
         },
         "procedure": {
           "ref": "checkout:audit-vllm-kv-lifetimes.original.procedure",
-          "revision": "sha256:3edecc50ee55d6908a6e93d1078aac2430fdb897a4426335b1cbb1f02d1ec20d",
+          "revision": "sha256:eef53789b858c948e4b1e803add680f939d8c5e78979d41efb10a47a730f1103",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:audit-vllm-kv-lifetimes.original",
-          "revision": "sha256:9729dfa8993016684e073fbdb439cce502a3d59bd2b350f02667d15707ad9c08"
+          "revision": "sha256:9fb63a63c1b2b1af72f2184925ac8857117f3fe14bc5a730e3b071765a7d1d60"
         },
         "source-notes": {
           "ref": "checkout:audit-vllm-kv-lifetimes.source-notes",
-          "revision": "sha256:49e3e6b6f302eb6399bb5844dcbaf54c91df9fb6fc3dd09b14ebf6af0f5044fd"
+          "revision": "sha256:599d7c76c3d63d3c399e54b4885492b3b470d169379d0b9d7794b3217f9f277b"
         }
       },
       "routes": {

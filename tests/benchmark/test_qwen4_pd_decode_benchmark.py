@@ -310,6 +310,7 @@ def pd_stack_service(
     omit_usage=False,
     omit_decode_ext_hit_metric=False,
     decode_mtp_samples=None,
+    decode_optional_samples=None,
     fixed_length_text=None,
     throughput_finish_reason="length",
     finish_sequence=None,
@@ -323,24 +324,38 @@ def pd_stack_service(
     d_stats = {"prompt": 0.0, "gen": 0.0, "ext_q": 0.0, "ext_h": 0.0, "drafts": 0.0, "acc": 0.0}
     # One (drafts, accepted) pair per Decode scrape. None omits that series.
     mtp_samples = iter(decode_mtp_samples) if decode_mtp_samples is not None else None
+    optional_iters = (
+        {key: iter(values) for key, values in decode_optional_samples.items()}
+        if decode_optional_samples is not None
+        else {}
+    )
 
     def _metrics_body(stats: dict, *, omit_ext_hit: bool = False) -> bytes:
         lbl = f'engine="0",model_name="{served_model_id}"'
         drafts, accepted = stats["drafts"], stats["acc"]
+        ext_q = stats["ext_q"]
+        preempt = 0.0
         if stats is d_stats and mtp_samples is not None:
             drafts, accepted = next(mtp_samples)
+        if stats is d_stats and optional_iters:
+            if "external_prefix_cache_queries_total" in optional_iters:
+                ext_q = next(optional_iters["external_prefix_cache_queries_total"])
+            if "num_preemptions_total" in optional_iters:
+                preempt = next(optional_iters["num_preemptions_total"])
         lines = [
             f'vllm:prompt_tokens_total{{{lbl}}} {stats["prompt"]}',
             f'vllm:generation_tokens_total{{{lbl}}} {stats["gen"]}',
-            f'vllm:external_prefix_cache_queries_total{{{lbl}}} {stats["ext_q"]}',
         ]
+        if ext_q is not None:
+            lines.append(f'vllm:external_prefix_cache_queries_total{{{lbl}}} {ext_q}')
         if not omit_ext_hit:
             lines.append(f'vllm:external_prefix_cache_hits_total{{{lbl}}} {stats["ext_h"]}')
         if drafts is not None:
             lines.append(f'vllm:spec_decode_num_drafts_total{{{lbl}}} {drafts}')
         if accepted is not None:
             lines.append(f'vllm:spec_decode_num_accepted_tokens_total{{{lbl}}} {accepted}')
-        lines.append(f'vllm:num_preemptions_total{{{lbl}}} 0.0')
+        if preempt is not None:
+            lines.append(f'vllm:num_preemptions_total{{{lbl}}} {preempt}')
         return ("\n".join(lines) + "\n").encode("utf-8")
 
     def _models_body() -> bytes:
@@ -638,12 +653,17 @@ def comparison(tmp_path):
     return _comparison(tmp_path)
 
 
-def _comparison(tmp_path, *, decode_mtp_samples=None, **overrides):
+def _comparison(
+    tmp_path, *, decode_mtp_samples=None, decode_optional_samples=None, **overrides
+):
     plan = _prepare_synthetic(tmp_path, **overrides)
     base, cand = tmp_path / "baseline", tmp_path / "candidate"
     base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base", "v = 1\n")
     cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand", "v = 2\n")
-    with pd_stack_service(decode_mtp_samples=decode_mtp_samples) as stack:
+    with pd_stack_service(
+        decode_mtp_samples=decode_mtp_samples,
+        decode_optional_samples=decode_optional_samples,
+    ) as stack:
         bi = _write_identity(
             plan,
             tmp_path,
@@ -1480,6 +1500,7 @@ def test_assess_allows_counter_gaps_and_optional_metrics_on_wildcard_bind(compar
     for snapshot in doc["cohorts"][0]["pd_metrics"]["decode"].values():
         snapshot["counters"]["generation_tokens_total"] += 5
         snapshot["present_metrics"].remove("num_preemptions_total")
+    doc["cohorts"][0]["pd_summary"]["decode_preemptions"] = None
     qwen4_pd.write(cand / "result.json", doc)
 
     report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
@@ -1766,6 +1787,245 @@ def test_unavailable_mtp_does_not_mask_inconsistent_history(mtp_history, defect,
         cohort["pd_summary"]["external_kv_hit_ratio"] = None
 
     with pytest.raises(ValueError, match=re.escape(reason)):
+        qwen4_pd._verify_pd_history(doc, ident, 0.9)
+
+
+_DECODE_EXT_QUERIES_COUNTER = "external_prefix_cache_queries_total"
+_DECODE_EXT_QUERIES_FIELD = "decode_external_kv_queries"
+_DECODE_PREEMPT_COUNTER = "num_preemptions_total"
+_DECODE_PREEMPT_FIELD = "decode_preemptions"
+_OPTIONAL_DECODE_COUNTERS = (
+    (_DECODE_EXT_QUERIES_COUNTER, _DECODE_EXT_QUERIES_FIELD),
+    (_DECODE_PREEMPT_COUNTER, _DECODE_PREEMPT_FIELD),
+)
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param(7, None, id="end-missing"),
+        pytest.param(None, 9, id="start-missing"),
+        pytest.param(None, None, id="both-missing"),
+        pytest.param(7, 9, id="advances"),
+        pytest.param(0, 9, id="advances-from-zero"),
+        pytest.param(7, 7, id="zero-delta"),
+        pytest.param(7, 6, id="decreases"),
+        pytest.param(7, 0, id="resets-to-zero"),
+    ],
+)
+def test_collect_and_replay_optional_decode_delta_matrix(
+    tmp_path, counter, field, before, after
+):
+    samples = {counter: [before, after, 10, 12]}
+    if before is not None and after is not None and after < before:
+        message = f"Negative /metrics delta for {counter}"
+        with pytest.raises(ValueError, match=message):
+            _comparison(tmp_path, decode_optional_samples=samples)
+        doc = qwen4_pd.read(tmp_path / "baseline" / "result.json")
+        assert doc["status"] == "anti_bypass_failure"
+        assert doc["error_detail"] == message
+        return
+
+    plan, base, cand, bi, ci = _comparison(tmp_path, decode_optional_samples=samples)
+    doc = qwen4_pd.read(base / "result.json")
+    probe = doc["quality_probe"]
+    for side, value in (("before", before), ("after", after)):
+        snapshot = probe["pd_metrics"]["decode"][side]
+        assert (counter in snapshot["present_metrics"]) == (value is not None)
+        assert snapshot["counters"][counter] == (0 if value is None else value)
+
+    expected = None if None in (before, after) else after - before
+    assert field in probe["pd_summary"]
+    assert probe["pd_summary"][field] == expected
+    assert probe["pd_summary"][field] is None or type(probe["pd_summary"][field]) in (float, int)
+    assert doc["cohorts"][0]["pd_summary"][field] == 2
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS", report["reasons"]
+    assert report["speedup"] == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+def test_optional_decode_counter_missing_in_throughput_cohort_window(tmp_path, counter, field):
+    plan, base, cand, bi, ci = _comparison(
+        tmp_path,
+        concurrencies=[2, 1],
+        decode_optional_samples={counter: [1, 4, 7, None, 0, 0]},
+    )
+    doc = qwen4_pd.read(base / "result.json")
+    first, second = doc["cohorts"]
+    assert doc["quality_probe"]["pd_summary"][field] == 3.0
+    assert first["pd_summary"][field] is None
+    assert second["pd_summary"][field] == 0.0
+    assert qwen4_pd.verify_baseline(plan, base, bi)["status"] == "verified"
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS", report["reasons"]
+    assert [case["concurrency"] for case in report["cases"]] == [2, 1]
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+def test_optional_decode_counter_decrease_in_throughput_cohort_aborts(tmp_path, counter, field):
+    message = f"Negative /metrics delta for {counter}"
+    with pytest.raises(ValueError, match=message):
+        _comparison(tmp_path, decode_optional_samples={counter: [1, 4, 7, 5]})
+    doc = qwen4_pd.read(tmp_path / "baseline" / "result.json")
+    assert doc["status"] == "anti_bypass_failure"
+    assert doc["error_detail"] == message
+    assert doc["cohorts"][0]["pd_summary"] is None
+
+
+@pytest.mark.parametrize(
+    ("missing_counter", "decreased_counter"),
+    [
+        (_DECODE_EXT_QUERIES_COUNTER, _DECODE_PREEMPT_COUNTER),
+        (_DECODE_PREEMPT_COUNTER, _DECODE_EXT_QUERIES_COUNTER),
+    ],
+)
+def test_missing_optional_decode_counter_does_not_mask_other_decrease(
+    tmp_path, missing_counter, decreased_counter
+):
+    message = f"Negative /metrics delta for {decreased_counter}"
+    samples = {
+        missing_counter: [7, None, 10, 12],
+        decreased_counter: [7, 5, 10, 12],
+    }
+    with pytest.raises(ValueError, match=message):
+        _comparison(tmp_path, decode_optional_samples=samples)
+    doc = qwen4_pd.read(tmp_path / "baseline" / "result.json")
+    assert doc["status"] == "anti_bypass_failure"
+    assert doc["error_detail"] == message
+
+
+@pytest.mark.parametrize(
+    ("missing_counter", "missing_field", "advancing_counter", "advancing_field"),
+    [
+        (
+            _DECODE_EXT_QUERIES_COUNTER,
+            _DECODE_EXT_QUERIES_FIELD,
+            _DECODE_PREEMPT_COUNTER,
+            _DECODE_PREEMPT_FIELD,
+        ),
+        (
+            _DECODE_PREEMPT_COUNTER,
+            _DECODE_PREEMPT_FIELD,
+            _DECODE_EXT_QUERIES_COUNTER,
+            _DECODE_EXT_QUERIES_FIELD,
+        ),
+    ],
+)
+def test_missing_optional_decode_counter_preserves_other_numeric_delta(
+    tmp_path, missing_counter, missing_field, advancing_counter, advancing_field
+):
+    samples = {
+        missing_counter: [7, None, 10, 12],
+        advancing_counter: [4, 9, 10, 14],
+    }
+    plan, base, cand, bi, ci = _comparison(tmp_path, decode_optional_samples=samples)
+    doc = qwen4_pd.read(base / "result.json")
+    probe = doc["quality_probe"]["pd_summary"]
+    assert probe[missing_field] is None
+    assert probe[advancing_field] == 5.0
+    cohort = doc["cohorts"][0]["pd_summary"]
+    assert cohort[missing_field] == 2.0
+    assert cohort[advancing_field] == 4.0
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "PASS", report["reasons"]
+    assert report["speedup"] == pytest.approx(2.0)
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+@pytest.mark.parametrize(
+    ("arm", "before", "after", "legacy"),
+    [
+        ("Baseline", None, 9, 9.0),
+        ("Candidate", None, None, 0.0),
+        ("Candidate", 7, None, 0.0),
+    ],
+)
+def test_assess_rejects_legacy_numeric_optional_decode_for_unmeasured_window(
+    tmp_path, counter, field, arm, before, after, legacy
+):
+    plan, base, cand, bi, ci = _comparison(
+        tmp_path, decode_optional_samples={counter: [before, after, 10, 12]}
+    )
+    path = (base if arm == "Baseline" else cand) / "result.json"
+    doc = qwen4_pd.read(path)
+    doc["quality_probe"]["pd_summary"][field] = legacy
+    qwen4_pd.write(path, doc)
+    original = path.read_bytes()
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "INCONCLUSIVE"
+    assert report["cases"] == []
+    assert report["speedup"] is None
+    assert f"{arm} trial 0: quality: inconsistent pd_summary.{field}" in report["reasons"][0]
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+def test_verify_baseline_requires_explicit_null_for_missing_optional_decode(
+    tmp_path, capsys, counter, field
+):
+    plan, base, _, bi, _ = _comparison(
+        tmp_path, decode_optional_samples={counter: [0, 0, None, 9]}
+    )
+    args = [
+        "verify-baseline",
+        "--prepared", str(plan),
+        "--trial", str(base),
+        "--identity", str(bi),
+    ]
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "verified"
+
+    path = base / "result.json"
+    doc = qwen4_pd.read(path)
+    summary = doc["cohorts"][0]["pd_summary"]
+    del summary[field]
+    qwen4_pd.write(path, doc)
+    assert main(args) == 2
+    invalid = json.loads(capsys.readouterr().out)
+    assert invalid["status"] == "invalid"
+    assert f"C=2: inconsistent pd_summary.{field}" in invalid["reason"]
+
+    summary[field] = 9.0
+    qwen4_pd.write(path, doc)
+    assert main(args) == 2
+    legacy = json.loads(capsys.readouterr().out)
+    assert legacy["reason"] == invalid["reason"]
+
+
+@pytest.mark.parametrize(("counter", "field"), _OPTIONAL_DECODE_COUNTERS)
+def test_optional_decode_replay_guards_and_measured_zero(tmp_path, counter, field):
+    _, base, _, bi, _ = _comparison(
+        tmp_path,
+        concurrencies=[2, 1],
+        decode_optional_samples={counter: [5, 5, 7, None, 10, 12]},
+    )
+    doc = qwen4_pd.read(base / "result.json")
+    ident = qwen4_pd.read(bi)
+
+    # Measured zero admits int/float zero and rejects False or None.
+    for value in (0, 0.0):
+        doc["quality_probe"]["pd_summary"][field] = value
+        qwen4_pd._verify_pd_history(doc, ident, 0.9)
+    for bad in (False, None):
+        doc["quality_probe"]["pd_summary"][field] = bad
+        with pytest.raises(ValueError, match=rf"quality: inconsistent pd_summary\.{field}"):
+            qwen4_pd._verify_pd_history(doc, ident, 0.9)
+    doc["quality_probe"]["pd_summary"][field] = 0.0
+
+    # Measured positive value rejects None, bool, string, off-by-epsilon, and non-finite floats.
+    for bad in (None, True, "2.0", 2.0000000000000004, float("nan"), float("inf")):
+        doc["cohorts"][1]["pd_summary"][field] = bad
+        with pytest.raises(ValueError, match=rf"C=1: inconsistent pd_summary\.{field}"):
+            qwen4_pd._verify_pd_history(doc, ident, 0.9)
+    doc["cohorts"][1]["pd_summary"][field] = 2.0
+
+    # An unavailable optional counter never admits null on non-optional fields.
+    assert doc["cohorts"][0]["pd_summary"][field] is None
+    doc["cohorts"][0]["pd_summary"]["external_kv_hit_ratio"] = None
+    with pytest.raises(ValueError, match=r"C=2: inconsistent pd_summary\.external_kv_hit_ratio"):
         qwen4_pd._verify_pd_history(doc, ident, 0.9)
 
 

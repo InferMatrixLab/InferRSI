@@ -20,6 +20,7 @@ from pathlib import Path
 
 from ... import __version__
 from ...contracts import RunSpec
+from ...harness.records import agent_trace
 from ...knowledge.atomic.read_contract import DECISION_PURPOSES
 from ...knowledge.atomic.source_catalog import (
     BACKENDS,
@@ -93,7 +94,7 @@ def _fixed_attempt_args(
         else:
             source.add_argument(legacy_flag)
     source.add_argument(
-        "--record-ref", type=Path, required=legacy_flag is None,
+        "--record-ref", type=Path,
         help="JSON file containing a RecordRef",
     )
     parser.add_argument("--storage-config", type=Path, help="Trusted storage config JSON")
@@ -228,6 +229,8 @@ def _optimization_start(start, *, project):
         start.add_argument("--box-profile", type=Path,
                            help="Qualified registered profile for approved Box round reuse")
         start.add_argument("--repo", type=Path, required=True)
+        start.add_argument("--public-sources", action="store_true",
+                           help="Allow the assistant to choose one approved public source")
         start.add_argument("--include", action="append", required=True,
                            help="Project-relative input file/directory; repeat for dependencies")
         start.add_argument("--protocol", type=Path, required=True)
@@ -288,12 +291,15 @@ def _optimization_start(start, *, project):
     start.add_argument("--rounds", type=int, required=True)
     start.add_argument("--max-minutes", type=float, required=True)
     start.add_argument("--evaluation-timeout-seconds", type=float, required=True)
-    start.add_argument("--candidate-pre-check", choices=("l0", "l1"), default=None,
-                       help="Run candidate pre-check gate (l0 static or l0->l1 runtime)")
+    screening = start.add_mutually_exclusive_group()
+    screening.add_argument("--multistage", action="store_true",
+                           help="Use multistage rounds for this session (S0–S4 for services)")
+    screening.add_argument("--candidate-pre-check", choices=("l0", "l1"),
+                           help="Choose static or legacy runtime candidate screening")
     start.add_argument("--l1-probe-timeout-seconds", type=float,
-                       help="L1 runtime probe wall-clock budget per candidate (default 120)")
+                       help="L1 or --multistage S2 probe budget per candidate (default 120s)")
     start.add_argument("--l1-probe-manifest", type=Path, metavar="PATH",
-                       help="Freeze a private device probe manifest for --candidate-pre-check=l1")
+                       help="Freeze a private device probe manifest for l1 or --multistage")
     start.add_argument("--candidate-static-check", action=argparse.BooleanOptionalAction,
                        default=False,
                        help="Check retained candidate snapshots before runtime evaluation")
@@ -319,10 +325,14 @@ def _optimization_start(start, *, project):
     analysis.add_argument("--analysis-policy-file", type=Path,
                           help="Freeze a candidate Analyzer ranking configuration (JSON id, "
                                "version, weights) for this session")
+    from ..integrations.cannbot import CHANNEL_NAME
     from ..integrations.cannbot.project import PLATFORMS
 
-    start.add_argument("--external-source", choices=("cannbot", "mindie-agent"),
-                       help="Freeze one approved external knowledge source for the session")
+    start.add_argument(
+        "--external-source", choices=(CHANNEL_NAME, "mindie-agent"),
+        type=lambda name: CHANNEL_NAME if name == "cannbot" else name,
+        help="Freeze one approved source for the session (cannbot aliases cannbot-knowledge)",
+    )
     start.add_argument("--cannbot-platform", choices=PLATFORMS,
                        help="Opt into CANNBot retrieval on the declared Ascend platform")
     start.add_argument("--evaluation-prefix", default="", help="Quoted allocator argv prefix")
@@ -334,7 +344,18 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
     if typed_start:
         sources = start.add_subparsers(dest="session_source", required=True)
         _optimization_start(sources.add_parser("project"), project=True)
-        _optimization_start(sources.add_parser("benchmark"), project=False)
+        benchmark = sources.add_parser("benchmark")
+        _optimization_start(benchmark, project=False)
+        benchmark.add_argument(
+            "--research-subagents", action="store_true",
+            help="Freeze permission for isolated read-only research in an autonomous benchmark. "
+                 "Requires separate host authorization and isolation. No automatic dispatch.",
+        )
+        benchmark.add_argument(
+            "--candidate-subagents", action="store_true",
+            help="Allow isolated candidate drafts. Requires host-enforced write isolation "
+                 "and owner review. Does not grant research or submit permission.",
+        )
     else:
         _optimization_start(start, project=project)
     actions = ("status", "diagnose", "round", "final", "recover")
@@ -349,10 +370,18 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
             "baseline", "refresh-references", "resume", "profile", "screen-candidates", "wait",
         )
     for name in actions:
-        stage = stages.add_parser(name)
+        if name == "round" and agent_trace.enabled():
+            stage = stages.add_parser(name, description=(
+                "Before blocking, consider independent work on earlier evidence or an "
+                "isolated draft. Keep the submitted files fixed. Observe all task restrictions."
+            ))
+        else:
+            stage = stages.add_parser(name)
         stage.set_defaults(session_action=name)
         stage.add_argument("--session", "--directory", dest="session", type=Path, required=True)
         if name == "status":
+            if agent_trace.enabled():
+                stage.add_argument("--attempt", help="Bind optional progress hints to this attempt")
             stage.add_argument("--round-receipt", type=int, metavar="N",
                                help="Read the verified submission receipt for completed round N")
         if name == "profile":
@@ -410,8 +439,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                                    help="Why search should continue after the failed final")
                 stage.add_argument(
                     "--async", dest="async_round", action="store_true",
-                    help="Seal candidate, launch resident Box round in background, and return "
-                         "immediately (non-authoritative submission receipt)",
+                    help="Run a formal Box round in the background. Multistage waits for "
+                         "S0–S3 before returning an S4 submission receipt.",
                 )
         if name == "wait":
             stage.add_argument(
@@ -731,6 +760,47 @@ def _session_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentPa
     return root
 
 
+def _trace_arguments(commands) -> None:
+    trace = commands.add_parser(
+        "trace", help="Inspect a RecordRef or trace managed session work",
+        description="Record decisions, work and outcomes in an existing managed session. "
+                    "Automatic observation requires INFERRSI_AGENT_GUIDANCE=1 and "
+                    "INFERRSI_AGENT_TRACE=1. Set "
+                    "INFERRSI_TRACE_WORK_ID to link calls to a work item. "
+                    "Use --record-ref with --storage-config to inspect a fixed attempt.",
+    )
+    _fixed_attempt_args(trace)
+    actions = trace.add_subparsers(dest="trace_action")
+    descriptions = {
+        "decision": "Record how to handle a work item and why",
+        "span_start": "Start a work, wait or control span with a unique span ID",
+        "span_end": "Close a span using its original IDs and recheck an opted-in evaluation",
+        "artifact": "Record whether the work item's output was used",
+    }
+    for event_type, fields in agent_trace.MANUAL_FIELDS.items():
+        action = actions.add_parser(
+            event_type.replace("_", "-"), help=descriptions[event_type],
+            description="Record a single observation. "
+                        "Use non-sensitive IDs and reason codes (letter first, then letters, "
+                        "digits, '-' or '_', up to 48 characters).",
+        )
+        action.add_argument("--session", type=Path, required=True)
+        action.add_argument("--attempt", help="Optional exact attempt ID for this work")
+        for field, choices in fields.items():
+            action.add_argument(
+                "--" + field.replace("_", "-"), choices=choices, required=field != "kind",
+                default="work" if field == "kind" else None,
+            )
+    report = actions.add_parser("report", help="Summarize recorded session work without writing")
+    report.add_argument("--session", type=Path, required=True)
+
+
+def _trace_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentParser:
+    root, commands = _parser_root(entry_protocol=entry_protocol, selective=True)
+    _trace_arguments(commands)
+    return root
+
+
 def _stream_pool_parser(
     *, entry_protocol: str | None = None, action: str | None = None
 ) -> argparse.ArgumentParser:
@@ -776,10 +846,12 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         parser_class=parser_class, historical=historical, entry_protocol=entry_protocol,
     )
     from ..workflows.video_quality import register as add_video_quality_parser
+    from .corsi import add_parser as add_corsi_parser
     from .evaluate import add_parser as add_evaluate_parser
     from .profile import add_parser as add_profile_parser
 
     add_profile_parser(commands)
+    add_corsi_parser(commands)
     add_evaluate_parser(commands)
     add_video_quality_parser(commands)
     _search_arguments(commands)
@@ -882,7 +954,8 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     from ...knowledge.atomic.ranking_policy import MANAGED_RANKING_POLICIES
 
     compare.add_argument(
-        "--focus", choices=("knowledge", "inferrsi", "indexer", "analyzer"), default="knowledge",
+        "--focus", choices=("knowledge", "inferrsi", "indexer", "analyzer"),
+        default=argparse.SUPPRESS,  # prepare() supplies the default, report uses the frozen focus.
         help=(
             "Comparison focus: knowledge on/off (default), inferrsi vs plain agent "
             "(two rounds per arm by default), indexer candidate vs baseline "
@@ -893,6 +966,9 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
                                               "grade", "collect", "retry", "report"),
                          default="prepare",
                          help="Prepare a new experiment; use its --output for later operations")
+    compare.add_argument("--case-trace", action="store_true",
+                         help="With --action report, also export a private Case Trace JSON "
+                         "and offline Dashboard for this comparison")
     compare.add_argument("--step", type=int, help="Next plain submission number for --action grade")
     compare.add_argument("--description", help="Plain agent's change summary for --action grade")
     compare_base = compare.add_mutually_exclusive_group()
@@ -1476,8 +1552,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
             child.add_argument("--output", type=Path, help="HTML output for a fixed RecordRef")
         child.add_argument("--output-dir", default="runs")
 
-    trace = commands.add_parser("trace", help="Read recorded steps, checks and errors")
-    _fixed_attempt_args(trace)
+    _trace_arguments(commands)
 
     delivery = commands.add_parser("export", help="Export retained results without remeasurement")
     delivery.add_argument("--input", type=Path, required=True, help="Campaign, run or record JSON")
@@ -1764,6 +1839,17 @@ def _session_arguments(commands) -> None:
     session = commands.add_parser("session", help="Run a managed project or benchmark session")
     stages = session.add_subparsers(dest="session_action", required=True)
     _optimization_actions(stages, project=True, typed_start=True)
+    draft = stages.add_parser("draft", help="Review isolated benchmark candidate changes")
+    operations = draft.add_subparsers(dest="operation", required=True)
+    for name in ("prepare", "review", "accept", "discard"):
+        stage = operations.add_parser(name, allow_abbrev=False)
+        stage.add_argument("--session", type=Path, required=True)
+        stage.add_argument("--work-id", required=True)
+        if name == "accept":
+            stage.add_argument("--review-sha256", required=True)
+        if name != "review":
+            stage.add_argument("--reason", required=True, help="Short non-sensitive reason code")
+
     ticket = stages.add_parser("indexer-ticket", help="Operate on a delegated local Find ticket")
     ticket.add_argument("operation", choices=("prepare", "commit", "cancel"))
     ticket.add_argument("--session", type=Path, required=True)
@@ -1782,8 +1868,14 @@ def _session_arguments(commands) -> None:
                          "base URL (requires --model)")
     consult.add_argument("--api-key-env", help="Credential variable for HTTPS endpoints "
                          "(default: OPENAI_API_KEY)")
-    consult.add_argument("--limit", type=int, default=20,
-                         help="Maximum Find hits per query (1 to 20, default 20)")
+    consult.add_argument("--search-public", action="store_true",
+                         help="Consult one approved pinned source with a named Chat Completions "
+                              "model and --provider-base-url (Find shortlist only)")
+    consult.add_argument("--search-mode", choices=("find", "ripgrep"), default="find",
+                         help="Rank with Find (default) or refine up to three literal body "
+                         "searches with rg (shortlist only)")
+    consult.add_argument("--limit", type=int,
+                         help="Hits per search (1 to 20, default 20 for Find or 12 for ripgrep)")
     consult.add_argument("--advice", action="store_true",
                          help="Read one source and return a suggestion with a verified quote")
 

@@ -392,10 +392,10 @@ metadata = {
 }
 content = {"export-candidate/SKILL.md": b"Body"}
 store.create(Bundle(metadata, content, {}))
-held = "ascend-operator-profiling"
+held = "ascend-operator-tuning"
 root = export / "src/inferrsi/knowledge/data/skill_library"
 assert not (root / "systems/platforms/ascend" / held / "SKILL.md").exists()
-reserved = "inferrsi.ascend.skills.ascend_operator_profiling"
+reserved = "inferrsi.ascend.skills.ascend_performance_analysis"
 try:
     store.create(Bundle({**metadata, "id": reserved}, content, {}))
 except IdentityError as exc:

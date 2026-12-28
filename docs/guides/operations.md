@@ -33,6 +33,29 @@ For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-
 
 ## Intent map
 
+For autonomous orchestration set both `INFERRSI_AGENT_GUIDANCE=1` and
+`INFERRSI_AGENT_TRACE=1` on each invocation for that task. With guidance
+alone the [component view](plugins/runtime-protocol.md#optimization-components)
+retains its original status-only hints and never enables automatic recording.
+
+Use
+[`trace decision`, `trace span-start`, `trace span-end` and `trace artifact`](../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)
+for opt-in local observations in `<session>/agent_trace.jsonl`. Each event is a
+validated, bounded line. These writes are outside the experiment ledger and do not spend
+rounds, approve access, change state or override evidence. Keep the session
+private. With both settings, the shared Case Trace includes Agent activity in
+`cases[].extensions.agent_trace` and shows it alongside Search Path and Task Profile.
+The optional journal stays out of `feedback.json`, scoring and selection.
+The next managed refresh incorporates new activity. To view later manual
+events immediately, use `dashboard --input DIR` with both settings.
+A prior trace, manual event or work ID never switches modes.
+Automatic observations are best effort. Missing events may reflect incomplete capture.
+Read `trace report --session DIR` offline to compare declared spans with recorded
+experiment windows. Inspect `overlap_intervals` for simultaneous work IDs and
+attempt IDs. The totals count each instant once even when several actors were
+active. A missing interval is not evidence that the agent was idle.
+The fixed-attempt `trace --record-ref` interface is unchanged.
+
 Use `find "<question>"` to look up inference knowledge. If a relevant hit
 includes `read_args`, pass them unchanged to `inferrsi` to open the body.
 If they are absent, check the hit's limitations and any `unreadable` reason
@@ -161,6 +184,76 @@ For an explicit component-driven optimization, see the
 Discovery and status hints are read-only. Opening a session knowledge directory
 or citing a file records a delivery under the existing session lock.
 The default plugin and session commands keep their original output.
+
+### Use current source for development and a fixed checkout for an experiment
+
+For day-to-day work, update a clean development checkout and use its editable
+install. Changes to existing Skill files are visible without reinstalling the
+CLI. Sync the environment when dependencies or build settings change. Offline
+wheel users need neither Git nor a new update step.
+
+For a reproducible run, keep **both** the checkout and its Python environment.
+Changing directories does not retarget an editable install. From an InferRSI
+checkout, choose a trusted commit and two unused absolute paths outside it
+(POSIX example with `uv`, Python 3.12 and Git 2.45+):
+
+```sh
+rev=$(git rev-parse --verify 'HEAD^{commit}')
+tree="$HOME/inferrsi-run-a"
+env_dir="$HOME/inferrsi-env-a"
+py="$env_dir/bin/python"
+git worktree add --detach "$tree" "$rev" &&
+  uv venv --python 3.12 "$env_dir" &&
+  uv pip install --python "$py" -e "$tree"
+```
+
+Run `uv pip freeze --python "$py"` and save the output with `rev`, `tree`,
+`py` and the absolute session path in private run notes. Keep the worktree
+clean and do not repoint this environment at another tree. A successful
+`session status` is not proof that the Skill files match. When only the
+knowledge differs, the wrong CLI can reject a previously pinned read yet
+return new hits from the other tree.
+
+Before starting and before **each** resume, use the values saved for that
+session (not today's HEAD). Compare the dependency list again and check the
+actual import. Neither the import nor the task read verifies dependencies or
+external grants:
+
+```sh
+(
+  set -eu
+  test "$(git -C "$tree" rev-parse HEAD)" = "$rev"
+  changes=$(git -C "$tree" status --porcelain)
+  test -z "$changes"
+  "$py" -I -c 'import inferrsi, pathlib, sys
+if not pathlib.Path(inferrsi.__file__).samefile(pathlib.Path(sys.argv[1]) / "src/inferrsi/__init__.py"):
+    sys.exit("Wrong InferRSI environment")' "$tree"
+  "$py" -I -m inferrsi read --task task-performance
+)
+```
+
+Stop on failure. Use that same `"$py" -I -m inferrsi` for start, status,
+Find and the returned `read_args`, even from the target project's directory.
+Pass the saved **absolute** path to Find itself (`--session "$session_dir"`).
+The returned arguments preserve the supplied path: a relative path can point
+at a different session when replayed from another directory.
+
+Keep the target checkout, model and external knowledge permissions separate:
+the InferRSI commit does not pin them. Do not override managed sources with
+standalone directory flags.
+
+To check isolation, start a second run with a different commit, worktree,
+environment and session. From the second directory, use the first interpreter
+to read a previous hit and repeat the search after diagnosis. Compare the
+revision and delivered bytes with the first run, not just the Skill name.
+Swapping only the interpreter must fail the import check above. This is an
+operator check, not a new runtime guard. If the environment or a pinned
+revision is unavailable, stop rather than switching to a different CLI.
+
+An editable install alone does not enable delegated Find. Delegation requires
+a sealed generation and `--no-external`; verify the generation for the ticket,
+worker and commit. For strict SSH delivery check the plugin manifest and the
+remote Find/Read results, not just the local Git commit.
 
 ### Discover MLX hardware — doctor --backend mlx
 
@@ -320,7 +413,13 @@ the Find query. The read-only preflight verifies the checkout root and requested
 revision, searches installed Knowledge locally and returns the pinned
 implementation and verification guide. It exits nonzero when the checkout or
 guide cannot be verified and returns `next_action` for read-only preparation.
-Continue when `native_preflight.status` is `guide_ready` for the requested
+An installed sealed generation returns `guide_ready`. An editable install or
+wheel without a generation returns `source_guide_ready`. The selected skill root
+sets `knowledge_source` to `source_checkout` for the canonical source tree or
+`packaged_data` for bundled data, independently of the target checkout. Both
+use the same reader and omit `knowledge_generation`. `guide_revision` pins the whole skill
+bundle independently of `checkout_commit`. A failed generation check stops
+the command. Continue only when one of these ready states covers the requested
 revision, the guide applies and the requested work is authorized. If the
 checkout or revision cannot be confirmed, report the request and the observed
 checkout and wait for the matching checkout or a confirmed target change.
@@ -1135,8 +1234,8 @@ snapshot pinned at startup. The campaign Dashboard remains available through
   recovery and dashboard generation from the Harness control record.
 - **Check a candidate before evaluation.** Opt in with `--candidate-pre-check=l0|l1`
   (or legacy `--candidate-static-check`) when starting a managed project or
-  benchmark session. See
-  [candidate static checks](candidate-static-check.md) for outcomes and recovery.
+  benchmark session. Choose [multistage rounds](candidate-static-check.md#multistage-screening-for-new-sessions)
+  with `--multistage` at session start for integrated screening and formal evaluation.
 - **Optimize a packaged task.** Follow the [benchmark session workflow](../benchmarks/optimization-benchmarks.md)
   through rounds and independent final retest. By default the initiator prepares,
   dispatches and binds one [fresh native session](native-agent-sessions.md). The

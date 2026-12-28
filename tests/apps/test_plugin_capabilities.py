@@ -67,7 +67,25 @@ def test_capabilities_source_runtime_and_legacy_main_call(capsys, monkeypatch):
     }
 
 
-def test_cli_discovery_matches_installed_parser_without_executing_actions(monkeypatch):
+def test_extended_mode_adds_trace_to_the_existing_component_catalog(monkeypatch):
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    monkeypatch.delenv("INFERRSI_AGENT_GUIDANCE", raising=False)
+    assert "cli_actions" not in capabilities()
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    extended = capabilities()
+    assert extended["skill_reference"] == "references/agent-trace.md"
+    actions = extended["cli_actions"]
+    assert len({action["id"] for action in actions}) == 20
+    assert {a["command"] for a in actions if a["component"] == "Trace"} == {
+        "trace decision", "trace span-start", "trace span-end", "trace artifact", "trace report",
+    }
+    monkeypatch.delenv("INFERRSI_AGENT_TRACE")
+    assert [a for a in actions if a["component"] != "Trace"] == capabilities()["cli_actions"]
+
+
+@pytest.mark.parametrize("trace", ["0", "1"])
+def test_cli_discovery_matches_installed_parser_without_executing_actions(monkeypatch, trace):
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", trace)
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     root = parser()
     for action in capabilities()["cli_actions"]:
@@ -91,6 +109,17 @@ def test_opt_in_preserves_existing_round_and_status_arguments(monkeypatch):
     legacy = flags()
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     assert flags() == legacy
+
+
+def test_default_session_help_does_not_prompt_new_work(monkeypatch):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    for flag in ("0", "1", "true", "2"):
+        monkeypatch.setenv("INFERRSI_AGENT_TRACE", flag)
+        session = command_parser(parser(), "session")
+        round_help = command_parser(session, "round").format_help()
+        status_help = command_parser(session, "status").format_help()
+        assert ("Before blocking" in round_help) == (flag == "1")
+        assert ("--attempt" in status_help) == (flag == "1")
 
 
 def test_capabilities_keep_bundle_identity(capsys):

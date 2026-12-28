@@ -59,16 +59,19 @@ def _html_table(headers, rows):
                       + "</tr>" for row in rows) + "</tbody></table></div>")
 
 
-def _task_rows(assessment, *, arms=("on", "off")):
+def _task_rows(assessment, *, arms=("on", "off"), show_planned=False):
     treatment, reference = arms
     rows = []
     for task in assessment["tasks"]:
         for name, label in _METRICS.items():
             metric = task["metrics"][name]
+            pairs = metric["pair_count"]
+            if show_planned:
+                pairs = f"{pairs}/{task['planned_pairs']}"
             rows.append((task["task"], label, metric["selected"],
                          _metric_value(name, metric[f"{treatment}_median"]),
                          _metric_value(name, metric[f"{reference}_median"]),
-                         _metric_value("speedup", metric["paired_factor"]), metric["pair_count"],
+                         _metric_value("speedup", metric["paired_factor"]), pairs,
                          _LABELS[task["conclusion"]["kind"]]))
     return rows
 
@@ -81,6 +84,16 @@ def _metric_value(name, value):
     if name == "wall_seconds":
         return f"{value:,.2f}"
     return f"{value:,}" if type(value) is int else f"{value:,.1f}".removesuffix(".0")
+
+
+def _performance_rows(performance):
+    labels = {1: "Higher", -1: "Lower", 0: "Within tolerance", None: "Insufficient evidence"}
+    return [
+        (task["task"], f"{task['value']}×" if task["value"] is not None else None,
+         f"{task['eligible_pairs']}/{task['planned_pairs']}", labels[task["direction"]],
+         "; ".join(task["missing_reasons"]))
+        for task in performance["tasks"]
+    ]
 
 
 def benchmark_metric_rows(summary):
@@ -137,6 +150,7 @@ def _attempt_rows(trials):
                      accounting.get("attempts"), accounting.get("failed_attempts"), statuses,
                      _metric_value("wall_seconds", accounting.get("success_wall_seconds")),
                      _metric_value("wall_seconds", accounting.get("total_wall_seconds")),
+                     _metric_value("tokens", accounting.get("observed_tokens")),
                      _metric_value("tokens", accounting.get("tokens")),
                      accounting.get("token_coverage"), (unknown or "None") if accounting else None))
     return rows
@@ -181,7 +195,9 @@ def _current_evidence(row):
 def _trial_attempt_rows(trial):
     return [(row.get("attempt"), row.get("status"), row.get("eligible"), _attempt_wall(row),
              _metric_value("wall_seconds", row.get("wall_seconds")),
+             _metric_value("tokens", row.get("observed_tokens")),
              _metric_value("tokens", row.get("tokens")),
+             row.get("token_coverage"),
              "\n".join(row.get("gaps") or []) or "None", _current_evidence(row))
             for row in trial.get("attempts") or []]
 
@@ -387,6 +403,21 @@ def _documents(report, json_digest):
                   f"promotions. Token consumption below 1 favors {favored}. Unknown costs remain "
                   "unknown; these metrics do not change the frozen comparison verdict below.")
 
+    performance = report.get("final_performance")
+    if performance is not None:
+        heading("Final performance")
+        ratio = f"{performance['treatment']}/{performance['reference']}"
+        table(("Task", f"Final speedup ratio ({ratio})", "Final pairs", "Direction",
+               "Missing reasons"), _performance_rows(performance))
+        paragraph(f"Direction describes {performance['treatment']} relative to "
+                  f"{performance['reference']} at a relative tolerance of "
+                  f"{performance['speedup_tolerance']}. It requires every planned final "
+                  f"pair and a minimum of {performance['minimum_pairs']}. Missing costs alone "
+                  "do not change it. This comparison does not establish a same-budget win.")
+        heading("Efficiency on selected metrics")
+        paragraph("Joint pairs require all selected metrics. A factor based on a subset "
+                  "describes only those pairs, even when all final measurements are available.")
+
     md.extend(["**" + label + "**", "", _md(conclusion["text"]), "",
                _md(conclusion["limitation"]), "", _md(scope), ""])
     html.extend([f"<p class=conclusion>{escape(label)}</p>",
@@ -400,9 +431,10 @@ def _documents(report, json_digest):
     )
     if focus == "inferrsi":
         arm_headers = ("InferRSI median", "Plain median")
+    pair_header = "Joint pairs with value" if performance is not None else "Valid pairs"
     table(("Task", "Metric", "Used in verdict", *arm_headers,
-           "Paired benefit factor", "Valid pairs", "Task conclusion"),
-          _task_rows(assessment, arms=arms))
+           "Paired benefit factor", pair_header, "Task conclusion"),
+          _task_rows(assessment, arms=arms, show_planned=performance is not None))
     if is_policy_pair:
         policy_noun = "ranking policy" if is_indexer else "analysis policy"
         paragraph(f"A benefit factor above 1 favors the candidate {policy_noun}. Speedup uses "
@@ -483,7 +515,7 @@ def _documents(report, json_digest):
     heading("Attempts and wall time", 3)
     table(("Task", "Arm", "Repeat", "Attempts", "Failed attempts", "Attempt statuses",
            "Successful campaign wall (s)", "Total wall from first attempt start (s)",
-           "Tokens across attempts", "Token coverage", "Unknown reasons"),
+           "Observed tokens", "Tokens across attempts", "Token coverage", "Unknown reasons"),
           _attempt_rows(report["trials"]))
     paragraph("Every attempt of an arm is retained. Total wall runs from the first attempt's "
               "native session start to the last attempt's native session end, as exported "
@@ -496,7 +528,8 @@ def _documents(report, json_digest):
               "successful wall. "
               "The frozen verdict above still uses the selected attempt's campaign wall and "
               "is unchanged. Tokens across attempts are known only when every attempt has a "
-              "complete session export; unknown tokens stay unknown.")
+              "complete session export. Observed tokens include attributed partial counts. "
+              "They are a subtotal only and unknown tokens stay unknown.")
 
     devices = _device_rows(report["trials"])
     if devices:
@@ -524,7 +557,8 @@ def _documents(report, json_digest):
         if len(trial.get("attempts") or []) > 1:
             heading("Attempts", 4)
             table(("Attempt", "Status", "Eligible", "Attempt wall (s)", "Campaign wall (s)",
-                   "Session tokens", "Gaps", "Current evidence"),
+                   "Observed tokens", "Session tokens", "Token coverage", "Gaps",
+                   "Current evidence"),
                   _trial_attempt_rows(trial))
         rows = _trace_rows(trial)
         if rows:
@@ -618,11 +652,11 @@ def _documents(report, json_digest):
     return "\n".join(md), document
 
 
-def write_comparison_report(report: dict, directory: Path) -> dict:
+def write_comparison_report(report: dict, directory: Path, *, case_trace=False) -> dict:
     """Write JSON and escaped Markdown/HTML projections of the same derived snapshot.
 
-    Regeneration replaces only these three known derived files. Both human
-    documents identify the exact JSON digest; no source experiment is modified.
+    The optional Case Trace and Dashboard require a fresh destination. All
+    views identify the same JSON digest and leave the source experiment intact.
     """
     if (not isinstance(report, dict) or type(report.get("schema_version")) is not int
             or report["schema_version"] != 1
@@ -632,14 +666,32 @@ def write_comparison_report(report: dict, directory: Path) -> dict:
         )
     raw = (json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2, allow_nan=False)
            + "\n").encode("utf-8")
-    markdown, html = _documents(report, hashlib.sha256(raw).hexdigest())
+    json_digest = hashlib.sha256(raw).hexdigest()
+    markdown, html = _documents(report, json_digest)
     directory = Path(directory).absolute()
     if any(parent.is_symlink() for parent in (directory, *directory.parents)):
         raise ValueError("Comparison report output cannot traverse symbolic links")
-    directory.mkdir(parents=True, exist_ok=True)
     outputs = {"json": ("comparison-result.json", raw),
                "markdown": ("report.md", markdown.encode("utf-8")),
                "html": ("report.html", html.encode("utf-8"))}
+    if case_trace:
+        from .comparison_trace import comparison_review
+        from .trace_review import render_trace
+
+        trace, dashboard = render_trace(comparison_review(report, json_digest))
+        outputs["trace"] = ("trace.json", (trace + "\n").encode("utf-8"))
+        outputs["dashboard"] = ("dashboard.html", dashboard.encode("utf-8"))
+        # Publish all five files together. A failed export must not advertise
+        # a partial snapshot or replace files belonging to an earlier report.
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        if directory.exists():
+            raise ValueError("Case Trace export requires a new comparison report directory")
+        with tempfile.TemporaryDirectory(dir=directory.parent, prefix=".comparison-") as stage:
+            for name, data in outputs.values():
+                (Path(stage) / name).write_bytes(data)
+            Path(stage).rename(directory)
+        return {key: str(directory / name) for key, (name, _) in outputs.items()}
+    directory.mkdir(parents=True, exist_ok=True)
     for name, _ in outputs.values():
         destination = directory / name
         if destination.is_symlink() or destination.exists() and not destination.is_file():

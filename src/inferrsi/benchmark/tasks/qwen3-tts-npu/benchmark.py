@@ -18,6 +18,7 @@ import sys
 import time
 import urllib.request
 import wave
+from fractions import Fraction
 from pathlib import Path
 
 TASK_FILES = (
@@ -444,6 +445,11 @@ def _verify_trial(directory, policy, workload, policy_hash, *, side):
     return document, retained
 
 
+def _exceeds(value, limit):
+    """Allow roundoff only at an inclusive floating-point boundary."""
+    return value > limit and not math.isclose(value, limit, rel_tol=1e-12)
+
+
 def assess(prepared, baseline, candidate, quality):
     """Read retained bytes only. Supplied ASR/speaker scores have a frozen scorer ID."""
     result = {
@@ -484,14 +490,19 @@ def assess(prepared, baseline, candidate, quality):
                     raise ValueError("Invalid audio score")
         failed = []
         gates = policy["gates"]
+        # The format is fixed, so the duration ratio is exactly the PCM byte ratio.
+        duration_limit = Fraction(str(gates["max_duration_change_pct"])) / 100
         for request_id, base in base_rows.items():
             cand = cand_rows[request_id]
             bs, cs = by_side["baseline"][request_id], by_side["candidate"][request_id]
+            max_error = bs["error_rate"] + gates["max_error_rate_increase"]
+            min_similarity = bs["speaker_similarity"] - gates["max_speaker_drop"]
+            byte_delta = abs(cand["pcm_bytes"] - base["pcm_bytes"])
             if (
-                cs["error_rate"] > bs["error_rate"] + gates["max_error_rate_increase"]
-                or cs["speaker_similarity"] < bs["speaker_similarity"] - gates["max_speaker_drop"]
-                or abs(cand["audio_seconds"] / base["audio_seconds"] - 1) * 100
-                > gates["max_duration_change_pct"]
+                _exceeds(cs["error_rate"], max_error)
+                or _exceeds(min_similarity, cs["speaker_similarity"])
+                or byte_delta * duration_limit.denominator
+                > base["pcm_bytes"] * duration_limit.numerator
             ):
                 failed.append("Audio quality/duration gate failed for " + request_id)
         for bc, cc in zip(before["cohorts"], after["cohorts"]):
@@ -506,11 +517,15 @@ def assess(prepared, baseline, candidate, quality):
                 }
             )
             gain = (1 - cm["rtf"] / bm["rtf"]) * 100
-            if gain <= 0 or gain < gates["min_improvement_pct"]:
-                failed.append("RTF gain gate failed at concurrency " + str(bc["concurrency"]))
-            if cm["ttfa_median_ms"] > bm["ttfa_median_ms"] * (
-                1 + gates["max_ttfa_regression_pct"] / 100
+            minimum = gates["min_improvement_pct"]
+            # Subtracting a ratio near 1 can lose precision for small gains.
+            # Below a target of 1e-12 percentage points, any positive gain passes.
+            if gain <= 0 or (
+                gain < minimum and not math.isclose(gain, minimum, rel_tol=1e-12, abs_tol=1e-12)
             ):
+                failed.append("RTF gain gate failed at concurrency " + str(bc["concurrency"]))
+            max_ttfa = bm["ttfa_median_ms"] * (1 + gates["max_ttfa_regression_pct"] / 100)
+            if _exceeds(cm["ttfa_median_ms"], max_ttfa):
                 failed.append("First-audio gate failed at concurrency " + str(bc["concurrency"]))
         result.update(verdict="FAIL" if failed else "PASS", reasons=failed)
         if not failed:
@@ -519,7 +534,9 @@ def assess(prepared, baseline, candidate, quality):
             )
     except _TimingError as error:
         result["reasons"].append(str(error))
-    except (OSError, ValueError, KeyError, TypeError, wave.Error, ZeroDivisionError) as error:
+    except (
+        OSError, ValueError, KeyError, TypeError, wave.Error, EOFError, ZeroDivisionError
+    ) as error:
         result["reasons"].append(type(error).__name__ + ": incomplete or inconsistent evidence")
     return result
 

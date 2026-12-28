@@ -36,7 +36,10 @@ from inferrsi.harness.manager import (
 )
 from inferrsi.harness.manager._parallel_round import (
     RoundPlanError,
+    _digest_at,
     _read_nofollow,
+    _safe_relative_parts,
+    _stream_copy,
     _ticket_metadata_path,
     _tree_digest,
     hold_devices,
@@ -181,6 +184,75 @@ class TestPortableParallelRound:
         (results / "t1.json").write_text(json.dumps(receipt), encoding="utf-8")
         assert ticket_status(tmp_path, "t1") == receipt
 
+    def test_safe_relative_parts_accepts_canonical_and_rejects_traversal(self):
+        assert _safe_relative_parts("a.txt") == ["a.txt"]
+        assert _safe_relative_parts("knobs/a.txt") == ["knobs", "a.txt"]
+        assert _safe_relative_parts("pkg/sub/manifest.json") == ["pkg", "sub", "manifest.json"]
+        assert _safe_relative_parts(".hidden") == [".hidden"]
+        assert _safe_relative_parts("a..b/c.txt") == ["a..b", "c.txt"]
+        for invalid in (
+            "",
+            ".",
+            "..",
+            "../secret.txt",
+            "knobs/../../secret.txt",
+            "./a.txt",
+            "knobs/./a.txt",
+            "/etc/passwd",
+            "a//b.txt",
+            "a/",
+            "a\\b.txt",
+            "..\\secret.txt",
+            "a\0b.txt",
+            "knobs/a.txt\0",
+            None,
+            123,
+            ["knobs/a.txt"],
+            Path("knobs/a.txt"),
+        ):
+            assert _safe_relative_parts(invalid) is None
+
+    def test_ticket_entrypoints_reject_invalid_ticket_segments(self, tmp_path):
+        round_dir = tmp_path / "round"
+        results = round_dir / "results"
+        results.mkdir(parents=True)
+        (round_dir / "round-plan.json").write_text(
+            json.dumps({"round_id": "r1"}), encoding="utf-8"
+        )
+        valid_receipt = {"ticket": "t1", "status": "measured"}
+        (results / "t1.json").write_text(json.dumps(valid_receipt), encoding="utf-8")
+        assert ticket_status(round_dir, "t1") == valid_receipt
+        for invalid in (
+            "",
+            ".",
+            "..",
+            "../round-plan",
+            "../evil",
+            "a/b",
+            "/abs",
+            "a\\b",
+            "..\\round-plan",
+            "t1\0",
+            None,
+            123,
+        ):
+            with pytest.raises(ValueError, match="single path segment"):
+                ticket_status(round_dir, invalid)
+            with pytest.raises(ValueError, match="single path segment"):
+                parallel_round.serve_parallel_ticket(
+                    round_dir,
+                    invalid,
+                    tmp_path / "incumbent",
+                    backend=FixtureBackend(),
+                    make_assess=lambda _spec: lambda *args, **kwargs: None,
+                    qualify_devices=lambda **kwargs: None,
+                )
+        assert not (round_dir / "evil.json").exists()
+        assert not (round_dir / "outbox").exists()
+        assert not (round_dir / "candidates").exists()
+        with pytest.raises(RoundPlanError, match="device_ids"):
+            prepare(_spec(device_ids=["cpu\0-0"]), tmp_path / "incumbent", tmp_path / "round-nul")
+
     def test_two_acquires_do_not_share_one_device(self, tmp_path):
         lease = DeviceLease(tmp_path)
         lock_path = tmp_path / "cpu-0"
@@ -312,6 +384,133 @@ except LeaseError as error:
             with pytest.raises(LeaseError, match="Windows path segment"):
                 lease.quarantine(invalid, "bad identity")
         assert not list(tmp_path.iterdir())
+
+    def test_leases_reject_quarantine_suffix_and_control_characters(self, tmp_path):
+        lease = DeviceLease(tmp_path)
+        for invalid in (
+            ".quarantined",
+            "gpu0.quarantined",
+            "gpu0.QUARANTINED",
+            "gpu0.Quarantined",
+            "gpu0\n",
+            "gpu0\r",
+            "gpu\t0",
+            "gpu\x1f0",
+            "gpu\x7f0",
+        ):
+            with pytest.raises(LeaseError):
+                lease.acquire(invalid)
+            with pytest.raises(LeaseError):
+                lease.quarantine(invalid, "bad identity")
+            with pytest.raises(LeaseError):
+                lease.protected_by(invalid, {"attempt_id": "a1"})
+            with pytest.raises(LeaseError):
+                with lease.guard(invalid):
+                    pass
+            with pytest.raises(LeaseError):
+                with lease.recover(invalid, {"attempt_id": "a1"}):
+                    pass
+        with pytest.raises(LeaseError):
+            with lease.guard_many(("gpu0", "gpu0.quarantined")):
+                pass
+        assert not list(tmp_path.iterdir())
+        for valid in ("0", "gpu0", "GPU-1234", "0,1", "npu-0"):
+            with lease.acquire(valid):
+                assert (tmp_path / valid).is_file()
+            with lease.guard(valid) as proof:
+                assert (tmp_path / f"{valid}.quarantined").is_file()
+                proof.confirm_cleanup()
+            assert not (tmp_path / f"{valid}.quarantined").exists()
+
+    def test_leases_reject_non_regular_lock_and_marker_paths(self, tmp_path):
+        leases_dir = tmp_path / "leases"
+        lease = DeviceLease(leases_dir)
+
+        (leases_dir / "gpu-dir-lock").mkdir()
+        with pytest.raises(LeaseError, match="regular"):
+            lease.acquire("gpu-dir-lock")
+
+        (leases_dir / "gpu-dir-marker.quarantined").mkdir()
+        with pytest.raises(LeaseError, match="regular file"):
+            lease.acquire("gpu-dir-marker")
+        with pytest.raises(LeaseError, match="regular file"):
+            lease.quarantine("gpu-dir-marker", "should fail closed")
+
+        file_as_dir = tmp_path / "not-a-dir"
+        file_as_dir.write_text("x\n", encoding="utf-8")
+        with pytest.raises(LeaseError, match="non-symlink directory"):
+            DeviceLease(file_as_dir)
+
+    def test_quarantine_write_is_atomic_and_cleans_staging_on_failure(self, tmp_path, monkeypatch):
+        lease = DeviceLease(tmp_path)
+        lease.quarantine("gpu0", "initial reason")
+        marker = tmp_path / "gpu0.quarantined"
+        assert marker.read_text(encoding="utf-8") == "initial reason\n"
+
+        def fail_replace(self, target):
+            raise OSError("simulated replace failure")
+
+        monkeypatch.setattr(Path, "replace", fail_replace)
+        with pytest.raises(OSError, match="simulated replace failure"):
+            lease.quarantine("gpu0", "replacement reason")
+
+        assert marker.read_text(encoding="utf-8") == "initial reason\n"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["gpu0.quarantined"]
+
+
+@requires_posix_round_storage
+def test_leases_reject_symlink_directory_lock_and_marker_paths(tmp_path):
+    real_leases = tmp_path / "real-leases"
+    real_leases.mkdir()
+    symlink_leases = tmp_path / "symlink-leases"
+    symlink_leases.symlink_to(real_leases, target_is_directory=True)
+    with pytest.raises(LeaseError, match="non-symlink directory"):
+        DeviceLease(symlink_leases)
+
+    leases_dir = tmp_path / "leases"
+    outside_live = tmp_path / "outside-live.txt"
+    outside_live.write_text("original\n", encoding="utf-8")
+    outside_missing = tmp_path / "outside-missing.txt"
+    lease = DeviceLease(leases_dir)
+
+    (leases_dir / "gpu-live-lock").symlink_to(outside_live)
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.acquire("gpu-live-lock")
+    assert outside_live.read_text(encoding="utf-8") == "original\n"
+
+    (leases_dir / "gpu-dangling-lock").symlink_to(outside_missing)
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.acquire("gpu-dangling-lock")
+    assert not outside_missing.exists()
+
+    (leases_dir / "gpu-dangling-marker.quarantined").symlink_to(outside_missing)
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.acquire("gpu-dangling-marker")
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.quarantine("gpu-dangling-marker", "should fail closed")
+    assert not outside_missing.exists()
+
+    (leases_dir / "gpu-live-marker.quarantined").symlink_to(outside_live)
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.acquire("gpu-live-marker")
+    with pytest.raises(LeaseError, match="symlink"):
+        lease.quarantine("gpu-live-marker", "should fail closed")
+    assert outside_live.read_text(encoding="utf-8") == "original\n"
+
+    with pytest.raises(LeaseError, match="symlink"):
+        with lease.guard("gpu-guard") as proof:
+            marker = leases_dir / "gpu-guard.quarantined"
+            marker.unlink()
+            marker.symlink_to(outside_live)
+            proof.confirm_cleanup()
+    assert (leases_dir / "gpu-guard.quarantined").is_symlink()
+    assert outside_live.read_text(encoding="utf-8") == "original\n"
+
+    with lease.acquire("gpu-protect") as held:
+        (leases_dir / "gpu-protect.quarantined").symlink_to(outside_missing)
+        with pytest.raises(LeaseError, match="symlink"):
+            held.protect({"attempt_id": "a1"})
+    assert not outside_missing.exists()
 
 
 @requires_posix_round_storage
@@ -3318,3 +3517,171 @@ def test_load_ledger_and_serve_reject_mismatched_round_lane_or_cap(tmp_path):
     ledger_path.write_text(json.dumps(baseline_doc), encoding="utf-8")
     measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
     assert measured["status"] == "measured"
+
+
+@requires_posix_round_storage
+def test_nofollow_helpers_reject_traversal_and_symlink_target(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("OUTSIDE-SECRET", encoding="utf-8")
+    root = tmp_path / "root"
+    (root / "knobs").mkdir(parents=True)
+    (root / "knobs" / "a.txt").write_text("ok-content", encoding="utf-8")
+
+    assert _read_nofollow(root, "knobs/a.txt") == b"ok-content"
+    valid_digest = _digest_at(root, "knobs/a.txt")
+    assert isinstance(valid_digest, str) and len(valid_digest) == 64
+    copied = tmp_path / "copied.txt"
+    assert _stream_copy(root, "knobs/a.txt", copied) == valid_digest
+    assert copied.read_bytes() == b"ok-content"
+
+    for invalid in (
+        "../outside.txt",
+        "knobs/../../outside.txt",
+        str(outside),
+        "/etc/passwd",
+        "./knobs/a.txt",
+        "knobs/./a.txt",
+        "knobs//a.txt",
+        "knobs/",
+        "knobs\\a.txt",
+        "..\\outside.txt",
+        "knobs/a.txt\0",
+        "",
+        ".",
+        "..",
+        None,
+        123,
+    ):
+        target = tmp_path / "should-not-exist.txt"
+        assert _read_nofollow(root, invalid) is None
+        assert _digest_at(root, invalid) is None
+        assert _stream_copy(root, invalid, target) is None
+        assert not target.exists()
+
+    symlink_target = tmp_path / "link-target.txt"
+    symlink_target.symlink_to(outside)
+    with pytest.raises(OSError):
+        _stream_copy(root, "knobs/a.txt", symlink_target)
+    assert outside.read_text(encoding="utf-8") == "OUTSIDE-SECRET"
+
+    dangling_dest = tmp_path / "dangling-outside.txt"
+    dangling_link = tmp_path / "dangling-link.txt"
+    dangling_link.symlink_to(dangling_dest)
+    with pytest.raises(OSError):
+        _stream_copy(root, "knobs/a.txt", dangling_link)
+    assert not dangling_dest.exists()
+
+
+@requires_posix_round_storage
+def test_materialize_rejects_traversal_and_malformed_manifests_without_out_of_tree_writes(tmp_path):
+    incumbent = tmp_path / "incumbent"
+    _tree(incumbent, "10")
+    round_dir = tmp_path / "round"
+    prepare(_spec(), incumbent, round_dir)
+    work = tmp_path / "work"
+    _tree(work, "8")
+    valid_ticket = submit(round_dir, "L1", incumbent, work, now=WHEN)["ticket"]
+    valid_dest = tmp_path / "valid-dest"
+    materialize(incumbent, [round_dir / "outbox" / valid_ticket], valid_dest)
+    assert (valid_dest / "knobs" / "a.txt").read_text(encoding="utf-8") == "8"
+
+    crafted_outbox = tmp_path / "crafted-outbox"
+    overlay = crafted_outbox / "t-bad"
+    overlay.mkdir(parents=True)
+    escape_src = crafted_outbox / "escape.txt"
+    escape_src.write_text("ESCAPED", encoding="utf-8")
+    escape_digest = _digest_at(crafted_outbox, "escape.txt")
+    assert isinstance(escape_digest, str)
+
+    valid_overlay = round_dir / "outbox" / valid_ticket
+    valid_manifest = json.loads(_ticket_metadata_path(valid_overlay).read_text(encoding="utf-8"))
+    valid_a_digest = valid_manifest["files"]["knobs/a.txt"]
+    (overlay / "knobs").mkdir(parents=True)
+    (overlay / "knobs" / "a.txt").write_text("8", encoding="utf-8")
+
+    sentinel = tmp_path / "escape.txt"
+    sentinel.write_text("ORIGINAL-OUTSIDE", encoding="utf-8")
+    dest = tmp_path / "dest"
+
+    for payload in (
+        {"ticket": "t-bad", "lane_id": "L1", "files": {"../escape.txt": escape_digest}},
+        {
+            "ticket": "t-bad",
+            "lane_id": "L1",
+            "files": {"knobs/a.txt": valid_a_digest, "../escape.txt": escape_digest},
+        },
+        {
+            "ticket": "t-bad",
+            "lane_id": "L1",
+            "files": {"../new-outside-dir/escape.txt": escape_digest},
+        },
+        {
+            "ticket": "t-bad",
+            "lane_id": "L1",
+            "files": {str(tmp_path / "abs-escape.txt"): escape_digest},
+        },
+        {"ticket": "t-bad", "lane_id": "L1", "files": {"..\\escape.txt": escape_digest}},
+        {"ticket": "t-bad", "lane_id": "L1", "files": {"knobs/a.txt\0": escape_digest}},
+        {"ticket": "t-bad", "lane_id": "L1", "files": {"./knobs/a.txt": escape_digest}},
+        {"ticket": "t-bad", "lane_id": "L1", "files": {"knobs/a.txt": None}},
+        {"ticket": "t-bad", "lane_id": "L1", "files": {"knobs/a.txt": 42}},
+        {"ticket": "t-bad", "lane_id": "L1", "files": []},
+        {"ticket": "t-bad", "lane_id": "L1"},
+        ["not", "a", "dict"],
+        "not-a-dict",
+        None,
+    ):
+        _ticket_metadata_path(overlay).write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(ValueError):
+            materialize(incumbent, [overlay], dest)
+        assert not dest.exists()
+
+    assert sentinel.read_text(encoding="utf-8") == "ORIGINAL-OUTSIDE"
+    assert not (tmp_path / "new-outside-dir").exists()
+    assert not (tmp_path / "abs-escape.txt").exists()
+
+
+@requires_posix_round_storage
+def test_serve_ticket_rejects_traversal_ticket_and_manifest_without_publishing(tmp_path):
+    incumbent, round_dir, ticket = _one_ticket(tmp_path)
+    measured = serve_ticket(round_dir, ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert measured["status"] == "measured"
+    assert ticket_status(round_dir, ticket)["status"] == "measured"
+
+    for bad_ticket in ("../round-plan", "../evil", "a/b", "a\\b", "t1\0"):
+        with pytest.raises(ValueError, match="single path segment"):
+            serve_ticket(round_dir, bad_ticket, incumbent, backend=FixtureBackend(), now=WHEN)
+        with pytest.raises(ValueError, match="single path segment"):
+            ticket_status(round_dir, bad_ticket)
+    assert not (round_dir / "evil.json").exists()
+
+    crafted = "crafted-escape"
+    outbox = round_dir / "outbox"
+    overlay = outbox / crafted
+    overlay.mkdir(parents=True)
+    escape_src = outbox / "escape.txt"
+    escape_src.write_text("ESCAPED", encoding="utf-8")
+    escape_digest = _digest_at(outbox, "escape.txt")
+    _ticket_metadata_path(overlay).write_text(
+        json.dumps(
+            {
+                "ticket": crafted,
+                "lane_id": "L1",
+                "files": {"../escape.txt": escape_digest},
+                "deleted": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    served = serve_ticket(round_dir, crafted, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert served["status"] == "rejected"
+    assert not (round_dir / "candidates" / "escape.txt").exists()
+    assert not (round_dir / "candidates" / crafted).exists()
+    assert not (round_dir / "results" / f"{crafted}.json").exists()
+
+    malformed = "crafted-list-manifest"
+    (outbox / malformed).mkdir(parents=True)
+    _ticket_metadata_path(outbox / malformed).write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="ticket manifest must be an object"):
+        serve_ticket(round_dir, malformed, incumbent, backend=FixtureBackend(), now=WHEN)
+    assert not (round_dir / "results" / f"{malformed}.json").exists()

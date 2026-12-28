@@ -9,6 +9,7 @@ from ... import __version__
 from .task_input import yaml_parser
 
 SKILL_REFERENCE = "references/optimization-components.md"
+TRACE_REFERENCE = "references/agent-trace.md"
 
 
 def components_enabled() -> bool:
@@ -123,6 +124,40 @@ _CLI_ACTIONS = (
 )
 
 
+_TRACE_ACTIONS = (
+    ("Trace", "trace.decision", "trace decision", "trace_write", "Record a choice", "session",
+     "--session DIR --work-id ID --task TASK --action ACTION --reason CODE",
+     "Event ID and time"),
+    ("Trace", "trace.start", "trace span-start", "trace_write", "Mark actual start", "session",
+     "--session DIR --work-id ID --span-id ID --actor ACTOR", "Event ID and time"),
+    ("Trace", "trace.end", "trace span-end", "trace_write", "Mark actual end", "span_id",
+     "--session DIR --work-id ID --span-id ID --status STATUS [--attempt ID]",
+     "Event ID and time, optional current evaluation timing"),
+    ("Trace", "trace.artifact", "trace artifact", "trace_write",
+     "Record use of an output", "work_id",
+     "--session DIR --work-id ID --artifact-id ID --outcome OUTCOME --reason CODE",
+     "Event ID and time"),
+    ("Trace", "trace.report", "trace report", "observe", "Replay decisions and overlap", "session",
+     "--session DIR", "Timeline, coverage, overlap and gaps"),
+)
+
+
+_DRAFT_ACTIONS = (
+    ("Candidate", "draft.prepare", "session draft prepare", "session_write",
+     "Stage an isolated candidate copy", "frozen_candidate_delegation",
+     "--session DIR --work-id ID --reason CODE", "Private workspace and base digest"),
+    ("Candidate", "draft.review", "session draft review", "session_write",
+     "Preview a candidate against current owner edits", "open_draft",
+     "--session DIR --work-id ID", "Merged diff and review digest"),
+    ("Candidate", "draft.accept", "session draft accept", "session_write",
+     "Apply the reviewed bytes to the working candidate", "settled_search",
+     "--session DIR --work-id ID --review-sha256 SHA --reason CODE", "Accepted draft receipt"),
+    ("Candidate", "draft.discard", "session draft discard", "session_write",
+     "Close a draft without editing the candidate", "open_draft",
+     "--session DIR --work-id ID --reason CODE", "Discard receipt"),
+)
+
+
 def capabilities(bundle_identity: dict | None = None) -> dict:
     """Describe this interpreter/runtime, without project access or host probing."""
     digest = None
@@ -153,13 +188,22 @@ def capabilities(bundle_identity: dict | None = None) -> dict:
         }],
     }
     if components_enabled():
+        from ...harness.records import agent_trace
+
+        traced = agent_trace.enabled()
+        actions = _CLI_ACTIONS + _TRACE_ACTIONS if traced else _CLI_ACTIONS
+        if traced and os.getenv("INFERRSI_AGENT_DRAFT_ISOLATED") == "1":
+            from ...harness.manager import draft_host_available
+
+            if draft_host_available():
+                actions += _DRAFT_ACTIONS
         result["protocol_minor"] = 1
-        result["skill_reference"] = SKILL_REFERENCE
+        result["skill_reference"] = TRACE_REFERENCE if traced else SKILL_REFERENCE
         result["cli_actions"] = [
             {"component": component, "id": name, "command": command,
              "effect": effect, "purpose": purpose, "requires": requires,
              "inputs": inputs, "returns": output}
-            for component, name, command, effect, purpose, requires, inputs, output in _CLI_ACTIONS
+            for component, name, command, effect, purpose, requires, inputs, output in actions
         ]
     validate_capabilities(result)
     return result

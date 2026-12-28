@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/dense-performance-evidence/SKILL.md",
-        "sha256": "8fc261fce4be42ef66b3f98cf35bf3b5f8ee6f622494083ddb343f2645d6bf15"
+        "sha256": "a6169fc8f0b1486f55834d144ad7265a17a956fe9d5497b7683e8aeac7af24fc"
       },
       {
         "type": "unknown",
@@ -59,9 +59,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/dense-performance-evidence/SKILL.md",
         "byte_range": [
           0,
-          11935
+          11949
         ],
-        "sha256": "8fc261fce4be42ef66b3f98cf35bf3b5f8ee6f622494083ddb343f2645d6bf15"
+        "sha256": "a6169fc8f0b1486f55834d144ad7265a17a956fe9d5497b7683e8aeac7af24fc"
       }
     }
   },
@@ -94,9 +94,9 @@
       "layer": "L2",
       "byte_range": [
         3952,
-        11935
+        11949
       ],
-      "sha256": "6ef436a8047e19ca02251ca9e3df2c46667fb75d31de812228c01fb676dade76"
+      "sha256": "a06a6ad7270cb13c0d9b7b25fdcebe89eed9f5709b8b6d8781d3d61de00d8ca9"
     }
   }
 }

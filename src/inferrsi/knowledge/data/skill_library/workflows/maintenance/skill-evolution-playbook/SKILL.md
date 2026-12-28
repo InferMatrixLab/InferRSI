@@ -46,7 +46,22 @@ metadata:
         "Source-derived candidate; no local efficacy validation.",
         "Original typed source inventory is not normalized; retain source identities and limits in the procedure/readsets."
       ],
-      "provenance_readsets": [],
+      "provenance_readsets": [
+        "references/papers-20261015/COMPARISON.md",
+        "references/papers-20261015/INTEGRATION_NOTES.md",
+        "references/papers-20261015/QA.md",
+        "references/papers-20261015/README.md",
+        "references/papers-20261015/UNREAD_LEADS.md",
+        "references/papers-20261015/cases/methodology-counterexamples.md",
+        "references/papers-20261015/knowledge/evidence-routing.md",
+        "references/papers-20261015/references/learning-to-commit.md",
+        "references/papers-20261015/references/protocol-details.md",
+        "references/papers-20261015/references/readset.md",
+        "references/papers-20261015/references/repo-to-skill.md",
+        "references/papers-20261015/references/skillopt.md",
+        "references/papers-20261015/references/trace2skill.md",
+        "references/papers-20261015/updates/bounded-updates.md"
+      ],
       "consumption_mode": "packaged",
       "searchspace_not_applicable": "SKILL.md §§ When should one trajectory update a skill?, How large should a skill edit be?, and When should skills split or merge? govern skill-text evolution and held-out evaluation, not hardware-resource state or control."
     }
@@ -57,7 +72,7 @@ metadata:
 Status: candidate. Repository-derived notes record Trace2Skill @ 3d0b52a
 and SkillOpt @ 343db229; the earlier Trace2Skill attribution to 7e5a1d77 belongs
 to LearningToCommit and does not establish that implementation's behavior.
-The [reviewed paper ledgers](../npu-skill-factory/references/papers-20261015/references/readset.md)
+The [reviewed paper ledgers](references/papers-20261015/references/readset.md)
 keep Trace2Skill v5 and SkillOpt v2 separate from these repository pins. No
 paper-to-code equivalence or local efficacy is established.
 
@@ -75,9 +90,9 @@ final-test partitions outside edit selection, check combined effects and
 unrelated-success regressions, and retain the incumbent for rollback. A tie or
 uncertain result must not be reported as improvement.
 
-See [Trace2Skill evidence](../npu-skill-factory/references/papers-20261015/references/trace2skill.md),
-[SkillOpt evidence](../npu-skill-factory/references/papers-20261015/references/skillopt.md)
-and [interaction counterexamples](../npu-skill-factory/references/papers-20261015/cases/methodology-counterexamples.md).
+See [Trace2Skill evidence](references/papers-20261015/references/trace2skill.md),
+[SkillOpt evidence](references/papers-20261015/references/skillopt.md)
+and [interaction counterexamples](references/papers-20261015/cases/methodology-counterexamples.md).
 
 ## How are conflicting lessons handled?
 

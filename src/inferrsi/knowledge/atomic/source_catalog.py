@@ -42,10 +42,18 @@ SCENARIO_ALIASES = {
     "diffusion.t2v": "diffusion.video_generation",
 }
 
+# These package references were published before their scope was narrowed to MLX.
+# Keep the old namespace for identity only. Filtering uses the registered backend.
+_PUBLISHED_COMMON_MLX_SKILLS = frozenset({
+    "audit-h3-metal-fasth3-semantics", "audit-h3-runtime-residency",
+    "generation-cache-lifecycle", "lazy-evaluation-stream-lifetimes", "lithos-metal",
+})
+
 
 def packaged_skill_id(name: str, backend: str) -> str:
     """Return the stable catalog ID for a skill registered by name and backend."""
-    return f"inferrsi.{backend}.skills.{name.replace('-', '_')}"
+    namespace = "common" if backend == "mlx" and name in _PUBLISHED_COMMON_MLX_SKILLS else backend
+    return f"inferrsi.{namespace}.skills.{name.replace('-', '_')}"
 
 
 def _package_files(root):
@@ -157,7 +165,10 @@ def _validate_record(
         raise ValueError(f"Unknown knowledge backend: {backend}")
     if (record["repo"], record["backend"], record["component"]) != (repo, backend, component):
         raise ValueError(f"Knowledge scope disagrees with path: {record['id']}")
-    expected_id = f"{repo}.{backend}.{component}.{filename[:-5].replace('-', '_')}"
+    if record.get("index_type") == "packaged-skill" and (repo, component) == ("inferrsi", "skills"):
+        expected_id = packaged_skill_id(filename[:-5], backend)
+    else:
+        expected_id = f"{repo}.{backend}.{component}.{filename[:-5].replace('-', '_')}"
     if record["id"] != expected_id:
         raise ValueError(f"Knowledge ID disagrees with path: {record['id']}")
     if not record["scenario"].startswith(component + "."):

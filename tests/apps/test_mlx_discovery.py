@@ -142,6 +142,19 @@ def test_discrete_ids_are_rejected_by_real_adapter():
     assert "probe" not in result
 
 
+@pytest.mark.parametrize("backend", ["cuda", "ascend", "mlx", None])
+def test_find_filters_mlx_skill_even_when_query_names_it(backend, capsys):
+    scope = ["--backend", backend] if backend else []
+    assert main([
+        "knowledge", "find", "MLX lazy evaluation stream lifetimes",
+        "--kinds", "skill", *scope, "--no-external", "--json",
+    ]) == 0
+    hits = json.loads(capsys.readouterr().out)["items"]
+    assert hits
+    ids = {hit["id"] for hit in hits}
+    assert ("lazy-evaluation-stream-lifetimes" in ids) == (backend in (None, "mlx"))
+
+
 def test_mlx_cards_are_source_scoped_and_readable(capsys, legacy_records):
     records = search_knowledge(repo="mlx", tier="dependency", backend="mlx", limit=100)
     assert {item["id"] for item in records} == IDS
@@ -171,6 +184,6 @@ def test_mlx_cards_are_source_scoped_and_readable(capsys, legacy_records):
         ) == expected
     for name in ("lazy_evaluation_stream_lifetimes", "generation_cache_lifecycle"):
         old = get_knowledge("inferrsi.common.skills." + name)
-        assert old["backend"] == "common" and old["repo"] == "inferrsi"
+        assert old["backend"] == "mlx" and old["repo"] == "inferrsi"
         assert old["skill_metadata"]["status"] == "candidate"
         assert old["skill_metadata"]["empirical_validation"] == "not_run"

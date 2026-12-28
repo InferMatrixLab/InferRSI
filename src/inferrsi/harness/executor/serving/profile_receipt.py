@@ -5,6 +5,7 @@ import re
 import time
 from datetime import datetime, timezone
 
+from ...evaluator import _s4_diagnostic
 from ...profiler import decode_profile
 from ...records import (
     ProfileReceipt,
@@ -205,6 +206,12 @@ def read_service_attempt_profile(root, attempt):
             return None
         step = next((s for s in execution["steps"] if s.get("id") == "profile"), None)
         directory = service_io.safe_path(root, attempt["path"])
+        if "profile_decision" in execution:
+            if "stage_protocol" in attempt:
+                settings = service_io.read(service_io.safe_path(root, attempt["stage_protocol"]))
+            else:
+                settings = service_io.read(root / "plan.json")["evaluation_settings"]
+            _s4_diagnostic.verify(directory, settings, execution)
         args = root, directory, attempt["attempt_id"], attempt["conditions"], binding, step
         if "profile_evidence" in profile:
             capture = freeze_profile_capture(*args)

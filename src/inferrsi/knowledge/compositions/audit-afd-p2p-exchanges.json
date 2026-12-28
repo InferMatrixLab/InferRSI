@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/afd-plugin/audit-afd-p2p-exchanges/SKILL.md",
         "sha256": "2325744f75fcb60608da0715aee5a5fc6160cf8a672de18a379fa46ec394e022"
       },
@@ -101,42 +101,42 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:audit-afd-p2p-exchanges.original.navigation",
-          "revision": "sha256:d9059908d96f4d8aadae3a3dd2142521f107e7ae26b1f06b486fca0d7d94e9c6"
+          "revision": "sha256:a6d81f5209a668ce765ec3d5481557f351b8ba90e761d510228e4323cad39bc3"
         },
         "decision": {
           "ref": "checkout:audit-afd-p2p-exchanges.original.decision",
-          "revision": "sha256:6ca120d2cb9ee77528425a21b1f80169b85c40d7a98359c12165b61efb4dfa5d"
+          "revision": "sha256:3ae19b3f0ead5a46fc9f1b861daa475a27e30319236ecf81765ce8948a3da448"
         },
         "procedure": {
           "ref": "checkout:audit-afd-p2p-exchanges.original.procedure",
-          "revision": "sha256:ce85e6f1dab9f248c4270fd3f822b9ecdacaef1e9e6efe2e853266796f04fdea",
+          "revision": "sha256:34d8fa96386a28b34a9616c405d9555e113f5b9431637ad520d4c9ab11295128",
           "requires": [
             "decision"
           ]
         },
         "dense": {
           "ref": "checkout:dense-performance-evidence.original",
-          "revision": "sha256:79a73ea91c8c2bfe4db5659537d925a95ce0b77f5e5fb3c6c47e0bfccba36694"
+          "revision": "sha256:ee3b7002f72d5a3f21b33fb948b60258a7c76633ab1db4e4adbb247786a54d79"
         },
         "benchmark": {
           "ref": "checkout:inference-benchmark-design.original",
-          "revision": "sha256:e51aa08fadf993f79b595d2e6e6999dc2b2910bb72de87884414bb91a5b3759f"
+          "revision": "sha256:0a38a51895637d2aed654b243a72bea516526653b9efafeea4d4b7531fe5a1fd"
         },
         "original": {
           "ref": "checkout:audit-afd-p2p-exchanges.original",
-          "revision": "sha256:5fe17dde43113f69fde1ae3384c67f5cf11dd23c555e77390c9bc3911f683778"
+          "revision": "sha256:acc3fc5fa6fb0c6159533979a1477832bfbcb15b1bdfdaa516eb5f943dd16a5b"
         },
         "references-afd-plugin-license": {
           "ref": "checkout:audit-afd-p2p-exchanges.references-afd-plugin-license",
-          "revision": "sha256:7188bd8558a55ed7b94f26c3a68179e3fc666924a712415925cd163b94a61fc3"
+          "revision": "sha256:f60a86ba7cca28287e3e9bb0cc7a1c31b442ff303165cef8785b93e638c0f062"
         },
         "references-source-notes": {
           "ref": "checkout:audit-afd-p2p-exchanges.references-source-notes",
-          "revision": "sha256:40fc84962eeb1fd7183f456b75534476e9d27ba7880b29ff5309b74417b478a9"
+          "revision": "sha256:0d2840495fa8833b1cc8b69174218797c271a21236c1ccfcd83f1988f882f410"
         },
         "vllm-kv": {
           "ref": "checkout:audit-vllm-kv-lifetimes.original",
-          "revision": "sha256:9729dfa8993016684e073fbdb439cce502a3d59bd2b350f02667d15707ad9c08"
+          "revision": "sha256:9fb63a63c1b2b1af72f2184925ac8857117f3fe14bc5a730e3b071765a7d1d60"
         }
       },
       "routes": {

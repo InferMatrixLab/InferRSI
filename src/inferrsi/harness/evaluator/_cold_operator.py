@@ -65,7 +65,10 @@ def verify_protocol(settings):
 
 def _replay(directory, config, seed, phase):
     diff.validate_config(config)
+    return _replay_seed(directory, config, seed, phase)
 
+
+def _replay_seed(directory, config, seed, phase):
     def capture(stage):
         if not diff.paired_outputs(config) and service_io.safe_path(
             directory, f"{stage}-{seed}-repeat.bin",
@@ -77,13 +80,14 @@ def _replay(directory, config, seed, phase):
             return list(diff.readback(initial, data))
         return load
 
-    expected = diff.check_probe(config, seed, capture("reference"))
+    inputs = diff.probe_inputs(config, seed)
+    expected = diff.check_probe(config, seed, capture("reference"), inputs=inputs)
     if phase:
         timed = phase == "service" and seed != diff.SEEDS[-1]
         if timed and service_io.safe_path(directory, f"{phase}-{seed}-repeat.bin").exists():
             raise ValueError("Unexpected repeated measurement")
         try:
-            diff.check_probe(config, seed, capture(phase), expected, timed=timed)
+            diff.check_probe(config, seed, capture(phase), expected, timed=timed, inputs=inputs)
         except diff.IncorrectResult as exc:
             return str(exc)
     return None
@@ -159,9 +163,11 @@ def verify_precheck(directory, execution, receipt, protocol):
             or doc["last_seed"] not in diff.SEEDS[:-1]):
         raise ValueError("Unverified original implementation")
     failure = None
+    config = execution["binding"]["effective_config"]
+    diff.validate_config(config)
     for seed in diff.SEEDS:
         phase = "precheck" if seed <= doc["last_seed"] else None
-        reason = _replay(directory, execution["binding"]["effective_config"], seed, phase)
+        reason = _replay_seed(directory, config, seed, phase)
         if reason:
             if seed != doc["last_seed"]:
                 raise ValueError("Continued after a confirmed mismatch")

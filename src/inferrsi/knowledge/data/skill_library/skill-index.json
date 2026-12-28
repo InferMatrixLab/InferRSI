@@ -21,10 +21,6 @@
       "path": "systems/platforms/ascend/ascend-model-adaptation",
       "backend": "ascend"
     },
-    "ascend-operator-profiling": {
-      "path": "systems/platforms/ascend/ascend-operator-profiling",
-      "backend": "ascend"
-    },
     "ascend-operator-tuning": {
       "path": "systems/platforms/ascend/ascend-operator-tuning",
       "backend": "ascend"
@@ -49,10 +45,6 @@
       "path": "playbooks/planning/assess-serving-preemption",
       "backend": "common"
     },
-    "assess-split-backward-schedule": {
-      "path": "playbooks/planning/assess-split-backward-schedule",
-      "backend": "common"
-    },
     "audit-afd-p2p-exchanges": {
       "path": "systems/engines/afd-plugin/audit-afd-p2p-exchanges",
       "backend": "cuda"
@@ -67,11 +59,11 @@
     },
     "audit-h3-metal-fasth3-semantics": {
       "path": "systems/engines/h3-metal/audit-h3-metal-fasth3-semantics",
-      "backend": "common"
+      "backend": "mlx"
     },
     "audit-h3-runtime-residency": {
       "path": "systems/engines/h3-c/audit-h3-runtime-residency",
-      "backend": "common"
+      "backend": "mlx"
     },
     "audit-llama-runtime-state": {
       "path": "systems/engines/llama-cpp/audit-llama-runtime-state",
@@ -113,14 +105,6 @@
       "path": "systems/platforms/host/cgroup-resource-controls",
       "backend": "common"
     },
-    "checkpoint-recovery-consistency": {
-      "path": "playbooks/planning/checkpoint-recovery-consistency",
-      "backend": "common"
-    },
-    "choose-parallel-training-plan": {
-      "path": "playbooks/planning/choose-parallel-training-plan",
-      "backend": "common"
-    },
     "cite-check-downstream-pr": {
       "path": "workflows/governance/cite-check-downstream-pr",
       "backend": "common"
@@ -133,13 +117,25 @@
       "path": "systems/engines/comfy-ui",
       "backend": "common"
     },
-    "competitor-scan": {
-      "path": "workflows/research/competitor-scan",
-      "backend": "common"
+    "cuda-cudagraph-pool-lifecycle": {
+      "path": "systems/platforms/cuda/cuda-cudagraph-pool-lifecycle",
+      "backend": "cuda"
     },
-    "dcp-async-save-performance": {
-      "path": "systems/frameworks/pytorch/dcp-async-save-performance",
-      "backend": "common"
+    "cuda-green-contexts-mps-mig": {
+      "path": "systems/platforms/cuda/cuda-green-contexts-mps-mig",
+      "backend": "cuda"
+    },
+    "cuda-kernel-system-profiling": {
+      "path": "systems/platforms/cuda/cuda-kernel-system-profiling",
+      "backend": "cuda"
+    },
+    "cuda-uvm-hmm-cxl-memory": {
+      "path": "systems/platforms/cuda/cuda-uvm-hmm-cxl-memory",
+      "backend": "cuda"
+    },
+    "cuda-vmm-pluggable-allocator": {
+      "path": "systems/platforms/cuda/cuda-vmm-pluggable-allocator",
+      "backend": "cuda"
     },
     "dense-performance-evidence": {
       "path": "playbooks/measurement/dense-performance-evidence",
@@ -161,9 +157,17 @@
       "path": "systems/frameworks/diffusers/diffusers-invocation-state",
       "backend": "common"
     },
+    "distributed-fs-3fs": {
+      "path": "systems/platforms/host/distributed-fs-3fs",
+      "backend": "common"
+    },
     "draft-acceptance-issue": {
       "path": "workflows/governance/draft-acceptance-issue",
       "backend": "common"
+    },
+    "ep-alltoall-dispatch-combine": {
+      "path": "systems/platforms/cuda/ep-alltoall-dispatch-combine",
+      "backend": "cuda"
     },
     "evaluate-elastic-serving-placement": {
       "path": "playbooks/planning/evaluate-elastic-serving-placement",
@@ -171,6 +175,10 @@
     },
     "generation-cache-lifecycle": {
       "path": "systems/engines/mlx-lm/generation-cache-lifecycle",
+      "backend": "mlx"
+    },
+    "gpudirect-storage-cufile": {
+      "path": "systems/platforms/host/gpudirect-storage-cufile",
       "backend": "common"
     },
     "host-memory-management": {
@@ -201,24 +209,52 @@
       "path": "playbooks/optimization/kernel-writing-guide",
       "backend": "common"
     },
+    "kv-offload-storage-tiers": {
+      "path": "playbooks/optimization/kv-offload-storage-tiers",
+      "backend": "common"
+    },
     "kv-tier-management": {
       "path": "systems/engines/lmcache/kv-tier-management",
       "backend": "common"
     },
     "lazy-evaluation-stream-lifetimes": {
       "path": "systems/frameworks/mlx/lazy-evaluation-stream-lifetimes",
+      "backend": "mlx"
+    },
+    "linux-host-system-profiling": {
+      "path": "systems/platforms/host/linux-host-system-profiling",
+      "backend": "common"
+    },
+    "linux-memory-allocator-tuning": {
+      "path": "systems/platforms/host/linux-memory-allocator-tuning",
+      "backend": "common"
+    },
+    "linux-scheduler-irq-dvfs-tuning": {
+      "path": "systems/platforms/host/linux-scheduler-irq-dvfs-tuning",
+      "backend": "common"
+    },
+    "linux-tcp-container-network-tuning": {
+      "path": "systems/platforms/host/linux-tcp-container-network-tuning",
       "backend": "common"
     },
     "lithos-metal": {
       "path": "systems/engines/lithos-metal",
-      "backend": "common"
+      "backend": "mlx"
     },
     "model-sol-analysis": {
       "path": "playbooks/measurement/model-sol-analysis",
       "backend": "common"
     },
-    "npu-skill-factory": {
-      "path": "workflows/maintenance/npu-skill-factory",
+    "nccl-collective-transport": {
+      "path": "systems/platforms/cuda/nccl-collective-transport",
+      "backend": "cuda"
+    },
+    "nvme-filesystem-io-tuning": {
+      "path": "systems/platforms/host/nvme-filesystem-io-tuning",
+      "backend": "common"
+    },
+    "nvme-of-spdk-storage-tuning": {
+      "path": "systems/platforms/host/nvme-of-spdk-storage-tuning",
       "backend": "common"
     },
     "optimization-search-policy": {
@@ -229,16 +265,24 @@
       "path": "systems/platforms/host/os-process-placement",
       "backend": "common"
     },
+    "pcie-iommu-hardware-topology": {
+      "path": "systems/platforms/host/pcie-iommu-hardware-topology",
+      "backend": "common"
+    },
+    "pd-disaggregated-kv-transfer": {
+      "path": "playbooks/optimization/pd-disaggregated-kv-transfer",
+      "backend": "common"
+    },
     "performance-ceiling-analysis": {
       "path": "playbooks/measurement/performance-ceiling-analysis",
       "backend": "common"
     },
-    "plan-activation-residency": {
-      "path": "playbooks/planning/plan-activation-residency",
-      "backend": "common"
-    },
     "pytorch": {
       "path": "systems/frameworks/pytorch/pytorch",
+      "backend": "common"
+    },
+    "rdma-roce-ib-fabric-tuning": {
+      "path": "systems/platforms/host/rdma-roce-ib-fabric-tuning",
       "backend": "common"
     },
     "reason-blackwell-kernels": {
@@ -313,12 +357,8 @@
       "path": "systems/platforms/ascend/torchnpu-pinned-host-memory-lifecycle",
       "backend": "ascend"
     },
-    "training-input-pipeline": {
-      "path": "playbooks/optimization/training-input-pipeline",
-      "backend": "common"
-    },
-    "training-resource-budget": {
-      "path": "playbooks/planning/training-resource-budget",
+    "ucx-transport-tuning": {
+      "path": "systems/platforms/host/ucx-transport-tuning",
       "backend": "common"
     },
     "video-diffusion-optimization": {

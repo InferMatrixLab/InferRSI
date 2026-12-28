@@ -10,7 +10,7 @@ from inferrsi.knowledge.skill_catalog import (
     skill_metadata,
     skill_reference,
 )
-from tests.knowledge._catalog_find import find_package_records
+from tests.knowledge._catalog_find import make_package_finder
 
 ROOT = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
 NAME = "reason-moe-kernels"
@@ -24,6 +24,7 @@ CHECKOUT_PREFIX = f"systems/platforms/cuda/{NAME}/"
 
 def test_moe_discovery_keeps_cuda_scope_and_unverified_candidate_state():
     record = get_knowledge(IDENTITY)
+    find_cuda_records = make_package_finder(repo="inferrsi", backend="cuda")
     for query in (
         "MoE",
         "MGroupedMasked",
@@ -32,7 +33,7 @@ def test_moe_discovery_keeps_cuda_scope_and_unverified_candidate_state():
         "DeepEP",
         "EPLB",
     ):
-        assert record in find_package_records(query, repo="inferrsi", backend="cuda", limit=100)
+        assert record in find_cuda_records(query, limit=100)
     assert record not in search_knowledge(repo="inferrsi", backend="ascend", limit=100)
     assert record not in search_knowledge(repo="inferrsi", backend="cpu", limit=100)
     assert record["status"] == "imported"
@@ -53,23 +54,14 @@ def test_moe_vs_dense_retrieval_contrast_preserves_owners_and_candidate_state():
     blackwell = get_knowledge(BLACKWELL_IDENTITY)
     hopper = get_knowledge(HOPPER_IDENTITY)
 
-    moe_hits = find_package_records("MoE grouped GEMM", repo="inferrsi", backend="cuda", limit=10)
+    find_cuda_records = make_package_finder(repo="inferrsi", backend="cuda")
+    moe_hits = find_cuda_records("MoE grouped GEMM", limit=10)
     assert moe_hits and moe_hits[0] == moe
 
-    dense_scaling_hits = find_package_records(
-        "dense block scaling",
-        repo="inferrsi",
-        backend="cuda",
-        limit=10,
-    )
+    dense_scaling_hits = find_cuda_records("dense block scaling", limit=10)
     assert dense_scaling_hits and dense_scaling_hits[0] == blackwell
 
-    dense_hopper_hits = find_package_records(
-        "Hopper SM90 WGMMA FP8 scaling",
-        repo="inferrsi",
-        backend="cuda",
-        limit=10,
-    )
+    dense_hopper_hits = find_cuda_records("Hopper SM90 WGMMA FP8 scaling", limit=10)
     assert dense_hopper_hits and dense_hopper_hits[0] == hopper
 
     for record in (moe, blackwell, hopper):

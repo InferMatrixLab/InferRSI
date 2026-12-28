@@ -9,10 +9,12 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ...evaluator import _s4_isolated, _s4_matrix, _screening_evidence, mixed_task, s4
 from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
+from .hardware import validate_hardware
 
 DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS = 300.0
 DEFAULT_ZYGOTE_HBM_TOLERANCE_MB = 2048.0
@@ -156,7 +158,7 @@ def parse_box_zygote_settings(settings: dict | None) -> dict:
     return parsed
 
 
-def validate_service_conditions(conditions):
+def validate_service_conditions(conditions, *, adapter=None):
     if not isinstance(conditions, dict):
         raise ValueError("Explicit test conditions required")
     if not isinstance(conditions.get("id"), str) or not conditions["id"].strip():
@@ -166,6 +168,7 @@ def validate_service_conditions(conditions):
             raise ValueError(f"conditions.{key} is required")
     if not isinstance(conditions.get("effective_config"), dict):
         raise ValueError("conditions.effective_config must be an object")
+    validate_hardware(conditions, adapter)
     service_io.no_fingerprints(conditions)
 
 
@@ -181,6 +184,58 @@ def cold_device(settings):
         if not isinstance(option, dict) or option.get("enabled") is not False:
             raise ValueError(f"Cold device precheck requires explicit {name} opt-out")
     return device
+
+
+def validate_mindie(settings):
+    """Check prepared evidence against the service deployment before any device use."""
+    policy = settings["mindie_screening"]
+    conditions = settings["conditions"]
+    config = conditions["effective_config"]
+    try:
+        identity = policy["identity"]
+        if (identity["conditions"] != conditions or not identity["version"]
+                or identity["protocol_id"] != settings["protocol_id"]
+                or not isinstance(identity["model"], str)
+                or not identity["sku"].startswith("Ascend")
+                or type(identity["tp"]) is not int or identity["tp"] < 1
+                or type(policy["reuse"]) is not int or policy["reuse"] < 1
+                or not service_io.finite_number(policy["noise"]) or policy["noise"] < 0
+                or not service_io.finite_number(policy["preparation_seconds"])
+                or policy["preparation_seconds"] < 0
+                or not isinstance(policy["history"], dict)
+                or any(mode not in ("cold", "warm") or not isinstance(samples, list)
+                       or not all(map(service_io.positive_number, samples))
+                       for mode, samples in policy["history"].items())
+                or type(policy.get("short_measurement", False)) is not bool
+                or not isinstance(policy["table"], list)
+                or not (policy["table"] or policy.get("deferred") or policy.get("unavailable"))
+                or not all(service_io.positive_number(row["ms"])
+                           and row["phase"] in ("decode", "prefill") and row["lengths"]
+                           and all(type(n) is int and n > 0 for n in row["lengths"])
+                           and type(row["prefix"]) is int and row["prefix"] >= 0
+                           for row in policy["table"])):
+            raise ValueError("Invalid MindIE deployment or cost table")
+        if deferred := policy.get("deferred"):
+            if (not Path(deferred["python"]).is_absolute() or not deferred["steps"]
+                    or not service_io.finite_number(deferred["estimate_seconds"])
+                    or deferred["estimate_seconds"] < 0):
+                raise ValueError("Invalid deferred MindIE preparation")
+        if policy.get("short_measurement"):
+            hotspot = policy["hotspot"]
+            if (settings["protocol_id"] != "ascend-hotspot-cold-v2"
+                    or not settings.get("verify_cold_operator") or identity["tp"] != 1
+                    or settings["cold_device_lease"] != config["lease"]
+                    or hotspot["sku"] != identity["sku"] or not hotspot["occurrence"]
+                    or ("occurrence_key" in config
+                        and hotspot["occurrence"] != config["occurrence_key"])
+                    or hotspot["driver"] != config["driver"] or hotspot["cann"] != config["cann"]
+                    or hotspot["trace"] != config["trace"]
+                    or hotspot["operator"] != config["operator"]
+                    or not service_io.positive_number(hotspot["observed_us"])
+                    or not service_io.positive_number(hotspot["predicted_us"])):
+                raise ValueError("Incompatible MindIE short measurement")
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError("Incomplete MindIE screening settings") from exc
 
 
 def validate_service_settings(
@@ -199,7 +254,7 @@ def validate_service_settings(
         raise ValueError("Service evaluation schema_version must be 1")
     if not isinstance(settings.get("protocol_id"), str) or not settings["protocol_id"].strip():
         raise ValueError("Explicit protocol_id required")
-    validate_service_conditions(settings.get("conditions"))
+    validate_service_conditions(settings.get("conditions"), adapter=settings.get("box_adapter"))
     commands = settings.get("commands", {})
     stages = ("precheck", "service", "ready", "warmup", "measure", "quality", "stop")
     if "profiler" in settings:
@@ -209,6 +264,10 @@ def validate_service_settings(
         stages += ("profile_workload",)
     if "profile" in commands:
         stages += ("profile",)
+    if "screening_checks" in commands:
+        if not _s4_matrix.builtin(settings):
+            raise ValueError("Task quality commands must report their own screening_checks")
+        stages += ("screening_checks",)
     for name in stages:
         command = commands.get(name)
         if (
@@ -222,6 +281,8 @@ def validate_service_settings(
         if name != "service" and not any("{result}" in arg for arg in command):
             raise ValueError(f"commands.{name} must write the supplied result")
     sampling = settings.get("sampling", {})
+    if "mindie_screening" in settings:
+        validate_mindie(settings)
     if not service_io.positive_number(sampling.get("stage_timeout_seconds")):
         raise ValueError("Positive stage timeout required")
     if "profile_timeout_seconds" in sampling and not service_io.positive_number(
@@ -331,6 +392,8 @@ def validate_service_settings(
         gate == "tolerance" and quality[gate] < 0
     ):
         raise ValueError("Explicit quality gate required")
+    _s4_matrix.validate(settings)
+    mixed_task.validate(settings, new_campaign=new_campaign)
     reminder = settings.get("stagnation", {})
     if reminder != {"disabled": True} and (
         type(reminder.get("rounds")) is not int
@@ -527,9 +590,14 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     from inferrsi import __version__
 
     settings = service_io.read(args.evaluation_config)
+    level = _screening_evidence.level(
+        getattr(args, "candidate_static_check", False), getattr(args, "candidate_pre_check", None),
+        getattr(args, "multistage", False),
+    )
     validate_service_settings(
         settings, new_campaign=True, require_reference_guard=require_reference_guard,
     )
+    multistage = s4.mode(settings, level, new_campaign=True) is not None
     source, protocol = args.repo.resolve(), args.protocol.resolve()
     if args.repo.is_symlink() or args.protocol.is_symlink():
         raise ValueError("Project and protocol roots cannot be symbolic")
@@ -538,6 +606,17 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     from ._stage_plan import stages
 
     transitions = stages(settings, protocol, args.rounds)
+    policies = {}
+    if multistage:
+        initial = settings["staged_evaluation"]["initial_stage_id"] if transitions else "initial"
+        _s4_isolated.validate_inputs(settings, protocol)
+        policies[initial] = _s4_matrix.sampling_policy(settings)
+    for row in transitions:
+        if level == _screening_evidence.LEVEL:
+            _screening_evidence.validate_stage(settings, row["settings"])
+        if s4.mode(row["settings"], level, new_campaign=True) is not None:
+            _s4_isolated.validate_inputs(row["settings"], protocol)
+            policies[row["stage_id"]] = _s4_matrix.sampling_policy(row["settings"])
     if any("reference_guard" in row["settings"]
            and row["settings"]["reference_guard"] != settings.get("reference_guard")
            for row in transitions):
@@ -564,6 +643,7 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
         "runtime_version": __version__,
         **reviewed,
         "evaluation_settings": settings,
+        **({"baseline_rule": s4.BASELINE_RULE, "s4_policy": policies} if policies else {}),
         **({"profiler": settings["profiler"]} if "profiler" in settings else {}),
         **({"stage_transitions": transitions, "stage_refresh_final_baseline": True}
            if transitions else {}),

@@ -21,9 +21,12 @@ spans to inspect service latency.
 
 The adjacent `trace.json` contains the private review. The separate
 `feedback.json` contains counts only. Review it before sharing. Set
-`INFERRSI_AUTO_TRACE=0` to disable automatic refresh. Existing snapshots and
-the underlying session records remain in place. If a refresh fails, the saved
-view can be stale. See the [trace guide](../trace/README.md) for capture limits.
+`INFERRSI_AUTO_TRACE=0` to disable automatic refresh. The CLI still records
+command intervals privately in `<session>/command-timing.json`. Regenerate
+the Dashboard from the session directory to see them even after removing a
+stale view. Task Profile lets you inspect distinct clock windows separately.
+See the [trace guide](../trace/README.md#default-session-artifacts) for
+capture limits and legacy sessions.
 
 ## Generate and open
 

@@ -5,11 +5,13 @@ import shutil
 import struct
 import subprocess
 import sys
-from contextlib import contextmanager
+import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import pytest
+from mindie_screening import account
 from stream_pool_operator import ascend, cann, prepare_ascend
 
 from inferrsi.apps.cli.campaign_intake import _stage_box_state
@@ -17,7 +19,7 @@ from inferrsi.harness.evaluator import _cold_operator, service_evidence
 from inferrsi.harness.evaluator import _operator_diff as diff
 from inferrsi.harness.manager import _service_stages
 from inferrsi.harness.manager.stream_pool.settlement import collect_settlement
-from tests.fixtures.service_reuse import begin, call
+from tests.fixtures.service_reuse import begin, call, diagnose, rejected
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.harness.run_store_child import child_env
 
@@ -68,6 +70,31 @@ def test_remapped_visibility_preserves_physical_lease():
     assert config["visible_device"] == "0" and config["lease"] == "7"
     with pytest.raises(ValueError):
         prepare_ascend.select(profile() | {"visible_device": "1"})
+
+
+def test_quantized_hotspot_uses_captured_bytes_in_short_measurement(tmp_path):
+    data = profile() | {"quantization": "w4a8", "kv_cache_dtype": "bf16",
+                        "engram_cpu_offload": True}
+    row = data["hotspots"][1]
+    row.update(precision="bf16", occurrence_key=[0, 0, 0, "s0.l2.proj"], arguments=[
+        dict(name="packed", mode="input", shape=[2], dtype="int8", values=[-128, 127]),
+        dict(name="out", mode="output", shape=[2], dtype="int8"),
+    ])
+    config = prepare_ascend.select(data)
+    assert config["quantization"] == "w4a8" and config["kv_cache_dtype"] == "bf16"
+    assert config["engram_cpu_offload"] and config["occurrence_key"] == row["occurrence_key"]
+
+    def invoke(initial, offset):
+        assert initial[0][offset:-offset] == b"\x80\x7f"
+        return 1.0, [initial[0], initial[0]]
+
+    ascend.probe((config, invoke, tmp_path, "reference"))
+    job = dict(parent_s=2, noise=0.01, deadline=time.monotonic() + 30, hotspot={})
+    result = ascend._short_measurement((config, invoke, tmp_path, "short"), job)
+    assert result["samples_s"] == [1, 1, 1] and result["advice"] == "improvement"
+    row["arguments"][0]["values"][1] = 128
+    with pytest.raises(ValueError, match="outside declared dtype"):
+        prepare_ascend.select(data)
 
 
 def test_device_code_requires_the_complete_unique_executable_section():
@@ -494,13 +521,58 @@ def cold(campaign, tmp_path, monkeypatch, request):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     compiler = tmp_path / "build.py"
     compiler.write_text("import shutil, sys\nshutil.copyfile(sys.argv[1], sys.argv[2])\n")
-    commit(campaign["repo"], "baseline")
+    operator = getattr(request, "param", "rmsnorm")
+    baseline_fault = operator in ("stale", "stale-a2", "warmup")
+    commit(campaign["repo"], operator if baseline_fault else "baseline")
     directory = tmp_path / "prepared"
     data = profile()
-    operator = getattr(request, "param", "rmsnorm")
+    if operator in ("contended_on", "contended_off"):
+        campaign["start"].extend(["--static-check-timeout-seconds", "6"])
+        operator = "cpu_only" if operator == "contended_on" else "multistage"
+    advisory = operator in ("mindie", "cpu_only", "stale_stack", "deferred", "legacy")
+    if operator == "multistage" or advisory or baseline_fault:
+        campaign["start"].append("--multistage")
+        operator = "rmsnorm"
+    if advisory:
+        data["soc"] = "Ascend910_9362"
+        if request.param == "stale_stack":
+            data["driver"] = "other"
     data["hotspots"][1]["operator"] = operator
     data["visible_device"] = "0"
     policy = prepare_ascend.prepare(directory, data, campaign["repo"] / "hotspot.cpp", compiler)
+    if advisory:
+        policy["mindie_screening"] = {
+            "identity": {"conditions": policy["conditions"], "version": "fixture",
+                         "protocol_id": policy["protocol_id"],
+                         "model": "synthetic", "sku": "Ascend910_9362", "tp": 1},
+            "reuse": 10, "preparation_seconds": 1.0, "noise": 0.01,
+            "history": {"cold": [100, 101]},
+            "short_measurement": request.param in ("mindie", "stale_stack", "legacy"),
+            "table": [{"phase": "decode", "ms": 1, "lengths": [1], "prefix": 0}],
+            "hotspot": {"trace": data["trace"], "operator": operator,
+                        "driver": data["driver"], "cann": data["cann"],
+                        "sku": data["soc"], "occurrence": [0, 1, 0, operator],
+                        "predicted_us": 5, "observed_us": 6},
+        }
+        if request.param in ("deferred", "legacy"):
+            table = policy["mindie_screening"]["table"]
+            policy["mindie_screening"].update(
+                table=[], history={}, reuse=100, preparation_seconds=0,
+                deferred={"steps": [{"phase": "decode", "lengths": [1]}],
+                          "python": sys.executable, "estimate_seconds": 0},
+            )
+        if request.param == "legacy":
+            from inferrsi.harness.executor.serving import _mindie
+            from inferrsi.harness.manager import _state
+
+            initialize = _state._service_initialize
+
+            def legacy_plan(root, plan):
+                del plan["mindie_history_by_epoch"]
+                return initialize(root, plan)
+
+            monkeypatch.setattr(_state, "_service_initialize", legacy_plan)
+            monkeypatch.setattr(_mindie, "_prepare_missing", Mock(return_value={"table": table}))
     if operator == "repeated":
         policy["sampling"]["candidate"]["repetitions"] = 2
     assert policy["conditions"]["effective_config"]["operator"] == operator
@@ -509,12 +581,309 @@ def cold(campaign, tmp_path, monkeypatch, request):
     shutil.copyfile(Path(__file__).parents[1] / "fixtures/stream_pool/ascend_driver.py",
                     protocol / "cann.py")
     campaign["start"][campaign["start"].index("engine.py")] = "hotspot.cpp"
+    if "--multistage" in campaign["start"]:
+        from inferrsi.harness.executor import service_revision
+        from tests.fixtures.target_review import service_review
+
+        policy["objectives"][0]["gain_threshold"] = 1
+        revision = service_revision(campaign["repo"], ["hotspot.cpp"])
+        review = service_review(
+            campaign["root"], policy["conditions"], revision, policy, protocol,
+            python=sys.executable, evaluation_prefix=[], attainable_value=1,
+        )
+        campaign["start"].extend(["--target-review", review])
     campaign["config"].write_text(json.dumps(policy))
-    begin(campaign)
+    if getattr(request, "param", None) == "deferred" or baseline_fault:
+        call(campaign, "start")
+    else:
+        begin(campaign)
     return campaign
 
 
+@pytest.mark.parametrize("cold, launch, reason", [
+    ("stale", "a1", "cold_operator_mismatch"),
+    ("stale-a2", "a2", "cold_operator_mismatch"),
+    ("warmup", "a1", "cold_operator_incorrect"),
+], indirect=["cold"])
+def test_paired_baseline_replays_cold_operator_rejection(cold, launch, reason):
+    root = cold["root"]
+    view = call(cold, "baseline", expected=2)
+    row = view["latest_observation"]
+    assert view["best"] is None and not view["can_finalize"]
+    assert row["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert row["assessment"]["reason"] == reason
+    assert row["execution"]["failed_launch"] == launch
+    assert row["execution"]["measurements"] is None and row["execution"]["cleanup_verified"]
+    attempt = root / row["path"]
+    assert (attempt / "a2").exists() == (launch == "a2")
+    failed = attempt if launch == "a1" else attempt / "a2"
+    assert not (failed / "execution/measure-001").exists()
+    plan = json.loads((root / "plan.json").read_text())
+    state = json.loads((root / "state.json").read_text())
+    assert state["initial_reference"] is None and state["comparison_parent"] is None
+    operator = _service_stages.operator_verifier(plan)
+
+    def replay():
+        return service_evidence.service_settlement_reason(root, plan, state, row, operator=operator)
+
+    assert service_evidence.evaluation_reason(root, plan, row, operator=operator) is None
+    assert replay() is None
+    evidence = "service-loaded.bin" if reason == "cold_operator_mismatch" else "service-257.bin"
+    for path in (failed / evidence, failed / "execution/stop/result.json",
+                 attempt / "service/owner.json"):
+        original = path.read_bytes()
+        path.write_bytes(b"{}")
+        assert replay()
+        path.write_bytes(original)
+    assert replay() is None
+    if launch == "a2":
+        path = failed / "execution/execution.json"
+        run = json.loads(path.read_text())
+        service, = (step for step in run["steps"] if step["id"] == "service")
+        service["started_at"] = row["started_at"]
+        path.write_text(json.dumps(run))
+        assert replay()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux process-group observation")
+@pytest.mark.parametrize("cold", ["deferred"], indirect=True)
+@pytest.mark.parametrize("cleanup", [False, None, "interrupted"])
+def test_deferred_cleanup_holds_dispatch_until_same_baseline_recovers(cold, monkeypatch, cleanup):
+    from inferrsi.harness.executor import launch_records, local_process
+    from inferrsi.harness.executor.serving import _mindie
+
+    root = cold["root"]
+    execute = local_process.execute_command
+    launches = []
+
+    def simulate(command, directory, trial, deadline, **kwargs):
+        if trial.name != "simulation":
+            return execute(command, directory, trial, deadline, **kwargs)
+        launches.append(trial)
+        trial.mkdir()
+        launch = kwargs["record_launch"](command)
+        run = dict(pid=worker.pid, process_group_id=worker.pid, started_at="start")
+        launch.launched(run)
+        if cleanup == "interrupted":
+            raise OSError("Lost supervisor before terminal receipt")
+        launch.ended(dict(run, status="completed", domain_empty=cleanup, ended_at="end"), True)
+        return {"status": "completed", "cleanup_verified": cleanup}
+
+    monkeypatch.setattr(local_process, "execute_command", simulate)
+    if cleanup == "interrupted":
+        publish = _mindie.durable_write_json
+
+        def lose_history(path, *args, **kwargs):
+            if path.name == "history.json":
+                raise OSError("Interrupted before publishing optional history")
+            return publish(path, *args, **kwargs)
+
+        monkeypatch.setattr(_mindie, "durable_write_json", lose_history)
+    with subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE,
+                          start_new_session=True) as worker:
+        result = call(cold, "baseline", expected=2)
+        assert len(launches) == 1
+        assert result["next_action"] == "recover_existing_attempt_without_relaunch"
+        pending = result["pending"]
+        path = root / pending["path"] / "execution/execution.json"
+        original = path.read_bytes()
+        assert json.loads(original)["assessment"]["verdict"] == "PASS"
+        assert call(cold, "recover", expected=2)["pending"] == pending
+        proof = root.parent / "cleanup.json"
+        proof.write_text(json.dumps({
+            "attempt_id": pending["attempt_id"], "cleanup_complete": True, "services": [],
+            "observed_at": time.time(), "reason": "Checked service owners",
+        }))
+        with pytest.raises(SystemExit):
+            call(cold, "recover", "--cleanup-receipt", proof)
+        assert "MindIE preparation process domain" in cold["capsys"].readouterr().err
+        for args in (["round", "--candidate", str(cold["repo"]), "--hypothesis", "Test"],
+                     ["final", "--reason", "Independent check"],
+                     ["resume", "--reason", "Investigated"]):
+            assert rejected(["session", *args, "--session", str(root)]) == 2
+            cold["capsys"].readouterr()
+        state = json.loads((root / "state.json").read_bytes())
+        assert state["state"] == "blocked" and not state["attempts"] and not state["rounds"]
+        assert worker.poll() is None
+        worker.communicate(b"\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(launch_records, "linux_process_domain", lambda: ("unknown", "unknown"))
+        assert call(cold, "recover", expected=2)["pending"] == pending
+    resumed = call(cold, "recover")
+    assert resumed["best"]["attempt_id"] == pending["attempt_id"]
+    assert path.read_bytes() == original
+    assert call(cold, "recover")["pending"] is None
+    diagnose(cold)
+    commit(cold["repo"], "candidate")
+    result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "After cleanup")
+    assert result["completed_rounds"] == 1
+    row = result["latest_observation"]
+    assert row["assessment"]["verdict"] == "PASS"
+    if cleanup != "interrupted":
+        path = root / ".private/mindie" / row["attempt_id"] / "s1.json"
+        assert json.loads(path.read_bytes())["s1"] == {
+            "status": "skipped", "reason": "preparation_cleanup_unverified",
+        }
+    assert len(launches) == 1
+
+
+@pytest.mark.parametrize("cold", ["deferred"], indirect=True)
+def test_cleaned_simulation_failure_allows_measurement(cold, monkeypatch, tmp_path):
+    from inferrsi.harness.executor.serving import _mindie_sim
+
+    worker = tmp_path / "unavailable.py"
+    worker.write_text("raise SystemExit(1)\n")
+    monkeypatch.setattr(_mindie_sim, "__file__", str(worker))
+    baseline = call(cold, "baseline")["best"]
+    private = cold["root"] / ".private/mindie"
+    launch = private / baseline["attempt_id"] / "launch-simulation.json"
+    assert json.loads(launch.read_bytes())["domain_empty"] is True
+    diagnose(cold)
+    commit(cold["repo"], "candidate")
+    result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "No prediction")
+    row = result["latest_observation"]
+    assert row["assessment"]["verdict"] == "PASS"
+    assert json.loads((private / row["attempt_id"] / "s1.json").read_bytes())["s1"] == {
+        "status": "skipped", "reason": "simulation_failed",
+    }
+
+
+@pytest.mark.parametrize("cold", ["contended_on", "contended_off"], indirect=True)
+def test_mindie_cannot_delay_admission_under_session_lock_contention(cold, monkeypatch, request):
+    import time
+    from types import SimpleNamespace
+
+    from inferrsi.harness.evaluator import _l1_timing
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+    from inferrsi.harness.executor.serving import _mindie
+    from inferrsi.harness.manager import _state, _static_round
+
+    root = cold["root"]
+    enabled = request.node.callspec.params["cold"] == "contended_on"
+    scan, begin_prediction = _static_round.scan_handoff, _mindie.begin
+    clock = SimpleNamespace(time=time.time, monotonic=time.monotonic)
+
+    def hold_lock(inputs, deadline, *args, **kwargs):
+        result = scan(inputs, deadline, *args, **kwargs)
+        clock.now = deadline - 2
+        clock.time = lambda: clock.now
+        owner.enter_context(_state.file_lock(root / ".session.lock"))
+        return result
+
+    def release_lock(_):
+        clock.now += 1.2
+        owner.close()
+
+    def predict(*args, **kwargs):
+        clock.now += 0.9
+        return begin_prediction(*args, **kwargs)
+
+    commit(cold["repo"], "candidate")
+    with ExitStack() as owner:
+        clock.sleep = release_lock
+        monkeypatch.setattr(_state, "time", clock)
+        monkeypatch.setattr(_static_round, "scan_handoff", hold_lock)
+        monkeypatch.setattr(_mindie, "begin", predict)
+        result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Lock contention")
+    row = result["latest_observation"]
+    aid = row["attempt_id"]
+    receipt = _l1_timing.read_evidence(root, aid, "admission")
+    original = json.loads(_static_round.private_l0_handoff_path(root, aid).read_bytes())
+    assert original["deadline"] - receipt["admitted_at"] == pytest.approx(0.8)
+    assert (root / ".private/mindie" / aid / "s1.json").exists() == enabled
+    assert result["completed_rounds"] == 1 and row["assessment"]["verdict"] == "PASS"
+    assert replay_screening_attempt_evidence(root, row["path"])["status"] == "verified"
+
+
+@pytest.mark.parametrize("cold", ["cpu_only"], indirect=True)
+def test_recover_interrupted_mindie_keeps_original_scan(cold, monkeypatch, capsys):
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+    from inferrsi.harness.executor.serving import _mindie
+    from inferrsi.harness.manager import _static_round
+
+    class Interrupted(Exception):
+        pass
+
+    root = cold["root"]
+    commit(cold["repo"], "candidate")
+    with monkeypatch.context() as hook:
+        hook.setattr(_mindie, "begin", Mock(side_effect=Interrupted))
+        with pytest.raises(Interrupted):
+            call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "S1 interruption")
+    capsys.readouterr()
+    pending = json.loads((root / "state.json").read_bytes())["pending"]
+    scan = _static_round.read_l0_handoff(root, pending, exact=True)
+    assert scan and scan["attempt_id"] == pending["attempt_id"]
+    monkeypatch.setattr(_static_round, "scan_handoff", lambda *a, **kw: pytest.fail("rescanned"))
+    monkeypatch.setattr(_mindie, "begin", lambda *a, **kw: pytest.fail("repeated S1"))
+    result = call(cold, "recover")
+    row = result["latest_observation"]
+    assert row["attempt_id"] == pending["attempt_id"]
+    assert row["assessment"]["verdict"] == "PASS" and result["completed_rounds"] == 1
+    assert _static_round.read_l0_handoff(root, pending, exact=True) == scan
+    assert replay_screening_attempt_evidence(root, row["path"])["status"] == "verified"
+
+
+@pytest.mark.parametrize("cold", ["mindie", "cpu_only", "stale_stack", "legacy"], indirect=True)
+def test_private_mindie_short_measurement(cold, request):
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+
+    mode = request.node.callspec.params["cold"]
+    if mode == "legacy":
+        history = cold["root"] / ".private/mindie/history.json"
+        group, = json.loads(history.read_bytes())["groups"]
+        assert set(group["scope"]) == {"stage_id", "protocol_id", "conditions"}
+        group.update(cold=[100], preparation_seconds=10)
+        history.write_text(json.dumps({"groups": [group]}))
+
+    commit(cold["repo"], "candidate")
+    result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Operator control")
+    row = result["latest_observation"]
+    assert row["assessment"]["verdict"] == "PASS"
+    assert result["completed_rounds"] == 1
+    assert "mindie_screening" not in json.dumps(row)
+    private = cold["root"] / ".private/mindie" / row["attempt_id"]
+    first = json.loads((private / "s1.json").read_bytes())
+    if mode == "legacy":
+        assert "reference_epoch" not in first
+        assert first["budget_seconds"] == 9.9
+        assert first["s1"]["step"] == group["prepared"]["table"][0]
+        retained, = json.loads(history.read_bytes())["groups"]
+        assert retained["scope"] == group["scope"] and retained["prepared"] == group["prepared"]
+        assert retained["attempts"] == [first["parent_id"], row["attempt_id"]]
+    else:
+        assert first["reference_epoch"] == row["reference_epoch"]
+    assert first["s1"]["status"] == "completed"
+    assert first["s1"]["advice"] == "unknown"
+    assert first["startup"] == "cold"
+    assert first["charge_seconds"] == 0.1
+    baseline = private.parent / first["parent_id"]
+    assert (baseline / "reference.json").is_file()
+    assert not (baseline / "s1.json").exists() and not (baseline / "s3.json").exists()
+    third = json.loads((private / "s3.json").read_bytes())
+    comparison, = account.costs(cold["root"])
+    if mode in ("mindie", "legacy"):
+        assert third["samples_s"] == [1, 1, 1]
+        assert third["parent_s"] == 2 and third["relative_change"] == -0.5
+        assert third["advice"] == "improvement"
+        assert comparison["s3_relative_change"] == comparison["s4_compute_relative_change"] == -0.5
+        assert comparison["s1_advice"] == "unknown" and comparison["s3_advice"] == "improvement"
+    else:
+        assert third["status"] == "skipped"
+        assert comparison["s4_compute_relative_change"] is None
+        assert third["reason"] == (
+            "short_measurement_not_authorized" if mode == "cpu_only" else "unverified_software"
+        )
+    assert (private / "reference.json").exists()
+    before = (private / "s3.json").stat().st_mtime_ns
+    replay = replay_screening_attempt_evidence(cold["root"], row["path"])
+    assert replay["status"] == "verified", replay
+    assert (private / "s3.json").stat().st_mtime_ns == before
+
+
 @pytest.mark.parametrize("cold,fault,verdict", [
+    ("multistage", "candidate", "PASS"), ("multistage", "guard", "FAIL"),
+    ("mindie", "guard", "FAIL"),
     ("rmsnorm", "candidate", "PASS"), ("swiglu", "candidate", "PASS"),
     ("rope", "candidate", "PASS"), ("swiglu", "value", "FAIL"), ("rope", "value", "FAIL"),
     ("rmsnorm", "guard", "FAIL"), ("rmsnorm", "value", "FAIL"), ("rmsnorm", "input", "FAIL"),
@@ -536,10 +905,21 @@ def test_cold_round(cold, fault, verdict):
     assert result["completed_rounds"] == int(not pending)
     row = result["latest_observation"]
     assert row["assessment"]["verdict"] == verdict
+    if "mindie_screening" in json.loads(cold["config"].read_bytes()):
+        private = cold["root"] / ".private/mindie" / row["attempt_id"]
+        assert json.loads((private / "s3.json").read_bytes())["reason"] == (
+            "device_precheck_incomplete"
+        )
     assert row["execution"]["cleanup_verified"] is (fault != "late-unclean")
     steps = [s["id"] for s in row["execution"]["steps"]]
     assert steps[0] == "precheck" and steps.count("precheck") == 1
     attempt = cold["root"] / row["path"]
+    if "--multistage" in cold["start"]:
+        if fault == "candidate":
+            _check_classification(cold["root"], row)
+        assert row["pre_check"]["candidate_pre_check"] == "multistage"
+        assert not (attempt / "l1-accepted.json").exists()
+        assert not (attempt / "pre_check_report.json").exists()
     precheck = json.loads((attempt / "precheck-operator.json").read_text())
     probe_failure = fault in ("warmup", "measure", "quality", "quality-guard")
     started = fault in ("candidate", "stale", "missing") or probe_failure
@@ -693,6 +1073,20 @@ def test_unverified_probe_stops_remaining_measurements(cold):
     assert "stop" in steps and row["execution"]["cleanup_verified"] is True
 
 
+@pytest.mark.parametrize("cold", ["mindie"], indirect=True)
+def test_s3_cleanup_failure_quarantines_device_before_service(cold, tmp_path):
+    commit(cold["repo"], "unclean-short")
+    result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Missing cleanup",
+                  expected=2)
+    assert result["completed_rounds"] == 0
+    path, = cold["root"].glob("rounds/round-01/*/execution/execution.json")
+    execution = json.loads(path.read_bytes())
+    assert execution["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert execution["cleanup_verified"] is False and execution["failed_stage"] == "s3"
+    assert not (path.parents[1] / "service").exists()
+    assert list((tmp_path / "leases").glob("*.quarantined"))
+
+
 def test_service_cleanup_failure_quarantines_the_device(cold, tmp_path):
     commit(cold["repo"], "unclean-service")
     result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Stop control",
@@ -728,3 +1122,62 @@ def test_timeout_never_fabricates_a_pass(cold):
     else:
         assert result["completed_rounds"] == 0 and row["assessment"]["verdict"] == "INCONCLUSIVE"
         assert not (attempt / "service-operator.json").exists()
+
+
+def _check_classification(root, row):
+    from inferrsi.apps.integrations.stream_pool.collect import collect
+    from inferrsi.benchmark.stream_pool.archive import index_history
+    from inferrsi.harness.records.stream_pool.observation import root_id
+
+    plan = json.loads((root / "plan.json").read_bytes())
+    protocol = plan["evaluation_settings"]["protocol_id"]
+    request = dict(pool_id="pool", slot_id="slot", slot_generation=1, session_id=root_id(root),
+                   operation_id="operation", attempt_id=row["attempt_id"], source_revision="source",
+                   revision=row["revision"], protocol_id=protocol,
+                   reference_epoch=row["reference_epoch"],
+                   run_id=row["execution"]["binding"]["run_id"])
+    rule = {"version": "fixture-1", "domain": {"protocol_id": protocol,
+            "protocol_path": row["protocol_path"], "conditions": row["conditions"]},
+            "grid": {"mechanisms": {"R1_kernel": "kernel"}}}
+    document = root.parent / "collect-request.json"
+    request.update(root=root.name, rule_version=rule["version"])
+
+    def observe():
+        document.write_text(json.dumps({
+            "version": 1, "classification_rule": rule, "requests": [request],
+        }))
+        return index_history(collect(None, document))["index"][0]
+
+    item = observe()
+    receipt = item["pool_receipts"]["S0"]
+    assert receipt["mechanism"] == "R1_kernel" and receipt["aspect"] == "kernel"
+    assert receipt["passed"] and receipt["attempt_id"] == row["attempt_id"]
+    assert {gap["field"] for gap in item["pool_gaps"]} == {"S2", "same_window_canary"}
+    assert item["excluded"] == "history_only"
+    del rule["grid"]["mechanisms"]["R1_kernel"]
+    assert "pool_receipts" not in observe()
+    request["run_id"] = "other"
+    assert observe()["status"] == "quarantined"
+
+
+def test_dual_initialization_shares_only_immutable_inputs(monkeypatch):
+    config = {"arguments": [
+        {"name": "x", "shape": [4], "mode": "input", "dtype": "bf16"},
+        {"name": "z", "shape": [4], "mode": "inout", "dtype": "bf16"},
+        {"name": "y", "shape": [4], "mode": "output", "dtype": "bf16"},
+    ], "output_initialization": "aa55", "atol": 0, "rtol": 0}
+    build = Mock(wraps=diff.buffers)
+    monkeypatch.setattr(diff, "buffers", build)
+    inputs = diff.probe_inputs(config, 257)
+    launches = []
+
+    def capture(initial, suffix):
+        launches.append(initial)
+        return [initial[0], initial[1], initial[0]]
+
+    reference = diff.check_probe(config, 257, capture, inputs=inputs)
+    diff.check_probe(config, 257, capture, reference, inputs=inputs)
+    build.assert_called_once()
+    assert len({id(row) for row in launches}) == 4
+    assert all(row[0] is inputs[0] and row[1] is inputs[1] for row in launches)
+    assert [row[2][len(diff.GUARD)] for row in launches] == [0xAA, 0x55, 0xAA, 0x55]

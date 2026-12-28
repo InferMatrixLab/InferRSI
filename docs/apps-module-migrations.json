@@ -30,7 +30,7 @@
       "src/inferrsi/apps/views/attempt.py",
       "src/inferrsi/apps/workflows/benchmark_compare.py",
       "src/inferrsi/apps/workflows/evaluation.py",
-      "tools/experiments/corsi_evaluation.py",
+      "src/inferrsi/apps/integrations/corsi/cpu.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_assess.py",
       "tests/apps/test_apps_evaluate_cli.py",
@@ -113,7 +113,7 @@
       "src/inferrsi/apps/storage/artifact_reader.py",
       "src/inferrsi/apps/views/attempt.py",
       "src/inferrsi/apps/workflows/evaluation.py",
-      "tools/experiments/corsi_evaluation.py",
+      "src/inferrsi/apps/integrations/corsi/cpu.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/apps/test_result_delivery.py"
@@ -162,7 +162,7 @@
       "src/inferrsi/apps/handoff/candidate_provider.py",
       "src/inferrsi/apps/views/attempt.py",
       "src/inferrsi/apps/workflows/evaluation.py",
-      "tools/experiments/corsi_evaluation.py",
+      "src/inferrsi/apps/integrations/corsi/cpu.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_evidence.py",
       "tests/apps/test_apps_execution_binding.py",
@@ -398,6 +398,7 @@
     ],
     "consumers": [
       "src/inferrsi/apps/cli/__init__.py",
+      "src/inferrsi/apps/cli/arguments.py",
       "src/inferrsi/apps/integrations/cannbot/round_knowledge.py",
       "src/inferrsi/apps/integrations/external_channels.py",
       "src/inferrsi/apps/workflows/session.py",
@@ -628,6 +629,8 @@
     ],
     "consumers": [
       "src/inferrsi/apps/views/trace_review.py",
+      "src/inferrsi/apps/workflows/command_timing.py",
+      "tests/apps/test_command_timing.py",
       "tests/apps/test_session_trace_artifacts.py",
       "docs/guides/skill-evaluation/local-skill-evaluation.md",
       "trace/qwen_image_b300/qwen21_turbo_b300.py",

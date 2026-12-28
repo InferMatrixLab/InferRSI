@@ -69,7 +69,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/calibrate-serving-simulation/references/infera-serving-search/source-record.json",
         "sha256": "61fafa5e92ae6312f8792e4630a35c78da4c1810fac4bf9cde385824c3894f36"
       },

@@ -5,6 +5,7 @@ projects and all subsequent operations use Harness and the retained inputs.
 """
 
 import json
+import os
 import shlex
 import sys
 import warnings
@@ -12,7 +13,7 @@ from collections.abc import Mapping
 from functools import partial
 from pathlib import Path
 
-from ..records import service_io
+from ..records import agent_trace, service_io
 from . import _direction_policy as direction_policy
 from ._requests import (
     ScreenServiceCandidates,
@@ -119,6 +120,24 @@ def resolve_project_start(request: StartProjectSession) -> tuple[str, str, dict 
             validate_reference_guard(raw, allow_disabled_without_intake=True))
 
 
+def delegation_host_available(*, benchmark: bool) -> bool:
+    """Check live host prerequisites only. A benchmark also needs its frozen grant."""
+    return (os.getenv("INFERRSI_AGENT_TASK_DELEGATION") == "1"
+            and os.getenv("INFERRSI_AGENT_ISOLATED") == "1"
+            and (not benchmark or agent_trace.enabled()))
+
+
+def draft_host_available() -> bool:
+    return (delegation_host_available(benchmark=True)
+            and os.getenv("INFERRSI_AGENT_DRAFT_ISOLATED") == "1")
+
+
+def require_draft_host() -> None:
+    if not draft_host_available():
+        raise ValueError("--candidate-subagents requires autonomous guidance, Trace, "
+                         "explicit host permission and isolated candidate writes")
+
+
 def run_session(
     request: SessionRequest, *, ranking_policy_for, assess_packaged,
     task_source: Path | None = None, shared_resources: tuple[Path, ...] = (),
@@ -139,10 +158,20 @@ def run_session(
     root = request.session.resolve()
     if isinstance(request, (StartProjectSession, StartBenchmarkSession)):
         project = isinstance(request, StartProjectSession)
+        if not project:
+            for field in ("research_subagents", "candidate_subagents"):
+                if type(getattr(request, field)) is not bool:
+                    raise ValueError(f"Expected a boolean {field} setting")
+            if request.research_subagents and not delegation_host_available(benchmark=True):
+                raise ValueError("--research-subagents requires autonomous guidance, Trace, "
+                                 "explicit host permission and isolation")
+            if request.candidate_subagents:
+                require_draft_host()
         static_check = configuration(
             request.candidate_static_check,
             request.static_check_timeout_seconds,
             pre_check=request.candidate_pre_check,
+            multistage=request.multistage,
             l1_timeout=request.l1_probe_timeout_seconds,
         )
         static_settings = (
@@ -160,8 +189,10 @@ def run_session(
         if request.l1_probe_manifest is not None:
             from . import _l1_manifest
 
-            if request.candidate_pre_check != "l1":
-                raise ValueError("A device probe manifest requires --candidate-pre-check=l1")
+            if static_settings.get(LEVEL_KEY) not in ("l1", "multistage"):
+                raise ValueError(
+                    "A device probe manifest requires --candidate-pre-check=l1 or --multistage"
+                )
             if project:
                 public_inputs = (request.repo.resolve(), request.protocol.resolve(),
                                  request.instructions.resolve())
@@ -224,6 +255,11 @@ def run_session(
         if type(reserve) not in (int, float) or not 0 < reserve < max_seconds:
             raise ValueError("Reserve time for final within the total budget")
         evaluation_prefix = shlex.split(request.evaluation_prefix)
+        if project and request.public_repo is not None:
+            if request.knowledge != "on" or lifetime == "attempt" or external_knowledge:
+                raise ValueError("--public-sources requires a one-shot project "
+                                 "with --knowledge on "
+                                 "and no other external channel")
         if external_knowledge and request.knowledge != "on":
             raise ValueError("External knowledge requires --knowledge on")
         if external_knowledge and lifetime == "attempt":
@@ -246,10 +282,13 @@ def run_session(
                 settings = prepare_service(
                     root, request, require_reference_guard=request.evaluation_mode is None,
                     review_targets=partial(
-                        review_service_targets, request.target_review,
+                        review_service_targets, request.target_review, defer=request.multistage,
                         python=request.python, evaluation_prefix=evaluation_prefix,
                     ),
                 )
+                if (request.multistage and request.l1_probe_manifest
+                        and settings["evaluation_settings"].get("verify_cold_operator")):
+                    raise ValueError("Cold operator S2 runs inside commands.precheck")
                 plan = {
                     "schema_version": service_io.ATTEMPT_PLAN_SCHEMA,
                     "runtime_identity": runtime_identity,
@@ -375,6 +414,10 @@ def run_session(
                 "runtime_identity": session_runtime_identity(), **candidate, **settings,
                 **static_settings}
         plan["comparison"] = {"protocol": comparison}
+        if not project and request.research_subagents:
+            plan["research_subagents"] = True
+        if not project and request.candidate_subagents:
+            plan["candidate_subagents"] = True
         if guard is not None:
             plan["comparison"]["reference_guard"] = guard
         elif project:
@@ -383,6 +426,8 @@ def run_session(
         plan["service_lifetime"] = {"scope": "task_protocol"}
         if project and request.allow_final_continuation:
             plan["allow_final_continuation"] = True
+        if project and request.public_repo is not None:
+            plan["public_repo"] = request.public_repo
         if direction is not None:
             plan[direction_policy.POLICY_KEY] = direction
         if external_knowledge:
@@ -466,11 +511,13 @@ def run_session(
                 and request.action != "round"):
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
         result = state.service_command(root, request, ranking_policy_for=ranking_policy_for)
-        if request.action in ("round", "recover") and not getattr(request, "async_round", False):
+        if request.action in ("round", "recover"):
             return state.continue_static_round(
                 root, result, cancel=getattr(request, "cancel_static_check", None),
             )
         return result
+    if plan.get(LEVEL_KEY) == "multistage" and getattr(request, "async_round", False):
+        raise ValueError("--async requires a Box-enabled service_reuse round")
     if plan.get("schema_version") == 4:
         from . import _sequential_project as sequential
 

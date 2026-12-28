@@ -12,7 +12,12 @@ from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem
 from inferrsi.knowledge.atomic_reader import permits_operations
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    historical_descriptor,
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -29,9 +34,9 @@ RELEASE = json.loads((FIXTURES / "ascend-originals-v0.3.4.json").read_bytes())
 GRAPH_MODE_RELEASE = json.loads((FIXTURES / "ascend-graph-mode-v0.3.4.json").read_bytes())
 assert GRAPH_MODE_RELEASE["source_commit"] == RELEASE["source_commit"]
 RELEASE["refs"].update(GRAPH_MODE_RELEASE["refs"])
+RELEASE["refs"].pop("checkout:ascend-operator-profiling")
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 HELD_REFS = {
-    "checkout:ascend-operator-profiling",
     "checkout:ascend-operator-tuning",
     "checkout:ascendc-tiling-design",
 }
@@ -47,14 +52,14 @@ def add_checkout(author, pinned, ref):
     slug = ref.removeprefix("checkout:")
     name = f"{slug}.json"
     spec = ATOMS.parent / "compositions" / name
-    shutil.copyfile(spec, author / "compositions" / name)
-    desc = json.loads(spec.read_bytes())
+    desc = stage_historical_composition(spec, author)
     nodes = desc["metadata"]["composition"]["nodes"]
     assert desc["directory_resources"].keys() == old["resources"].keys()
     for path, node in desc["directory_resources"].items():
         atom_name = nodes[node]["ref"].removeprefix("checkout:") + ".json"
-        raw = stage_library_atom(ATOMS / atom_name, author, pinned)
+        raw = stage_historical_atom(ATOMS / atom_name, author, pinned)
         assert digest(raw) == old["resources"][path]
+    revise_composition_nodes(author, pinned, desc, spec)
 
 
 @pytest.fixture(scope="module")
@@ -72,8 +77,9 @@ def installed_skills(tmp_path_factory):
     return InstalledGeneration(target, expected=seal)
 
 
-@pytest.mark.parametrize("ref", sorted(HELD_REFS))
-def test_original_with_unresolved_license_cannot_be_redistributed(tmp_path, ref):
+def test_unresolved_license_cannot_be_redistributed(tmp_path):
+    """Keep denial regression on a permitted synthetic copy; held originals stay out of ZIP."""
+    ref = "checkout:ascend-device-health"
     author = make_author_root(tmp_path)
     pinned = filesystem_root(tmp_path / "release")
     shutil.copytree(RELEASE_ROOT, pinned)
@@ -83,7 +89,14 @@ def test_original_with_unresolved_license_cannot_be_redistributed(tmp_path, ref)
         ("atoms", f"{name}.original.json", "atom"),
         ("compositions", f"{name}.json", "composition"),
     ):
-        metadata = json.loads((author / family / filename).read_bytes())["metadata"]
+        path = author / family / filename
+        doc = json.loads(path.read_bytes())
+        doc["metadata"][field]["license"] = "UNKNOWN"
+        doc["metadata"][field]["permissions"] = {
+            "read": True, "retain": True, "redistribute": False,
+        }
+        path.write_bytes(json.dumps(doc).encode("utf-8"))
+        metadata = json.loads(path.read_bytes())["metadata"]
         assert metadata[field]["license"] == "UNKNOWN"
         assert permits_operations(metadata[field], {"read", "retain"})
         assert not permits_operations(metadata[field], {"redistribute"})
@@ -101,9 +114,6 @@ def test_original_with_unresolved_license_cannot_be_redistributed(tmp_path, ref)
     )
     catalog = InstalledGeneration(target, expected=seal).catalog
     assert ref not in catalog and f"{ref}.original" not in catalog
-    if ref == "checkout:ascend-operator-tuning":
-        assert f"{ref}.tilelang-ascend-flash-attention" in catalog
-
 
 @pytest.mark.parametrize("ref", PUBLISHABLE_REFS)
 def test_released_checkout_layers_and_receipts(installed_skills, ref):
@@ -198,20 +208,20 @@ def test_relative_links_keep_caller_scope_and_source_credit(installed_skills, re
                         )
                         assert digest(own.content[resolved]) == target_old["resources"][resolved]
 
-    spec = json.loads((ATOMS.parent / "compositions" / (name + ".json")).read_bytes())
+    spec = historical_descriptor(ATOMS.parent / "compositions" / (name + ".json"))
     nodes = bundle.metadata["composition"]["nodes"]
     for path, label in spec["directory_resources"].items():
         node = nodes[label]
         _, atom = installed.read_resolved(node["ref"], revision=node["revision"])
         if path.startswith("playbooks/"):
-            original = json.loads(
-                (ATOMS.parent / "compositions/video-diffusion-optimization.json").read_bytes()
+            original = historical_descriptor(
+                ATOMS.parent / "compositions/video-diffusion-optimization.json"
             )
             original_label = original["directory_resources"][path]
             assert node == original["metadata"]["composition"]["nodes"][original_label]
         elif path == "systems/platforms/ascend/ascend-aclgraph-capture-replay/SKILL.md":
-            original = json.loads(
-                (ATOMS.parent / "compositions/ascend-aclgraph-capture-replay.json").read_bytes()
+            original = historical_descriptor(
+                ATOMS.parent / "compositions/ascend-aclgraph-capture-replay.json"
             )
             original_label = original["directory_resources"][path]
             assert node == original["metadata"]["composition"]["nodes"][original_label]

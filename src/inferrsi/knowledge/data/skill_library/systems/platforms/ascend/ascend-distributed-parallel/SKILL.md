@@ -1,8 +1,6 @@
 ---
 name: ascend-distributed-parallel
-description: 'Select and validate distributed parallelism strategy on Ascend NPU: topology-aware  card-group selection, USP/CP/TP/PP strategy choice, communication masking setup and  verification, attribution of parallelism gains, and diagnosis of strategies that appear  to activate but have no effect. Covers native HCCL multi-rank AllReduce dispatch, scratch and synchronization boundaries, AlltoAllV defect workaround, and source-scoped communication-test timing and correctness coverage.
-
-  '
+description: 'Select and validate distributed parallelism strategy on Ascend NPU: topology-aware card-group selection, USP/CP/TP/PP strategy choice, communication masking setup and verification, attribution of parallelism gains, and diagnosis of strategies that appear to activate but have no effect. Covers native HCCL multi-rank AllReduce dispatch, scratch and synchronization boundaries, and the AlltoAllV defect workaround.'
 metadata:
   inferrsi: |
     {
@@ -26,19 +24,6 @@ metadata:
         "external"
       ],
       "sources": [
-        {
-          "type": "git",
-          "url": "https://github.com/ascend-ai-coding/awesome-ascend-skills",
-          "commit": "75ec89ce9d401be8ac95980e1c3f42f8d4315057",
-          "paths": [
-            "README.md",
-            "skills/training/hccl-test/scripts/quick-verify.sh",
-            "skills/training/hccl-test/scripts/parse-hccl-result.py",
-            "skills/training/torch-npu-comm-test/scripts/comm-bench.py",
-            "skills/training/torch-npu-comm-test/references/supported-ops.md"
-          ],
-          "readset": "references/awesome-ascend-communication-tests.md"
-        },
         {
           "type": "git",
           "url": "https://gitcode.com/cann/hccl",
@@ -71,19 +56,15 @@ metadata:
       "empirical_validation": "not_run",
       "limitations": [
         "Source-derived candidate; no local efficacy validation.",
-        "Only the declared communication-test and native HCCL source slices are normalized; inherited strategy guidance and its source identities remain unchanged.",
-        "Wrapper inspection does not qualify native HCCL/TorchNPU implementations, transport algorithms, numerical correctness, backend compatibility or measured gains.",
         "Native source coverage is one selected multi-rank AICPU mesh one-shot AllReduce path at the HCCL pin; legacy device routes, other engines/collectives and HCOMM transport/runtime implementations are not qualified.",
         "Inspected upstream tests use simulated task-graph semantics; neither those tests nor native numerical, memory, bandwidth, model-quality or service experiments were run."
       ],
       "provenance_readsets": [
-        "references/awesome-ascend-communication-tests.md",
         "references/hccl-allreduce.md",
         "references/hccl-allreduce-readset.json"
       ],
       "consumption_mode": "packaged",
       "references": [
-        "references/awesome-ascend-communication-tests.md",
         "references/hccl-allreduce.md",
         "references/hccl-allreduce-readset.json",
         "references/hccl-LICENSE.md"
@@ -152,20 +133,6 @@ qualify every HCCL algorithm, device generation or the external HCOMM runtime.
 The reference supplies exact implementation/test lines, counter-signals and an
 unrun target-validation recipe. Native numerical, topology, transport,
 performance and model/service qualification remain **not_run**.
-
-## Communication-test evidence
-
-For an isolated communication question, use the
-[pinned communication-test acceptance procedure](references/awesome-ascend-communication-tests.md)
-before treating a tool's PASS or bandwidth field as evidence. It distinguishes
-native HCCL-test wrappers from PyTorch/HCCL call paths, maps tensor shape to
-payload, and checks the actual validator and timing boundary. Its source is
-awesome-ascend-skills `75ec89ce9d401be8ac95980e1c3f42f8d4315057`;
-that wrapper extraction did not inspect the underlying collective implementation.
-The separate native source slice above adds bounded implementation evidence;
-local backends and hardware behavior remain unvalidated.
-Keep the existing topology, strategy-activation and in-model attribution gates
-below: a completed isolated test does not establish a parallelism or service gain.
 
 ## Card-group topology in the inherited diffusion setup
 

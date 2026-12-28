@@ -91,14 +91,105 @@ def _deployed_changes(trial: Path, record: dict, serve: dict, receipt: dict) -> 
     return deployed if has_launch else {}
 
 
-def _measurement(trial: Path, verifier: str, record: dict, receipt: dict) -> bool:
+def _fraction(value: object) -> bool:
+    return type(value) in (int, float) and 0 <= value <= 1
+
+
+def valid_accuracy_rule(rule: object) -> bool:
+    """Require an explicit rule on both sides of the controller receipt."""
+    return (isinstance(rule, dict)
+            and _fraction(rule.get("center")) and _fraction(rule.get("tolerance"))
+            and rule.get("comparison") in ("lower_bound", "two_sided"))
+
+
+def _accuracy_passes(accuracy: float, rule: dict) -> bool:
+    # Keep the pinned verifier's operation order even at floating-point boundaries.
+    if rule["comparison"] == "lower_bound":
+        return accuracy >= rule["center"] - rule["tolerance"]
+    return abs(accuracy - rule["center"]) <= rule["tolerance"]
+
+
+def _window_counts_match(perf: dict, window: dict, tokens: int) -> bool:
+    """Replay the C1 request denominator, including a clean in-flight cutoff."""
+    counts = window.get("request_counts")
+    states = {"finished", "partial_deadline", "not_started", "failure",
+              "partial_cancelled", "running"}
+    if (not isinstance(counts, dict) or counts.keys() != states
+            or any(type(n) is not int or n < 0 for n in counts.values())
+            or counts["failure"] or counts["partial_cancelled"] or counts["running"]
+            or counts["partial_deadline"] > 1):
+        return False
+
+    selected = window.get("selected_request_count", window.get("trace_request_count"))
+    trace_count = window.get("trace_request_count", selected)
+    limit = perf.get("num_prompts")
+    if (type(selected) is not int or type(limit) is not int or not 0 < selected <= limit
+            or type(trace_count) is not int or trace_count != selected
+            or selected != sum(counts.values())
+            or (window["status"] == "completed" and counts["finished"] != selected)):
+        return False
+    attempted = counts["finished"] + counts["partial_deadline"]
+    if tokens < counts["finished"] or (not attempted and tokens):
+        return False
+    expected = {
+        "max_concurrency": 1, "requests_selected": selected, "requests_attempted": attempted,
+        "completed": counts["finished"], "partial_deadline": counts["partial_deadline"],
+        "not_started": counts["not_started"], "request_failures": 0, "output_tokens": tokens,
+    }
+    return (all(type(perf.get(k)) is int and perf[k] == n for k, n in expected.items())
+            and _fraction(perf.get("request_success_rate"))
+            and perf["request_success_rate"] == int(attempted > 0))
+
+
+def _window_matches(perf: dict, window: dict, duration: float) -> bool:
+    """Check the embedded measurement using the pinned clean_benchmark._window_performance."""
+    if (not isinstance(window, dict) or window.get("status") not in ("deadline", "completed")
+            or window.get("measured") is not True or window.get("counter_valid") is not True
+            or window.get("error") or window.get("error_type")):
+        return False
+
+    mode = perf.get("arrival_mode")
+    protocol = ("c1-fixed-window-token-ids-asap-v1" if mode == "asap"
+                else "c1-fixed-window-token-ids-v1")
+    rate = "inf" if mode == "asap" else "trace"
+    if (mode not in ("trace", "asap") or window.get("arrival_mode", "trace") != mode
+            or window.get("measurement_protocol", "c1-fixed-window-token-ids-v1") != protocol
+            or perf.get("measurement_protocol") != protocol
+            or window.get("request_rate", "trace") != rate or perf.get("request_rate") != rate):
+        return False
+
+    elapsed = window.get("actual_elapsed_wall_sec")
+    tokens = window.get("actual_received_output_tokens")
+    declared = perf.get("window_duration_sec")
+    if (not _number(duration) or not 0 < duration <= 3600
+            or not _number(declared) or declared != duration
+            or not _number(elapsed) or elapsed <= 0
+            or not math.isclose(elapsed, duration, rel_tol=0, abs_tol=1e-6)
+            or not _number(perf.get("wall_time_sec")) or perf["wall_time_sec"] != elapsed
+            or type(tokens) is not int or tokens < 0
+            or not _window_counts_match(perf, window, tokens)):
+        return False
+    # Only the raw counter's output_tps is approximate. The projection uses tokens / elapsed.
+    throughput = tokens / elapsed
+    return (_number(window.get("output_tps"))
+            and math.isclose(window["output_tps"], throughput, rel_tol=1e-9, abs_tol=1e-9)
+            and perf["output_throughput"] == throughput)
+
+
+def _measurement_error(trial: Path, verifier: str, record: dict, receipt: dict) -> str | None:
+    """Retain the upstream grade while explaining why the measurement cannot verify."""
     baseline = _object(trial, verifier + "baseline-usage.json")
     summary = _object(trial, verifier + "benchmark-summary.json")
     raw = _object(trial, verifier + "reward.json")
     for key in SCORE_KEYS:
         if receipt["harbor_scores"].get(key) != raw[key]:
-            return False
+            return "measurement_unverified"
     gate = _object(trial, verifier + "gate-result.json")
+    # JSON booleans compare equal to 0 or 1. Check every copy before comparing them.
+    if not all(_fraction(value) for value in (
+        gate.get("accuracy"), summary["gate"].get("accuracy"), raw.get("gate_accuracy")
+    )):
+        return "measurement_unverified"
     perf = summary["performance"]
     throughput = perf["output_throughput"]
     reference = baseline["baseline_output_throughput"]
@@ -111,17 +202,40 @@ def _measurement(trial: Path, verifier: str, record: dict, receipt: dict) -> boo
             or raw["output_throughput"] != throughput
             or raw["request_success_rate"] != perf["request_success_rate"]
             or raw["benchmark_wall_time_sec"] != perf["wall_time_sec"]):
-        return False
-    window = receipt.get("full_window_sec")
-    if window and (perf["window_duration_sec"] != window
-                   or not math.isclose(perf["wall_time_sec"], window, abs_tol=1e-6, rel_tol=0)):
-        return False
+        return "measurement_unverified"
     expected = throughput / reference if perf["request_success_rate"] == 1 else 0
     if record["reward"] == 0 and record["reason"] not in (
             "accuracy_failed", "compliance_failed", "rollout_failed"):
-        return False
-    return (record["deploy_success"] == 1 and record["performance_score"] == expected
-            and perf["wall_time_sec"] > 0)
+        return "measurement_unverified"
+    if (record["deploy_success"] != 1 or record["performance_score"] != expected
+            or not perf["wall_time_sec"] > 0):
+        return "measurement_unverified"
+
+    if not record["serve_terminated"]:
+        return "serve_cleanup_unverified"
+    if "accuracy_rule" not in receipt:
+        return "missing_accuracy_rule"
+    rule = receipt["accuracy_rule"]
+    if not valid_accuracy_rule(rule):
+        return "invalid_accuracy_rule"
+    if _accuracy_passes(gate["accuracy"], rule) != record["accuracy_within_tolerance"]:
+        return "accuracy_gate_mismatch"
+
+    duration = receipt.get("full_window_sec")
+    if duration is not None:
+        if perf.get("window") is None:
+            return "missing_window_evidence"
+        try:
+            matches = (_number(raw["output_throughput"])
+                       and _fraction(raw["request_success_rate"])
+                       and _number(raw["benchmark_wall_time_sec"])
+                       and _window_matches(perf, perf["window"], duration))
+        except OverflowError:
+            # A JSON integer may exceed the range of the verifier's float arithmetic.
+            matches = False
+        if not matches:
+            return "window_mismatch"
+    return None
 
 
 def _call_location(trajectory: dict, receipt: dict, calls: Path) -> dict | None:
@@ -225,10 +339,9 @@ def inspect_trial(trial: Path, receipt: dict, calls: Path) -> dict:
         deployed = _deployed_changes(trial, record, serve, receipt)
         if not deployed:
             return dict(record, evidence_error="deployment_unverified")
-        if not _measurement(trial, verifier, record, receipt):
-            return dict(record, evidence_error="measurement_unverified")
-        if not record["serve_terminated"]:
-            return dict(record, evidence_error="serve_cleanup_unverified")
+        error = _measurement_error(trial, verifier, record, receipt)
+        if error:
+            return dict(record, evidence_error=error)
         record.update(receipts_verified=True, call_location=dict(trajectory_file=trace, **location))
         edit = _change_location(trajectory["steps"], location["step_index"], deployed)
         if edit is None:
@@ -250,35 +363,68 @@ def inspect_run(work: Path, request: dict, receipt: dict) -> dict:
     return inspect_trial(trial, receipt, _file(work, "inferrsi/calls.jsonl"))
 
 
+def _unverified(status: str, **fields) -> dict:
+    return dict(status=status, formal=False, receipts_verified=False, trial_checks_passed=False,
+                optimization_attribution="unverified", **fields)
+
+
+def _recheck(work: Path, request: dict, receipt: dict) -> dict:
+    try:
+        return inspect_run(work, request, receipt)
+    except _ERRORS:
+        return _unverified("invalid_result", reason="unreadable_run")
+
+
+def _reconcile(copies: list[tuple[Path, dict, dict]]) -> dict:
+    """Compare receipts before opening any trial layers. A disputed key keeps no score."""
+    first, *others = copies
+    if not others:
+        return _recheck(*first)
+
+    _, _, receipt = first
+    identity = {"job_id": receipt["job_id"], "trial_id": receipt["trial_id"]}
+    original = json.dumps(receipt, sort_keys=True)
+    if any(json.dumps(other, sort_keys=True) != original for _, _, other in others):
+        return _unverified("invalid_result", **identity, reason="conflicting_receipts")
+
+    row = _recheck(*first)
+    if any(_recheck(*copy) != row for copy in others):
+        return _unverified("invalid_result", **identity, reason="conflicting_evidence")
+    return row
+
+
 def summarize(outputs: Iterable[Path]) -> list[dict]:
-    """Re-read trusted controller directories once per job/trial, including failed attempts."""
-    unverified = dict(formal=False, receipts_verified=False, trial_checks_passed=False,
-                      optimization_attribution="unverified")
+    """Reconcile retained copies in first-seen order, keeping unidentified runs separate."""
     rows = []
-    seen = {}
-    for output in dict.fromkeys(path.resolve() for path in outputs):
-        work = output / "private"
+    groups = {}
+    seen = set()
+    for path in outputs:
         try:
+            output = path.resolve()
+            if output in seen:
+                continue
+            seen.add(output)
+            work = output / "private"
             request = _object(work, "request.json")
             task = request["task"]
             if task not in TASKS:
                 raise ValueError
-            status = _object(output, "result.json")
-            if status["status"] == "runner_failed":
-                rows.append(dict(unverified, task=task, status="runner_failed"))
+            if _object(output, "result.json")["status"] == "runner_failed":
+                rows.append(_unverified("runner_failed", task=task))
                 continue
             receipt = _object(work, "receipt.json")
             key = (receipt["job_id"], receipt["trial_id"])
-            if key in seen:
-                original, row = seen[key]
-                if original != receipt:
-                    row.clear()
-                    row.update(unverified, status="invalid_result", reason="conflicting_receipts",
-                               job_id=key[0], trial_id=key[1])
-                continue
-            row = inspect_run(work, request, receipt)
-            seen[key] = (receipt, row)
-            rows.append(row)
+            if not all(isinstance(value, str) and value.strip() for value in key):
+                raise ValueError
         except _ERRORS:
-            rows.append(dict(unverified, status="invalid_result", reason="unreadable_run"))
+            rows.append(_unverified("invalid_result", reason="unreadable_run"))
+            continue
+        if key not in groups:
+            groups[key] = len(rows), []
+            rows.append(None)
+        _, copies = groups[key]
+        copies.append((work, request, receipt))
+
+    for index, copies in groups.values():
+        rows[index] = _reconcile(copies)
     return rows

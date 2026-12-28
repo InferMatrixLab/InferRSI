@@ -47,6 +47,16 @@ def _profiles(root: Path, latest: dict) -> tuple[str, tuple[str, ...]] | None:
     return "summarize_profile", ("profile-evidence/receipt+raw",)
 
 
+def search_available(receipt: dict) -> bool:
+    """Only a live, budgeted search can offer components or a pre-wait decision."""
+    return (receipt.get("state") == "active"
+            and receipt.get("next_action") in {
+                "record_bottleneck_diagnosis", "edit_candidate_and_submit_round",
+            }
+            and receipt.get("remaining_search_seconds", 0) > 0
+            and receipt.get("completed_rounds", 0) < receipt.get("round_limit", 0))
+
+
 def guidance(root: Path, receipt: dict, plan: dict) -> dict | None:
     """Offer optional evidence checks only for known, unambiguous session states."""
     if plan.get("task_source") not in {"benchmark", "project"}:
@@ -67,9 +77,7 @@ def guidance(root: Path, receipt: dict, plan: dict) -> dict | None:
     action = receipt.get("next_action")
     if receipt.get("can_finalize") is True:
         hints.append("consider_independent_final")
-    if (action not in {"record_bottleneck_diagnosis", "edit_candidate_and_submit_round"}
-            or receipt.get("remaining_search_seconds", 0) <= 0
-            or receipt.get("completed_rounds", 0) >= receipt.get("round_limit", 0)):
+    if not search_available(receipt):
         return view if hints else None
 
     latest = receipt.get("latest_observation") or {}

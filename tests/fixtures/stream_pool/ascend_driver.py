@@ -4,10 +4,15 @@ import struct
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 
 class CleanupError(RuntimeError):
     pass
+
+
+def software_versions():
+    return "test", "test"
 
 
 @contextmanager
@@ -22,6 +27,8 @@ def load(image, config):
             return b"mismatch"
         if image == b"stale" and service:
             return b"older"
+        if image == b"stale-a2" and service and Path(sys.argv[3]).name == "a2":
+            return b"older-a2"
         if image == b"missing" and service:
             return b""
         return image
@@ -53,5 +60,7 @@ def load(image, config):
         return (2.0 if image == b"baseline" else 1.0), [*buffers[:2], bytes(out)]
 
     yield [9, 1, 0], readback, invoke
+    if image == b"unclean-short" and not service and calls == 3:
+        raise CleanupError("Short measurement cleanup unverified")
     if image == b"late-unclean" or (image == b"unclean-service" and service):
         raise CleanupError("Cleanup unverified")

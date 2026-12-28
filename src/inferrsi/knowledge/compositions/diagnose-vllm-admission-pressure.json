@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm/diagnose-vllm-admission-pressure/SKILL.md",
         "sha256": "e0dc4374adaf70324bd21f7a5bde5d7cadd7fd84167bcec5ca5004191b1a5cc3"
       },
@@ -67,78 +67,78 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:diagnose-vllm-admission-pressure.original.navigation",
-          "revision": "sha256:52534419fa78b4951be307035225589d111920fecb40ac97ddecdf639c2192e5"
+          "revision": "sha256:6077fd66607b661b712d52007767ec04cf930ee31997808c95844cafe93940ee"
         },
         "decision": {
           "ref": "checkout:diagnose-vllm-admission-pressure.original.decision",
-          "revision": "sha256:6caa79301afd21be4e8c36d41c9ce69067ce01471816140a1c6aea884bd0f222"
+          "revision": "sha256:576548001c9cd75c484389a6452f9acd955838a91505b12ba8e720bebe03b31a"
         },
         "procedure": {
           "ref": "checkout:diagnose-vllm-admission-pressure.original.procedure",
-          "revision": "sha256:46d73035972c4796500e6a90324e096c561759d402fd51b79a1973d8286bd963",
+          "revision": "sha256:433db511f0d5a1ee88f2bb4aa036cc5f110c16263330cc18e582e40bccb4839c",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:diagnose-vllm-admission-pressure.original",
-          "revision": "sha256:c2c45ba2f67ad33ab576d1af197a9b7abbfbdfb3272cbebcdb24271147d917e8"
+          "revision": "sha256:63730d0207d25ab6c752b1649733aac0047a931479244f3f8ac0fd72bca32d17"
         },
         "integration-notes": {
           "ref": "checkout:diagnose-vllm-admission-pressure.integration-notes",
-          "revision": "sha256:0d58b18dff1313839fbfcc9cdb28876d454959c228d146e18a68af3dd13b513a"
+          "revision": "sha256:ba66d68dbbbe9ce0d3017c34519b7d6c544fc3f993695bebc5f3a3e6e85f62df"
         },
         "migration-is-not-free-memory": {
           "ref": "checkout:diagnose-vllm-admission-pressure.migration-is-not-free-memory",
-          "revision": "sha256:4742581e8e48212f3ecc3a51dcd644351a3aea18e03ee0dd603bb90ca484d1ff"
+          "revision": "sha256:2a32517dbef2417fcf14bba3516972303fd949e87bb2bc20d5195658124acba1"
         },
         "parallelism-change-with-state-cost": {
           "ref": "checkout:diagnose-vllm-admission-pressure.parallelism-change-with-state-cost",
-          "revision": "sha256:5c5fd50869d3a79285f7d4b61b2bcd900686a6cff3dde4d0c797c7ea065b7e59"
+          "revision": "sha256:50c22408a4d49d67cdcc6cb949098ae8bf90aeb105d8b3c23c49ae746cdcc4da"
         },
         "preemption-under-kv-pressure": {
           "ref": "checkout:diagnose-vllm-admission-pressure.preemption-under-kv-pressure",
-          "revision": "sha256:4e171dae531250b98657672a42f8e629fa1515657cdda39225119ef2c125a617"
+          "revision": "sha256:aad490fdab58c474ac683a2c09d2945a1f5299c8307724489d3f6dfb29ff5df7"
         },
         "scheduling-state-boundaries": {
           "ref": "checkout:diagnose-vllm-admission-pressure.scheduling-state-boundaries",
-          "revision": "sha256:ccf809903d2494179e6cc02142748a6ef5a20c696ffb976c1a87f6e6f8a8b532"
+          "revision": "sha256:d1d410083c562cf7c1bb8789609610b30dc34cfaa4290ba23d0d6db4e97f8860"
         },
         "fastserve": {
           "ref": "checkout:diagnose-vllm-admission-pressure.fastserve",
-          "revision": "sha256:57bd895b63c7342c56fe9608ddcd4a7f0a79a68137f30eadc8ec4fe574d0065f"
+          "revision": "sha256:de3c42fd0c3d53ca1c7ee45d7b77735dcaa4f5e1d26a6fe99be6468b72e544d8"
         },
         "llumnix": {
           "ref": "checkout:diagnose-vllm-admission-pressure.llumnix",
-          "revision": "sha256:26724644c886f370a31a5c9f307cc80bed54e829e7d6bdcbc3f82b1288578c7c"
+          "revision": "sha256:a55ab97e8654c727362d678dcbcba195d62c2f2b802ecd1452fc1106e6ec8ac8"
         },
         "loongserve": {
           "ref": "checkout:diagnose-vllm-admission-pressure.loongserve",
-          "revision": "sha256:b3ab02e778bebfc945e50c17dbea881331ddb7dd49d6fb44bc03af3e07269ab3"
+          "revision": "sha256:e6b35509806c7e9d5bcaeb6f47c5b07c0c5c0c9dab76a657810a9672ca811273"
         },
         "orca": {
           "ref": "checkout:diagnose-vllm-admission-pressure.orca",
-          "revision": "sha256:a48fc0e01dd1e35fbe7aa7f3060366b9288767a10cc5f702502e2be4c4784cef"
+          "revision": "sha256:95f09840605cd1dcc42d159a95d5c80d02855667d3174f1e7a7c491c7ea8c74e"
         },
         "fastserve-readset": {
           "ref": "checkout:diagnose-vllm-admission-pressure.fastserve-readset",
-          "revision": "sha256:b8330b6e70458d5aca20e7d7d43c9b2ffc98702c181da5142b165e761e939f08"
+          "revision": "sha256:e1baa4a0c9465c317504b2b04ae3fb433e03efa66e87690af00cfb90edd1a07b"
         },
         "llumnix-readset": {
           "ref": "checkout:diagnose-vllm-admission-pressure.llumnix-readset",
-          "revision": "sha256:d57ad6fd2fa210238878192575328bd85382dedcae4fe0db388783986fdb7ec4"
+          "revision": "sha256:aed3f8bca963a8dba38d4c7b79b0cb36de659d5f19de2e58c02f1155c23ffad1"
         },
         "loongserve-readset": {
           "ref": "checkout:diagnose-vllm-admission-pressure.loongserve-readset",
-          "revision": "sha256:da90d85592e13782b6035b78a1222d49da6d6521692ab5ad57fe97c3afefc37a"
+          "revision": "sha256:2f3a9cec028cb340b0c021dbc2f374ad82e7d576f623e112e7d24c953db6b0b8"
         },
         "orca-readset": {
           "ref": "checkout:diagnose-vllm-admission-pressure.orca-readset",
-          "revision": "sha256:acc7cd8d09b6f9ac71ac470e0d1293e91dd3a1a767f7cbb98ba7b4b77cf091f9"
+          "revision": "sha256:35100f2f36217fc7a29383ac78df2792c56ec252dc6ce00749c55f896b559760"
         },
         "source-notes": {
           "ref": "checkout:diagnose-vllm-admission-pressure.source-notes",
-          "revision": "sha256:f946ec18138714ec3c86d62e8f588bee319faddd51d682b061fbda7f7bbc36dd"
+          "revision": "sha256:5b869fb5cf81a07c46a07af9b292fb4a434085bc91ace8266f023f1c2f3c6a6f"
         }
       },
       "routes": {

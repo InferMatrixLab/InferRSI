@@ -3,7 +3,19 @@
 from pathlib import Path
 
 from ..records import service_io
-from . import reference_guard, service
+from . import (
+    _paired_baseline,
+    _s4_diagnostic,
+    _s4_isolated,
+    _s4_matrix,
+    _s4_review,
+    _screening_evidence,
+    median_ci,
+    mixed_task,
+    reference_guard,
+    s4,
+    service,
+)
 
 _COVERAGE_FLAG = "--continue-on-coverage"
 
@@ -46,14 +58,9 @@ def verify_coverage_process(root, directory, plan, job, execution):
     values["protocol"] = str(service_io.safe_path(root, protocol))
     values["result"] = str(path.with_name("result.json"))
     argv = expand_command(plan["evaluation_settings"]["commands"]["precheck"], values)
-    if (step["execution_status"] != "completed" or process["status"] != "completed"
-            or process["cwd"] != str(workspace) or process["cleanup_verified"] is not True
-            or type(process["pid"]) is not int or process["pid"] <= 0
-            or process["process_exited"] is not True
-            or process["termination_requested"] is not False
-            or type(process["returncode"]) is not int or process["returncode"] != 0
-            or process["argv"] != argv or process["result_path"] != values["result"]
-            or any(step.get(k) != v for k, v in process.items())):
+    if (not service.service_client_completed(step, process)
+            or process["cwd"] != str(workspace) or process["argv"] != argv
+            or process["result_path"] != values["result"]):
         raise ValueError("Unverified coverage precheck process")
     return step
 
@@ -162,6 +169,7 @@ def service_choice(pending, execution):
         "reference_epoch": pending["reference_epoch"],
         "effective_config_path": pending["path"] + "/effective-config.json",
         "measurements": execution["measurements"],
+        **({"paired": True} if "baseline" in execution else {}),
         "quality_score": execution["quality_score"],
         **({"short_check_anchor": execution["short_check"]}
            if pending["role"] == "baseline" and "short_check" in execution else {}),
@@ -206,6 +214,7 @@ def service_reference_result(root, directory, plan, job, result, *, operator=Non
     valid = (
         cleaned
         and result.get("status") == "completed"
+        and result.get("measurements") is not None
         and (performance_only or service_io.finite_number(result.get("quality_score")))
         and isinstance(assessment, dict)
         and assessment.get("verdict") in ("PASS", "FAIL")
@@ -465,11 +474,44 @@ def _box_ready(root, plan, record, execution, ready, receipt):
         return False
     observed = set()
     steps = {item["id"]: item for item in execution["steps"]}
+    settings = plan.get("evaluation_settings", {})
+    sampling = settings.get("sampling", {})
+    private_s4 = s4.request_level(sampling)
+    measured = set()
     for stage in stages:
         name = stage["stage"]
         if name.startswith(("profile", "screening-")):
             continue
         audit = steps[name]["box_request_audit"]
+        if s4.counted_load(sampling) and name.startswith("measure-"):
+            if name in measured or steps[name]["status"] != "completed":
+                return False
+            measured.add(name)
+            count = s4.request_count(sampling, receipt(name))
+            if type(count) is not int or count <= 0:
+                return False
+            if native_http:
+                for key, expected in (
+                    ("requests_required", count), ("admitted_requests_delta", count),
+                    ("completed_requests_delta", count), ("failed_requests_delta", 0),
+                    ("in_flight", 0),
+                ):
+                    if (
+                        type(stage.get(key)) is not int or type(audit.get(key)) is not int
+                        or stage[key] != expected
+                    ):
+                        return False
+                metrics = stage["metrics_delta"]
+                if metrics is None:
+                    if stage.get("counter_source") != "proxy_stage":
+                        return False
+                elif (
+                    stage.get("counter_source") != "proxy_stage+metrics"
+                    or type(metrics) not in (int, float) or metrics != count
+                ):
+                    return False
+            elif stage["requests_verified"] != count:
+                return False
         if native_http:
             if (
                 audit != stage or stage["control_plane"] != "native_http"
@@ -525,6 +567,11 @@ def _box_ready(root, plan, record, execution, ready, receipt):
     required = {step["id"] for step in execution["steps"]
                 if step["id"].split("-", 1)[0] in required_phases
                 and step["status"] == "completed"}
+    if private_s4 and _s4_matrix.builtin(settings):
+        # The built-in gate reads measurement receipts and never calls the Box.
+        if any(stage["stage"] == "quality" for stage in stages):
+            return False
+        required.discard("quality")
     return required <= {stage["stage"] for stage in stages}
 
 
@@ -549,11 +596,111 @@ def cold_operator_matches(settings, ready):
     return match
 
 
+def _stop_verified(root, execution, record, receipt, owner, ready):
+    if execution.get("cleanup_verified") is not True:
+        return False
+    resident = execution.get("resident", {})
+    if (execution.get("failed_stage") == "median_ci" and "s4_stop" not in execution
+            and resident.get("state") == "absent"):
+        box = execution["box"]
+        if execution.get("evaluation_path") == "box":
+            if record["assessment"]["verdict"] != "INCONCLUSIVE":
+                return False
+            active = box["activation"]["identity"]
+            if any(resident[k] != active[k] for k in ("instance_id", "lease_id")):
+                return False
+        elif not box.get("cold_loaded"):
+            return False
+        launch, = (s for s in execution["steps"] if s["id"] == "service")
+        owner = service_io.read(service_io.safe_path(root, launch["owner_path"]))
+        return (
+            "handoff" not in box and owner["domain_empty"] is True
+            and resident["service_pid"] == owner["pid"] == ready["owner_pid"]
+            and resident["service_id"] == owner["service_id"] == execution["binding"]["service_id"]
+        )
+    if execution.get("evaluation_path") == "box":
+        # A hot round relinquishes the candidate while the service remains resident.
+        box, resident = execution["box"], execution["resident"]
+        handoff = box["handoff"]
+        active = box["activation"]["identity"]
+        restored = handoff["identity"]
+        patch, stack = box["patch_id"], handoff["patch_stack"]
+        installed, undo, reset = box["install"]["details"], box["uninstall"], box["idle_reset"]
+        return (
+            handoff["retained"] is False
+            and handoff["revision"] == record["parent"]["revision"]
+            and isinstance(stack, list) and patch not in stack
+            and installed["patch_id"] == patch and installed["patch_stack"] == [*stack, patch]
+            and undo["code"] == reset["code"] == "ok"
+            and undo["details"]["removed_patch_ids"] == [patch]
+            and undo["details"]["patch_stack"] == reset["details"]["patch_stack"] == stack
+            and reset["identity"] == restored
+            and all(restored[k] == undo["identity"][k] == active[k] == resident[k]
+                    for k in ("instance_id", "lease_id"))
+            and resident["service_pid"] == ready["owner_pid"]
+            and resident["state"] == "idle_ready"
+            and resident["service_id"] == execution["binding"]["service_id"]
+        )
+    return (
+        execution.get("external_cleanup_verified") is True
+        and owner.get("domain_empty") is True
+        and receipt("stop").get("cleanup_complete") is True
+    )
+
+
+def _paired_reason(root, directory, plan, record, operator):
+    if (record["revision"] != plan["baseline_revision"] or record["parent"] is not None
+            or record["conditions"] != plan["evaluation_settings"]["conditions"]
+            or record["initial"] is not None or record["role"] != "baseline"):
+        return "unverifiable_paired_baseline"
+    first = service_io.read(service_io.safe_path(directory, "execution/a1.json"))
+    job = {**record, "kind": "baseline_launch"}
+    failed = record["execution"].get("failed_launch")
+    for launch in ("a1", "a2"):
+        child = service_io.safe_path(root, job["path"])
+        run = first if launch == "a1" else service_io.read(service_io.safe_path(
+            child, "execution/execution.json",
+        ))
+        cleaned, valid = service_reference_result(root, child, plan, job, run, operator=operator)
+        if failed == launch:
+            raw = {**job, "execution": run, "assessment": run["assessment"]}
+            if (run["assessment"]["verdict"] == "PASS"
+                    or evaluation_reason(root, plan, raw, operator=operator)):
+                return "unverifiable_paired_baseline"
+            if launch == "a2" and any(step["id"] == "service" and step.get("pid")
+                                      for step in run["steps"]):
+                _paired_baseline.verify_pair(first, run)
+            expected = _paired_baseline.failed(first, run, launch, cleaned)
+            break
+        if not valid or run["assessment"]["verdict"] != "PASS":
+            return "unverifiable_paired_baseline"
+        if launch == "a1":
+            job = _paired_baseline.confirmation(job, service_choice(job, first))
+    else:
+        expected = _paired_baseline.result(plan, first, run)
+        summary = service_io.read(service_io.safe_path(directory, "baseline.json"))
+        if not service_io.same_json(expected["baseline"], summary):
+            return "unverifiable_paired_baseline"
+    if (not service_io.same_json(record["execution"], expected)
+            or not service_io.same_json(service_io.read(service_io.safe_path(
+                directory, "execution/execution.json",
+            )), expected)
+            or not service_io.same_json(record["assessment"], expected["assessment"])):
+        return "unverifiable_paired_baseline"
+    return None
+
+
 def evaluation_reason(root, plan, record, *, operator=None):
     """Recheck the required receipts and gates for a reference, candidate or final run."""
     execution, assessed = record["execution"], record["assessment"]
     try:
         directory = service_io.safe_path(root, record["path"])
+        if record.get("kind") == "baseline" and plan.get("baseline_rule") and (
+            "baseline" in execution or "failed_launch" in execution or assessed["verdict"] == "PASS"
+        ):
+            return _paired_reason(root, directory, plan, record, operator)
+        if "baseline" in execution:
+            return "unverifiable_paired_baseline"
         guard = plan.get("comparison", {}).get("reference_guard")
         if execution.get("reference_guard_precheck") or (
             record["role"] == "candidate" and guard and not guard.get("disabled")
@@ -575,12 +722,13 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 return "unverifiable_reference_guard"
         expected = execution["binding"]
         if (
-            any(expected[key] != record[key] for key in ("attempt_id", "revision", "conditions"))
+            any(not service_io.same_json(expected[key], record[key])
+                for key in ("attempt_id", "revision", "conditions"))
             or ("stage_id" in record and any(expected.get(k) != record.get(k) for k in
                 ("stage_id", "stage_protocol", "protocol_id", "reference_epoch")))
             or not expected["service_id"]
             or not expected["run_id"]
-            or service_io.read(directory / "request.json") != expected
+            or not service_io.same_json(service_io.read(directory / "request.json"), expected)
         ):
             return "unverifiable_selected_attempt_binding"
         config = record["conditions"]["effective_config"]
@@ -588,7 +736,8 @@ def evaluation_reason(root, plan, record, *, operator=None):
             actual_config = service_io.read(directory / "effective-config.json")
         except (ValueError, OSError):
             return "unverifiable_selected_configuration"
-        if expected["effective_config"] != config or actual_config != config:
+        if (not service_io.same_json(expected["effective_config"], config)
+                or not service_io.same_json(actual_config, config)):
             return "unverifiable_selected_configuration"
 
         cold = plan["evaluation_settings"].get("verify_cold_operator") is True
@@ -602,7 +751,7 @@ def evaluation_reason(root, plan, record, *, operator=None):
         def receipt(stage):
             path = service_io.safe_path(directory, "execution/" + stage + "/result.json")
             doc = service_io.read(path)
-            if doc.get("binding") != expected:
+            if not service_io.same_json(doc.get("binding"), expected):
                 raise ValueError("Incompatible stage binding")
             if cold:
                 operator.verify_stage(directory, execution, stage, doc)
@@ -615,6 +764,8 @@ def evaluation_reason(root, plan, record, *, operator=None):
             _, valid = service_reference_result(root, child, plan, job, run, operator=operator)
             if not valid or execution.get("final_baseline") != service_choice(job, run):
                 return "unverifiable_final_baseline"
+        elif plan.get("baseline_rule") and "final_baseline" in execution:
+            return "unverifiable_final_baseline"
 
         precheck_path = service_io.safe_path(directory, "execution/precheck/result.json")
         precheck = service_io.read(precheck_path)
@@ -664,8 +815,9 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 return "unverifiable_evaluation_evidence"
         if not allowed or ready.get("status") != "completed":
             return "unverifiable_evaluation_evidence"
+        owner = None
         if execution.get("evaluation_path") == "box":
-            if cold:
+            if cold or record.get("kind") == "baseline_launch":
                 return "unverifiable_evaluation_evidence"
             matches = True
             if not _box_ready(root, plan, record, execution, ready, receipt):
@@ -680,11 +832,25 @@ def evaluation_reason(root, plan, record, *, operator=None):
                     return "unverifiable_evaluation_evidence"
             else:
                 owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
-            matches = cold_operator_matches(plan["evaluation_settings"], ready)
+            matches = cold_operator_matches(settings, ready)
             if cold:
                 evidence = operator.verify_precheck(directory, execution, precheck, protocol)
                 operator.verify_service(
                     directory, execution, ready, evidence, receipt("stop"), owner,
+                )
+            if record.get("kind") == "baseline_launch":
+                values = command_values(root, directory, plan, directory / "workspace",
+                                        directory / "service.json")
+                values["protocol"] = str(service_io.safe_path(root, record["protocol_path"]))
+                commands = {
+                    name: expand_command(settings["commands"][name], values)
+                    for name in ("precheck", "service", "ready", "warmup",
+                                 "measure", "quality", "stop")
+                }
+                commands["service"] = [*plan["evaluation_prefix"], *commands["service"]]
+                _paired_baseline.verify_launch(
+                    directory, record, owner, commands, settings, values["protocol"],
+                    operator_matches=matches,
                 )
             if (
                 not service.service_ready(ready, revision=expected["revision"], pid=owner["pid"],
@@ -705,7 +871,11 @@ def evaluation_reason(root, plan, record, *, operator=None):
             return None
         if assessed["reason"] == "cold_operator_mismatch":
             return "unverifiable_evaluation_evidence"
+        policy = s4.sampling_policy(plan, role, record.get("stage_id"))
         if cold:
+            if policy:
+                count = sum(s["id"].startswith("measure-") for s in execution["steps"])
+                sampling = {**sampling, "repetitions": count}
             failed = assessed["reason"] == "cold_operator_incorrect"
             operator.verify_probes(directory, config, execution, receipt, sampling, failed=failed)
             if failed:
@@ -713,10 +883,93 @@ def evaluation_reason(root, plan, record, *, operator=None):
         for i in range(sampling["warmups"]):
             if receipt(f"warmup-{i + 1:03d}").get("status") != "completed":
                 return "unverifiable_evaluation_evidence"
-        docs = [receipt(f"measure-{i + 1:03d}") for i in range(sampling["repetitions"])]
+        mode = s4.mode(settings, plan.get("candidate_pre_check"))
+        if execution.get("s4_mode") != mode and not (
+            mode == "task" and "s4_mode" not in execution and "baseline_rule" not in plan
+        ):
+            return "unverifiable_evaluation_evidence"
+        private_s4 = s4.request_level(settings["sampling"])
+        calibrating = role == "baseline" and not record.get("initial")
+        if plan.get("baseline_rule") and execution.get("s4_calibration", False) != calibrating:
+            return "unverifiable_evaluation_evidence"
+        if plan.get("baseline_rule"):
+            s4.check_windows(directory, execution, sampling)
+        if mode == "matrix" or plan.get("baseline_rule"):
+            docs = s4.replay_measurements(root, directory, settings, record, receipt, policy=policy)
+            if docs is None:
+                if _stop_verified(root, execution, record, receipt, owner, ready):
+                    return None
+                return "unverifiable_evaluation_evidence"
+        elif mixed_task.adaptive(settings["sampling"]):
+            docs = mixed_task.replay(directory, execution, receipt)
+        else:
+            docs = [receipt(f"measure-{i + 1:03d}") for i in range(sampling["repetitions"])]
+        if "s4_stop" in execution or assessed["reason"] == "s4_early_stop":
+            return "unverifiable_evaluation_evidence"
         if any(doc.get("status") != "completed" for doc in docs):
             return "unverifiable_evaluation_evidence"
-        measured = service.aggregate_service_measurements(settings, docs, role)
+        review = None
+        if "mixed_review" in settings["sampling"]:
+            protocol = service_io.safe_path(root, record.get("protocol_path", "frozen/protocol"))
+            review = mixed_task.evaluate(settings, protocol, directory, docs)
+            if execution.get("mixed_review") != review:
+                return "unverifiable_evaluation_evidence"
+        task = None
+        if "request_profile" in settings["sampling"]:
+            task = _s4_review.TaskWindow(
+                root, directory, settings["sampling"]["request_profile"],
+                execution.get("final_baseline") or record.get("initial"), replay=True,
+                load=_s4_isolated.options(settings),
+            )
+            for doc in docs:
+                task.append(doc)
+        try:
+            measured = service.aggregate_service_measurements(
+                settings, docs, role, matrix_policy=policy,
+                baseline_launch=record.get("kind") == "baseline_launch",
+            )
+        except median_ci.Unconverged as error:
+            if not policy:
+                raise
+            diagnostics = _s4_review.probability_review(task, settings)
+            if not service_io.same_json(execution.get("s4_review"), diagnostics):
+                return "unverifiable_evaluation_evidence"
+            assessment, quality = s4.exhausted(settings, expected, docs, policy, review=diagnostics)
+            step, = (s for s in execution["steps"] if s["id"] == "quality")
+            if (execution.get("failed_stage") != "median_ci"
+                    or not service_io.same_json(execution["median_ci"], error.result)
+                    or not service_io.same_json(assessed, assessment)
+                    or execution["assessment"] != assessed or execution["measurements"] is not None
+                    or record.get("selected")
+                    or not _stop_verified(root, execution, record, receipt, owner, ready)):
+                return "unverifiable_evaluation_evidence"
+            if quality:
+                score = service.service_quality_score(settings, quality)
+                if (step["status"] != "completed"
+                        or not service_io.same_json(step["result"], quality)
+                        or not service_io.same_json(receipt("quality"), quality)
+                        or not service_io.same_json(execution["quality_score"], score)):
+                    return "unverifiable_evaluation_evidence"
+            elif step["status"] != "skipped" or execution["quality_score"] is not None:
+                return "unverifiable_evaluation_evidence"
+            return None
+        if policy and ("median_ci" in execution or execution.get("failed_stage") == "median_ci"):
+            return "unverifiable_evaluation_evidence"
+        if private_s4 and plan.get("baseline_rule"):
+            s4_review = _s4_review.evaluate(
+                root, directory, settings, record, docs, measured,
+                execution.get("final_baseline"), task, replay=True,
+            )
+            if not service_io.same_json(execution["s4_review"], s4_review):
+                return "unverifiable_evaluation_evidence"
+        if ("isolated_mixed" in settings["sampling"] and record["kind"] == "round"
+                and service.service_profile_eligible(assessed["reason"])):
+            decision = _s4_diagnostic.diagnostic_plan(root, settings, record, assessed, measured)
+            if not service_io.same_json(execution.get("profile_decision"), decision):
+                return "unverifiable_evaluation_evidence"
+            if not decision["kinds"] and ("capture" in execution or execution.get("profile")):
+                return "unverifiable_evaluation_evidence"
+            _s4_diagnostic.verify(directory, settings, execution)
         if measured != execution["measurements"]:
             return "unverifiable_evaluation_evidence"
         gate = service.service_trial_gate(
@@ -730,14 +983,17 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 return "unverifiable_evaluation_evidence"
             return None
         passed = gate["passed"]
-        if passed or "stage_id" in record:
-            reference_path = (
-                settings["quality"].get("reference_path") if role == "baseline" and record.get(
-                    "reference_kind") not in ("stage_baseline", "stage_parent") else None
+        if passed or "stage_id" in record or (private_s4 and _s4_matrix.builtin(settings)):
+            reference_path = service.quality_reference(
+                role, record.get("reference_kind"), settings["quality"],
             )
             if reference_path:
                 protocol = service_io.safe_path(root, record["protocol_path"])
                 quality = service_io.read(service_io.safe_path(protocol, reference_path))
+                if plan.get("baseline_rule"):
+                    service.check_service_quality_reference(
+                        settings, quality, record["revision"], record["conditions"],
+                    )
                 retained = next((s for s in execution["steps"] if s["id"] == "quality"), {})
                 if quality != retained.get("result") or retained.get("path") != reference_path:
                     return "unverifiable_evaluation_evidence"
@@ -745,18 +1001,33 @@ def evaluation_reason(root, plan, record, *, operator=None):
                 quality = receipt("quality")
                 if cold:
                     operator.verify_quality(directory, config, quality)
+            if private_s4 and _s4_matrix.builtin(settings) and (
+                quality != s4.quality_result(
+                    settings, expected, docs, review=execution.get("s4_review"),
+                )
+            ):
+                return "unverifiable_evaluation_evidence"
             if quality.get("status") == "candidate_failure":
                 score, passed = None, False
             elif reference_path or quality.get("status") == "completed":
                 score = service.service_quality_score(settings, quality)
                 reference = record.get("initial") or record.get("parent")
                 passed = service.service_quality_passed(
-                    settings, score, reference["quality_score"] if reference else score
+                    settings, score, reference["quality_score"] if reference else score,
+                    mixed_review=review,
                 )
             else:
                 return "unverifiable_evaluation_evidence"
             if score != execution["quality_score"] or passed != assessed["quality_passed"]:
                 return "unverifiable_evaluation_evidence"
+            if plan.get("baseline_rule") and private_s4 and _s4_matrix.builtin(settings):
+                decision = service.service_quality_decision(
+                    role, gate, passed, kl=s4_review.get("kl"),
+                )
+                if (not service_io.same_json(assessed, decision.assessment)
+                        or assessed["verdict"] == "INCONCLUSIVE" and record.get("selected")):
+                    return "unverifiable_evaluation_evidence"
+                return None
         if assessed["verdict"] != ("PASS" if passed and gate["passed"] else "FAIL"):
             return "unverifiable_evaluation_evidence"
     except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
@@ -780,6 +1051,7 @@ def _reference_records(state):
                 yield {
                     **ref,
                     "candidate_kind": ref["kind"],
+                    "kind": "refresh",
                     "role": "baseline",
                     "path": Path(ref["path"]).parent.as_posix(),
                     "reference_kind": (
@@ -788,11 +1060,33 @@ def _reference_records(state):
                         ("initial", "parent")[i]
                     ),
                     "parent": None,
-                    "initial": (execution["references"][0] if i and attempt.get("switch_target")
-                                else None),
+                    "initial": (execution["references"][0] if i and (
+                        attempt.get("switch_target") or "s4_groups" in ref["measurements"]
+                        or "s4_review" in run
+                    ) else None),
                     "assessment": run["assessment"],
                     "execution": run,
                 }
+
+
+def service_round_choice(plan, record, incumbent):
+    """Use the same frozen ranking for live selection and historical replay."""
+    if record["assessment"]["verdict"] != "PASS":
+        return None, False
+    choice = service_choice(record, record["execution"])
+    return choice, incumbent is None or service.prefer_service_measurements(
+        plan["evaluation_settings"], choice["measurements"]["values"],
+        incumbent["measurements"]["values"],
+    )
+
+
+def _incomplete_screening(root, plan, record, task_checks=None):
+    if record["kind"] != "round" or plan.get("candidate_pre_check") != _screening_evidence.LEVEL:
+        return False
+    check = record.get("pre_check") or {}
+    return (check.get("candidate_pre_check") != _screening_evidence.LEVEL
+            or check.get("verdict") not in ("PASS", "INCONCLUSIVE", "timeout")
+            or _screening_evidence.service_incomplete(root, record, task_checks))
 
 
 def service_references_reason(root, plan, state, *references, operator=None):
@@ -806,6 +1100,10 @@ def service_references_reason(root, plan, state, *references, operator=None):
             return "unverifiable_selected_attempt_binding"
         record = records.get(ref["attempt_id"])
         if record is None:
+            return "unverifiable_selected_attempt_binding"
+        if (record["kind"] == "round"
+                and plan.get("candidate_pre_check") == _screening_evidence.LEVEL
+                and record.get("selected") is not True):
             return "unverifiable_selected_attempt_binding"
         expected = service_choice(record, record["execution"])
         for key, value in expected.items():
@@ -832,15 +1130,36 @@ def service_references_reason(root, plan, state, *references, operator=None):
         reason = evaluation_reason(root, plan, record, operator=operator)
         if reason:
             return reason
+        if _incomplete_screening(root, plan, record):
+            return "unverifiable_selected_screening"
         verified.add(ref["attempt_id"])
         remaining.extend(r for r in (record["initial"], record["parent"]) if r is not None)
     return None
 
 
-def service_settlement_reason(root, plan, state, record, *, operator=None):
+def unsettled_s4_window(plan, record):
+    if "s4_policy" not in plan or (not plan.get("baseline_rule")
+                                   and "s4" not in plan["evaluation_settings"]["sampling"]):
+        return False
+    execution = record["execution"]
+    if plan.get("baseline_rule") and record["assessment"]["reason"] == "s4_kl_unresolved":
+        return True
+    return (record["assessment"]["reason"] == "median_ci" or "median_ci" in execution
+            or execution.get("failed_stage") == "median_ci")
+
+
+def service_settlement_reason(root, plan, state, record, *, operator=None, task_checks=None):
     """Recheck the evidence needed to settle this attempt's verdict."""
     kind = record["kind"]
     assessed = record["assessment"]
+    if kind == "baseline" and plan.get("baseline_rule") and (
+        "baseline" in record["execution"] or "failed_launch" in record["execution"]
+        or assessed["reason"] == "quality_gate_not_met"
+    ):
+        return evaluation_reason(root, plan, record, operator=operator)
+    if (kind in ("baseline", "round", "final") and assessed["verdict"] == "INCONCLUSIVE"
+            and unsettled_s4_window(plan, record)):
+        return evaluation_reason(root, plan, record, operator=operator)
     coverage_rejection = (kind in ("baseline", "round")
                           and assessed["reason"] == "functional_check_rejected"
                           and coverage_enabled(plan.get("evaluation_settings", {})))
@@ -864,6 +1183,9 @@ def service_settlement_reason(root, plan, state, record, *, operator=None):
     if kind == "baseline":
         return None
     selected = state["best"] if kind == "final" else None
-    return service_references_reason(
+    reason = service_references_reason(
         root, plan, state, record["parent"], record["initial"], selected, operator=operator,
     )
+    if not reason and _incomplete_screening(root, plan, record, task_checks):
+        return "incomplete_screening"
+    return reason

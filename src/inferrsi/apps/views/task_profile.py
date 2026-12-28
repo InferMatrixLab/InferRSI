@@ -184,7 +184,20 @@ def _history(history):
     return checked, history["gap"]
 
 
+def validate_history(history):
+    """Reject a damaged receipt instead of silently resetting an existing history."""
+    rows, _ = _history(history)
+    if not rows:
+        raise ValueError("Invalid command history")
+
+
 def append_operation(history: dict | None, *, action: str, start_ns: int, end_ns: int) -> dict:
+    """Build a command profile for callers that also need the spans."""
+    updated = append_history(history, action=action, start_ns=start_ns, end_ns=end_ns)
+    return _command_profile(updated["operations"], updated["gap"])
+
+
+def append_history(history: dict | None, *, action: str, start_ns: int, end_ns: int) -> dict:
     """Append one completed CLI action on the same host's monotonic clock.
 
     Retain only the returned history for the next process. The caller serializes
@@ -200,20 +213,28 @@ def append_operation(history: dict | None, *, action: str, start_ns: int, end_ns
         rows, gap = rows[1:], "history_limit"
     current = {"action": action, "start_ns": start_ns, "end_ns": end_ns}
     rows.append(current)
-    return _command_profile(rows, gap)
+    return _representable_history(rows, gap)
 
 
 def retained_commands(history):
     """Re-project an intact command history without adding another observation."""
     rows, gap = _history(history)
-    return project(_command_profile(rows, gap)) if rows else None
+    if not rows:
+        return None
+    checked = _representable_history(rows, gap)
+    return project(_command_profile(checked["operations"], checked["gap"]))
+
+
+def _representable_history(rows, gap):
+    origin = rows[0]["start_ns"]
+    # Never round a narrow, far-away interval into an invented duration.
+    if any((r["start_ns"] - origin) / 1e6 >= (r["end_ns"] - origin) / 1e6 for r in rows):
+        rows, gap = [rows[-1]], "clock_discontinuity"
+    return {"operations": rows, "gap": gap}
 
 
 def _command_profile(rows, gap):
     origin = rows[0]["start_ns"]
-    # Never round a narrow, far-away interval into an invented duration.
-    if any((r["start_ns"] - origin) / 1e6 >= (r["end_ns"] - origin) / 1e6 for r in rows):
-        rows, gap, origin = [rows[-1]], "clock_discontinuity", rows[-1]["start_ns"]
     spans = [{
         "id": f"command-{i}", "parent": None, "round": "会话", "group": "Other",
         "component": row["action"], "label": f"CLI · {row['action']}", "kind": "other",

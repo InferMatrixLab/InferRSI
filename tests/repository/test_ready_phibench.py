@@ -6,6 +6,7 @@ from textwrap import dedent
 import yaml
 
 READY = Path(__file__).resolve().parents[2] / ".github/workflows/ci-ready.yml"
+REVIEWABLE = "(github.event_name != 'pull_request' || !github.event.pull_request.draft)"
 
 
 def test_ready_grades_each_python_after_the_isolated_wheel_smoke():
@@ -20,6 +21,10 @@ def test_ready_grades_each_python_after_the_isolated_wheel_smoke():
     assert package["permissions"] == {"contents": "read"}
     assert not package.get("if") and not package.get("continue-on-error")
     assert not package["strategy"]["fail-fast"]
+    assert package["name"] == (
+        "${{ github.event_name == 'pull_request' && github.event.pull_request.draft "
+        "&& 'draft-wheel-smoke' || 'installed-package' }} (${{ matrix.python }})"
+    )
 
     steps = package["steps"]
     smoke = next(s for s in steps if "-I check_installed.py" in s.get("run", ""))
@@ -27,10 +32,11 @@ def test_ready_grades_each_python_after_the_isolated_wheel_smoke():
     checkout = next(s for s in steps if s.get("id") == "phibench-checkout")
     grade, upload = steps[steps.index(checkout) + 1 : steps.index(checkout) + 3]
     assert steps.index(smoke) < steps.index(setup) < steps.index(checkout)
+    assert all("if" not in step for step in steps[:steps.index(smoke) + 1])
     assert "wheel-env/bin/python" in smoke["run"]
     assert 'python -m venv "$RUNNER_TEMP/phibench-env"' in setup["run"]
     assert '"$RUNNER_TEMP/phibench-env/bin/python" -m pip install' in setup["run"]
-    assert setup["if"] == checkout["if"] == "${{ !cancelled() }}"
+    assert setup["if"] == checkout["if"] == "${{ !cancelled() && " + REVIEWABLE + " }}"
     assert checkout["with"]["persist-credentials"] is False
     assert not any(s.get("continue-on-error") for s in (smoke, setup, checkout, grade))
     assert grade["if"] == (
@@ -59,12 +65,12 @@ def test_ready_grades_each_python_after_the_isolated_wheel_smoke():
                                   for tag in ("skipped", "failure", "error")):
             raise SystemExit("Expected one executed and passing Φ-Bench CPU test")
         PY"""))
-    assert upload["if"] == "always()"
+    assert upload["if"] == "${{ always() && " + REVIEWABLE + " }}"
     assert upload["uses"] == "actions/upload-artifact@v4"
     assert upload["with"]["name"] == "phibench-cpu-results-${{ matrix.python }}"
     for artifact in ("phibench-cpu-junit.xml", "result.json", "reward.json", "runner.log"):
         assert artifact in upload["with"]["path"]
     sample = steps[steps.index(upload) + 1]
-    assert sample["if"] == "${{ !cancelled() }}"
+    assert sample["if"] == setup["if"]
     assert sample["continue-on-error"] is True
     assert sample["run"].startswith("df -B1 ")

@@ -11,7 +11,7 @@ For a complete optimization benchmark driven by the current Agent, use the
 `moe-forward-npu`,
 `qwen4-35b-ttft-npu`, or `qwen4-35b-pd-decode-npu`. It binds knowledge delivery, candidate
 snapshots, round feedback, selection, independent final evaluation and cumulative
-usage exports.
+usage exports. For `minimax-h3-t2va`, see the [four-device walkthrough](minimax-h3-t2va-benchmark.md).
 The entries in the table below are the individual task measurement operations.
 Tasks from public suites such as Φ-Bench are not packaged here; run them with
 the [public benchmark adapter](public-benchmarks.md).
@@ -19,6 +19,7 @@ the [public benchmark adapter](public-benchmarks.md).
 | Package | Optimization target | Execution entry |
 | --- | --- | --- |
 | `omni-http-e2e` | Frozen upstream vLLM-Omni HTTP workloads against a project snapshot | `inferrsi benchmarks run omni-http-e2e` |
+| `minimax-h3-t2va` | MiniMax-H3 T2VA HTTP video+audio generation on vLLM-Omni, four same-host devices (Ascend 910B1 preferred or CUDA) with audio/video fidelity gate | `inferrsi benchmarks run minimax-h3-t2va` |
 | `moe-forward-npu` | Complete expert-parallel forward with routing, shared expert and communication on two NPUs | `inferrsi benchmarks run moe-forward-npu` |
 | `qwen21-denoise-npu` | Prefill and all denoising steps of a scaled Qwen-Image 2.1 DiT on one NPU | `inferrsi benchmarks run qwen21-denoise-npu` |
 | `qwen3-tts-npu` | Real 1.7B CustomVoice text-to-audio generation and service scheduling on one NPU | `inferrsi benchmarks run qwen3-tts-npu` |
@@ -35,6 +36,7 @@ Discovery reads packaged resources and works without device libraries.
 inferrsi benchmarks list
 inferrsi benchmarks list --iterative
 inferrsi benchmarks show omni-http-e2e
+inferrsi benchmarks show minimax-h3-t2va
 inferrsi benchmarks show moe-forward-npu
 inferrsi benchmarks show qwen21-denoise-npu
 inferrsi benchmarks show qwen3-tts-npu
@@ -63,6 +65,7 @@ arguments. Examples below display the task's own supported arguments.
 
 ```bash
 inferrsi benchmarks run omni-http-e2e --help
+inferrsi benchmarks run minimax-h3-t2va --help
 inferrsi benchmarks run moe-forward-npu --help
 inferrsi benchmarks run qwen21-denoise-npu --help
 inferrsi benchmarks run qwen3-tts-npu --help
@@ -350,3 +353,19 @@ count and size checks. After shutdown a separate Diffusers
 `QwenImage21Pipeline` process runs the same weights, sigmas and CPU seed on the
 same card. Compare the decoded RGBA image using SSIM ≥ 0.99 and PSNR ≥ 40 dB.
 A valid speedup below the 50% median latency reduction goal remains measurable.
+
+## MiniMax-H3 T2VA HTTP
+
+Use the [four-device walkthrough](minimax-h3-t2va-benchmark.md) for the native CUDA or
+Ascend commands and the optional [Ascend A2 container runner](../../tools/experiments/minimax_h3_container.sh).
+Like the Qwen-Image HTTP task, this package takes a clean engine checkout, a local
+model and a cumulative patch. It generates the reference once, then requires the
+same host, runtime and ordered physical devices for every evaluation.
+
+The [task manifest](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/task.json)
+pins the upstream engine, model and two text-to-video-with-audio workloads.
+Each runs one warmup and three timed requests to `POST /v1/videos/sync`.
+Neither median may exceed its initial reference. Only candidates that pass the
+[video and audio checks](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/TASK.md#quality)
+receive a score: the smaller of the two speedups. The final independently
+retests the selected patch.

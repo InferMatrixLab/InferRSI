@@ -14,6 +14,7 @@ from inferrsi.benchmark import registry
 from inferrsi.harness.executor import _benchmark_child
 
 PACKAGED_WORKLOADS = {
+    "minimax-h3-t2va": "minimax-h3-t2va-v1",
     "moe-forward-npu": "moe-shared-ep2-npu-v1",
     "omni-http-e2e": "omni-http-e2e-v1",
     "qwen21-denoise-npu": "qwen21-denoise-npu-v1",
@@ -172,6 +173,7 @@ def test_cli_lists_packaged_workloads(capsys):
 def test_cli_lists_packaged_iterative_workloads(capsys):
     assert main(["benchmarks", "list", "--iterative"]) == 0
     assert json.loads(capsys.readouterr().out) == [
+        "minimax-h3-t2va",
         "moe-forward-npu",
         "qwen21-denoise-npu",
         "qwen4-35b-pd-decode-npu",
@@ -193,8 +195,15 @@ def test_cli_show_reads_the_relocated_manifest(name, task_id, capsys):
     assert main(["benchmarks", "show", name]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["package"] == name
-    assert result["manifest"]["id"] == task_id
-    assert result["manifest"]["backend"] == "ascend"
+    manifest = result["manifest"]
+    assert manifest["id"] == task_id
+    if name == "minimax-h3-t2va":
+        assert manifest["backend"] == "any"
+        assert set(manifest["backends"]) == {"ascend", "cuda"}
+        assert manifest["devices"] == 4
+        assert {"model-assets.json", "optimization.py"} <= set(result["files"])
+    else:
+        assert manifest["backend"] == "ascend"
     for resource in result["files"]:
         assert registry.task_resources(name).joinpath(resource).is_file()
     assert {"task.json", "TASK.md", "LICENSE"} <= set(result["files"])
@@ -242,6 +251,7 @@ def test_packaged_task_entry_help_needs_no_npu(name):
     assert result.returncode == 0, result.stderr
     assert "usage:" in result.stdout
     markers = {
+        "minimax-h3-t2va": ("--candidate", "--reference"),
         "moe-forward-npu": ("--pairs", "--candidate"),
         "omni-http-e2e": ("measure-snapshot", "validate-snapshot", "profile-snapshot"),
         "qwen21-denoise-npu": ("--candidate", "--check-only"),

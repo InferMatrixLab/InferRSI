@@ -199,6 +199,10 @@ def test_native_manifest_and_shared_launcher(tmp_path):
     assert metadata["id"] == plugin.name == "inferrsi"
     assert metadata["package_type"] == "plugin"
     assert metadata["source"] == "local"
+    assert metadata["avatar"] == "assets/infermatrix-icon.png"
+    assert (plugin / metadata["avatar"]).read_bytes() == (
+        PROJECT / "plugins/inferrsi/assets/infermatrix-icon.png"
+    ).read_bytes()
     assert metadata["skills"] == [{"dir": "./skills/inferrsi", "mode": "all"}]
     assert metadata["default_init_input"] == metadata["quick_inputs"][0]
     assert len(metadata["tags"]) == len(metadata["quick_inputs"]) == 3
@@ -221,6 +225,9 @@ def test_native_manifest_and_shared_launcher(tmp_path):
     with zipfile.ZipFile(result["archive"]) as archive:
         assert {Path(name).parts[0] for name in archive.namelist()} == {"inferrsi"}
         assert "inferrsi/manifest.json" in archive.namelist()
+        assert archive.read("inferrsi/assets/infermatrix-icon.png") == (
+            PROJECT / "plugins/inferrsi/assets/infermatrix-icon.png"
+        ).read_bytes()
         assert "inferrsi/plugin.json" not in archive.namelist()
         assert not any("marketplace" in name for name in archive.namelist())
         # Reproduce the host's long staging prefix without requiring global long-path policy.
@@ -229,6 +236,27 @@ def test_native_manifest_and_shared_launcher(tmp_path):
                        for name in archive.namelist())
         for name in archive.namelist():
             assert archive.read(name) == (plugin / name.removeprefix("inferrsi/")).read_bytes()
+
+
+@pytest.mark.parametrize("drop", ["avatar_field", "avatar_file"])
+def test_release_archive_rejects_missing_avatar(tmp_path, drop):
+    result = build_plugin(tmp_path / "native package")
+    changed = tmp_path / "missing-avatar.zip"
+    manifest_name = "inferrsi/manifest.json"
+    icon_name = "inferrsi/assets/infermatrix-icon.png"
+    with zipfile.ZipFile(result["archive"]) as source, zipfile.ZipFile(changed, "w") as destination:
+        metadata = json.loads(source.read(manifest_name))
+        if drop == "avatar_field":
+            metadata.pop("avatar")
+        destination.writestr(manifest_name, json.dumps(metadata))
+        for entry in source.infolist():
+            if entry.filename == manifest_name:
+                continue
+            if drop == "avatar_file" and entry.filename == icon_name:
+                continue
+            destination.writestr(entry, source.read(entry))
+    with pytest.raises(ValueError, match="WorkSwarm avatar"):
+        check_plugin(changed, "v0.2.0", "workswarm")
 
 
 def test_identical_inputs_produce_identical_archives(tmp_path):
@@ -257,11 +285,13 @@ def test_builder_rejects_source_directory_output(tmp_path, directory):
 def test_version_stamp_keeps_canonical_inputs_unchanged(tmp_path):
     project = tmp_path / "source"
     for name in ("plugins/workswarm/inferrsi/manifest.json",
+                 "plugins/workswarm/inferrsi/assets/infermatrix-icon.png",
                  "docs/guides/plugins/workswarm-plugin.md",
                  "plugins/_shared/compact_runtime.py",
                  "plugins/workswarm/inferrsi/tools/runtime_info_tool.py",
                  "plugins/workswarm/inferrsi/tools/knowledge_tool.py",
                  "plugins/inferrsi/skills/inferrsi/references/optimization-components.md",
+                 "plugins/inferrsi/skills/inferrsi/references/agent-trace.md",
                  "plugins/inferrsi/skills/inferrsi/scripts/inferrsi.py", "LICENSE"):
         target = project / name
         target.parent.mkdir(parents=True, exist_ok=True)

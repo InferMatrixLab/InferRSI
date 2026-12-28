@@ -45,6 +45,7 @@ code,.mono,.rounds button,.rev span{font-family:ui-monospace,SFMono-Regular,Cons
 .stack{display:grid;gap:16px;min-width:0}.filters{gap:6px}.filters button{border-color:transparent;background:none;font-size:13px;padding:5px 10px;color:var(--secondary)}
 .filters .on,.filters button:hover{background:var(--pale);color:var(--teal);font-weight:600}
 .tablebox{overflow:auto;margin-top:14px}.attempts{max-height:475px}table{border-collapse:separate;border-spacing:0;width:100%;font-size:13px;text-align:left}
+.comparison-history td{white-space:nowrap}
 td,th{padding:11px 10px;border-bottom:1px solid #eef1f3;vertical-align:middle}
 th{font-weight:500;font-size:12px;background:#f5f7fa;color:var(--secondary);position:sticky;top:0;white-space:nowrap}
 tbody tr.active{background:#eff9f6}tbody tr.active td:first-child{box-shadow:inset 3px 0 var(--teal)}
@@ -66,6 +67,8 @@ footer{font-size:12px;color:var(--muted);margin-top:22px}
 .stats{grid-template-columns:1fr 1fr}.metric:nth-child(3){border-left:0}.metric:nth-child(n+3){border-top:1px solid var(--line)}
 h1{font-size:23px}.headline select{width:100%}.filters{gap:0}.headline .line{width:100%}.tablebox{max-width:100%}th,td{padding:9px 7px}.rounds{grid-template-columns:repeat(auto-fit,minmax(42px,1fr))}.rounds button{padding:10px 0}.legend{gap:9px}}
 
+.agentlane{display:grid;grid-template-columns:90px minmax(0,1fr);align-items:center;gap:10px;margin:6px 0;font-size:13px}
+.agentlane .ptrack{overflow:hidden}
 /* Task-relative wall clock */
 #view.profile{--border:#e3e9ee;--ink:#142639;--small:#576b80;--mint:#0b776b;--axis:#d9e1e7}
 main:has(.profile){max-width:1500px;padding:22px 32px 26px}
@@ -142,7 +145,7 @@ main:has(.profile){max-width:1500px;padding:22px 32px 26px}
 <body>
 <header><div class="bar">
 <div class="brand"><svg width="34" height="31" viewBox="0 0 34 31" fill="none" aria-hidden="true"><path d="M2 16H8L13 4L20 27L25 16H32" stroke="#6ed6be" stroke-width="3" stroke-linejoin="round"/><circle cx="25" cy="16" r="3" fill="#fff"/></svg>InferRSI <span>/ Trace</span></div>
-<nav aria-label="导航"><button data-page="search">搜索路径</button><button data-page="profile">任务 Profile</button><button data-page="requests">请求明细</button><button data-page="review">优化回溯</button><button data-page="sources">来源目录</button><button data-page="learning">学习准入</button></nav>
+<nav aria-label="导航"><button data-page="search">搜索路径</button><button hidden data-page="activity">Agent 活动</button><button data-page="profile">任务 Profile</button><button data-page="requests">请求明细</button><button data-page="review">优化回溯</button><button data-page="sources">来源目录</button><button data-page="learning">学习准入</button></nav>
 <div class="rev"><i></i> <span id="snapshotType">离线快照</span> <span id="rev"></span></div>
 </div></header>
 <main><div class="casebar"><label for="caseChoice">Case</label>
@@ -224,12 +227,11 @@ const itemName = (r) => {
   return r.candidate_id || r.extensions.selection || r.extensions.candidate_sha256 || r.attempt_id;
 };
 const step = (r) => r.decision || r.status || r.phase;
-const num = (r, i) =>
-  mode === 'controls'
-    ? 'C' + (i + 1)
-    : r.round == null
-      ? '#' + (i + 1)
-      : 'R' + String(r.round).padStart(2, '0');
+const num = (r, i) => {
+  if (mode === 'controls') return 'C' + (i + 1);
+  if (r.phase === 'final' && currentCase().extensions.comparison) return '独立终验';
+  return r.round == null ? '#' + (i + 1) : 'R' + String(r.round).padStart(2, '0');
+};
 const extras = (label, obj) =>
   Object.keys(obj).length
     ? `<details><summary>${esc(label)}</summary>
@@ -269,7 +271,8 @@ function details(r, i) {
     r.decision === 'adopted' && r.performance_verdict === 'FAIL'
       ? '<p class="hint warn">本轮被采纳，但未达到性能目标。</p>'
       : '';
-  return `<div class="line"><h2>${esc(num(r, i))} · ${mode === 'controls' ? '对照' : '尝试'} ${i + 1}</h2>${badge(step(r))}</div>
+  const occurrence = currentCase().extensions.comparison ? r.extensions.attempt : i + 1;
+  return `<div class="line"><h2>${esc(num(r, i))} · ${mode === 'controls' ? '对照' : '尝试'} ${esc(occurrence)}</h2>${badge(step(r))}</div>
     <div class="identity mono">${esc(itemName(r))}</div><div class="line small">${results}</div>
     ${r.extensions.binding === 'ambiguous' ? '<p class="hint warn">独立评测 · 无法唯一绑定提案，结果单独保留。</p>' : ''}
     ${conflict}${note}${block('测量记录', metrics)}
@@ -288,6 +291,36 @@ function baselineStats(t) {
     ['PSNR', psnr === 'inf' ? '∞' : psnr + ' dB', '门槛 ≥ ' + t.extensions.min_psnr_db + ' dB'],
     ['基线精度', control.quality_verdict, '未评估优化收益'],
   ]);
+}
+function comparisonStats(t) {
+  const comparison = t.extensions.comparison;
+  if (t.source !== 'reconstructed' || !comparison) return '';
+  const history = comparison.attempts;
+  const rounds = t.attempts.filter((r) => r.phase === 'search');
+  const final = t.attempts.find((r) => r.phase === 'final');
+  const flag = (v) => v == null ? '未知' : v ? '是' : '否';
+  const summary = stats([
+    ['当前试验', comparison.status, comparison.focus + ' · ' + comparison.condition],
+    ['对照资格', flag(comparison.eligible), '沿用当前试验的报告状态'],
+    ['当前轮次', rounds.length, '仅统计当前尝试的搜索记录'],
+    ['独立终验', final?.verdict || '未记录', '任务判定与对照结论分开'],
+  ]);
+  const entries = history.map((a) => {
+    const check = a.reverification;
+    const current = a.attempt === comparison.current_attempt;
+    const ownership = {
+      attempt: '尝试一致', grading_job: '评分任务一致', legacy_trial_only: '旧记录 · 仅试验级',
+      campaign_mismatch: '返回记录不匹配', request_mismatch: '派发请求不匹配',
+    }[a.campaign_ownership] || '未知';
+    return '<tr>' + [
+      a.attempt, check ? a.status : '未收集', check ? check.status : a.status, flag(check?.verified),
+      ownership, current ? '当前尝试' : '历史摘要 · 逐轮记录未知', a.ref,
+    ].map((v) => '<td>' + esc(v) + '</td>').join('') + '</tr>';
+  });
+  return summary + '<section class="panel"><h2>对照试验记录</h2>' +
+    table(['尝试', '收集时状态', '当前状态', '核验一致', '实验归属', '范围', '来源'], entries, 'comparison-history') +
+    '<p class="small">comparison-result.json · SHA-256 <code>' + esc(comparison.sha256) +
+    '</code></p></section>';
 }
 function review() {
   const t = currentCase(),
@@ -308,7 +341,7 @@ function review() {
     ${extras('Case 来源字段', t.extensions)}</div>`;
   view.innerHTML = `<div class="headline line"><div><h1>优化回溯</h1>
     <p class="intro">按实际记录顺序展示。轮次可以重复，采纳与最终判定分别记录。</p></div>${badge(t.verification)}</div>
-    ${baselineStats(t) || stats([
+    ${comparisonStats(t) || baselineStats(t) || stats([
       ['候选尝试', c.attempts, c.controls + ' 条对照独立统计'],
       ['有测量的尝试', c.measured_attempts, '仅统计有指标的记录'],
       ['采纳', count(t.attempts, (r) => r.decision === 'adopted'), '按明确决策计数'],
@@ -459,12 +492,14 @@ const shortName = {
   Edit: '编辑',
 };
 let basis = 'stage',
+  clockIndex = 0,
   wi = 0,
   scope = 'all',
   reqPhase = 'all',
   arm = 'all',
   reqOrder = 'time';
-const pf = () => currentCase().profile,
+const commandTiming = () => currentCase().extensions?.command_timing,
+  pf = () => commandTiming()?.previous?.[clockIndex] ?? currentCase().profile,
   win = () => pf().windows[wi],
   dur = (s) => s.end_ms - s.start_ms;
 const inside = (s) => !wi || s.round === win().round;
@@ -488,12 +523,28 @@ const tone = (s) =>
 const filterBtn = (k, i, curr, text) =>
   `<button type="button" class="${i === curr ? 'on' : ''}" aria-pressed="${i === curr}" data-${k}="${i}">${esc(text)}</button>`;
 const pRow = (v, l) => `<div class="pair"><span>${esc(l)}</span><b>${esc(v)}</b></div>`;
+function commandClocks() {
+  const timing = commandTiming();
+  if (!timing?.previous?.length) return '';
+  const options = Array.from({length: timing.previous.length + 1}, (_, i) =>
+    `<option value="${i}" ${clockIndex === i ? 'selected' : ''}>计时段 ${i + 1}</option>`
+  );
+  const note = timing.truncated ? '仅保留最近 256 次命令。' : '';
+  return `<label>独立计时 <select id="commandClock">${options.join('')}</select></label>
+    <small>${note}各段独立计时，段间耗时未知。</small>`;
+}
+view.addEventListener('change', (event) => {
+  if (event.target.id !== 'commandClock') return;
+  clockIndex = Number(event.target.value);
+  wi = 0;
+  profile();
+});
 function hprofile(title) {
   const p = pf(),
     sim = p.source === 'simulated';
   return `<div class="line headline"><div><div class="ptitle"><h1>${title}</h1>${badge(sim ? '模拟时序 · 非实测' : '实测时序', sim ? 'gold' : 'teal')}</div>
  <div class="intro">${esc(p.label)} · ${p.spans.length} 个区间 · ${sim ? '仅演示计时方式，不作为性能证据' : '实测调用耗时 · 不代表设备推理性能'}</div></div>
- <div class="pselect"><button id="perfetto">导出 Chrome Trace ↓</button></div></div>`;
+ <div class="pselect">${commandClocks()}<button id="perfetto">导出 Chrome Trace ↓</button></div></div>`;
 }
 function pMetrics(items) {
   return (
@@ -851,10 +902,78 @@ view.addEventListener('pointermove', (e) => {
 });
 view.addEventListener('pointerleave', () => (el('ptip').hidden = true));
 
+function agentActivity() {
+  const report = currentCase().extensions.agent_trace;
+  const seconds = (s) => s == null ? '未知' : s.toFixed(2) + ' s';
+  const summary = Object.entries(report.overlap_by_scope).map(([scope, totals]) => {
+    const label = {process: '评测进程', measurement: '测量', box: 'Box'}[scope];
+    return stats([
+      [label, seconds(totals.experiment_seconds), '已配对的评测窗口'],
+      ['并行工作', seconds(totals.work_overlap_seconds), '多个执行者的重叠区间只计一次'],
+      ['仅等待', seconds(totals.wait_only_seconds), '排除同时发生的工作'],
+      ['未观测', seconds(totals.unobserved_seconds), '没有工作、等待或控制记录'],
+    ]);
+  }).join('');
+  const spans = report.spans.filter((s) => s.end && !s.excluded_reason);
+  const windows = [...report.experiments, ...spans];
+  let chart = '';
+  if (windows.length && !report.issues.clock_conflict) {
+    const start = Math.min(...windows.map((w) => Date.parse(w.start)));
+    const end = Math.max(...windows.map((w) => Date.parse(w.end)));
+    const pos = (t) => (100 * (Date.parse(t) - start)) / Math.max(1, end - start);
+    const lane = (label, color, rows) => {
+      if (!rows.length) return '';
+      const bars = rows.map((w) => {
+        const info = [w.work_id, w.attempt_id, w.stage, w.start, w.end].filter(Boolean).join(' · ');
+        return `<span class="phit" title="${esc(info)}" style="left:${pos(w.start)}%;width:${pos(w.end)-pos(w.start)}%;--tone:${color}"></span>`;
+      }).join('');
+      return `<div class="agentlane"><span>${label}</span><div class="ptrack">${bars}</div></div>`;
+    };
+    chart = [
+      lane('评测', '#3668a4', report.experiments),
+      lane('主 Agent', '#137970', spans.filter((w) => w.kind === 'work' && w.actor === 'main')),
+      lane('子 Agent', '#7954b6', spans.filter((w) => w.kind === 'work' && w.actor === 'subagent')),
+      lane('等待', '#ae721c', spans.filter((w) => w.kind === 'wait')),
+      lane('调度', '#728399', spans.filter((w) => w.kind === 'control')),
+      lane('并行工作', '#16844e', report.overlap_intervals),
+    ].join('');
+  }
+  const items = [...report.decisions, ...report.calls, ...report.artifacts, ...report.spans,
+    ...report.guidance].sort((a, b) => Date.parse(a.time || a.start) - Date.parse(b.time || b.start));
+  const rows = items.map((w) => {
+    const event = {decision: '决策', artifact: '产物', guidance: '提示'}[w.type] ||
+      (w.command ? '工具调用' : '活动');
+    const fields = [w.command, w.actor, w.kind, w.task, w.action, w.constraints?.research_scope,
+      w.constraints?.candidate_scope, w.reason, w.artifact_id,
+      w.outcome, w.status, w.excluded_reason, ...(w.suggestions || [])];
+    const detail = fields.filter(Boolean).join(' · ');
+    const stamp = new Date(w.time || w.start).toISOString().slice(11, 23);
+    const duration = w.end ? seconds((Date.parse(w.end) - Date.parse(w.start)) / 1000) : '—';
+    return '<tr>' + [stamp, event, w.work_id, detail, duration, w.attempt_id]
+      .map((s) => `<td>${esc(s)}</td>`).join('') + '</tr>';
+  });
+  const issues = Object.entries(report.issues).map(([k, n]) => esc(k) + ' × ' + esc(n));
+  const helpers = (report.delegations || []).map((d) => '<tr>' +
+    [d.work_id, d.task, d.observed_spans, d.accepted, d.discarded,
+      !d.reviewed_at ? '—' : d.reviewed_during_evaluation == null ? '未知' :
+        d.reviewed_during_evaluation ? '评测期间' : '评测窗口外']
+      .map((s) => '<td>' + esc(String(s)) + '</td>').join('') + '</tr>');
+  view.innerHTML = '<h1>Agent 活动</h1>' +
+    '<p>只统计有记录的区间。并行工作时长无法直接换算为节省的时间。</p>' +
+    (summary || '<p>没有完整评测窗口，无法计算重叠时长。</p>') +
+    (issues.length ? '<p>记录不完整 · ' + issues.join(' · ') + '</p>' : '') +
+    (chart ? '<section class="panel pframe">' + chart + '</section>' : '') +
+    (helpers.length ? '<h2>委派与产物去向</h2><p>仅汇总工作 ID 唯一的委派。次数为已记录值，采纳由主 Agent 标记。</p>' +
+      table(['工作 ID', '任务', '子 Agent 工作区间', '采纳产物', '放弃产物', '最近一次草稿预览'], helpers) : '') +
+    '<h2>决策、工具调用与产物</h2>' +
+    table(['时间 UTC', '类型', '工作 ID', '记录', '时长', '评测 ID'], rows);
+}
+
 function choose(i, desired) {
   subject = i;
   const t = currentCase();
   mode = t.attempts.length || !t.controls.length ? 'attempts' : 'controls';
+  clockIndex = commandTiming()?.previous?.length ?? 0;
   focus = wi = spPage = 0;
   scope = reqPhase = arm = 'all';
   spFocus = spGraph = null;
@@ -865,9 +984,11 @@ function choose(i, desired) {
     '  ·  ' +
     (t.search_path ? '有搜索记录' : '无搜索记录') +
     '  ·  ' +
-    (t.profile ? '有计时' : '无计时');
+    (t.profile ? '有计时' : commandTiming()?.state === 'invalid' ? '计时记录无效' : '无计时') +
+    (commandTiming()?.unverified_legacy ? ` · ${commandTiming().unverified_legacy} 条旧计时归属未核实，未计入本会话` : '');
   const available = {
     search: !!t.search_path,
+    activity: !!t.extensions?.agent_trace,
     profile: !!t.profile,
     requests: t.profile?.spans.some((s) => s.kind === 'request'),
     review: true,
@@ -905,7 +1026,7 @@ function show(p) {
   document
     .querySelectorAll('nav button')
     .forEach((b) => b.classList.toggle('on', b.dataset.page === page));
-  ({ review, sources, learning, profile, requests, search: renderSearchPath })[page]();
+  ({ review, sources, learning, profile, requests, activity: agentActivity, search: renderSearchPath })[page]();
 }
 document.addEventListener('click', (e) => {
   const n = e.target.closest('[data-page],[data-mode],[data-index],[data-open],[data-attempt]');
