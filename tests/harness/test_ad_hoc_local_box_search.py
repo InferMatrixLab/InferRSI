@@ -3304,3 +3304,279 @@ def test_pd_resident_screen_candidates_reuses_and_reconciles_multi_device_leases
     for dev in devs:
         with rec_lease.acquire(dev):
             pass
+
+
+def _make_native_stage_search(*, metrics_initial: float | None = 10.0):
+    import time
+    from types import SimpleNamespace
+
+    identity = SimpleNamespace(activation_id="act-dwv-1", generation=1)
+    search = NativeVllmBoxSearch.__new__(NativeVllmBoxSearch)
+    search.formal = False
+    search._stage_identity = identity
+    search.box = SimpleNamespace(identity=identity, isolated=False, transaction_recorder=None)
+    search.process = SimpleNamespace(poll=lambda: None)
+    search.owner = {"domain_empty": False}
+    search.require_owner = lambda: None
+    search._witness_instrumentation_disabled = False
+    search._active_profile_stage_id = None
+    search._drain_window_failed_for = None
+    search._open_drain_stage = None
+    search.profile = SimpleNamespace(
+        warmup_requests=1,
+        is_compound=False,
+        rebuild=(),
+        sizes=None,
+        release_old=False,
+    )
+    search.settings = {"scenarios": [{"requests": 2}], "quality": {"samples": 1}}
+    search._timeout = 5.0
+    search.end = time.monotonic() + 30.0
+    search._current_evidence = {"drain_window_verification": {"verified": False, "stages": []}}
+
+    state = {
+        "paused": False,
+        "metrics": metrics_initial,
+        "active": None,
+        "counts": {},
+    }
+
+    def fake_begin(stage_id: str) -> bool:
+        state["active"] = stage_id
+        state["counts"][stage_id] = 0
+        return True
+
+    def fake_finish(stage_id: str, _deadline=None) -> int | None:
+        if state["active"] == stage_id:
+            state["active"] = None
+        return state["counts"].pop(stage_id, None)
+
+    search._lab = SimpleNamespace(
+        isolated=False,
+        profiler_active=False,
+        is_paused=lambda _deadline: state["paused"],
+        request_success_total=lambda _deadline: state["metrics"],
+        begin_inference_stage=fake_begin,
+        finish_inference_stage=fake_finish,
+    )
+    return search, state
+
+
+def test_native_box_search_drain_verification_all_verified_stages_succeeds():
+    """Verify drain_window_verification becomes True when every stage completes cleanly."""
+    import time
+
+    search, state = _make_native_stage_search()
+    dwv = search._current_evidence["drain_window_verification"]
+    assert dwv["verified"] is False
+    assert dwv["stages"] == []
+
+    scope_warmup = search.begin_stage("warmup", time.monotonic() + 10.0)
+    assert dwv["verified"] is False
+    state["counts"][scope_warmup[0]] = 1
+    state["metrics"] = 11.0
+    search.finish_stage(scope_warmup, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv["verified"] is True
+    assert [stage["verified"] for stage in dwv["stages"]] == [True]
+
+    scope_measure = search.begin_stage("measure-a", time.monotonic() + 10.0)
+    assert dwv["verified"] is False
+    state["counts"][scope_measure[0]] = 2
+    state["metrics"] = 13.0
+    search.finish_stage(scope_measure, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv["verified"] is True
+    assert [stage["verified"] for stage in dwv["stages"]] == [True, True]
+
+    scope_quality = search.begin_stage("quality-a", time.monotonic() + 10.0)
+    assert dwv["verified"] is False
+    state["counts"][scope_quality[0]] = 1
+    state["metrics"] = 14.0
+    search.finish_stage(scope_quality, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv["verified"] is True
+    assert [stage["verified"] for stage in dwv["stages"]] == [True, True, True]
+
+    assert search.begin_stage("stop", time.monotonic() + 10.0) is None
+    search.finish_stage(None, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv["verified"] is True
+
+
+def test_native_box_search_drain_verification_candidate_failure_persists_across_later_success():
+    """Keep top-level verified False after warmup -> candidate_failure -> later success."""
+    import time
+
+    search, state = _make_native_stage_search()
+    dwv = search._current_evidence["drain_window_verification"]
+
+    scope_warmup = search.begin_stage("warmup", time.monotonic() + 10.0)
+    state["counts"][scope_warmup[0]] = 1
+    state["metrics"] = 11.0
+    search.finish_stage(scope_warmup, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv["verified"] is True
+
+    scope_fail = search.begin_stage("quality-a", time.monotonic() + 10.0)
+    assert dwv["verified"] is False
+    defn_fail: dict = {}
+    search.finish_stage(
+        scope_fail, {"status": "candidate_failure"}, time.monotonic() + 10.0, defn_fail
+    )
+    assert defn_fail["box_request_audit"]["verified"] is False
+    assert dwv["verified"] is False
+    assert [stage["verified"] for stage in dwv["stages"]] == [True, False]
+
+    scope_after = search.begin_stage("measure-after", time.monotonic() + 10.0)
+    state["counts"][scope_after[0]] = 2
+    state["metrics"] = 13.0
+    defn_after: dict = {}
+    search.finish_stage(scope_after, {"status": "completed"}, time.monotonic() + 10.0, defn_after)
+    assert defn_after["box_request_audit"]["verified"] is True
+    assert [stage["verified"] for stage in dwv["stages"]] == [True, False, True]
+    assert dwv["verified"] is False
+
+
+def test_native_box_search_drain_verification_exception_paths_persist_across_later_success():
+    """Keep verified False after finish_stage/begin_stage BoxSearchError or abandoned stage."""
+    import time
+
+    from inferrsi.harness.executor.serving.box_search import BoxSearchError
+
+    search, state = _make_native_stage_search()
+    dwv = search._current_evidence["drain_window_verification"]
+
+    scope_warmup = search.begin_stage("warmup", time.monotonic() + 10.0)
+    state["counts"][scope_warmup[0]] = 1
+    state["metrics"] = 11.0
+    search.finish_stage(scope_warmup, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv["verified"] is True
+
+    scope_short = search.begin_stage("measure-short", time.monotonic() + 10.0)
+    state["counts"][scope_short[0]] = 1
+    state["metrics"] = 13.0
+    with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+        search.finish_stage(scope_short, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv["verified"] is False
+    assert [stage["verified"] for stage in dwv["stages"]] == [True]
+
+    scope_after = search.begin_stage("measure-after", time.monotonic() + 10.0)
+    state["counts"][scope_after[0]] = 2
+    state["metrics"] = 15.0
+    defn_after: dict = {}
+    search.finish_stage(scope_after, {"status": "completed"}, time.monotonic() + 10.0, defn_after)
+    assert defn_after["box_request_audit"]["verified"] is True
+    assert [stage["verified"] for stage in dwv["stages"]] == [True, True]
+    assert dwv["verified"] is False
+
+    search_begin_err, state_begin_err = _make_native_stage_search()
+    dwv_begin_err = search_begin_err._current_evidence["drain_window_verification"]
+    scope_w = search_begin_err.begin_stage("warmup", time.monotonic() + 10.0)
+    state_begin_err["counts"][scope_w[0]] = 1
+    state_begin_err["metrics"] = 11.0
+    search_begin_err.finish_stage(scope_w, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv_begin_err["verified"] is True
+
+    state_begin_err["paused"] = True
+    with pytest.raises(BoxSearchError, match="unexpectedly paused before stage"):
+        search_begin_err.begin_stage("measure-paused", time.monotonic() + 10.0)
+    assert dwv_begin_err["verified"] is False
+
+    state_begin_err["paused"] = False
+    scope_recovery = search_begin_err.begin_stage("measure-recovery", time.monotonic() + 10.0)
+    state_begin_err["counts"][scope_recovery[0]] = 2
+    state_begin_err["metrics"] = 13.0
+    search_begin_err.finish_stage(
+        scope_recovery, {"status": "completed"}, time.monotonic() + 10.0, {}
+    )
+    assert [stage["verified"] for stage in dwv_begin_err["stages"]] == [True, True]
+    assert dwv_begin_err["verified"] is False
+
+    search_abandoned, state_abandoned = _make_native_stage_search()
+    dwv_abandoned = search_abandoned._current_evidence["drain_window_verification"]
+    scope_w2 = search_abandoned.begin_stage("warmup", time.monotonic() + 10.0)
+    state_abandoned["counts"][scope_w2[0]] = 1
+    state_abandoned["metrics"] = 11.0
+    search_abandoned.finish_stage(scope_w2, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv_abandoned["verified"] is True
+
+    search_abandoned.begin_stage("measure-abandoned", time.monotonic() + 10.0)
+    assert dwv_abandoned["verified"] is False
+
+    scope_later = search_abandoned.begin_stage("measure-later", time.monotonic() + 10.0)
+    state_abandoned["counts"][scope_later[0]] = 2
+    state_abandoned["metrics"] = 13.0
+    search_abandoned.finish_stage(scope_later, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert [stage["verified"] for stage in dwv_abandoned["stages"]] == [True, True]
+    assert dwv_abandoned["verified"] is False
+
+
+def test_native_box_search_drain_verification_resets_on_fresh_attempt():
+    """Verify a fresh attempt clears prior drain failure state across open() and new evidence."""
+    import time
+
+    from inferrsi.harness.executor.serving.box_search import BoxSearchError
+
+    search, state = _make_native_stage_search()
+    dwv_attempt_1 = search._current_evidence["drain_window_verification"]
+
+    scope_w1 = search.begin_stage("warmup", time.monotonic() + 10.0)
+    state["counts"][scope_w1[0]] = 1
+    state["metrics"] = 11.0
+    search.finish_stage(scope_w1, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv_attempt_1["verified"] is True
+
+    scope_bad = search.begin_stage("measure-bad", time.monotonic() + 10.0)
+    state["counts"][scope_bad[0]] = 0
+    with pytest.raises(BoxSearchError, match="incomplete native HTTP Box stage request count"):
+        search.finish_stage(scope_bad, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv_attempt_1["verified"] is False
+
+    def fake_activate(workspace, expected, pending, evidence, started, **install_kwargs):
+        evidence["check"] = {"transaction_id": "tx-attempt-2"}
+        search._current_evidence = evidence
+
+    search._activate = fake_activate
+    evidence_attempt_2: dict = {}
+    search.open(
+        Path("."),
+        [],
+        {},
+        {"revision": "rev-2"},
+        {"attempt_id": "att-2", "role": "candidate"},
+        time.monotonic() + 30.0,
+        lambda: True,
+        evidence_attempt_2,
+        on_launch_rejected=lambda: None,
+    )
+    dwv_attempt_2 = evidence_attempt_2["drain_window_verification"]
+    assert dwv_attempt_2["verified"] is False
+    assert dwv_attempt_2["stages"] == []
+
+    scope_w2 = search.begin_stage("warmup", time.monotonic() + 10.0)
+    state["counts"][scope_w2[0]] = 1
+    state["metrics"] = 12.0
+    search.finish_stage(scope_w2, {"status": "completed"}, time.monotonic() + 10.0, {})
+    scope_m2 = search.begin_stage("measure-a", time.monotonic() + 10.0)
+    state["counts"][scope_m2[0]] = 2
+    state["metrics"] = 14.0
+    search.finish_stage(scope_m2, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv_attempt_2["verified"] is True
+    assert [stage["verified"] for stage in dwv_attempt_2["stages"]] == [True, True]
+    assert dwv_attempt_1["verified"] is False
+
+    scope_fail2 = search.begin_stage("quality-a", time.monotonic() + 10.0)
+    search.finish_stage(scope_fail2, {"status": "candidate_failure"}, time.monotonic() + 10.0, {})
+    assert dwv_attempt_2["verified"] is False
+
+    evidence_attempt_3 = {"drain_window_verification": {"verified": False, "stages": []}}
+    search._current_evidence = evidence_attempt_3
+    dwv_attempt_3 = evidence_attempt_3["drain_window_verification"]
+    scope_w3 = search.begin_stage("warmup", time.monotonic() + 10.0)
+    state["counts"][scope_w3[0]] = 1
+    state["metrics"] = 15.0
+    search.finish_stage(scope_w3, {"status": "completed"}, time.monotonic() + 10.0, {})
+    scope_m3 = search.begin_stage("measure-a", time.monotonic() + 10.0)
+    state["counts"][scope_m3[0]] = 2
+    state["metrics"] = 17.0
+    search.finish_stage(scope_m3, {"status": "completed"}, time.monotonic() + 10.0, {})
+    assert dwv_attempt_3["verified"] is True
+    assert [stage["verified"] for stage in dwv_attempt_3["stages"]] == [True, True]
+    assert dwv_attempt_2["verified"] is False
+
