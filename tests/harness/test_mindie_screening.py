@@ -216,6 +216,22 @@ def test_unnamed_profile_rejects_conflicting_launch(task, tmp_path, args):
     (1, 1, False, {"data_parallel_size": 1, "data-parallel-size": 2}, [], False),
     (1, 1, False, {"pipeline_parallel-size": 2}, [], False),
     (1, 1, True, {"max-model-len": 4096}, ["-ep"], True),
+    (1, 1, False, {"served_model_name": ["example", "--enable-expert-parallel"]}, [], False),
+    (1, 1, False, {"served_model_name": ("example", "-ep")}, [], False),
+    (1, 1, False, {"disable_log_stats": "--enable-expert-parallel"}, [], False),
+    (1, 1, False, {"served_model_name=example": "--enable_expert_parallel"}, [], False),
+    (1, 1, False, {"served_model_name": ["example", "-tp", "2"]}, [], False),
+    (1, 1, False, {"served_model_name": ["example", "--data_parallel_size=2"]}, [], False),
+    (1, 1, False, {"served_model_name": ["example", "-pp=2"]}, [], False),
+    (1, 1, True, {"enable_expert_parallel": True,
+                  "served_model_name": ["example", "--no-enable-expert-parallel"]}, [], False),
+    (1, 1, False, {"served_model_name": ["example", "example-v2"]}, [], True),
+    (1, 1, False, {"served_model_name": ("example", "alias--enable-expert-parallel"),
+                   "seed": -1, "additional_config": {"name": "-ep"}}, [], True),
+    (1, 1, False, {"served_model_name": "example --enable-expert-parallel"}, [], True),
+    (1, 1, True, {"served_model_name": ["example", "alias"]}, ["--enable_expert_parallel"], True),
+    (1, 1, False, {"enable_expert_parallel": True, "served_model_name": ["example", "alias"]},
+     ["--no-enable-expert-parallel"], True),
 ])
 def test_native_box_s1_launch(task, tmp_path, monkeypatch, tp, dp, expert, engine, args, matches):
     from inferrsi.box.repos.vllm_ascend.config import VllmAscendConfig
@@ -258,7 +274,6 @@ def test_native_box_s1_launch(task, tmp_path, monkeypatch, tp, dp, expert, engin
     plan["box_round"] = {
         "adapter": adapter, "native_tensor_parallel_size": engine.get("tensor_parallel_size", 1),
     }
-    # Only the frozen adapter supplies the native command, even if settings disagree.
     settings["box_adapter"] = {"native_serve": {"engine_args": {"data_parallel_size": dp}}}
     pending["kind"] = "round"
     admission = {"l1_plan": {"matched_buckets": ["R2_scheduler"]}}
@@ -282,6 +297,14 @@ def test_native_box_s1_launch(task, tmp_path, monkeypatch, tp, dp, expert, engin
     {"engine_args": {"tensor_parallel_size": 1, "tensor-parallel-size": 1}},
     {"engine_args": {"data_parallel_size=2": True}},
     {"engine_args": {"no_enable_expert_parallel": True}},
+    {"engine_args": {"served_model_name": "--enable-expert-parallel"}},
+    {"engine_args": {"served_model_name": ["example", "--enable-expert-paral"]}},
+    {"engine_args": {"served_model_name": ["example", "--config", "extra.yaml"]}},
+    {"engine_args": {"served_model_name": ["example", "--enable-expert-parallel"]},
+     "serve_args": ["--no-enable-expert-parallel"]},
+    {"engine_args": {"enable_expert_paral": True}},
+    {"engine_args": {"disable_expert_parallel": True}},
+    {"serve_args": ["--enable-expert-paral"]},
     {"engine_args": []}, {"serve_args": ["-tp", "bad"]}, {"pd": {}},
 ])
 def test_invalid_native_box_s1_launch(task, native):
@@ -292,22 +315,40 @@ def test_invalid_native_box_s1_launch(task, native):
         prepare.prepare(settings, case, cached=policy)
 
 
-@pytest.mark.parametrize("expert,changed", [(False, False), (True, False), (True, True)])
-def test_native_box_s1_registered_profile(task, tmp_path, monkeypatch, expert, changed):
+@pytest.mark.parametrize("flags,expert", [
+    (["-ep", "--disable-expert-parallel"], False),
+    (["--disable_expert_parallel", "-ep"], True),
+    (["--served-model-name", "_ep", "__enable_expert_parallel"], False),
+])
+def test_native_box_s1_trailing_args(task, flags, expert):
+    plan, _, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["box_adapter"] = {"native_serve": {"serve_args": flags}}
+    settings["conditions"]["effective_config"]["enable_expert_parallel"] = expert
+    assert prepare.prepare(settings, case)["identity"]["expert_parallel"] is expert
+
+
+@pytest.mark.parametrize("engine,changed,matches", [
+    ({"enable_expert_parallel": False}, False, True),
+    ({"enable_expert_parallel": True}, False, False),
+    ({"enable_expert_parallel": True}, True, False),
+    ({"served_model_name": ["example", "--enable-expert-parallel"]}, False, False),
+    ({"served_model_name": ["example", "alias"]}, False, True),
+])
+def test_native_box_s1_registered_profile(task, tmp_path, monkeypatch, engine, changed, matches):
     from inferrsi.harness.records import service_io
 
     plan, pending, policy, case = task
     settings = plan["evaluation_settings"]
     case.pop("history")
     settings["mindie_screening"] = prepare.prepare(settings, case)
-    engine = {"enable_expert_parallel": expert}
     profile = {"round_qualification": "fixture", "native_serve": {"engine_args": engine}}
     plan["box_round"] = {
         "registration": service_io.box_profile_registration(profile),
         "native_tensor_parallel_size": 1,
     }
     if changed:
-        engine.clear()  # A matching but unverified replacement must not enable S1.
+        engine.clear()
     path = tmp_path / service_io.ROUND_PROFILE_PATH
     path.parent.mkdir()
     path.write_text(json.dumps(profile))
@@ -316,7 +357,7 @@ def test_native_box_s1_registered_profile(task, tmp_path, monkeypatch, expert, c
     screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 100, 20)
     screening.begin(tmp_path, plan, pending, ["R1_kernel"], box=True)
     result = read(tmp_path, "s1")["s1"]
-    if expert or changed:
+    if not matches:
         worker.assert_not_called()
         assert result == {"status": "skipped", "reason": "deployment_changed"}
     else:

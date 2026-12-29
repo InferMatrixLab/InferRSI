@@ -78,8 +78,13 @@ For native Box, preparation and cache reuse also check the adapter's
 `tensor_parallel_size`, `data_parallel_size`, `pipeline_parallel_size` and
 `enable_expert_parallel` in `engine_args`. S1 rejects aliases even when their
 values agree because the launcher can emit duplicate flags alongside its defaults.
-A native round checks the frozen adapter or registered profile again. An alias
-or a mismatch in TP, DP, PP or EP skips S1 with `deployment_changed`.
+Multiple served model names are valid. The launcher passes each name as a
+separate argument, so S1 rejects scalar or list values that introduce parallel
+flags, even if a later argument reverses them. In `serve_args`, use full
+option names or the explicit short forms `-tp`, `-dp`, `-pp` and `-ep`.
+S1 cannot verify abbreviated parallel flags or settings loaded via `--config`.
+A native round checks the frozen adapter or registered profile again. An ambiguous
+launch or a mismatch in TP, DP, PP or EP skips S1 with `deployment_changed`.
 
 Without a named profile, use `tensor_parallel_size`, `data_parallel_size`
 and `enable_expert_parallel` in `conditions.effective_config`. The defaults

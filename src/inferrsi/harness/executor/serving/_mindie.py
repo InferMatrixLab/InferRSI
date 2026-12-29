@@ -94,7 +94,6 @@ def is_baseline(plan, pending):
 
 
 def _compatible(root, conditions, identity, box_round):
-    # Use the launch frozen by intake, not a possibly inactive settings.box_adapter.
     frozen = box_round or {}
     adapter = frozen.get("adapter")
     if "pd_ranks" in frozen:
