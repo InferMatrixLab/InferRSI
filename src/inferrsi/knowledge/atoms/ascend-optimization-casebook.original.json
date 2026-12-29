@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/casebooks/ascend/ascend-optimization-casebook/SKILL.md",
-        "sha256": "b1ffddd0784743840606c151e7cf23f6eb5466e90f93f6d91214fded73c0be4a"
+        "sha256": "4243b71c4615eef6d4e1e65e3a373a4df6e072b57a57d951ea2f3ea57d82fd87"
       },
       {
         "type": "unknown",
@@ -52,9 +52,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/casebooks/ascend/ascend-optimization-casebook/SKILL.md",
         "byte_range": [
           0,
-          11126
+          11165
         ],
-        "sha256": "b1ffddd0784743840606c151e7cf23f6eb5466e90f93f6d91214fded73c0be4a"
+        "sha256": "4243b71c4615eef6d4e1e65e3a373a4df6e072b57a57d951ea2f3ea57d82fd87"
       }
     }
   },
@@ -87,9 +87,9 @@
       "layer": "L2",
       "byte_range": [
         2457,
-        11126
+        11165
       ],
-      "sha256": "44defa3c30609f25afe1aa5077c9f81a080cb5f202490f767349853957243a5b"
+      "sha256": "c4d02e98da1491bbf2d2fc659d3c2b82e6eb3694c625fe552f83b0033faf0cfb"
     }
   }
 }

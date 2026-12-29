@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-ascend/SKILL.md",
         "sha256": "c8d829d6c4536f269ce2c4c816fb475faba0bb6c33c2782ce4d90ae6f7156e74"
       },
@@ -239,66 +239,66 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:vllm-ascend.original.navigation",
-          "revision": "sha256:db5cf48c22c4b327207b141162632edaeee0d8e3410eac3874e1b05c3bfc0b15"
+          "revision": "sha256:539f24129b2698ce98e500fba0fd8d60f2ef71584a77fcec68080f80fd1240be"
         },
         "decision": {
           "ref": "checkout:vllm-ascend.original.decision",
-          "revision": "sha256:bc33d3be6ec8c364f09f22eaa903a2f337c25f1a4f02a4e4bd93280655724a6f"
+          "revision": "sha256:ccf986bc46afbbcb9ba31af45c0bd93a3c2a30c15febc642f76ee8c74fd67aba"
         },
         "procedure": {
           "ref": "checkout:vllm-ascend.original.procedure",
-          "revision": "sha256:d146474159f7d99dedce47c85eec17e7d90bdf57b03acecd87b4ff747a279ebb",
+          "revision": "sha256:1f6404f16dfe6a2c4b08ad31327b4f7ad48080fb69a13398a741a72e660dff08",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:vllm-ascend.original",
-          "revision": "sha256:7093dfee9eb5c3f9ec48e1297f02dc4fc58aec87e2a3e736799b6b986b0ecd23"
+          "revision": "sha256:5bec420010c182ed113c59b5e674dca65c5f77df31773b36e8b097436daa125b"
         },
         "references-communication-config": {
           "ref": "checkout:vllm-ascend.references-communication-config",
-          "revision": "sha256:690705b7b6e2e4af8a4d1aafb4b77e2260a98a79504d4aabcd09e673171a8c26"
+          "revision": "sha256:32c750114f9473e16af8d0ebe03525cea83753f8574f6c3b49d2cefe6eba5199"
         },
         "references-deepseek-v4-evolution": {
           "ref": "checkout:vllm-ascend.references-deepseek-v4-evolution",
-          "revision": "sha256:a46ed99cff6fafcf83dfafc55220bc6bb2cd1b6a7fb170c7f513e76e07d0c2fc"
+          "revision": "sha256:48a3224f1631cce205072a85cccb963ff00516c5c3111ae042d5013a42e5e37f"
         },
         "references-dspark-pd": {
           "ref": "checkout:vllm-ascend.references-dspark-pd",
-          "revision": "sha256:62b23e54e5c964f1f9f46a68b9897b0e5f0afe7f0d11eb8a48113825a5ac8756"
+          "revision": "sha256:18b46fb2578d86388014f2bbfbcaa05fbaa8d6f243875d162bc351c9401ad3f6"
         },
         "references-fused-operators": {
           "ref": "checkout:vllm-ascend.references-fused-operators",
-          "revision": "sha256:b8b218ed1cad53000e8812066828737732ec5758565e0b62aa3484a423287510"
+          "revision": "sha256:f399fab309cf0db0b2bff4e6696877928c0e0b881cebe750e702b862df3b09de"
         },
         "references-history-reviewed": {
           "ref": "checkout:vllm-ascend.references-history-reviewed",
-          "revision": "sha256:77ed1ecdd78071879bc6e1b2c86e0ff698b1a387eed0a4f6dd7141b0cc7535c3"
+          "revision": "sha256:3d58b145a0d14e86bc3d5b3ded7fb75de5ae3dcf36518d306bc357d131391d0b"
         },
         "references-history-scope": {
           "ref": "checkout:vllm-ascend.references-history-scope",
-          "revision": "sha256:35a6526845b3ab1256d78f3b1c00c330b62487946584ccefff37f112bdb3212c"
+          "revision": "sha256:98d801773f27ef73f7c075a9bd71cf8d07f01e54b941619a5e348f06b7e8e57b"
         },
         "references-minimax-cache": {
           "ref": "checkout:vllm-ascend.references-minimax-cache",
-          "revision": "sha256:ae32163af8ab60937e3918b3ed60e5b17911843232975916fa901d47b731ea9a"
+          "revision": "sha256:169c90a17caec0eaf6f1eda29a5d2e84f306f91bcec3aca90f3ab74fce492d20"
         },
         "references-model-performance": {
           "ref": "checkout:vllm-ascend.references-model-performance",
-          "revision": "sha256:27521826bef8d378f3c75ec396fac7b2df0a3968489a198272a09a5d23e28393"
+          "revision": "sha256:77470a42afe1673317f5afb7496ca93a86ad838553854462a4887c6551b6e6dd"
         },
         "references-plugin-registration": {
           "ref": "checkout:vllm-ascend.references-plugin-registration",
-          "revision": "sha256:03792abf0fcd681efcd0d71c40ad72e7d1990e9e5494fc85991dc13c623a6f83"
+          "revision": "sha256:13e968090c3da6223b7c6a78ace347e4dbbbca2b601c7af5e1a28c04a3103bb3"
         },
         "references-sources": {
           "ref": "checkout:vllm-ascend.references-sources",
-          "revision": "sha256:9d87469933e79a9476c2941a683135370e00ec6496322d48a31f85e2ce4aaa93"
+          "revision": "sha256:c7867b3da80579b2b0f411e74525b8afe736062316872fef567a6cf307f7f30a"
         },
         "scripts-screen-history": {
           "ref": "checkout:vllm-ascend.scripts-screen-history",
-          "revision": "sha256:0630fd077b75ce985486de682309b847c464a28df6ca4141e1af646fcd9555c1"
+          "revision": "sha256:17f587a3b40e952378d332c84efe0790544110a74d15ea7c727bf4bf31732678"
         }
       },
       "routes": {

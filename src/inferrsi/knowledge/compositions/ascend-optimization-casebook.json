@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/casebooks/ascend/ascend-optimization-casebook/SKILL.md",
-        "sha256": "b1ffddd0784743840606c151e7cf23f6eb5466e90f93f6d91214fded73c0be4a"
+        "sha256": "4243b71c4615eef6d4e1e65e3a373a4df6e072b57a57d951ea2f3ea57d82fd87"
       },
       {
         "type": "unknown",
@@ -52,22 +52,22 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:ascend-optimization-casebook.original.navigation",
-          "revision": "sha256:6d24d9c38c2adffd33c93f5118eae2f94abf436217b587fa29b9994aa7fc5051"
+          "revision": "sha256:c12b8b5fa20a5ce8017caabf373a0182a8e39c12219ed3ed2632f656f92a289a"
         },
         "decision": {
           "ref": "checkout:ascend-optimization-casebook.original.decision",
-          "revision": "sha256:c5857a8c9d43981fd3ebcae3c1016b3773acb7b7f73e98ec985247c218f054fd"
+          "revision": "sha256:5cf2600a3bef4c1cf6f86b2cfa1bc6933f91dc29aa6c35997016fd1b358e62a5"
         },
         "procedure": {
           "ref": "checkout:ascend-optimization-casebook.original.procedure",
-          "revision": "sha256:26d7227a10243ef3a924ad7ebb95e916ad3cdf2bd1fe5a65bfbed7eb0cda41d7",
+          "revision": "sha256:f3d2a17711eb9d43bbb3f3db6504058d1a42c8984278256daddb51ab2ba62356",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:ascend-optimization-casebook.original",
-          "revision": "sha256:b65b38493d60535d7329a37e293ccb37b58f657a6dd48141b3c38439c6185432"
+          "revision": "sha256:69fc16883f9f87b44d3aee9df1bb641d16bd226e76e2138b2ca1ac41672e314b"
         }
       },
       "routes": {

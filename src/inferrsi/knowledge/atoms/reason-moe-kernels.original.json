@@ -119,9 +119,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "363c551f4922444c328b2bf4c4805b27dadd5873",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-moe-kernels/SKILL.md",
-        "sha256": "b86fd38ceaf133a169a21d3547c0ba7ed4eecadb28437dcd48668263c60902c9"
+        "sha256": "f60117c120d206cdcd33752c88498e7162cede5929567c727075977643193227"
       },
       {
         "type": "git",
@@ -209,9 +209,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-moe-kernels/SKILL.md",
         "byte_range": [
           0,
-          17733
+          17962
         ],
-        "sha256": "b86fd38ceaf133a169a21d3547c0ba7ed4eecadb28437dcd48668263c60902c9"
+        "sha256": "f60117c120d206cdcd33752c88498e7162cede5929567c727075977643193227"
       }
     }
   },
@@ -235,18 +235,18 @@
       "layer": "L1",
       "byte_range": [
         0,
-        11254
+        11296
       ],
-      "sha256": "8dded8a4d83e7b8e3d6fb4cd951c69066a0a01a5d0dabaff43469ecf4d54b7bf"
+      "sha256": "76bea1d44675b618c8cf0516d0ac04d4b9d7407a0d655d046a624231a2ef41a3"
     },
     "procedure": {
       "skill_section": "procedure",
       "layer": "L2",
       "byte_range": [
-        11254,
-        17733
+        11296,
+        17962
       ],
-      "sha256": "c29b8599fdef0d97fc0b7a4cb4fa026a12480bd81fc9e094a27baf7fbf3d6540"
+      "sha256": "5c7d20cc3145356b3063050eafcde67c43aa234090597d0175ddb96a24ff2988"
     }
   }
 }
