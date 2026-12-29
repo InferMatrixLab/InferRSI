@@ -25,22 +25,34 @@ def _dtype(value, default=None):
     return {"float32": "fp32", "float16": "fp16", "bfloat16": "bf16"}.get(name, name)
 
 
-def parallelism(config):
+def _launch(args):
+    if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+        raise ValueError("Expected a list of launch arguments")
+    return launch_parallelism(args)
+
+
+def parallelism(config, *, adapter=None):
     profile = config.get("hardware_profile", {})
     if not isinstance(profile, dict) or "prefill" in profile or "decode" in profile:
         return None
     parallel = profile.get("parallelism", {})
     if not isinstance(parallel, dict):
         return None
-    launch = None
-    if "serve_args" in profile:
-        args = profile["serve_args"]
-        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
-            return None
-        try:
-            launch = launch_parallelism(args)
-        except ValueError:
-            return None
+    launches = []
+    native = adapter.get("native_serve") if isinstance(adapter, dict) else None
+    try:
+        if "serve_args" in profile:
+            launches.append(_launch(profile["serve_args"]))
+        if native is not None:
+            if not isinstance(native, dict) or "pd" in native:
+                return None
+            engine = native.get("engine_args", {})
+            if not isinstance(engine, dict):
+                return None
+            # Native Box appends serve_args after the engine flags.
+            launches.append({**engine, **_launch(native.get("serve_args", []))})
+    except ValueError:
+        return None
     result = {}
     for key, field, default in (
         ("tp", "tensor_parallel_size", 1), ("dp", "data_parallel_size", 1),
@@ -49,7 +61,7 @@ def parallelism(config):
         value = parallel.get(key, config.get(field, default))
         if (type(value) is not type(default) or (key != "expert_parallel" and value < 1)
                 or not same_json(config.get(field, value), value)
-                or (launch is not None and launch.get(field, default) != value)):
+                or any(not same_json(launch.get(field, default), value) for launch in launches)):
             return None
         result[key] = value
     devices = profile.get("devices", result["tp"] * result["dp"])
@@ -58,11 +70,11 @@ def parallelism(config):
     return result
 
 
-def _deployment(conditions, identity):
+def _deployment(conditions, identity, *, adapter=None):
     config = conditions["effective_config"]
     expected = {"tp": identity["tp"], "dp": identity.get("dp", 1),
                 "expert_parallel": identity.get("expert_parallel", False)}
-    if not same_json(parallelism(config), expected):
+    if not same_json(parallelism(config, adapter=adapter), expected):
         return None
     profile = config.get("hardware_profile", {})
     runtime = conditions["runtime"].casefold()
@@ -92,8 +104,8 @@ def _deployment(conditions, identity):
     return method, precision, kv
 
 
-def compatible(conditions, identity):
-    return _deployment(conditions, identity) is not None
+def compatible(conditions, identity, *, adapter=None):
+    return _deployment(conditions, identity, adapter=adapter) is not None
 
 
 def resolve(sim, identity):

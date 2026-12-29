@@ -73,6 +73,10 @@ same SDK identifier.
 When a profile includes `serve_args`, its effective launch settings must
 match the declared parallelism, even for unnamed profiles. Omitted size
 flags default to 1 and omitted EP defaults to off.
+For native Box, preparation and cache reuse also check the adapter's
+`native_serve.engine_args` with its trailing `serve_args` overrides. A
+native round checks the frozen adapter or registered profile again. If
+TP, DP, PP or EP differs, S1 skips the prediction with `deployment_changed`.
 
 Without a named profile, use `tensor_parallel_size`, `data_parallel_size`
 and `enable_expert_parallel` in `conditions.effective_config`. The defaults

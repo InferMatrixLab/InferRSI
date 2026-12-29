@@ -71,7 +71,7 @@ def prepare(settings, case, *, report=None, cached=None):
     cpu = time.process_time()
     conditions = settings["conditions"]
     config = conditions["effective_config"]
-    parallel = _mindie_sim.parallelism(config)
+    parallel = _mindie_sim.parallelism(config, adapter=settings.get("box_adapter"))
     if not parallel or any(not same_json(case.get(k, v), v) for k, v in parallel.items()):
         raise ValueError("Invalid or mismatched MindIE parallel deployment")
     target = dict(model=case["model"], sku=case["sku"], **parallel)

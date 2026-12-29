@@ -200,6 +200,119 @@ def test_unnamed_profile_rejects_conflicting_launch(task, tmp_path, args):
     assert read(tmp_path, "s1")["s1"] == {"status": "skipped", "reason": "deployment_changed"}
 
 
+@pytest.mark.parametrize("tp,dp,expert,engine,args,matches", [
+    (1, 2, False, {"tensor_parallel_size": 2, "data_parallel_size": 1}, [], False),
+    (2, 1, False, {"tensor_parallel_size": 2, "data_parallel_size": 1}, [], True),
+    (2, 1, True, {"tensor_parallel_size": 2}, [], False),
+    (2, 1, True, {"tensor_parallel_size": 2, "enable_expert_parallel": True}, [], True),
+    (1, 1, False, {}, ["-ep"], False),
+    (1, 1, False, {"enable_expert_parallel": True}, ["--no-enable-expert-parallel"], True),
+    (1, 1, False, {}, [], True),
+    (1, 2, False, {}, [], False),
+])
+def test_native_box_s1_launch(task, tmp_path, monkeypatch, tp, dp, expert, engine, args, matches):
+    from inferrsi.harness.evaluator import _l1_timing
+
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    conditions = settings["conditions"]
+    conditions.update(topology="single-service", id="task", workload="decode", timing_scope="e2e")
+    conditions["effective_config"]["hardware_profile"] = {
+        "devices": tp * dp, "parallelism": {"tp": tp, "dp": dp, "pp": 1, "expert_parallel": expert},
+        "serve_args": ["-tp", str(tp), "-dp", str(dp)] + (["-ep"] if expert else []),
+    }
+    case["tp"] = tp
+    policy = settings["mindie_screening"] = json.loads(json.dumps(prepare.prepare(settings, case)))
+    adapter = settings["box_adapter"] = {"native_serve": {
+        "backend": "vllm_ascend", "engine_args": engine, "serve_args": args,
+    }}
+    _plan.validate_service_conditions(conditions, adapter=adapter)
+    _plan.validate_mindie(settings)
+    predict = Mock(wraps=prepare.predict)
+    monkeypatch.setattr(prepare, "predict", predict)
+    for cached in (None, policy):
+        if matches:
+            assert prepare.prepare(settings, case, cached=cached)["table"] == policy["table"]
+        else:
+            with pytest.raises(ValueError, match="parallel"):
+                prepare.prepare(settings, case, cached=cached)
+    assert predict.call_count == (1 if matches else 0)
+
+    plan["box_round"] = {
+        "adapter": adapter, "native_tensor_parallel_size": engine.get("tensor_parallel_size", 1),
+    }
+    # Only the frozen adapter supplies the native command, even if settings disagree.
+    settings["box_adapter"] = {"native_serve": {"engine_args": {"data_parallel_size": dp}}}
+    pending["kind"] = "round"
+    admission = {"l1_plan": {"matched_buckets": ["R2_scheduler"]}}
+    monkeypatch.setattr(_l1_timing, "read_evidence", lambda *a, **kw: admission)
+    replay = Mock(return_value=[[[0, 1]]])
+    monkeypatch.setattr(artifact_sandbox, "replay", replay)
+    screening.Attempt(tmp_path, plan, pending, SimpleNamespace(reused=False))
+    result = read(tmp_path, "s1")["s1"]
+    if matches:
+        assert result["status"] == "completed" and result["advice"] == "improvement"
+        replay.assert_called_once()
+    else:
+        assert result == {"status": "skipped", "reason": "deployment_changed"}
+        replay.assert_not_called()
+
+
+@pytest.mark.parametrize("native", [
+    {"engine_args": {"pipeline_parallel_size": 2}},
+    {"engine_args": {"data_parallel_size": True}},
+    {"engine_args": {"enable_expert_parallel": 0}},
+    {"engine_args": []}, {"serve_args": ["-tp", "bad"]}, {"pd": {}},
+])
+def test_invalid_native_box_s1_launch(task, native):
+    plan, _, policy, case = task
+    settings = plan["evaluation_settings"]
+    settings["box_adapter"] = {"native_serve": native}
+    with pytest.raises(ValueError, match="parallel"):
+        prepare.prepare(settings, case, cached=policy)
+
+
+@pytest.mark.parametrize("expert,changed", [(False, False), (True, False), (True, True)])
+def test_native_box_s1_registered_profile(task, tmp_path, monkeypatch, expert, changed):
+    from inferrsi.harness.records import service_io
+
+    plan, pending, policy, case = task
+    settings = plan["evaluation_settings"]
+    case.pop("history")
+    settings["mindie_screening"] = prepare.prepare(settings, case)
+    engine = {"enable_expert_parallel": expert}
+    profile = {"round_qualification": "fixture", "native_serve": {"engine_args": engine}}
+    plan["box_round"] = {
+        "registration": service_io.box_profile_registration(profile),
+        "native_tensor_parallel_size": 1,
+    }
+    if changed:
+        engine.clear()  # A matching but unverified replacement must not enable S1.
+    path = tmp_path / service_io.ROUND_PROFILE_PATH
+    path.parent.mkdir()
+    path.write_text(json.dumps(profile))
+    worker = Mock(return_value={"table": policy["table"]})
+    monkeypatch.setattr(screening, "_prepare_missing", worker)
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 100, 20)
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"], box=True)
+    result = read(tmp_path, "s1")["s1"]
+    if expert or changed:
+        worker.assert_not_called()
+        assert result == {"status": "skipped", "reason": "deployment_changed"}
+    else:
+        worker.assert_called_once()
+        assert result["status"] == "completed"
+
+
+def test_non_box_fallback_ignores_inactive_adapter(task, tmp_path):
+    plan, pending, _, _ = task
+    adapter = {"native_serve": {"engine_args": {"tensor_parallel_size": 2}}}
+    plan["evaluation_settings"]["box_adapter"] = adapter
+    plan["box_round"] = {"adapter": adapter, "native_tensor_parallel_size": 2}
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"], box=False)
+    assert read(tmp_path, "s1")["s1"]["status"] == "completed"
+
+
 @pytest.mark.parametrize("field,value", [("tp", 1.0), ("dp", True), ("expert_parallel", 0)])
 def test_parallel_identity_requires_exact_types(task, field, value):
     plan, _, policy, case = task

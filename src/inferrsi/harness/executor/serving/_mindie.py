@@ -9,7 +9,6 @@ from statistics import median
 from ...records import service_io as io
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from . import _mindie_sim
-from ._mindie_sim import compatible as _compatible
 from ._screening_window import window_ms as _window_ms
 
 
@@ -94,6 +93,25 @@ def is_baseline(plan, pending):
     )
 
 
+def _compatible(root, conditions, identity, box_round):
+    # Use the launch frozen by intake, not a possibly inactive settings.box_adapter.
+    frozen = box_round or {}
+    adapter = frozen.get("adapter")
+    if "pd_ranks" in frozen:
+        return False
+    if "native_tensor_parallel_size" in frozen:
+        if not io.same_json(frozen["native_tensor_parallel_size"], identity["tp"]):
+            return False
+        if "adapter" not in frozen:
+            try:
+                adapter = io.read_verified_round_profile_data(root, frozen.get("registration"))
+            except (OSError, TypeError, ValueError):
+                return False
+        if not isinstance(adapter, dict) or not isinstance(adapter.get("native_serve"), dict):
+            return False
+    return _mindie_sim.compatible(conditions, identity, adapter=adapter)
+
+
 def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None,
                     compute_s=None):
     if not (io.positive_number(steady) and steady <= seconds and mode in ("cold", "warm")):
@@ -111,7 +129,8 @@ def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None
         group["preparation_seconds"] = policy["preparation_seconds"]
         group["cpu_seconds"] = policy.get("cpu_seconds", 0)
         if (policy.get("deferred") and is_baseline(plan, pending)
-                and _compatible(pending["conditions"], policy["identity"])):
+                and _compatible(root, pending["conditions"], policy["identity"],
+                                plan.get("box_round"))):
             start = time.monotonic()
             try:
                 prepared = _prepare_missing(root, pending, policy, seconds, deadline)
@@ -208,7 +227,8 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False):
         conditions = pending["conditions"]
         if (conditions != settings["conditions"] or conditions != parent["conditions"]
                 or policy["identity"]["conditions"] != conditions
-                or not _compatible(conditions, policy["identity"])):
+                or not _compatible(root, conditions, policy["identity"],
+                                   plan.get("box_round") if box else None)):
             result = _skip("deployment_changed")
         else:
             _, _, group = _series(root, plan, pending)
