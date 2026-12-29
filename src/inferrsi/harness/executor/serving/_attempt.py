@@ -612,7 +612,7 @@ def _execute_stages(
         if private_s4 and plan.get("baseline_rule"):
             record["s4_review"] = _s4_review.evaluate(
                 root, directory, settings, pending, docs, measured, final_baseline, task,
-                replay=False,
+                baseline_rule=plan["baseline_rule"], replay=False,
             )
         if "mixed_review" in sampling:
             record["mixed_review"] = mixed_task.evaluate(

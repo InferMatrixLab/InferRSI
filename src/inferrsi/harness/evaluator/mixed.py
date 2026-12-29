@@ -617,12 +617,15 @@ def review_window(plan, waves):
         samples.append(sample)
         excess.append(errors)
         rates.append(rate)
+    report = review_outputs(plan, reference, samples, excess, kl=kl)
+    if not kl:
+        add_prefix_review(report, plan["prefixes"], samples)
     return {
         "rates": rates,
         "median": median(rates),
         **({"median_ci": median_ci.verify(rates, plan["policy"])} if adaptive(plan) else {}),
         "spread_pct": _spread(rates),
-        **review_outputs(plan, reference, samples, excess, kl=kl),
+        **report,
     }
 
 
@@ -645,10 +648,16 @@ def review_outputs(plan, reference, samples, excess, *, kl):
             result = _review_kl(reference, samples, comparisons, plan["kl_limits"])
         report.update(kl=result, review_required=result is not None and not result["passed"])
     else:
-        prefix = review_prefixes(plan["prefixes"], [_tokens(s) for s in samples])
-        report.update(prefix=prefix,
-                      review_required=bool(alert or prefix["alerts"] or prefix["missing"]))
+        report["review_required"] = alert
     return report
+
+
+def add_prefix_review(report, prefixes, samples):
+    """Preserve the independent prefix gate for frozen legacy plans."""
+    prefix = review_prefixes(prefixes, [_tokens(s) for s in samples])
+    report.update(prefix=prefix, review_required=bool(
+        report.get("review_required") or prefix["alerts"] or prefix["missing"]
+    ))
 
 
 def confirm_prefixes(plan, waves, *, pilot_binding, workload_sha256):
