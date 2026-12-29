@@ -427,6 +427,12 @@ def build_launch_spec(
             "pass --allow-unverified-profile to opt in for experimental bring-up"
         )
 
+    # vLLM accepts underscores in CLI option names and abbreviates long options.
+    for arg in extra_serve_args:
+        option = arg.partition("=")[0].replace("_", "-")
+        if option.startswith("--enable") and "--enable-prefix-caching".startswith(option):
+            raise ValueError("Cold-prefill TTFT requires prefix caching to stay disabled")
+
     allocation = resolve_visible_devices(profile["devices"], base_env)
 
     manifest = json.loads((task_root / "model-assets.json").read_text(encoding="utf-8"))

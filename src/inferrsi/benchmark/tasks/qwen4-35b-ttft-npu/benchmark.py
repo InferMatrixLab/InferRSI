@@ -1517,6 +1517,12 @@ def _verify_identity(
     serve_args = ident.get("serve_args")
     if not isinstance(serve_args, list):
         raise ValueError("Service identity missing serve_args")
+    if "--no-enable-prefix-caching" not in serve_args:
+        raise ValueError("Service identity must explicitly disable prefix caching")
+    for arg in serve_args:
+        option = str(arg).partition("=")[0].replace("_", "-")
+        if option.startswith("--enable") and "--enable-prefix-caching".startswith(option):
+            raise ValueError("Service identity overrides disabled prefix caching")
     resolved_max_len = _resolve_final_max_model_len(serve_args)
     if (
         resolved_max_len is not None
@@ -2664,7 +2670,7 @@ def main(argv=None) -> int:
     prep_cmd.add_argument("--baseline-vllm-ascend-commit", required=True)
     prep_cmd.add_argument("--target-prompt-tokens", type=int, default=131072)
     prep_cmd.add_argument("--prompt-token-tolerance", type=int, default=512)
-    prep_cmd.add_argument("--max-cached-prefix-tokens", type=int, default=64)
+    prep_cmd.add_argument("--max-cached-prefix-tokens", type=int, default=0)
     prep_cmd.add_argument(
         "--tokenizer-mode",
         choices=("hf", "server", "whitespace"),
