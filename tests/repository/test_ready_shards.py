@@ -83,7 +83,11 @@ def test_compare_finished_reports_with_independent_collection(tmp_path):
 
 
 @pytest.mark.parametrize(("command", "patterns"), [
-    ("rg --version", ["tests/apps/test_session_assist.py", "tests/knowledge/test_ripgrep.py"]),
+    ("rg --version", [
+        "tests/apps/test_public_repository.py",
+        "tests/apps/test_session_assist.py",
+        "tests/knowledge/test_ripgrep.py",
+    ]),
     (".[gpu-s1]", ["tests/harness/test_gpu_s1_*.py"]),
 ])
 def test_dependency_install_follows_the_modules_that_need_it(command, patterns):
