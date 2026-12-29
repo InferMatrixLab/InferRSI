@@ -221,6 +221,52 @@ def snapshot(*roots):
     return {p: p.read_bytes() for root in roots for p in root.rglob("*") if p.is_file()}
 
 
+def test_conflicting_replay_cannot_recover_a_pending_round(driver, monkeypatch):
+    search, options = driver
+    original = dict(request_for(search, "A", 1, 75), strategy="fusion")
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(LeaseError, match="unconfirmed"):
+        patch.setattr(search, "_bind", interrupt)
+        run_search(search, candidates=[original],
+                   calibration=calibration(search.sessions), **options)
+    pending = native(manager.SessionStatus(session=search.sessions["A"]))["pending"]
+    assert "attempt_id" not in journal(search)["operations"]["A-1"]
+    roots = (search.pool, *search.sessions.values(), options["lease"].directory)
+    before = snapshot(*roots)
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+    changed = dict(original, strategy="different")
+    with monkeypatch.context() as patch:
+        patch.setattr(parallel, "recover_service_control", lambda *a, **kw: pytest.fail("recovery"))
+        patch.setattr(reopened, "run", lambda request: pytest.fail(request.action))
+        with pytest.raises(ValueError, match="conflicting_operation"):
+            reopened.submit("A", **changed)
+        with pytest.raises(ValueError, match="conflicting_operation"):
+            run_search(reopened, candidates=[changed], **options)
+        with pytest.raises(ValueError, match="conflicting_operation"):
+            run_search(reopened, [{"A": changed}], **options)
+    assert snapshot(*roots) == before
+    closed = run_search(reopened, candidates=[original], **options)
+    assert closed["final"]["source_attempt_id"] == pending["attempt_id"]
+
+
+def test_legacy_operation_checks_only_recorded_fields(driver):
+    search, options = driver
+    original = dict(request_for(search, "A", 1, 75), strategy="fusion")
+    run_search(search, candidates=[original], end_search=False, **options)
+    with search._operation() as (record, save):
+        job = record["operations"]["A-1"]
+        del job["round_options"]
+        save(record)
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+    with pytest.raises(ValueError, match="conflicting_operation"):
+        run_search(reopened, candidates=[dict(original, hypothesis="different")], **options)
+    assert run_search(reopened, candidates=[original], end_search=False, **options) == record
+    assert journal(search) == record
+
+
 def test_conflicting_lease_cannot_recover_a_pending_round(driver, monkeypatch):
     search, options = driver
     lease = options["lease"]

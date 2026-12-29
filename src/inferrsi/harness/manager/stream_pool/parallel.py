@@ -20,7 +20,7 @@ from .. import (
 )
 from .comparison import _overlap, device_group, paired_observation
 from .final_evidence import require
-from .search import PairedSearch
+from .search import PairedSearch, round_identity
 
 
 def _control(row):
@@ -98,13 +98,31 @@ def schedule(candidates: deque, slots, operations):
 def run_search(search: PairedSearch, batches=(), *, devices, lease: DeviceLease,
                limits=None, calibration=None, end_search=True, candidates=()):
     """Run explicit batches or pair submitted candidates after recovering native attempts."""
+    seen = {}
+
+    def first_submission(options):
+        key = options.get("operation_id")
+        if not key:
+            return True
+        identity = round_identity(options)
+        if key in seen:
+            require(seen[key] == identity, "conflicting_operation")
+            return False
+        seen[key] = identity
+        return True
+
+    candidates = [options for options in candidates if first_submission(options)]
+    if isinstance(batches, Sequence):
+        for requests in batches:
+            for options in requests.values():
+                first_submission(options)
     groups = {slot: device_group(value) for slot, value in devices.items()}
     measure = None
     if calibration is None and limits is not None:
         calibration = {"devices": devices, "baselines": search.sessions, "limits": limits}
         measure = partial(_measure, search.sessions, groups, lease)
     record = search.start(devices=devices, calibration=calibration, measure=measure,
-                          lease_dir=lease.directory,
+                          lease_dir=lease.directory, replays=seen.items(),
                           recover_control=partial(recover_service_control, lease=lease))
     original = record.get("devices", record["plan"].get("devices", devices))
     for slot in {job["slot_id"] for job in record["operations"].values()}:
@@ -154,14 +172,8 @@ def run_search(search: PairedSearch, batches=(), *, devices, lease: DeviceLease,
         # Validate old receipts without letting them split an unfinished batch.
         pending = deque()
         settled = set(record.get("settled_operations", ()))
-        seen = {}
         for options in candidates:
             key = options.get("operation_id")
-            if key in seen:
-                require(seen[key] == options, "conflicting_operation")
-                continue
-            if key:
-                seen[key] = options
             if key in settled or record["phase"] != "open":
                 require(key in record["operations"], "search_closed")
                 search.submit(record["operations"][key]["slot_id"], **options)

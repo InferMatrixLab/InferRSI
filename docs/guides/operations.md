@@ -836,9 +836,11 @@ comparison, the pool reports the reason and continues serially on one usable slo
 
 Use `status` to inspect `operations`, keyed by operation ID, and the latest
 settled `best`. After a lost reply, repeat the candidate group with its
-`--operation-id` to recover the original attempt. Within one submission,
-the pool keeps only the first occurrence of each explicit ID. Repeating
-an ID with different options raises `conflicting_operation` before batching.
+`--operation-id` to recover the original attempt. Repeat all round options,
+including `--strategy` and any `--knowledge-ref` values. Reusing an ID with
+different options raises `conflicting_operation` before recovery or batching.
+Older journals can check only the candidate, hypothesis and retry target.
+Within one submission, the pool keeps the first occurrence of each explicit ID.
 Groups without IDs remain independent. Use `--retry-of ATTEMPT_ID` for
 an explicit native retry. Ordinary submissions leave the search open and
 release resources after cleanup. Pass `--finish` separately or with the last

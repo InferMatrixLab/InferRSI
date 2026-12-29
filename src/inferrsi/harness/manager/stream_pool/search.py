@@ -1,5 +1,6 @@
 """One search across two independent service sessions."""
 
+import dataclasses
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -47,6 +48,27 @@ def bound_lease_dir(record, directory):
     return bound
 
 
+def round_identity(options):
+    """Keep non-default request options alongside the original replay fields."""
+    identity = {"candidate": str(options["candidate"]), "hypothesis": options["hypothesis"],
+                "retry_of": options.get("retry_of")}
+    extra = {}
+    for field in dataclasses.fields(EvaluateSessionRound):
+        key = field.name
+        if key in identity or key in ("session", "dispatch_id", "defer_screening"):
+            continue
+        value = options.get(key, field.default)
+        if value != field.default:
+            extra[key] = str(value.absolute()) if isinstance(value, Path) else value
+    return {**identity, "round_options": extra}
+
+
+def _check_replay(job, identity):
+    if "round_options" not in job:
+        identity = {k: v for k, v in identity.items() if k != "round_options"}
+    require(fields(job, *identity) == identity, "conflicting_operation")
+
+
 class PairedSearch:
     """The host supplies the same typed Manager runner as the single-slot rehearsal."""
 
@@ -78,13 +100,21 @@ class PairedSearch:
             yield record, save
 
     def start(self, *, devices, calibration=None, measure=None, lease_dir=None,
-              recover_control=None):
+              recover_control=None, replays=()):
         """Bind both native histories before dispatch. Reopening cannot change the plan."""
+        def check_bindings(record):
+            directory = bound_lease_dir(record, lease_dir)
+            if record:
+                for key, identity in replays:
+                    if key in record["operations"]:
+                        _check_replay(record["operations"][key], identity)
+            return directory
+
         if lease_dir is not None:
-            bound_lease_dir(read_operation(self.pool), lease_dir)
+            check_bindings(read_operation(self.pool))
         available = {s: root for s, root in self.sessions.items() if root.exists()}
         with self._operation(start=True, check_slots=available) as (record, save):
-            lease_dir = bound_lease_dir(record, lease_dir)
+            lease_dir = check_bindings(record)
             if recover_control is not None:
                 for session in available.values():
                     recover_control(session)
@@ -244,11 +274,10 @@ class PairedSearch:
             root = self.sessions[slot]
             request = EvaluateSessionRound(session=root, dispatch_id=uuid.uuid4().hex, **options)
             identity = {"search_id": record["search_id"], "slot_id": slot,
-                        "session_id": record["slots"][slot], "candidate": str(request.candidate),
-                        "hypothesis": request.hypothesis, "retry_of": request.retry_of}
+                        "session_id": record["slots"][slot], **round_identity(options)}
             if operation_id in jobs:
                 job = jobs[operation_id]
-                require(fields(job, *identity) == identity, "conflicting_operation")
+                _check_replay(job, identity)
                 return self._bound(record, save, job)
             if single:
                 require(acquire or self._fallback_slot(record) == slot, "single_slot_fallback")

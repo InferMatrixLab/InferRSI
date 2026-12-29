@@ -210,6 +210,35 @@ def test_repeated_operation_does_not_split_a_tie(pair, tmp_path, monkeypatch, ca
             mode != "conflict" and slot == "A")
 
 
+@pytest.mark.parametrize("pair", ["policy"], indirect=True)
+def test_operation_replay_across_processes_checks_round_options(pair, tmp_path, monkeypatch):
+    pool, sessions = pair
+    monkeypatch.setenv("INFERRSI_POOL_ROOT", str(pool))
+    monkeypatch.delenv("INFERRSI_BOX_LEASE_DIR", raising=False)
+    group = [*candidate(tmp_path, 1, 80), "--operation-id", "one"]
+    usage = tmp_path / "usage.json"
+    usage.write_text('{"input_tokens": 3, "output_tokens": 2}')
+    original = [*group, "--usage-export", usage.name, "--strategy", "fusion"]
+    initial = cli(tmp_path, "search", *SETUP, *original)
+    assert initial["settled_operations"] == ["one"] and initial["final"] is None
+    usage.unlink()
+    assert cli(tmp_path, "search", *original) == initial
+
+    files = [pool / "control/operation.json", *(s / "state.json" for s in sessions.values())]
+    before = [p.read_bytes() for p in files]
+    other = candidate(tmp_path, 2, 70)
+    for changed in ([*original[:-1], "different"], original[:-2],
+                    [*original, "--knowledge-ref", "another"],
+                    [*group, "--usage-export", "other.json", "--strategy", "fusion"]):
+        cli(tmp_path, "search", *other, *changed, "--finish", error="conflicting_operation")
+        assert [p.read_bytes() for p in files] == before
+    assert cli(tmp_path, "status") == initial
+    closed = cli(tmp_path, "search", *original, "--finish")
+    assert closed["final"]["source_attempt_id"] == initial["operations"]["one"]["attempt_id"]
+    assert cli(tmp_path, "search", *original, "--finish") == closed
+    cli(tmp_path, "search", *group, error="conflicting_operation")
+
+
 @pytest.mark.parametrize("pair", ["policy_exact", "policy_up_to"], indirect=True)
 def test_continue_on_the_slot_with_rounds_left(pair, tmp_path, monkeypatch):
     pool, _ = pair
