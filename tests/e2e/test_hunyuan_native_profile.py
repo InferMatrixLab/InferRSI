@@ -27,7 +27,8 @@ def test_native_pipeline_is_opt_in(flag):
     assert job["depends_on"] == build["key"]
     assert set(job["secrets"]) == {"SWR_USERNAME", "SWR_PASSWORD"}
     assert job["command"].endswith("--smoke") == (flag == "smoke")
-    assert [native.plan(False).count(m) for m in native.MODES] == [5, 10, 10]
+    assert [native.plan(False).count(m) for m in native.MODES] == [6, 6, 6, 6]
+    assert native.plan(True) == ("off", "native", "collective", "level0")
     with pytest.raises(ValueError, match="HUNYUAN_NATIVE_PROFILE"):
         pipeline({"HUNYUAN_NATIVE_PROFILE": "true"})
 
@@ -67,19 +68,24 @@ def test_native_http_order(mode):
     assert result == {"completed": 2, "phase": "verify"}
 
 
-def test_trace_checks_and_crash_classification(tmp_path):
+@pytest.mark.parametrize("mode", ["collective", "level0"])
+def test_trace_checks_and_crash_classification(tmp_path, mode):
     log = tmp_path / "server.log"
-    result = dict(mode="sync", completed=2, phase="verify")
+    result = dict(mode=mode, completed=2, phase="verify")
     for rank in range(4):
         folder = tmp_path / f"host_{rank}_100_ascend_pt"
         folder.mkdir()
         (folder / "data").write_bytes(b"trace")
     log.write_text("")
     native.evidence(log, tmp_path, result)
-    assert not result["ok"] and len(result["missing_sync"]) == 8
-    log.write_text("\n".join(result["missing_sync"]))
+    assert not result["ok"] and len(result["missing_markers"]) == 4
+    log.write_text("\n".join(result["missing_markers"]))
     native.evidence(log, tmp_path, result)
     assert result["ok"]
+    with log.open("a") as stream:
+        stream.write("\nNPU symmetric memory Ulysses initialized")
+    native.evidence(log, tmp_path, result)
+    assert result["ok"] == (mode == "level0")
     (folder / "data").write_bytes(b"")
     native.evidence(log, tmp_path, result)
     assert not result["ok"] and result["raw_workers"] == 3
@@ -90,12 +96,20 @@ def test_trace_checks_and_crash_classification(tmp_path):
 
 def test_native_isolation_and_continuation(tmp_path, monkeypatch):
     checkout = tmp_path / "upstream"
-    worker = Path("vllm_omni/diffusion/worker/diffusion_worker.py")
-    (checkout / worker).parent.mkdir(parents=True)
-    (checkout / worker).write_text("original")
+    for name, code in [
+        (native.ULYSSES, "        self._ulysses_a2a_permute = ulysses_a2a_permute"),
+        (native.PROFILER, """        kwargs = dict(
+            profiler_level=torch_npu.profiler.ProfilerLevel.Level1,
+            aic_metrics=torch_npu.profiler.AiCMetrics.PipeUtilization,
+        )
+        return torch_npu.profiler.profile(**kwargs)"""),
+    ]:
+        (checkout / name).parent.mkdir(parents=True)
+        (checkout / name).write_text("class Worker:\n    def init(self):\n" + code)
     monkeypatch.setattr(native, "SOURCE", checkout)
     monkeypatch.setattr(native, "ARTIFACTS", tmp_path)
-    server = {"serve_args": {}, "stage_overrides": {}}
+    parallel = {"ulysses_a2a_backend": "copy_engine"}
+    server = {"serve_args": {}, "stage_overrides": {"0": {"parallel_config": parallel}}}
     monkeypatch.setattr(native, "configuration", lambda path: (server, {}))
     monkeypatch.setattr(sys, "argv", ["native_profile.py", "--smoke"])
     monkeypatch.setitem(sys.modules, "huggingface_hub", SimpleNamespace(
@@ -113,8 +127,13 @@ def test_native_isolation_and_continuation(tmp_path, monkeypatch):
         assert env["PYTHONPATH"] == str(cwd)
         assert command[1:4] == ["-m", "vllm_omni.entrypoints.cli.main", "serve"]
         assert ("--profiler-config" in command) == (len(seen) > 1)
-        assert ("synchronize" in (cwd / worker).read_text()) == (len(seen) == 3)
-        assert (checkout / worker).read_text() == "original"
+        mode = native.MODES[len(seen) - 1]
+        config = json.loads(command[-1])["0"]["parallel_config"]
+        assert config["ulysses_a2a_backend"] == ("nccl" if mode == "collective" else "copy_engine")
+        assert ("native-collective" in (cwd / native.ULYSSES).read_text()) == (mode == "collective")
+        profiler = (cwd / native.PROFILER).read_text()
+        assert ("Level0" in profiler) == (mode == "level0")
+        assert ("AiCoreNone" in profiler) == (mode == "level0")
 
     def evidence(log, traces, row):
         row.update(ok=row["mode"] != "native", shmem_crash=row["mode"] == "native")
@@ -123,8 +142,16 @@ def test_native_isolation_and_continuation(tmp_path, monkeypatch):
     monkeypatch.setattr(native, "evidence", evidence)
     assert native.main() == 1
     assert seen[:2] == [checkout, checkout] and seen[2] != checkout
-    assert not seen[2].exists()
+    assert len(seen) == 4 and not any(path.exists() for path in seen[2:])
+    assert seen[2] != seen[3]
     totals = json.loads((tmp_path / "hunyuan-native-summary.json").read_bytes())["totals"]
     assert totals["native"]["failure_rate"] == 1
-    assert totals["sync"]["failure_rate"] == 0
+    assert totals["collective"]["failure_rate"] == totals["level0"]["failure_rate"] == 0
     assert os.environ["PYTHONPATH"] == "must-not-propagate"
+
+
+def test_abort_on_upstream_drift(tmp_path):
+    (tmp_path / native.ULYSSES).parent.mkdir(parents=True)
+    (tmp_path / native.ULYSSES).write_text("changed")
+    with pytest.raises(ValueError, match="upstream collective"):
+        native.prepare(tmp_path, tmp_path / "copy", "collective")

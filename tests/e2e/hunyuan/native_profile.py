@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import copy
 import json
 import os
 import shutil
@@ -20,29 +21,50 @@ MODEL = "tencent/HunyuanImage-3.0-Instruct-Distil"
 CASE = "test_hunyuan_image3_distil_int8_dit_sp4_a3"
 HOST = "127.0.0.1"
 ARTIFACTS = Path("buildkite-artifacts")
-MODES = ("off", "native", "sync")
-
-# Only appended to the disposable C copy. Confirm both transitions on each rank.
-SYNC = """
-from functools import wraps as _wraps
-_original_profile = DiffusionWorker.profile
-
-@_wraps(_original_profile)
-def _synchronized(self, is_start=True, *args, **kwargs):
-    import torch
-    torch.npu.synchronize()
-    result = _original_profile(self, is_start, *args, **kwargs)
-    torch.npu.synchronize()
-    print(f"native-sync {self.rank} {'start' if is_start else 'stop'} complete", flush=True)
-    return result
-
-DiffusionWorker.profile = _synchronized
-"""
+MODES = ("off", "native", "collective", "level0")
+ULYSSES = "vllm_omni/diffusion/attention/parallel/ulysses.py"
+PROFILER = "vllm_omni/platforms/npu/profiler.py"
 
 
 def plan(smoke):
-    # Alternate the order of profiled trials to limit drift over a long reservation.
-    return MODES if smoke else ("off", "native", "sync", "sync", "native") * 5
+    # Six balanced repetitions within the previous 25-launch budget.
+    return MODES if smoke else (MODES + MODES[::-1]) * 3
+
+
+def prepare(source, target, mode):
+    """Instrument only disposable C and D copies. Fail closed on upstream drift."""
+    shutil.copytree(source / "vllm_omni", target / "vllm_omni")
+    if mode == "collective":
+        path = target / ULYSSES
+        anchor = "        self._ulysses_a2a_permute = ulysses_a2a_permute"
+        # Report actual strategy selection once per process, outside the hot path.
+        edits = [(anchor, anchor + """
+        if not ulysses_a2a_permute and sp_group.ulysses_world_size == 4:
+            if not globals().get("_reported_collective"):
+                print(f"native-collective rank={dist.get_rank()}", flush=True)
+                globals()["_reported_collective"] = True""")]
+    elif mode == "level0":
+        path = target / PROFILER
+        anchor = "        return torch_npu.profiler.profile(**kwargs)"
+        edits = [
+            ("profiler_level=torch_npu.profiler.ProfilerLevel.Level1,",
+             "profiler_level=torch_npu.profiler.ProfilerLevel.Level0,"),
+            ("aic_metrics=torch_npu.profiler.AiCMetrics.PipeUtilization,",
+             "aic_metrics=torch_npu.profiler.AiCMetrics.AiCoreNone,"),
+            (anchor, """        import torch.distributed as dist
+        profiler = torch_npu.profiler.profile(**kwargs)
+        print(f"native-level0 rank={dist.get_rank()}", flush=True)
+        return profiler"""),
+        ]
+    else:
+        raise ValueError(mode)
+    code = path.read_text(encoding="utf-8")
+    for old, new in edits:
+        if code.count(old) != 1:
+            raise ValueError(f"Check upstream {mode} implementation")
+        code = code.replace(old, new)
+    compile(code, path.name, "exec")
+    path.write_text(code, encoding="utf-8")
 
 
 def configuration(source):
@@ -79,7 +101,11 @@ def server_command(server, weights, port, mode, traces):
             "profiler": "torch", "torch_profiler_dir": str(traces),
             "torch_profiler_record_shapes": True,
         })])
-    return command + ["--stage-overrides", json.dumps(server["stage_overrides"])]
+    stages = copy.deepcopy(server["stage_overrides"])
+    if mode == "collective":
+        # Upstream names the default distributed path "nccl" on all platforms.
+        stages["0"]["parallel_config"]["ulysses_a2a_backend"] = "nccl"
+    return command + ["--stage-overrides", json.dumps(stages)]
 
 
 def request(port, path, body, timeout):
@@ -151,10 +177,11 @@ def evidence(log, traces, result):
     signatures = ("Segfault encountered", "aclshmemi_call_barrier_on_stream_kernel",
                   "EngineDeadError", "OutOfMemoryError", "SIGSEGV", "ModuleNotFoundError")
     seen = set()
-    receipts = {f"native-sync {rank} {op} complete"
-                for rank in range(4) for op in ("start", "stop")}
+    receipts = {f"native-{result['mode']} rank={rank}" for rank in range(4)}
+    symmetric_memory = False
     with log.open(errors="replace") as stream:
         for line in stream:
+            symmetric_memory |= "NPU symmetric memory Ulysses initialized" in line
             seen.update(key for key in signatures if key in line)
             receipts = {key for key in receipts if key not in line}
     result["signals"] = sorted(seen)
@@ -164,10 +191,13 @@ def evidence(log, traces, result):
     workers = {p.name.rsplit("_", 3)[0] for p in traces.rglob("*_ascend_pt")
                if p.is_dir() and any(f.is_file() and f.stat().st_size for f in p.rglob("*"))}
     result["raw_workers"] = len(workers)
-    if result["mode"] == "sync":
-        result["missing_sync"] = sorted(receipts)
+    result["symmetric_memory_logged"] = symmetric_memory
+    if result["mode"] in ("collective", "level0"):
+        result["missing_markers"] = sorted(receipts)
+    result["transport_conflict"] = result["mode"] == "collective" and symmetric_memory
     result["ok"] = (result["phase"] == "verify" and result["completed"] == 2
-                    and not seen and not result.get("missing_sync")
+                    and not seen and not result.get("missing_markers")
+                    and not result["transport_conflict"]
                     and (result["mode"] == "off" or len(workers) == 4))
 
 
@@ -232,15 +262,14 @@ def main():
     print(f"Native Omni {revision} {versions}", flush=True)
     schedule = plan(args.smoke)
     with tempfile.TemporaryDirectory() as tmp:
-        patched = Path(tmp)
-        shutil.copytree(SOURCE / "vllm_omni", patched / "vllm_omni")
-        worker = patched / "vllm_omni/diffusion/worker/diffusion_worker.py"
-        with worker.open("a", encoding="utf-8") as handle:
-            handle.write(SYNC)
+        sources = {"off": SOURCE, "native": SOURCE}
+        for mode in ("collective", "level0"):
+            sources[mode] = Path(tmp) / mode
+            prepare(SOURCE, sources[mode], mode)
         for index, mode in enumerate(schedule, 1):
             print(f"[native] {index}/{len(schedule)} {mode} starting", flush=True)
             with tempfile.TemporaryDirectory() as work:
-                source = patched if mode == "sync" else SOURCE
+                source = sources[mode]
                 row = trial(source, server, weights, body, mode, Path(work))
             results.append(row)
             summary["totals"] = totals(results)
