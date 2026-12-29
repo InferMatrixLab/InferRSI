@@ -1,0 +1,167 @@
+{
+  "schema_version": 2,
+  "id": "vllm_omni.ascend.diffusion.minimax_h3_exchange_admission",
+  "title": "MiniMax-H3: separate Ulysses group size, request fallback and explicit opt-out",
+  "repo": "vllm_omni",
+  "backend": "ascend",
+  "component": "diffusion",
+  "scenario": "diffusion.video_generation",
+  "tags": [
+    "minimax_h3",
+    "ulysses",
+    "admission",
+    "fallback",
+    "geometry",
+    "rank_consensus"
+  ],
+  "summary": "A two-rank sequence group need not occupy the entire deployment. Inside the selected branch, even an ineligible rank contributes a zero signature. Unanimous zeros return no exchange candidate. Mixed eligibility or differing signatures raise RuntimeError rather than silently falling back. Static opt-out bypasses agreement.",
+  "status": "imported",
+  "verification": {
+    "locally_verified": false,
+    "evidence_level": "source_inspected"
+  },
+  "when": {
+    "model": [
+      "MiniMax-H3",
+      "MiniMaxAI/MiniMax-H3"
+    ],
+    "workload": "T2VA"
+  },
+  "applicability": {
+    "models": [
+      "MiniMax-H3"
+    ],
+    "hardware": [
+      "Ascend"
+    ],
+    "software": [
+      "vLLM-Omni; see each pinned source"
+    ],
+    "conditions": [
+      "Distinguish static opt-out, unanimous request rejection and rank disagreement in the selected exchange branch."
+    ]
+  },
+  "limitations": [
+    "The pinned branch is quantized. The signature does not encode all spatial axes. A group vote is not a latency estimate, and a subgroup size is not the resolved world size."
+  ],
+  "sources": [
+    {
+      "id": "world",
+      "commit": "9dae4780cada309387e9584efa87f6cff3f4aae7",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9dae4780cada309387e9584efa87f6cff3f4aae7/vllm_omni/diffusion/data.py#L681-L700",
+      "locator": "vllm_omni/diffusion/data.py:681-700 — derive data parallelism before interpreting world size",
+      "type": "source_code"
+    },
+    {
+      "id": "eligibility",
+      "commit": "9dae4780cada309387e9584efa87f6cff3f4aae7",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9dae4780cada309387e9584efa87f6cff3f4aae7/vllm_omni/diffusion/models/minimax_h3/npu/sp_input_exchange.py#L18-L32",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/npu/sp_input_exchange.py:18-32 — initial provider selection",
+      "type": "source_code"
+    },
+    {
+      "id": "request",
+      "commit": "9dae4780cada309387e9584efa87f6cff3f4aae7",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9dae4780cada309387e9584efa87f6cff3f4aae7/vllm_omni/diffusion/models/minimax_h3/npu/sp_input_exchange.py#L52-L67",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/npu/sp_input_exchange.py:52-67 — request rejection",
+      "type": "source_code"
+    },
+    {
+      "id": "agreement",
+      "commit": "9dae4780cada309387e9584efa87f6cff3f4aae7",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9dae4780cada309387e9584efa87f6cff3f4aae7/vllm_omni/diffusion/models/minimax_h3/npu/sp_input_exchange.py#L121-L163",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/npu/sp_input_exchange.py:121-163 — zero signature and group agreement",
+      "type": "source_code"
+    },
+    {
+      "id": "caller",
+      "commit": "9dae4780cada309387e9584efa87f6cff3f4aae7",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9dae4780cada309387e9584efa87f6cff3f4aae7/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py#L2126-L2166",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py:2126-2166 — conditional exchange and unconditional agreement within that block",
+      "type": "source_code"
+    }
+  ],
+  "claims": [
+    {
+      "id": "mechanism",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "A two-rank sequence group need not occupy the entire deployment. Inside the selected branch, even an ineligible rank contributes a zero signature. Unanimous zeros return no exchange candidate. Mixed eligibility or differing signatures raise RuntimeError rather than silently falling back. Static opt-out bypasses agreement.",
+      "when": {},
+      "evidence_refs": [
+        "world",
+        "eligibility",
+        "request",
+        "agreement",
+        "caller"
+      ],
+      "limitations": [
+        "The pinned branch is quantized. The signature does not encode all spatial axes. A group vote is not a latency estimate, and a subgroup size is not the resolved world size."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T05:24:19Z",
+        "reason": "The agreement helper gathers signatures before comparing them; only unanimous rejection yields the native path.",
+        "revisit_when": [
+          "Recheck when DP inference, request packing, graph mode or group membership changes."
+        ]
+      }
+    },
+    {
+      "id": "diagnose",
+      "kind": "diagnostic_method",
+      "use": "procedure",
+      "description": "Inspect resolved world size as well as subgroup size. Compare stock, disabled and default on the same ineligible request. Record per-rank vote counts, ordinary projections and actual exchanges. Keep collective order identical; never skip a vote on just one rank. Test equal packed lengths with different spatial axes and single-rank vetoes.",
+      "when": {},
+      "evidence_refs": [
+        "world",
+        "eligibility",
+        "request",
+        "agreement",
+        "caller"
+      ],
+      "limitations": [
+        "The pinned branch is quantized. The signature does not encode all spatial axes. A group vote is not a latency estimate, and a subgroup size is not the resolved world size."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T05:24:19Z",
+        "reason": "The agreement helper gathers signatures before comparing them; only unanimous rejection yields the native path.",
+        "revisit_when": [
+          "Recheck when DP inference, request packing, graph mode or group membership changes."
+        ]
+      }
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "check",
+      "text": "Inspect resolved world and subgroup sizes before evaluating a request. Preserve collective order on every rank. Check unanimous rejection separately from mismatched signatures; never skip a vote on just one rank.",
+      "requires": [
+        {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_exchange_admission",
+          "id": "mechanism"
+        }
+      ],
+      "when": {},
+      "limitations": [
+        "The pinned branch is quantized. The signature does not encode all spatial axes. A group vote is not a latency estimate, and a subgroup size is not the resolved world size."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T05:24:19Z",
+        "reason": "The agreement helper gathers signatures before comparing them; only unanimous rejection yields the native path.",
+        "revisit_when": [
+          "Recheck when DP inference, request packing, graph mode or group membership changes."
+        ]
+      }
+    }
+  ],
+  "validation_plan": [
+    "Exercise two SP groups in a larger world, one-rank hook disagreement and recovery.",
+    "Remove counters before timing; alternate request order and include an explicit feature-off arm."
+  ]
+}

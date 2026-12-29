@@ -1,0 +1,140 @@
+{
+  "schema_version": 2,
+  "id": "vllm_omni.ascend.diffusion.minimax_h3_adaln_prefill_residency",
+  "title": "MiniMax-H3 AdaLN prefill: distinguish reusable projections from staged weight transfers",
+  "repo": "vllm_omni",
+  "backend": "ascend",
+  "component": "diffusion",
+  "scenario": "diffusion.video_generation",
+  "tags": [
+    "minimax_h3",
+    "adaln",
+    "prefill",
+    "cold_start",
+    "host_offload",
+    "cache_hit"
+  ],
+  "summary": "Grouped prefill can amortize weight staging without eliminating distinct projections. The helper skips disabled capacity, gradients, compilation, TP other than one and forward hooks. It skips compatible hits, credits replaced bytes against the budget and checks the module signature again before storing missing entries.",
+  "status": "imported",
+  "verification": {
+    "locally_verified": false,
+    "evidence_level": "source_inspected"
+  },
+  "when": {
+    "model": [
+      "MiniMax-H3",
+      "MiniMaxAI/MiniMax-H3"
+    ],
+    "workload": "T2VA"
+  },
+  "applicability": {
+    "models": [
+      "MiniMax-H3"
+    ],
+    "hardware": [
+      "Ascend"
+    ],
+    "software": [
+      "vLLM-Omni; see each pinned source"
+    ],
+    "conditions": [
+      "Inspect the TP1 projection prefill helper only when weights are materialized and the ordinary cache has capacity."
+    ]
+  },
+  "limitations": [
+    "Helper eligibility is not proof of dispatch or a reduction in actual loads. Neither a larger cache nor a fully warm schedule implies an opportunity for further staging savings."
+  ],
+  "sources": [
+    {
+      "id": "prefill",
+      "commit": "9dae4780cada309387e9584efa87f6cff3f4aae7",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9dae4780cada309387e9584efa87f6cff3f4aae7/vllm_omni/diffusion/models/minimax_h3/adaln_cache.py#L241-L286",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/adaln_cache.py:241-286 — missing digests, remaining capacity, signature recheck and TP1 restriction",
+      "type": "source_code"
+    },
+    {
+      "id": "step",
+      "commit": "9dae4780cada309387e9584efa87f6cff3f4aae7",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9dae4780cada309387e9584efa87f6cff3f4aae7/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py#L2122-L2125",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py:2122-2125 — prepare keyed embedding per step",
+      "type": "source_code"
+    }
+  ],
+  "claims": [
+    {
+      "id": "mechanism",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "Grouped prefill can amortize weight staging without eliminating distinct projections. The helper skips disabled capacity, gradients, compilation, TP other than one and forward hooks. It skips compatible hits, credits replaced bytes against the budget and checks the module signature again before storing missing entries.",
+      "when": {},
+      "evidence_refs": [
+        "prefill",
+        "step"
+      ],
+      "limitations": [
+        "Helper eligibility is not proof of dispatch or a reduction in actual loads. Neither a larger cache nor a fully warm schedule implies an opportunity for further staging savings."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T05:24:19Z",
+        "reason": "Prefill selects missing keys against remaining capacity and guards the store by signature. The step path alone does not establish a prefill call.",
+        "revisit_when": [
+          "Recheck when the schedule, embedding identity, offload mode, hook placement or compiler changes."
+        ]
+      }
+    },
+    {
+      "id": "diagnose",
+      "kind": "diagnostic_method",
+      "use": "procedure",
+      "description": "Measure stage loads, projection calls, hits and remaining bytes separately for empty, repeated and changed schedules. Group only missing compatible keys while weights are materialized. Recheck weight signatures before storing and stop widening a window if it evicts useful entries or increases cancellation waste.",
+      "when": {},
+      "evidence_refs": [
+        "prefill",
+        "step"
+      ],
+      "limitations": [
+        "Helper eligibility is not proof of dispatch or a reduction in actual loads. Neither a larger cache nor a fully warm schedule implies an opportunity for further staging savings."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T05:24:19Z",
+        "reason": "Prefill selects missing keys against remaining capacity and guards the store by signature. The step path alone does not establish a prefill call.",
+        "revisit_when": [
+          "Recheck when the schedule, embedding identity, offload mode, hook placement or compiler changes."
+        ]
+      }
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "check",
+      "text": "Verify TP1, no active hooks, gradients or compilation, and count actual weight loads separately from projection calls. Compare empty, warm and changed schedules. Stop if all relevant entries already hit or no repeated transfers are exposed.",
+      "requires": [
+        {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_adaln_prefill_residency",
+          "id": "mechanism"
+        }
+      ],
+      "when": {},
+      "limitations": [
+        "Helper eligibility is not proof of dispatch or a reduction in actual loads. Neither a larger cache nor a fully warm schedule implies an opportunity for further staging savings."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T05:24:19Z",
+        "reason": "Prefill selects missing keys against remaining capacity and guards the store by signature. The step path alone does not establish a prefill call.",
+        "revisit_when": [
+          "Recheck when the schedule, embedding identity, offload mode, hook placement or compiler changes."
+        ]
+      }
+    }
+  ],
+  "validation_plan": [
+    "Count loads and projections independently; vary the schedule after warmup and compare against a fully warm control.",
+    "Cancel inside the first window, retry and compare the resulting cache contents and reference media."
+  ]
+}

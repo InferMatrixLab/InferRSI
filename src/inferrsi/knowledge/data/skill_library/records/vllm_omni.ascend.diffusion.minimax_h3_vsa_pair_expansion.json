@@ -1,0 +1,194 @@
+{
+  "schema_version": 2,
+  "id": "vllm_omni.ascend.diffusion.minimax_h3_vsa_pair_expansion",
+  "title": "MiniMax-H3 FastH3 VSA: separate valid-key expansion, padding and missing gate",
+  "repo": "vllm_omni",
+  "backend": "ascend",
+  "component": "diffusion",
+  "scenario": "diffusion.video_generation",
+  "tags": [
+    "minimax_h3",
+    "fast_h3",
+    "vsa",
+    "kv64",
+    "kv128",
+    "sparse_attention",
+    "gate_compress",
+    "稀疏注意力",
+    "填充",
+    "有效键",
+    "相邻键块",
+    "可见范围",
+    "选区扩张"
+  ],
+  "summary": "OR-folding adjacent KV64 tiles to KV128 can include valid keys on the unselected partner. For valid lengths (64, 17) and selection (1, 0), the original mask admits 64 keys. Removing 47 padded positions from the paired tile still admits 81 keys. The 17 additional valid keys are a mask change, not a padding error.",
+  "status": "imported",
+  "verification": {
+    "locally_verified": false,
+    "evidence_level": "source_inspected"
+  },
+  "when": {
+    "model": [
+      "MiniMax-H3",
+      "MiniMaxAI/MiniMax-H3"
+    ]
+  },
+  "applicability": {
+    "models": [
+      "MiniMax-H3"
+    ],
+    "hardware": [
+      "Ascend"
+    ],
+    "software": [
+      "vLLM-Omni; see each pinned source"
+    ],
+    "conditions": [
+      "Action only: use workload FastH3-tile64 for a confirmed BF16 tile64 investigation. Verify the actual provider separately; ordinary T2VA alone does not establish this route."
+    ]
+  },
+  "limitations": [
+    "The pairing and gate producer references are different revisions, not an integrated tree. The formula assumes no within-pair mask. A larger visible set alone does not determine output error or real video quality."
+  ],
+  "sources": [
+    {
+      "id": "fold",
+      "commit": "ab44ace80284f39060c3340049b9e482f292e854",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/ab44ace80284f39060c3340049b9e482f292e854/vllm_omni/diffusion/attention/ops/npu_tile64_block_sparse.py#L83-L93",
+      "locator": "vllm_omni/diffusion/attention/ops/npu_tile64_block_sparse.py:83-93 — pairwise OR on adjacent key tiles",
+      "type": "source_code"
+    },
+    {
+      "id": "consumer",
+      "commit": "ab44ace80284f39060c3340049b9e482f292e854",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/ab44ace80284f39060c3340049b9e482f292e854/vllm_omni/diffusion/models/minimax_h3/attention/fastvideo_h3.py#L310-L342",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/attention/fastvideo_h3.py:310-342 — sparse output plus gated pooled values",
+      "type": "source_code"
+    },
+    {
+      "id": "producer",
+      "commit": "babe79def370b67fa8a332994523fb0a4aa37f5e",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/babe79def370b67fa8a332994523fb0a4aa37f5e/vllm_omni/diffusion/models/minimax_h3/minimax_h3_blocks.py#L510-L517",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/minimax_h3_blocks.py:510-517 — prefix metadata generation",
+      "type": "source_code"
+    },
+    {
+      "id": "predicate",
+      "commit": "babe79def370b67fa8a332994523fb0a4aa37f5e",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/babe79def370b67fa8a332994523fb0a4aa37f5e/vllm_omni/diffusion/models/minimax_h3/minimax_h3_blocks.py#L553-L561",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/minimax_h3_blocks.py:553-561 — gate selection from effective mode",
+      "type": "source_code"
+    },
+    {
+      "id": "fixture",
+      "commit": "babe79def370b67fa8a332994523fb0a4aa37f5e",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/babe79def370b67fa8a332994523fb0a4aa37f5e/tests/diffusion/models/minimax_h3/test_vsa_layout.py#L674-L733",
+      "locator": "tests/diffusion/models/minimax_h3/test_vsa_layout.py:674-733 — model-level gate test",
+      "type": "test_code"
+    },
+    {
+      "id": "operator",
+      "commit": "ab44ace80284f39060c3340049b9e482f292e854",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/ab44ace80284f39060c3340049b9e482f292e854/vllm_omni/diffusion/attention/ops/npu_tile64_block_sparse.py#L132-L143",
+      "locator": "vllm_omni/diffusion/attention/ops/npu_tile64_block_sparse.py:132-143 — BF16, D128 and tile shape checks",
+      "type": "source_code"
+    },
+    {
+      "id": "route",
+      "commit": "ab44ace80284f39060c3340049b9e482f292e854",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/ab44ace80284f39060c3340049b9e482f292e854/vllm_omni/diffusion/models/minimax_h3/attention/fastvideo_h3.py#L415-L448",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/attention/fastvideo_h3.py:415-448 — named NPU provider, MindIE precedence and fallback",
+      "type": "source_code"
+    }
+  ],
+  "claims": [
+    {
+      "id": "mechanism",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "OR-folding adjacent KV64 tiles to KV128 can include valid keys on the unselected partner. For valid lengths (64, 17) and selection (1, 0), the original mask admits 64 keys. Removing 47 padded positions from the paired tile still admits 81 keys. The 17 additional valid keys are a mask change, not a padding error.",
+      "when": {},
+      "evidence_refs": [
+        "fold",
+        "consumer",
+        "producer",
+        "predicate",
+        "fixture"
+      ],
+      "limitations": [
+        "The pairing and gate producer references are different revisions, not an integrated tree. The formula assumes no within-pair mask. A larger visible set alone does not determine output error or real video quality."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T05:24:19Z",
+        "reason": "Pairing and valid sizes govern different sets of keys. A caller-supplied workload label is necessary for this action but does not prove operator dispatch.",
+        "revisit_when": [
+          "Re-evaluate on a provider rebase, a within-pair mask, a gate routing change or a new tiling order."
+        ]
+      }
+    },
+    {
+      "id": "diagnose",
+      "kind": "diagnostic_method",
+      "use": "procedure",
+      "description": "First compare the operator with the paired valid-key reference. Then compare with the original selection on the same Q/K/V and mask. Include even and odd prefix tile counts, head-distinct gates and nonuniform V. Count gate projection, metadata receipt, operator calls and dense fallback separately.",
+      "when": {},
+      "evidence_refs": [
+        "fold",
+        "consumer",
+        "producer",
+        "predicate",
+        "fixture"
+      ],
+      "limitations": [
+        "The pairing and gate producer references are different revisions, not an integrated tree. The formula assumes no within-pair mask. A larger visible set alone does not determine output error or real video quality."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T05:24:19Z",
+        "reason": "Pairing and valid sizes govern different sets of keys. A caller-supplied workload label is necessary for this action but does not prove operator dispatch.",
+        "revisit_when": [
+          "Re-evaluate on a provider rebase, a within-pair mask, a gate routing change or a new tiling order."
+        ]
+      }
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "check",
+      "text": "Only proceed after verifying that the named Ascend BF16 provider actually dispatches the paired tile64 operator with head dimension 128. Stop on an unknown route, dense fallback, MindIE SD or native tile128. Compare paired-reference parity, original-mask fidelity and gate delivery separately.",
+      "requires": [
+        {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_vsa_pair_expansion",
+          "id": "mechanism"
+        }
+      ],
+      "when": {
+        "workload": "FastH3-tile64",
+        "dtype": "bf16"
+      },
+      "limitations": [
+        "The pairing and gate producer references are different revisions, not an integrated tree. The formula assumes no within-pair mask. A larger visible set alone does not determine output error or real video quality."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T05:24:19Z",
+        "reason": "Pairing and valid sizes govern different sets of keys. A caller-supplied workload label is necessary for this action but does not prove operator dispatch.",
+        "revisit_when": [
+          "Re-evaluate on a provider rebase, a within-pair mask, a gate routing change or a new tiling order."
+        ]
+      },
+      "evidence_refs": [
+        "operator",
+        "route"
+      ]
+    }
+  ],
+  "validation_plan": [
+    "Use physical tile order after prefix handling. Log additional softmax mass by query row, not just added key counts.",
+    "Check a gated checkpoint, a genuinely gateless layer and a dense schedule step; verify model-level dispatch and final media independently."
+  ]
+}
