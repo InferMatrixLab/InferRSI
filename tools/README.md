@@ -224,6 +224,7 @@ Run `python tools/evidence/validate_evidence.py` and `python -m pytest tests/rep
 | [evidence/rebuild_model_evidence.py](evidence/rebuild_model_evidence.py) | file | Regenerate compact views from verified archives | `rebuild_model_evidence.py` |
 | [evidence/submit_optimization_record.py](evidence/submit_optimization_record.py) | file | Prepare, review or explicitly submit a native record from a checkout or the bundled feedback skill | `submit_optimization_record.py` |
 | [evidence/campaign_summary_chart.py](evidence/campaign_summary_chart.py) | file | Render a campaign summary from records | `campaign_summary_chart.py` |
+| [evidence/agent_prompt_cache.py](evidence/agent_prompt_cache.py) | file | Report prompt-cache reads, writes and idle gaps from one recorded agent log | — |
 
 ## Φ-Bench
 

@@ -7,8 +7,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location("agent_prompt_cache",
-                                              REPO / "tools" / "agent_prompt_cache.py")
+spec = importlib.util.spec_from_file_location(
+    "agent_prompt_cache", REPO / "tools" / "evidence" / "agent_prompt_cache.py")
 TOOL = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(TOOL)
 ROUND = "python -m inferrsi session round --session c --hypothesis h"
@@ -63,7 +63,6 @@ def test_codex_rounds_flag_waits_over_ttl_and_leave_cache_write_unavailable():
         {"timestamp": at(0), "type": "turn_context", "payload": {"model": "gpt-test"}},
         {"timestamp": at(1), "type": "event_msg", "payload": {"type": "user_message"}},
         codex_usage(5, 10_000, 0, 100, 10_100),
-        # Rate-limit refresh repeats the same cumulative usage.
         codex_usage(6, 10_000, 0, 100, 10_100),
         codex_call(6, "a", ROUND),
         codex_output(906, "a"),
@@ -111,7 +110,6 @@ def test_claude_splits_input_three_ways_and_reports_rewrite_after_wait():
         {"type": "user", "sessionId": "s", "timestamp": at(0), "isSidechain": False,
          "message": {"content": [{"type": "text", "text": "diagnose"}]}},
         claude_assistant(4, "m1", claude_usage(10, 0, 9_000, 1), [{"type": "thinking"}]),
-        # The same response continues in a second row with its final usage.
         claude_assistant(5, "m1", claude_usage(10, 0, 9_000, 80), [round_call]),
         claude_assistant(6, "sub", claude_usage(5, 0, 0, 5), [], sidechain=True),
         {**claude_assistant(7, "n1", claude_usage(0, 0, 0, 0), []),
@@ -185,6 +183,9 @@ def test_codex_keeps_cache_writes_and_explicit_zero():
     del rows[4]["payload"]["info"]["last_token_usage"]["cache_write_input_tokens"]
     first, second = TOOL.analyze(lines(rows))["requests"]
     assert first["cache_write_input_tokens"] == 0 and second["cache_write_input_tokens"] is None
+    report = TOOL.analyze(lines(rows))
+    assert report["partial"] == ["cache_write_input_tokens"]
+    assert report["total"]["cache_write_input_tokens"] is None
 
 
 @pytest.mark.parametrize("dropped", [(1,), (1, 4)])
@@ -208,6 +209,17 @@ def test_codex_repeated_cumulative_total_counts_once():
 
     assert report["total"]["requests"] == 2 and report["repeated_token_counts"] == 1
     assert report["incomplete_input"] is False
+
+
+def test_codex_repeat_after_unverified_event_still_counts_once():
+    rows = codex_write_rows()
+    unverified = codex_write_usage(30, 40, 1, 0)
+    del unverified["payload"]["info"]["total_token_usage"]
+    rows[2:2] = [unverified, codex_write_usage(31, 0, 20, 101)]
+    report = TOOL.analyze(lines(rows))
+
+    assert report["total"]["requests"] == 3 and report["repeated_token_counts"] == 1
+    assert report["dedup_unverified_requests"] == 1
 
 
 def test_sanitized_report_has_relative_times_only():

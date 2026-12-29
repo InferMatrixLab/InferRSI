@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Report prompt-cache use per request and per round from one recorded agent log.
 
-    python tools/agent_prompt_cache.py LOG.jsonl [--format auto|codex|claude|anthropic-agent]
-        [--campaign ID] [--model ID] [--ttl-seconds 300] [--sanitized] [-o report.json]
+    python tools/evidence/agent_prompt_cache.py LOG.jsonl
+        [--format auto|codex|claude|anthropic-agent] [--campaign ID] [--model ID]
+        [--ttl-seconds 300] [--sanitized] [-o report.json]
 
 Offline and read-only: it reads one existing log and writes a JSON report. It refuses to
 write the report over the log. ``--sanitized`` replaces absolute timestamps with seconds
@@ -10,15 +11,20 @@ since the first request, so a summary can be shared; prompts, tool contents and 
 never copied into any report.
 
 Codex repeats a ``token_count`` event without a new request; a repeat is recognized by an
-unchanged cumulative total. An event without that total cannot be told apart from a
-repeat, so it is counted, flagged ``dedup_unverified`` and the report is marked
-``incomplete_input``.
+unchanged cumulative total, compared with the last event that carried one. An event without
+that total cannot be told apart from a repeat, so it is counted, flagged
+``dedup_unverified`` and the report is marked ``incomplete_input``. Codex input already
+includes cached tokens, and a cache-write count is kept as recorded when an event carries
+it. Claude Code logs one response as one row per content block with the same message id,
+and writes local ``<synthetic>`` notices that are not API calls. The direct Messages agent
+folds cache writes into ``input_tokens`` and drops their count.
 
 Every report names the path that produced its requests. Codex rollouts, Claude Code
 sessions and the InferRSI direct Messages agent (``anthropic_agent.py`` events) count
 tokens differently, so one report never mixes paths. Uncached input, cache-read and
-cache-write are reported separately. A value the log does not carry is ``null`` and
-listed under ``unavailable``; it is never derived or set to zero.
+cache-write are reported separately. A value the log does not carry is ``null``: a field
+no request carries is listed under ``unavailable``, and one only some requests carry under
+``partial``. It is never derived or set to zero.
 
 A request's idle time runs from the previous response to the last tool result or user
 message before it. Rounds end at each ``session round`` tool result; for each round the
@@ -42,7 +48,6 @@ FIELDS = ("input_tokens", "uncached_input_tokens", "cache_read_input_tokens",
           "cache_write_input_tokens", "output_tokens")
 PATHS = {"codex": "codex_rollout", "claude": "claude_code_session",
          "anthropic-agent": "inferrsi_anthropic_agent"}
-# Fields each path never records; Codex cache writes are available when a log carries them.
 UNAVAILABLE = {"codex": [],
                "claude": [],
                "anthropic-agent": ["cache_write_input_tokens", "uncached_input_tokens",
@@ -113,7 +118,7 @@ def _codex_events(rows, counts):
             if not unverified and total == previous_total:
                 counts["repeated_token_counts"] += 1
                 continue
-            previous_total = None if unverified else total
+            previous_total = previous_total if unverified else total
             if "cache_write_input_tokens" in last:
                 counts["codex_write_fields"] += 1
             event = _request(at, row.get("timestamp"), total=_count(last.get("input_tokens")),
@@ -122,7 +127,6 @@ def _codex_events(rows, counts):
                              output=_count(last.get("output_tokens")), model=model)
             event["dedup_unverified"] = unverified
             usage = event["usage"]
-            # Codex input already includes cached tokens; writes are reported as a separate count.
             usage["uncached_input_tokens"] = (
                 usage["input_tokens"] - usage["cache_read_input_tokens"]
                 if None not in (usage["input_tokens"], usage["cache_read_input_tokens"])
@@ -144,7 +148,6 @@ def _claude_events(rows, counts):
                 requests[message.get("id")] = None
                 counts["sidechain_requests"] += 1
             continue
-        # Claude Code writes local notices as "<synthetic>" assistant rows; no API call ran.
         if kind == "assistant" and message.get("model") == "<synthetic>":
             continue
         if kind == "assistant" and isinstance(message.get("usage"), dict):
@@ -155,7 +158,6 @@ def _claude_events(rows, counts):
                              total=None if None in parts else sum(parts), read=parts[1],
                              write=parts[2], output=_count(usage.get("output_tokens")),
                              model=message.get("model"))
-            # One response is logged as one row per content block with the same id.
             if message.get("id") in requests:
                 requests[message["id"]]["usage"] = event["usage"]
             else:
@@ -177,7 +179,6 @@ def _anthropic_agent_events(rows, counts):
         if row.get("type") != "agent.response" or not isinstance(row.get("usage"), dict):
             continue
         usage = row["usage"]
-        # The emitted usage folds cache writes into input_tokens and drops their count.
         yield _request(None, None, total=_count(usage.get("input_tokens")),
                        read=_count(usage.get("cached_input_tokens")), write=None,
                        output=_count(usage.get("output_tokens")),
@@ -278,6 +279,8 @@ def analyze(lines, *, log_format: str = "auto", ttl_seconds: float = 300.0,
     if log_format == "codex" and not counts["codex_write_fields"]:
         unavailable.append("cache_write_input_tokens")
     unverified = sum(r["dedup_unverified"] for r in requests)
+    partial = [field for field in FIELDS if field not in unavailable
+               and 0 < sum(r[field] is None for r in requests) < len(requests)]
     del counts["codex_write_fields"]
     return {
         "schema_version": 1,
@@ -288,6 +291,7 @@ def analyze(lines, *, log_format: str = "auto", ttl_seconds: float = 300.0,
         "ttl_seconds": ttl_seconds,
         "sanitized": sanitized,
         "unavailable": unavailable,
+        "partial": partial,
         "incomplete_input": unverified > 0,
         "dedup_unverified_requests": unverified,
         **counts, "compactions": compactions,
