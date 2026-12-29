@@ -221,6 +221,80 @@ def snapshot(*roots):
     return {p: p.read_bytes() for root in roots for p in root.rglob("*") if p.is_file()}
 
 
+def reject_before_recovery(search, batches, options, monkeypatch):
+    roots = (search.pool, *search.sessions.values(), options["lease"].directory)
+    before = snapshot(*roots)
+    with monkeypatch.context() as patch:
+        patch.setattr(parallel, "recover_service_control", lambda *a, **kw: pytest.fail("recovery"))
+        patch.setattr(search, "run", lambda request: pytest.fail(request.action))
+        with pytest.raises(ValueError, match="conflicting_operation"):
+            run_search(search, batches, end_search=True, **options)
+    assert snapshot(*roots) == before
+
+
+@pytest.mark.parametrize("case", ["later", "same", "first_yield"])
+def test_wrong_slot_replay_precedes_recovery_and_dispatch(driver, monkeypatch, case):
+    search, options = driver
+    original = dict(request_for(search, "B", 1, 75), strategy="fusion")
+    opened = run_search(search, [{"B": original}], end_search=False,
+                        calibration=calibration(search.sessions), **options)
+    assert opened["comparison"]["status"] == "comparable"
+    fresh = request_for(search, "A", 2, 70)
+    batches = [{"A": fresh}, {"A": original}] if case == "later" else [{"B": fresh, "A": original}]
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+    reject_before_recovery(reopened, iter(batches) if case == "first_yield" else batches,
+                           options, monkeypatch)
+    closed = run_search(reopened, [{"B": original}], **options)
+    assert closed["operations"] == opened["operations"]
+    assert closed["final"]["source_attempt_id"] == opened["operations"]["B-1"]["attempt_id"]
+
+
+def test_repeated_id_cannot_change_explicit_slot_before_dispatch(driver, monkeypatch):
+    search, options = driver
+    original = request_for(search, "A", 1, 75)
+    options["calibration"] = calibration(search.sessions)
+    with pytest.raises(ValueError, match="conflicting_operation"):
+        run_search(search, [{"A": original, "B": original}], **options)
+    assert not (search.pool / "control/operation.json").exists()
+    run_search(search, end_search=False, **options)
+    reject_before_recovery(search, [{"A": original}, {"B": original}], options, monkeypatch)
+
+
+def test_lazy_batch_checks_all_replays_before_its_first_submission(driver):
+    search, options = driver
+    original = request_for(search, "B", 1, 75)
+
+    def batches():
+        yield {"B": original}
+        assert journal(search)["settled_operations"] == ["B-1"]
+        yield {"B": request_for(search, "B", 2, 70), "A": original}
+
+    with pytest.raises(ValueError, match="conflicting_operation"):
+        run_search(search, batches(), calibration=calibration(search.sessions), **options)
+    assert list(journal(search)["operations"]) == ["B-1"]
+    assert journal(search)["final"] is None
+
+
+@pytest.mark.parametrize("change_devices", [False, True])
+def test_fallback_replay_follows_recorded_slot(driver, change_devices):
+    search, options = driver
+    original = request_for(search, "A", 1, 75)
+    if change_devices:
+        opened = run_search(search, [{"B": original}], end_search=False,
+                            calibration=calibration(search.sessions), **options)
+        assert opened["comparison"]["status"] == "comparable"
+        options["devices"] = {**DEVICES, "A": "other"}
+    else:
+        with options["lease"].acquire("cpu-a"):
+            opened = run_search(search, [{"A": original}], end_search=False, **options)
+        assert opened["comparison"]["status"] == "INCONCLUSIVE"
+    assert opened["operations"]["A-1"]["slot_id"] == "B"
+    closed = run_search(search, [{"B": original}, {"A": original}], **options)
+    assert closed["comparison"]["status"] == "INCONCLUSIVE"
+    assert closed["operations"] == opened["operations"]
+    assert closed["final"]["source_attempt_id"] == opened["operations"]["A-1"]["attempt_id"]
+
+
 def test_conflicting_replay_cannot_recover_a_pending_round(driver, monkeypatch):
     search, options = driver
     original = dict(request_for(search, "A", 1, 75), strategy="fusion")
@@ -238,6 +312,8 @@ def test_conflicting_replay_cannot_recover_a_pending_round(driver, monkeypatch):
     before = snapshot(*roots)
     reopened = PairedSearch(search.pool, search.sessions, run=native)
     changed = dict(original, strategy="different")
+    reject_before_recovery(reopened, [{"B": original}], options, monkeypatch)
+    reject_before_recovery(reopened, iter([{"B": original}]), options, monkeypatch)
     with monkeypatch.context() as patch:
         patch.setattr(parallel, "recover_service_control", lambda *a, **kw: pytest.fail("recovery"))
         patch.setattr(reopened, "run", lambda request: pytest.fail(request.action))
@@ -252,15 +328,17 @@ def test_conflicting_replay_cannot_recover_a_pending_round(driver, monkeypatch):
     assert closed["final"]["source_attempt_id"] == pending["attempt_id"]
 
 
-def test_legacy_operation_checks_only_recorded_fields(driver):
+def test_legacy_operation_checks_only_recorded_fields(driver, monkeypatch):
     search, options = driver
     original = dict(request_for(search, "A", 1, 75), strategy="fusion")
-    run_search(search, candidates=[original], end_search=False, **options)
+    run_search(search, candidates=[original], end_search=False,
+               calibration=calibration(search.sessions), **options)
     with search._operation() as (record, save):
         job = record["operations"]["A-1"]
         del job["round_options"]
         save(record)
     reopened = PairedSearch(search.pool, search.sessions, run=native)
+    reject_before_recovery(reopened, [{"B": original}], options, monkeypatch)
     with pytest.raises(ValueError, match="conflicting_operation"):
         run_search(reopened, candidates=[dict(original, hypothesis="different")], **options)
     assert run_search(reopened, candidates=[original], end_search=False, **options) == record

@@ -63,10 +63,38 @@ def round_identity(options):
     return {**identity, "round_options": extra}
 
 
+def _operation_identity(record, slot, identity):
+    return {**identity, "search_id": record["search_id"], "slot_id": slot,
+            "session_id": record["slots"][slot]}
+
+
 def _check_replay(job, identity):
     if "round_options" not in job:
         identity = {k: v for k, v in identity.items() if k != "round_options"}
     require(fields(job, *identity) == identity, "conflicting_operation")
+
+
+def _devices_changed(record, devices):
+    return (record["phase"] != "closed" and record["comparison"]["status"] == "comparable"
+            and content(record["plan"]["devices"]) != content(devices))
+
+
+def check_replays(record, replays, devices):
+    """Resolve explicit slots against the same bindings used at admission."""
+    single = record["comparison"]["status"] == "INCONCLUSIVE" or _devices_changed(record, devices)
+    declared = {}
+    for key, identity in replays:
+        job = record["operations"].get(key)
+        if single or "slot_id" not in identity:
+            if job is None:
+                continue
+            slot = job["slot_id"]
+        else:
+            slot = identity["slot_id"]
+        require(slot in record["slots"] and declared.setdefault(key, slot) == slot,
+                "conflicting_operation")
+        if job is not None:
+            _check_replay(job, _operation_identity(record, slot, identity))
 
 
 class PairedSearch:
@@ -104,10 +132,8 @@ class PairedSearch:
         """Bind both native histories before dispatch. Reopening cannot change the plan."""
         def check_bindings(record):
             directory = bound_lease_dir(record, lease_dir)
-            if record:
-                for key, identity in replays:
-                    if key in record["operations"]:
-                        _check_replay(record["operations"][key], identity)
+            if record and "comparison" in record:
+                check_replays(record, replays, devices)
             return directory
 
         if lease_dir is not None:
@@ -143,6 +169,7 @@ class PairedSearch:
                 record.update(plan=plan, comparison=fields(plan, "status", "fallback", "reason"),
                               exact=exact, devices=devices,
                               sessions={s: str(root) for s, root in self.sessions.items()})
+                check_replays(record, replays, devices)
                 save(record)
             if record["phase"] == "binding":
                 for slot, session in self.sessions.items():
@@ -151,8 +178,7 @@ class PairedSearch:
                                       self.pool / "control/operation.json")
                 record["phase"] = "open"
                 save(record)
-            if (record["phase"] != "closed" and record["comparison"]["status"] == "comparable"
-                    and content(record["plan"]["devices"]) != content(devices)):
+            if _devices_changed(record, devices):
                 if not record["operations"]:
                     record["devices"] = devices
                 record["comparison"] = {"status": "INCONCLUSIVE", "reason": "device_group_changed",
@@ -273,8 +299,7 @@ class PairedSearch:
                         else self._fallback_slot(record, acquire))
             root = self.sessions[slot]
             request = EvaluateSessionRound(session=root, dispatch_id=uuid.uuid4().hex, **options)
-            identity = {"search_id": record["search_id"], "slot_id": slot,
-                        "session_id": record["slots"][slot], **round_identity(options)}
+            identity = _operation_identity(record, slot, round_identity(options))
             if operation_id in jobs:
                 job = jobs[operation_id]
                 _check_replay(job, identity)

@@ -6,10 +6,12 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from functools import partial
+from itertools import islice
 
 from ...executor.device_lease import DeviceLease, LeaseError
 from ...executor.serving.hardware import service_device_environment
 from ...records.stream_pool.observation import root_id
+from ...records.stream_pool.operations import read_operation
 from ...records.stream_pool.projection import fields
 from .. import (
     measure_service_control,
@@ -20,7 +22,7 @@ from .. import (
 )
 from .comparison import _overlap, device_group, paired_observation
 from .final_evidence import require
-from .search import PairedSearch, round_identity
+from .search import PairedSearch, check_replays, round_identity
 
 
 def _control(row):
@@ -100,29 +102,42 @@ def run_search(search: PairedSearch, batches=(), *, devices, lease: DeviceLease,
     """Run explicit batches or pair submitted candidates after recovering native attempts."""
     seen = {}
 
+    def remember(options):
+        key = options["operation_id"]
+        identity = round_identity(options)
+        require(seen.setdefault(key, identity) == identity, "conflicting_operation")
+        return identity
+
     def first_submission(options):
         key = options.get("operation_id")
         if not key:
             return True
-        identity = round_identity(options)
-        if key in seen:
-            require(seen[key] == identity, "conflicting_operation")
-            return False
-        seen[key] = identity
-        return True
+        first = key not in seen
+        remember(options)
+        return first
+
+    def batch_replays(requests):
+        for slot, options in requests.items():
+            yield options["operation_id"], {**remember(options), "slot_id": slot}
 
     candidates = [options for options in candidates if first_submission(options)]
-    if isinstance(batches, Sequence):
-        for requests in batches:
-            for options in requests.values():
-                first_submission(options)
+    replays = list(seen.items())
+    sequence = isinstance(batches, Sequence)
+    initial = batches if sequence else ()
+    if not sequence:
+        previous = read_operation(search.pool)
+        if previous and previous["phase"] == "open":
+            batches = iter(batches)
+            initial = tuple(islice(batches, 1))
+    for requests in initial:
+        replays.extend(batch_replays(requests))
     groups = {slot: device_group(value) for slot, value in devices.items()}
     measure = None
     if calibration is None and limits is not None:
         calibration = {"devices": devices, "baselines": search.sessions, "limits": limits}
         measure = partial(_measure, search.sessions, groups, lease)
     record = search.start(devices=devices, calibration=calibration, measure=measure,
-                          lease_dir=lease.directory, replays=seen.items(),
+                          lease_dir=lease.directory, replays=replays,
                           recover_control=partial(recover_service_control, lease=lease))
     original = record.get("devices", record["plan"].get("devices", devices))
     for slot in {job["slot_id"] for job in record["operations"].values()}:
@@ -164,9 +179,12 @@ def run_search(search: PairedSearch, batches=(), *, devices, lease: DeviceLease,
 
     def submissions():
         if record["phase"] == "open":
-            for index, requests in enumerate(batches, 1):
-                last = isinstance(batches, Sequence) and index == len(batches)
-                yield requests, last and not candidates
+            for index, requests in enumerate(initial, 1):
+                yield requests, sequence and index == len(initial) and not candidates
+            if not sequence:
+                for requests in batches:
+                    check_replays(record, batch_replays(requests), devices)
+                    yield requests, False
         if not candidates:
             return
         # Validate old receipts without letting them split an unfinished batch.

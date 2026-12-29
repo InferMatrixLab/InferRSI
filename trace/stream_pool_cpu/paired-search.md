@@ -103,6 +103,17 @@ Supply `calibration=...` to reuse an existing set of observations.
 Without comparable evidence the driver runs the inputs serially on the
 first available slot in the declared order.
 
+When reopening a search, `run_search` checks a sequence of explicit batches
+in full before recovery. In comparable mode, each operation ID must keep
+the same slot and round options, including across batches. In single-slot
+fallback, an existing ID follows its recorded slot regardless of the batch
+key. Older journals can verify only the fields they recorded.
+
+Generators can build the next batch from earlier results. On an open search
+the driver checks the first yield before recovery. It checks each later
+batch before admitting any of its requests. A conflict in a later yield
+leaves earlier batches in place. A closed search never advances the generator.
+
 The Manager admits one candidate at a time under the pool lock. It saves
 the actual retained snapshot, attempt and device group before the next
 admission. The two sessions then continue their admitted attempts outside

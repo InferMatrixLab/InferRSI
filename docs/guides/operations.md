@@ -839,7 +839,9 @@ settled `best`. After a lost reply, repeat the candidate group with its
 `--operation-id` to recover the original attempt. Repeat all round options,
 including `--strategy` and any `--knowledge-ref` values. Reusing an ID with
 different options raises `conflicting_operation` before recovery or batching.
-Older journals can check only the candidate, hypothesis and retry target.
+Older journals still check the search, slot and session bindings, but can
+verify only the candidate, hypothesis and retry target among round options.
+For explicit Python batches, see the [sequence and generator replay rules](../../trace/stream_pool_cpu/paired-search.md#run-the-two-slots-together).
 Within one submission, the pool keeps the first occurrence of each explicit ID.
 Groups without IDs remain independent. Use `--retry-of ATTEMPT_ID` for
 an explicit native retry. Ordinary submissions leave the search open and
