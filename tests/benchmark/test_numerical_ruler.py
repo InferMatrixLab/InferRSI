@@ -55,18 +55,28 @@ HARNESS_SETTINGS = {
 }
 
 
-def _measured_record(sample_id: str, ratio: float = 0.5, **overrides) -> dict:
+def _measured_record(
+    sample_id: str,
+    ratio: float = 0.5,
+    *,
+    contract: TensorContract = CONTRACT,
+    gate: NumericalRulerGate = GATE,
+    **overrides,
+) -> dict:
     metrics = {name: ratio for name in METRICS}
     metrics.update(overrides)
     return {
         "id": sample_id,
         "status": "MEASURED",
         "reasons": [],
+        "contract": contract.record(),
+        "gate": gate.record(),
+        "controls": {field: CONTROL[field] for field in gate.matched_controls},
         "metrics": metrics,
         "artifacts": {
             "ruler": {"dtype": "float64", "shape": [4, 8], "sha256": "a" * 64},
-            "precision_ref": {"dtype": "bfloat16", "shape": [4, 8], "sha256": "b" * 64},
-            "candidate": {"dtype": "bfloat16", "shape": [4, 8], "sha256": "c" * 64},
+            "precision_ref": {"dtype": contract.dtype, "shape": [4, 8], "sha256": "b" * 64},
+            "candidate": {"dtype": contract.dtype, "shape": [4, 8], "sha256": "c" * 64},
         },
     }
 
@@ -200,10 +210,11 @@ def test_gate_and_artifact_snapshot_inputs_against_later_mutation():
     mult = dict(MULTIPLIERS)
     rules = [MetamorphicRule("scale2", 2.0, 0)]
     gate = NumericalRulerGate(("core_precision",), mult, 4.0, 0.9, rules)
-    before = summarize([_measured_record("a", ratio=0.95)], CONTRACT, gate, dataset=DATASET)
+    rec = _measured_record("a", ratio=0.95, gate=gate)
+    before = summarize([rec], CONTRACT, gate, dataset=DATASET)
     mult["max_abs"] = 100.0
     rules.clear()
-    after = summarize([_measured_record("a", ratio=0.95)], CONTRACT, gate, dataset=DATASET)
+    after = summarize([rec], CONTRACT, gate, dataset=DATASET)
     assert before == after and after["verdict"] == "FAIL"
     assert len(gate.metamorphic_rules) == 1
     with pytest.raises(TypeError):
@@ -929,7 +940,7 @@ def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):
         aggregate_budget_limit=0.85,
     )
     agg_fail = summarize(
-        [_measured_record(name, ratio=0.95) for name in ("s1", "s2", "s3")],
+        [_measured_record(name, ratio=0.95, gate=tight_gate) for name in ("s1", "s2", "s3")],
         CONTRACT,
         tight_gate,
         dataset=DATASET,
@@ -939,7 +950,7 @@ def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):
     assert agg_fail["reasons"][0].startswith("aggregate: ")
 
     mixed_agg_fail = summarize(
-        [_measured_record("s1", ratio=0.95), _missing_record("missing")],
+        [_measured_record("s1", ratio=0.95, gate=tight_gate), _missing_record("missing")],
         CONTRACT,
         tight_gate,
         dataset=DATASET,
@@ -950,7 +961,7 @@ def test_aggregate_limit_and_harness_quality_step_mapping(tmp_path):
     assert any(r.startswith("aggregate: ") for r in mixed_agg_fail["reasons"])
 
     mixed_agg_inc = summarize(
-        [_measured_record("s1", ratio=0.5), _missing_record("missing")],
+        [_measured_record("s1", ratio=0.5, gate=tight_gate), _missing_record("missing")],
         CONTRACT,
         tight_gate,
         dataset=DATASET,
@@ -1661,7 +1672,7 @@ def test_frexp_norm_ratios_bigint_mean_and_decoded_candidate_contract(tmp_path):
         step_dir=step_dir,
     )
     assert bad_tokens["verdict"] == "INCONCLUSIVE" and bad_tokens["passed"] is None
-    assert bad_tokens["samples"][0]["reasons"] == ["candidate_undecodable: ValueError"]
+    assert bad_tokens["samples"][0]["reasons"] == ["candidate_slice_out_of_range"]
 
 
 def test_canonical_step_paths_and_summarize_metamorphic_evidence_binding(tmp_path):
@@ -1764,7 +1775,7 @@ def test_canonical_step_paths_and_summarize_metamorphic_evidence_binding(tmp_pat
     c_pt.write_bytes(b"cand-bytes")
     c_sha = sha256(c_pt)
     unverified_rec = {
-        **_measured_record("no_meta", 0.4),
+        **_measured_record("no_meta", 0.4, gate=meta_gate),
         "artifacts": {
             "ruler": {
                 "dtype": "float64",
@@ -1964,6 +1975,7 @@ def test_metamorphic_propagate_negative_valid_tokens_and_missing_candidate_meta(
             step_dir=step_dir,
         )
         assert solo["verdict"] == "INCONCLUSIVE" and solo["passed"] is None
+        assert solo["samples"][0]["reasons"] == ["candidate_slice_out_of_range"]
         batch = compare_tensors(
             [
                 {
@@ -2002,6 +2014,7 @@ def test_metamorphic_propagate_negative_valid_tokens_and_missing_candidate_meta(
         step_dir=step_dir,
     )
     assert neg_pad["verdict"] == "INCONCLUSIVE" and neg_pad["passed"] is None
+    assert neg_pad["samples"][0]["reasons"] == ["candidate_slice_out_of_range"]
 
     for non_int_tok in (True, "1", 1.5):
         with pytest.raises(ValueError, match="valid_tokens"):
@@ -2111,3 +2124,283 @@ def test_metamorphic_propagate_negative_valid_tokens_and_missing_candidate_meta(
     )
     assert ok_meta_no_cand["verdict"] == "INCONCLUSIVE" and ok_meta_no_cand["passed"] is None
     assert ok_meta_no_cand["samples"][0]["reasons"] == ["candidate_missing"]
+
+
+def test_summarize_rejects_cross_plan_records_without_torch(tmp_path):
+    r_sha, p_sha, c_sha = "1" * 64, "2" * 64, "3" * 64
+    ret = {"r.pt": r_sha, "p.pt": p_sha, "c.pt": c_sha}
+    base_contract = TensorContract(dtype="float32", shape=(4, 8), nan_policy="forbid")
+    base_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 4.0 for m in METRICS},
+        bias_sigma=4.0,
+        aggregate_budget_limit=0.85,
+    )
+    rec = {
+        **_measured_record("s0", 0.5, contract=base_contract, gate=base_gate),
+        "dataset": DATASET,
+        "artifacts": {
+            "ruler": {
+                "dtype": "float64",
+                "shape": [4, 8],
+                "sha256": r_sha,
+                "retained_path": "r.pt",
+            },
+            "precision_ref": {
+                "dtype": "float32",
+                "shape": [4, 8],
+                "sha256": p_sha,
+                "retained_path": "p.pt",
+            },
+            "candidate": {
+                "dtype": "float32",
+                "shape": [4, 8],
+                "sha256": c_sha,
+                "retained_path": "c.pt",
+            },
+        },
+    }
+
+    ok_rep = summarize([rec], base_contract, base_gate, dataset=DATASET, retained_evidence=ret)
+    assert ok_rep["verdict"] == "PASS" and ok_rep["passed"] is True
+
+    fp16_rep = summarize(
+        [rec],
+        TensorContract(dtype="float16", shape=(4, 8), nan_policy="forbid"),
+        base_gate,
+        dataset=DATASET,
+        retained_evidence=ret,
+    )
+    assert fp16_rep["verdict"] == "FAIL" and fp16_rep["passed"] is False
+    assert fp16_rep["aggregate"] is None
+    assert fp16_rep["samples"][0]["reasons"] == [
+        "candidate_tensor_contract: dtype float32 != float16"
+    ]
+
+    shape_rep = summarize(
+        [rec],
+        TensorContract(dtype="float32", shape=(4, 16), nan_policy="forbid"),
+        base_gate,
+        dataset=DATASET,
+        retained_evidence=ret,
+    )
+    assert shape_rep["verdict"] == "FAIL" and shape_rep["passed"] is False
+    assert shape_rep["aggregate"] is None
+    assert shape_rep["samples"][0]["reasons"] == [
+        "candidate_tensor_contract: shape [4, 8] != [4, 16]"
+    ]
+
+    ndim_rep = summarize(
+        [rec],
+        TensorContract(dtype="float32", ndim=3, nan_policy="forbid"),
+        base_gate,
+        dataset=DATASET,
+        retained_evidence=ret,
+    )
+    assert ndim_rep["verdict"] == "FAIL" and ndim_rep["passed"] is False
+    assert ndim_rep["aggregate"] is None
+
+    strict_mult_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 1.0 for m in METRICS},
+        bias_sigma=4.0,
+        aggregate_budget_limit=0.85,
+    )
+    seed_gate = NumericalRulerGate(
+        matched_controls=(*GATE.matched_controls, "seed"),
+        multipliers={m: 4.0 for m in METRICS},
+        bias_sigma=4.0,
+        aggregate_budget_limit=0.85,
+    )
+    sigma_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 4.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=0.85,
+    )
+    limit_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 4.0 for m in METRICS},
+        bias_sigma=4.0,
+        aggregate_budget_limit=0.5,
+    )
+    prop_contract = TensorContract(dtype="float32", shape=(4, 8), nan_policy="propagate")
+
+    for alt_contract, alt_gate, alt_ds in (
+        (base_contract, strict_mult_gate, DATASET),
+        (base_contract, seed_gate, DATASET),
+        (base_contract, sigma_gate, DATASET),
+        (base_contract, limit_gate, DATASET),
+        (prop_contract, base_gate, DATASET),
+        (base_contract, base_gate, "other-dataset-v2"),
+    ):
+        mismatch_rep = summarize(
+            [rec],
+            alt_contract,
+            alt_gate,
+            dataset=alt_ds,
+            retained_evidence=ret,
+        )
+        assert mismatch_rep["verdict"] == "INCONCLUSIVE" and mismatch_rep["passed"] is None
+        assert mismatch_rep["aggregate"] is None
+        assert _inspect_harness(
+            tmp_path,
+            mismatch_rep,
+            HARNESS_SETTINGS["frozen benchmark and bound"],
+        )["status"] == "infrastructure_failure"
+
+    for stripped_key in ("contract", "gate", "controls"):
+        unbound = {k: v for k, v in rec.items() if k != stripped_key}
+        ub_rep = summarize(
+            [unbound], base_contract, base_gate, dataset=DATASET, retained_evidence=ret
+        )
+        assert ub_rep["verdict"] == "INCONCLUSIVE" and ub_rep["passed"] is None
+        assert ub_rep["aggregate"] is None
+
+    valid_over_agg = {
+        **_measured_record("valid_hi", 0.9, contract=base_contract, gate=strict_mult_gate),
+        "artifacts": {
+            "ruler": {
+                "dtype": "float64",
+                "shape": [4, 8],
+                "sha256": r_sha,
+                "retained_path": "r2.pt",
+            },
+            "precision_ref": {
+                "dtype": "float32",
+                "shape": [4, 8],
+                "sha256": p_sha,
+                "retained_path": "p2.pt",
+            },
+            "candidate": {
+                "dtype": "float32",
+                "shape": [4, 8],
+                "sha256": c_sha,
+                "retained_path": "c2.pt",
+            },
+        },
+    }
+    stale_low = {**rec, "id": "stale_lo", "metrics": {m: 0.05 for m in METRICS}}
+    undiluted = summarize(
+        [valid_over_agg, stale_low],
+        base_contract,
+        strict_mult_gate,
+        dataset=DATASET,
+        retained_evidence={**ret, "r2.pt": r_sha, "p2.pt": p_sha, "c2.pt": c_sha},
+    )
+    assert undiluted["verdict"] == "FAIL" and undiluted["passed"] is False
+    assert undiluted["aggregate"]["median"]["max_abs"] == 0.9
+
+
+def test_measure_sample_records_bind_frozen_contract_and_gate_end_to_end(tmp_path):
+    torch = pytest.importorskip("torch")
+    step_dir = tmp_path / "execution" / "quality-candidate"
+    (step_dir / "tensors").mkdir(parents=True)
+    ctrl_seeded = {**CONTROL, "seed": 73}
+
+    def write_loaded(rel: str, values, dt, ctrl=ctrl_seeded):
+        fpath = step_dir / rel
+        torch.save(torch.tensor(values, dtype=dt), fpath)
+        return load_tensor(fpath, ctrl, retained_path=rel)
+
+    r_art = write_loaded("tensors/r.pt", [1.0], torch.float64)
+    p_art = write_loaded("tensors/p.pt", [1.125], torch.float32)
+    c_art = write_loaded("tensors/c.pt", [1.25], torch.float32)
+    ret = {
+        "tensors/r.pt": r_art.sha256,
+        "tensors/p.pt": p_art.sha256,
+        "tensors/c.pt": c_art.sha256,
+    }
+
+    fp32_1 = TensorContract(dtype="float32", shape=(1,), nan_policy="forbid")
+    loose_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 4.0 for m in METRICS},
+        bias_sigma=4.0,
+        aggregate_budget_limit=1.0,
+    )
+    strict_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 1.0 for m in METRICS},
+        bias_sigma=4.0,
+        aggregate_budget_limit=1.0,
+    )
+    seed_gate = NumericalRulerGate(
+        matched_controls=(*GATE.matched_controls, "seed"),
+        multipliers={m: 4.0 for m in METRICS},
+        bias_sigma=4.0,
+        aggregate_budget_limit=1.0,
+    )
+
+    rec_loose = measure_sample("s1", r_art, p_art, c_art, fp32_1, loose_gate)
+    matching_rep = summarize(
+        [rec_loose], fp32_1, loose_gate, dataset=DATASET, retained_evidence=ret
+    )
+    assert matching_rep["verdict"] == "PASS" and matching_rep["passed"] is True
+    assert _inspect_harness(
+        tmp_path, matching_rep, HARNESS_SETTINGS["frozen benchmark and bound"]
+    )["status"] == "completed"
+
+    fresh_strict = measure_sample("s1", r_art, p_art, c_art, fp32_1, strict_gate)
+    assert summarize(
+        [fresh_strict], fp32_1, strict_gate, dataset=DATASET, retained_evidence=ret
+    )["verdict"] == "FAIL"
+
+    reused_strict = summarize(
+        [rec_loose], fp32_1, strict_gate, dataset=DATASET, retained_evidence=ret
+    )
+    assert reused_strict["verdict"] != "PASS" and reused_strict["passed"] is not True
+    assert reused_strict["aggregate"] is None
+    assert _inspect_harness(
+        tmp_path, reused_strict, HARNESS_SETTINGS["frozen benchmark and bound"]
+    )["status"] == "infrastructure_failure"
+
+    reused_seed = summarize(
+        [rec_loose], fp32_1, seed_gate, dataset=DATASET, retained_evidence=ret
+    )
+    assert reused_seed["verdict"] != "PASS" and reused_seed["passed"] is not True
+    assert reused_seed["aggregate"] is None
+
+    reused_fp16 = summarize(
+        [rec_loose],
+        TensorContract(dtype="float16", shape=(1,), nan_policy="forbid"),
+        loose_gate,
+        dataset=DATASET,
+        retained_evidence=ret,
+    )
+    assert reused_fp16["verdict"] == "FAIL" and reused_fp16["passed"] is False
+    assert reused_fp16["aggregate"] is None
+
+    reused_shape2 = summarize(
+        [rec_loose],
+        TensorContract(dtype="float32", shape=(2,), nan_policy="forbid"),
+        loose_gate,
+        dataset=DATASET,
+        retained_evidence=ret,
+    )
+    assert reused_shape2["verdict"] == "FAIL" and reused_shape2["passed"] is False
+    assert reused_shape2["aggregate"] is None
+
+    vec_nonfin = [1.0, float("nan"), float("inf")]
+    rn = write_loaded("tensors/rn.pt", vec_nonfin, torch.float64)
+    pn = write_loaded("tensors/pn.pt", vec_nonfin, torch.float32)
+    cn = write_loaded("tensors/cn.pt", vec_nonfin, torch.float32)
+    ret_n = {
+        "tensors/rn.pt": rn.sha256,
+        "tensors/pn.pt": pn.sha256,
+        "tensors/cn.pt": cn.sha256,
+    }
+    prop_3 = TensorContract(dtype="float32", shape=(3,), nan_policy="propagate")
+    forbid_3 = TensorContract(dtype="float32", shape=(3,), nan_policy="forbid")
+    rec_prop = measure_sample("sn", rn, pn, cn, prop_3, loose_gate)
+    assert summarize(
+        [rec_prop], prop_3, loose_gate, dataset=DATASET, retained_evidence=ret_n
+    )["verdict"] == "PASS"
+    reused_forbid = summarize(
+        [rec_prop], forbid_3, loose_gate, dataset=DATASET, retained_evidence=ret_n
+    )
+    assert reused_forbid["verdict"] != "PASS" and reused_forbid["passed"] is not True
+    assert reused_forbid["aggregate"] is None
+    assert _inspect_harness(
+        tmp_path, reused_forbid, HARNESS_SETTINGS["frozen benchmark and bound"]
+    )["status"] == "infrastructure_failure"

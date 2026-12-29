@@ -15,11 +15,23 @@ class _TensorTooLargeError(ValueError):
     pass
 
 
+class _SliceOutOfRangeError(ValueError):
+    pass
+
+
 class _DecodedTensorError(ValueError):
-    def __init__(self, message: str, *, tensor, sha256: str):
+    def __init__(
+        self,
+        message: str,
+        *,
+        tensor,
+        sha256: str,
+        slice_out_of_range: bool = False,
+    ):
         super().__init__(message)
         self.tensor = tensor
         self.sha256 = sha256
+        self.slice_out_of_range = slice_out_of_range
 
 
 _LOAD_ERRORS = (
@@ -300,14 +312,14 @@ class TensorArtifact:
         if isinstance(self.padding_dim, bool) or not isinstance(self.padding_dim, int):
             raise ValueError("padding_dim must be an integer")
         if not 0 <= self.padding_dim < len(shape):
-            raise ValueError("padding_dim is out of range for tensor rank")
+            raise _SliceOutOfRangeError("padding_dim is out of range for tensor rank")
         if self.valid_tokens is not None:
-            if (
-                isinstance(self.valid_tokens, bool)
-                or not isinstance(self.valid_tokens, int)
-                or not 0 <= self.valid_tokens <= int(shape[self.padding_dim])
-            ):
+            if isinstance(self.valid_tokens, bool) or not isinstance(self.valid_tokens, int):
                 raise ValueError("valid_tokens must be an integer within shape[padding_dim]")
+            if not 0 <= self.valid_tokens <= int(shape[self.padding_dim]):
+                raise _SliceOutOfRangeError(
+                    "valid_tokens must be an integer within shape[padding_dim]"
+                )
         if self.retained_path is not None:
             _check_step_rel_path(self.retained_path, "TensorArtifact.retained_path")
         if self.key is not None and (not isinstance(self.key, str) or not self.key):
@@ -377,7 +389,12 @@ def load_tensor(
             key=key,
         )
     except ValueError as error:
-        raise _DecodedTensorError(str(error), tensor=cpu_tensor, sha256=digest) from error
+        raise _DecodedTensorError(
+            str(error),
+            tensor=cpu_tensor,
+            sha256=digest,
+            slice_out_of_range=isinstance(error, _SliceOutOfRangeError),
+        ) from error
 
 
 def _artifact_meta(artifact: TensorArtifact) -> dict:
@@ -872,9 +889,12 @@ def measure_sample(
     metamorphic: Mapping | None = None,
     metamorphic_reasons: Mapping | None = None,
     metamorphic_failures: Mapping | None = None,
+    dataset: str | None = None,
 ) -> dict:
     import torch
 
+    if dataset is not None and (not isinstance(dataset, str) or not dataset.strip()):
+        raise ValueError("dataset must be None or a nonempty string")
     artifacts_meta = {
         "ruler": _artifact_meta(ruler),
         "precision_ref": _artifact_meta(precision_ref),
@@ -888,7 +908,14 @@ def measure_sample(
             for name, art in metamorphic.items()
             if isinstance(art, TensorArtifact)
         }
-    record = {"id": sample_id, "artifacts": artifacts_meta}
+    record = {
+        "id": sample_id,
+        "artifacts": artifacts_meta,
+        "contract": contract.record(),
+        "gate": gate.record(),
+    }
+    if dataset is not None:
+        record["dataset"] = dataset
 
     cand_defects = _candidate_contract_errors(candidate, contract)
     if cand_defects:
@@ -1160,17 +1187,44 @@ def _validate_retained_evidence(
     return checked
 
 
+def _artifact_contract_errors(
+    item: Mapping,
+    contract: TensorContract,
+    *,
+    expected_shape: tuple[int, ...] | None = None,
+) -> list[str]:
+    errors = []
+    if item.get("dtype") != contract.dtype:
+        errors.append(f"dtype {item.get('dtype')} != {contract.dtype}")
+    raw_shape = item.get("shape")
+    if (
+        not isinstance(raw_shape, (list, tuple))
+        or not raw_shape
+        or any(isinstance(d, bool) or not isinstance(d, int) or d <= 0 for d in raw_shape)
+    ):
+        target = list(contract.shape) if contract.shape is not None else f"{contract.ndim}D"
+        errors.append(f"shape {raw_shape} != {target}")
+    else:
+        shape_tuple = tuple(raw_shape)
+        if contract.shape is not None and shape_tuple != contract.shape:
+            errors.append(f"shape {list(shape_tuple)} != {list(contract.shape)}")
+        elif contract.ndim is not None and len(shape_tuple) != contract.ndim:
+            errors.append(f"ndim {len(shape_tuple)} != {contract.ndim}")
+        elif expected_shape is not None and shape_tuple != expected_shape:
+            errors.append("scaled shape differs from candidate")
+    return errors
+
+
 def _audit_metamorphic_evidence(
     record: Mapping,
     contract: TensorContract,
     gate: NumericalRulerGate,
+    cand_shape: tuple[int, ...] | None,
 ) -> tuple[list[str], list[str]]:
     if not gate.metamorphic_rules:
         return [], []
     artifacts = record.get("artifacts")
     meta_arts = artifacts.get("metamorphic") if isinstance(artifacts, Mapping) else None
-    cand_meta = artifacts.get("candidate") if isinstance(artifacts, Mapping) else None
-    cand_shape = cand_meta.get("shape") if isinstance(cand_meta, Mapping) else None
     diags = record.get("diagnostics")
     meta_diags = diags.get("metamorphic") if isinstance(diags, Mapping) else None
     fail_reasons, inc_reasons = [], []
@@ -1178,19 +1232,9 @@ def _audit_metamorphic_evidence(
         if not isinstance(meta_arts, Mapping) or not isinstance(meta_arts.get(rule.name), Mapping):
             inc_reasons.append(f"metamorphic_unverified: {rule.name}")
             continue
-        item = meta_arts[rule.name]
-        defects = []
-        if item.get("dtype") != contract.dtype:
-            defects.append(f"dtype {item.get('dtype')} != {contract.dtype}")
-        raw_shape = item.get("shape")
-        if isinstance(raw_shape, (list, tuple)):
-            shape_tuple = tuple(raw_shape)
-            if contract.shape is not None and shape_tuple != contract.shape:
-                defects.append(f"shape {list(shape_tuple)} != {list(contract.shape)}")
-            elif contract.ndim is not None and len(shape_tuple) != contract.ndim:
-                defects.append(f"ndim {len(shape_tuple)} != {contract.ndim}")
-            elif isinstance(cand_shape, (list, tuple)) and shape_tuple != tuple(cand_shape):
-                defects.append("scaled shape differs from candidate")
+        defects = _artifact_contract_errors(
+            meta_arts[rule.name], contract, expected_shape=cand_shape
+        )
         if defects:
             fail_reasons.append(f"metamorphic_contract[{rule.name}]: {'; '.join(defects)}")
             continue
@@ -1202,7 +1246,7 @@ def _audit_metamorphic_evidence(
         violating = diag.get("violating_elements")
         worst_ulp = diag.get("worst_ulp")
         rec_ulps = diag.get("max_ulps")
-        rec_factor = diag.get("output_factor", 1.0 if "output_factor" not in diag else None)
+        rec_factor = diag.get("output_factor")
         if (
             "output_factor" not in diag
             or isinstance(checked, bool)
@@ -1232,6 +1276,82 @@ def _audit_metamorphic_evidence(
     return fail_reasons, inc_reasons
 
 
+def _audit_measurement_plan(
+    record: Mapping,
+    contract: TensorContract,
+    gate: NumericalRulerGate,
+    dataset: str,
+) -> tuple[list[str], list[str], tuple[int, ...] | None]:
+    artifacts = record.get("artifacts")
+    cand_meta = artifacts.get("candidate") if isinstance(artifacts, Mapping) else None
+    if not isinstance(cand_meta, Mapping):
+        return [], ["missing_candidate_artifact_metadata"], None
+    cand_defects = _artifact_contract_errors(cand_meta, contract)
+    if cand_defects:
+        return ["candidate_tensor_contract: " + d for d in cand_defects], [], None
+    cand_shape = tuple(cand_meta["shape"])
+    plan_incs = []
+    ruler_meta = artifacts.get("ruler") if isinstance(artifacts, Mapping) else None
+    ref_meta = artifacts.get("precision_ref") if isinstance(artifacts, Mapping) else None
+    if not isinstance(ruler_meta, Mapping) or not isinstance(ref_meta, Mapping):
+        plan_incs.append("missing_reference_artifact_metadata")
+    else:
+        for role, r_meta in (("ruler", ruler_meta), ("precision_ref", ref_meta)):
+            r_shape = r_meta.get("shape")
+            if not isinstance(r_shape, (list, tuple)) or tuple(r_shape) != cand_shape:
+                plan_incs.append(f"{role}_shape {r_shape} != {list(cand_shape)}")
+        if ref_meta.get("dtype") != contract.dtype:
+            plan_incs.append(f"precision_ref_dtype {ref_meta.get('dtype')} != {contract.dtype}")
+        r_dt = ruler_meta.get("dtype")
+        if r_dt not in _MANTISSA_BITS or _MANTISSA_BITS[r_dt] < _MANTISSA_BITS[contract.dtype]:
+            plan_incs.append(f"ruler_dtype {r_dt} is narrower than contract {contract.dtype}")
+        c_vt = cand_meta.get("valid_tokens")
+        c_slice = (c_vt, cand_meta.get("padding_dim") if c_vt is not None else 0)
+        for role, r_meta in (("ruler", ruler_meta), ("precision_ref", ref_meta)):
+            r_vt = r_meta.get("valid_tokens")
+            r_slice = (r_vt, r_meta.get("padding_dim") if r_vt is not None else 0)
+            if r_slice != c_slice:
+                plan_incs.append(f"{role}_active_slice_mismatch")
+
+    if "dataset" in record and record["dataset"] is not None and record["dataset"] != dataset:
+        plan_incs.append("measurement_dataset_mismatch")
+
+    rec_contract = record.get("contract")
+    expected_contract = contract.record()
+    if not isinstance(rec_contract, Mapping):
+        plan_incs.append("measurement_contract_unbound")
+    else:
+        for key, val in expected_contract.items():
+            if rec_contract.get(key) != val:
+                plan_incs.append(f"measurement_contract_mismatch: {key}")
+
+    rec_gate = record.get("gate")
+    expected_gate = gate.record()
+    if not isinstance(rec_gate, Mapping):
+        plan_incs.append("measurement_gate_unbound")
+    else:
+        for key, val in expected_gate.items():
+            if rec_gate.get(key) != val:
+                plan_incs.append(f"measurement_gate_mismatch: {key}")
+
+    rec_controls = record.get("controls")
+    if not isinstance(rec_controls, Mapping):
+        plan_incs.append("measurement_controls_unbound")
+    else:
+        try:
+            _check_control(rec_controls, "sample.controls")
+        except ValueError:
+            plan_incs.append("measurement_controls_invalid")
+        else:
+            for field in gate.matched_controls:
+                if rec_controls.get(field) is None:
+                    plan_incs.append(f"control_missing: {field}")
+            if set(rec_controls) - set(gate.matched_controls):
+                plan_incs.append("measurement_controls_mismatch")
+
+    return [], plan_incs, cand_shape
+
+
 def summarize(
     records: list,
     contract: TensorContract,
@@ -1256,12 +1376,14 @@ def summarize(
     samples = []
     recorded_digests: set[str] = set()
     all_bindings: list[tuple[str | None, str]] = []
-    for record in records:
+    for raw_record in records:
+        record = dict(raw_record)
         digests, bindings = _validate_sample_artifacts(record)
         recorded_digests.update(digests)
         all_bindings.extend(bindings)
         status = record.get("status")
-        if status == "MEASURED" or "metrics" in record:
+        has_metrics = "metrics" in record
+        if status == "MEASURED" or has_metrics:
             metrics = record.get("metrics")
             if (
                 not isinstance(metrics, Mapping)
@@ -1271,29 +1393,56 @@ def summarize(
                 raise ValueError(
                     "A measured sample needs finite nonnegative values for every metric"
                 )
-        if status == "MEASURED":
-            violations = _bar_violations(record["metrics"])
-            meta_fails, meta_incs = _audit_metamorphic_evidence(record, contract, gate)
-            all_fails = [*violations, *meta_fails]
-            if all_fails:
-                record = {**record, "status": "FAIL", "reasons": all_fails}
-            elif meta_incs:
-                record = {**record, "status": "INCONCLUSIVE", "reasons": meta_incs}
-            else:
-                record = {**record, "status": "PASS", "reasons": []}
-        elif status not in ("FAIL", "INCONCLUSIVE") or not record.get("reasons"):
+        if status not in ("MEASURED", "FAIL", "INCONCLUSIVE") or (
+            status != "MEASURED" and not record.get("reasons")
+        ):
             raise ValueError("An unmeasured sample needs FAIL or INCONCLUSIVE with reasons")
-        elif status == "INCONCLUSIVE" and "metrics" in record:
-            violations = _bar_violations(record["metrics"])
-            meta_fails, _ = _audit_metamorphic_evidence(record, contract, gate)
-            all_fails = [*violations, *meta_fails]
-            if all_fails:
+
+        if status == "MEASURED" or has_metrics:
+            plan_fails, plan_incs, cand_shape = _audit_measurement_plan(
+                record, contract, gate, dataset
+            )
+            meta_fails, meta_incs = _audit_metamorphic_evidence(
+                record, contract, gate, cand_shape
+            )
+            contract_fails = [*plan_fails, *meta_fails]
+            if contract_fails or plan_incs:
+                record.pop("metrics", None)
+                if status == "FAIL":
+                    prev_reasons = list(record.get("reasons") or [])
+                    extra = [r for r in contract_fails if r not in prev_reasons]
+                    record = {**record, "status": "FAIL", "reasons": [*prev_reasons, *extra]}
+                elif contract_fails:
+                    record = {**record, "status": "FAIL", "reasons": contract_fails}
+                else:
+                    record = {**record, "status": "INCONCLUSIVE", "reasons": plan_incs}
+            elif status == "MEASURED":
+                violations = _bar_violations(record["metrics"])
+                if violations:
+                    record = {**record, "status": "FAIL", "reasons": violations}
+                elif meta_incs:
+                    record = {**record, "status": "INCONCLUSIVE", "reasons": meta_incs}
+                else:
+                    record = {**record, "status": "PASS", "reasons": []}
+            elif status == "INCONCLUSIVE":
+                violations = _bar_violations(record["metrics"])
+                if violations:
+                    record = {**record, "status": "FAIL", "reasons": violations}
+        elif status == "INCONCLUSIVE":
+            artifacts = record.get("artifacts")
+            cand_meta = artifacts.get("candidate") if isinstance(artifacts, Mapping) else None
+            cand_defects = (
+                _artifact_contract_errors(cand_meta, contract)
+                if isinstance(cand_meta, Mapping)
+                else []
+            )
+            if cand_defects:
                 record = {
                     **record,
                     "status": "FAIL",
-                    "reasons": all_fails,
+                    "reasons": ["candidate_tensor_contract: " + d for d in cand_defects],
                 }
-        samples.append(dict(record))
+        samples.append(record)
 
     checked_retained = _validate_retained_evidence(retained_evidence, recorded_digests)
 
@@ -1487,7 +1636,10 @@ def compare_tensors(
                         )
                         primary_reasons.append("candidate_tensor_contract")
                         continue
-                primary_reasons.append(f"{role}_undecodable: ValueError")
+                if decoded.slice_out_of_range:
+                    primary_reasons.append(f"{role}_slice_out_of_range")
+                else:
+                    primary_reasons.append(f"{role}_undecodable: ValueError")
                 continue
             except _LOAD_ERRORS as error:
                 primary_reasons.append(f"{role}_undecodable: {type(error).__name__}")
@@ -1546,7 +1698,10 @@ def compare_tensors(
                         f"metamorphic_contract[{rule.name}]: {'; '.join(defects)}"
                     )
                     continue
-                meta_reasons[rule.name] = f"metamorphic[{rule.name}]_undecodable: ValueError"
+                if decoded.slice_out_of_range:
+                    meta_reasons[rule.name] = f"metamorphic[{rule.name}]_slice_out_of_range"
+                else:
+                    meta_reasons[rule.name] = f"metamorphic[{rule.name}]_undecodable: ValueError"
                 continue
             except _LOAD_ERRORS as error:
                 meta_reasons[rule.name] = (
@@ -1574,6 +1729,7 @@ def compare_tensors(
                     metamorphic=loaded_meta,
                     metamorphic_reasons=meta_reasons,
                     metamorphic_failures=decoded_meta_fails,
+                    dataset=dataset,
                 )
             )
             continue
