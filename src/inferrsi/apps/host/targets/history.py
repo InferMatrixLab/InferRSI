@@ -49,6 +49,7 @@ class _Git:
 
     def __call__(self, *args, cap=_GIT_BYTES):
         command = ["git", "--no-replace-objects", "--no-lazy-fetch", "--no-pager",
+                   "-c", "core.ignoreCase=false",
                    "-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.devnull,
                    "-c", "core.attributesFile=" + os.devnull, "-C", str(self.repo), *args]
         data = []

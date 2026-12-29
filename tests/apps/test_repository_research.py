@@ -421,6 +421,43 @@ def test_worktree_attributes_do_not_change_pinned_stats(repo):
         research_history(repo, query="cache")
 
 
+@pytest.mark.parametrize("pattern, binary", [("*.PROBE", False), ("*.probe", True)])
+def test_attribute_case_matching_is_independent_of_local_config(
+    repo, tmp_path, capsys, pattern, binary,
+):
+    commit(repo, ".gitattributes", pattern + " -diff\n", "Define case-sensitive attributes")
+    sha = commit(repo, "cache.probe", "x\n" * 10000, "cache " + "s" * 480 + "\n\n" + "b" * 2040)
+    git(repo, "config", "--local", "core.ignoreCase", "false")
+    options = {"revision": sha, "query": "cache", "paths": ["cache.probe"]}
+    full = research_history(repo, **options)
+    bounded = research_history(repo, **options, max_bytes=4644)
+    assert full["items"][0]["stats"] == {
+        "files": 1, "insertions": 0 if binary else 10000, "deletions": 0,
+        "binary_files": int(binary),
+    }
+    assert len(bounded["items"]) == int(binary)
+    for index, ignore_case in enumerate(("false", "true", "false")):
+        git(repo, "config", "--local", "core.ignoreCase", ignore_case)
+        config = (repo / ".git/config").read_bytes()
+        for max_bytes, expected in ((4644, bounded), (None, full)):
+            output = tmp_path / f"report-{index}-{max_bytes}.json"
+            arguments = ["research", "history", "--repo", str(repo), "--revision", sha,
+                         "--query", "cache", "--path", "cache.probe", "--json",
+                         "--output", str(output)]
+            if max_bytes is not None:
+                arguments.extend(["--max-bytes", str(max_bytes)])
+            assert main(arguments) == 0
+            capture = capsys.readouterr()
+            raw = capture.out.encode("utf-8")
+            assert not capture.err
+            assert len(json.loads(raw)["items"]) == len(expected["items"])
+            assert raw == report_bytes(expected) == output.read_bytes()
+            if max_bytes is not None:
+                assert len(raw) <= max_bytes
+        assert (repo / ".git/config").read_bytes() == config
+    assert git(repo, "rev-parse", "HEAD") == sha
+
+
 @pytest.mark.parametrize("binary", ["false", "true"])
 @pytest.mark.parametrize("source", ["local", "include", "worktree"])
 def test_local_diff_driver_config_is_rejected(repo, tmp_path, capsys, binary, source):
