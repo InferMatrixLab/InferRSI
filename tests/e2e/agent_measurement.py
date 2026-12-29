@@ -98,20 +98,29 @@ def _check_vllm_imports(name, source, previous):
                 )
 
 
+def _register_block(blocks, parent, kind, lines):
+    group = (parent, kind)
+    siblings = blocks.setdefault(group, [])
+    scope = (group, len(siblings))
+    siblings.append(tuple(lines))
+    return scope
+
+
 def _python_layout(source):
-    """Collect source rows, enclosing blocks and same-line statement boundaries."""
+    """Collect source rows, enclosing blocks and same-line statement and parameter boundaries."""
     lines = source.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     rows = {row: line for row, line in enumerate(lines, 1)
             if line.strip() and not line.lstrip().startswith("#")}
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        return rows, None, None
+        return rows, None, None, None
     scopes = [None] * len(lines)
     statements = {}
     blocks = {}
+    headers = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.stmt):
+        if isinstance(node, (ast.stmt, ast.arg)):
             statements.setdefault(node.lineno, []).append(node.col_offset)
         elif not isinstance(node, (ast.ExceptHandler, ast.match_case)):
             continue
@@ -132,12 +141,29 @@ def _python_layout(source):
             elif isinstance(node, ast.match_case):
                 header = ast.dump(node.pattern)
             kind = (type(node).__name__, header, field)
-            group = (scopes[start], kind)
-            siblings = blocks.setdefault(group, [])
-            scope = (group, len(siblings))
-            siblings.append(tuple(lines[start:end]))
+            parent = scopes[start]
+            scope = _register_block(blocks, parent, kind, lines[start:end])
             scopes[start:end] = [scope] * (end - start)
-    return {row: (scopes[row - 1], line) for row, line in rows.items()}, statements, blocks
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                # A default can survive a change to another parameter. Match headers
+                # by declaration in the enclosing block, independently of body signatures.
+                first = node.decorator_list[0] if node.decorator_list else node
+                if node.lineno == block[0].lineno:
+                    headers[scope] = [node.lineno]
+                header_rows = [row for row in range(first.lineno, block[0].lineno) if row in rows]
+                if header_rows:
+                    params = ()
+                    if not isinstance(node, ast.ClassDef):
+                        params = tuple(arg.arg for arg in ast.iter_child_nodes(node.args)
+                                       if isinstance(arg, ast.arg))
+                    kind = (type(node).__name__, (node.name, params), "header")
+                    header_scope = _register_block(
+                        blocks, parent, kind, (rows[row] for row in header_rows)
+                    )
+                    headers[header_scope] = header_rows
+                    for row in header_rows:
+                        scopes[row - 1] = header_scope
+    return {row: (scopes[row - 1], line) for row, line in rows.items()}, statements, blocks, headers
 
 
 def _align_blocks(before, after):
@@ -169,8 +195,8 @@ def _retained_python_issues(previous, source, issues):
     if not issues:
         return set()
     try:
-        before, old_statements, old_blocks = _python_layout(previous)
-        after, new_statements, new_blocks = _python_layout(source)
+        before, old_statements, old_blocks, old_headers = _python_layout(previous)
+        after, new_statements, new_blocks, new_headers = _python_layout(source)
     except UnicodeError:
         return set()
     if old_statements is None or new_statements is None:
@@ -194,6 +220,12 @@ def _retained_python_issues(previous, source, issues):
         for tag, first, end, start, stop in alignment.get_opcodes():
             if tag == "equal" or (tag == "replace" and end - first == stop - start):
                 rows.update(zip(old_rows[first:end], new_rows[start:stop], strict=True))
+
+    # One file-wide alignment cannot pair both sides of a declaration swap.
+    for scope, old_header in old_headers.items():
+        new_header = new_headers.get(scopes.get(scope), ())
+        if len(old_header) == len(new_header):
+            rows.update(zip(old_header, new_header, strict=True))
 
     retained = set()
     for issue in issues:
