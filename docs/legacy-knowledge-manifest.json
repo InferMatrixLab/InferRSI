@@ -399,6 +399,18 @@
       "new_line": "path = files(\"inferrsi\").joinpath(\"resources\", \"repo_packs\", f\"{repo_type}.json\")",
       "old_file_sha256": "751d7bf663318962a2e73cf9d75369e0f8f8c2bda27964c56e44021b9f86c992",
       "new_file_sha256": "ef87247b7c670f8d21b9ee546226b5baf936eee42c16b70f59ea0d20ddd5dbdb"
+    },
+    "registry_extension": {
+      "issue": "#1975",
+      "old_file_sha256": "ef87247b7c670f8d21b9ee546226b5baf936eee42c16b70f59ea0d20ddd5dbdb",
+      "new_file_sha256": "e3e55f159ea194708c1f72d61ec780efb6b79a965e1ac9bd14dd0ce823a2c58c",
+      "current_fragment": {
+        "description": "REPO_TYPES and repository_pack after registering vllm_gr",
+        "hash_convention": "fragment_sha256 is the SHA-256 of source plus one trailing newline",
+        "fragment_sha256": "fef9cb73e6f38a65305d24f71405911ac9db3e3ef31ef8fafab93ca0b12dc15d",
+        "source": "REPO_TYPES = (\n    \"vllm\", \"vllm_omni\", \"vllm_gr\", \"afd_plugin\", \"vllm_rlt\", \"strata\", \"sglang\", \"sglang_omni\"\n)\n\n\ndef repository_pack(repo_type: str) -> dict[str, Any]:\n    if repo_type not in REPO_TYPES:\n        raise ValueError(f\"Unknown repository type: {repo_type}\")\n    path = files(\"inferrsi\").joinpath(\"resources\", \"repo_packs\", f\"{repo_type}.json\")\n    return json.loads(path.read_text(encoding=\"utf-8\"))"
+      },
+      "review": "The A9 scope decision on #1975 covers this revision only. The implementer does not self-approve; the A9 paths require independent non-author review."
     }
   },
   "infra_inspection_rewrite": {
