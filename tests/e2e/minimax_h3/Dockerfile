@@ -1,5 +1,5 @@
 # Ascend A2 runtime only. Engine, weights and InferRSI are mounted read-only.
-FROM quay.io/ascend/vllm-omni:v0.35.0rc1@sha256:cb5812d9363863473c7a78c7a9036d53c1306c8fc7614981cbdc18f004a3419a
+FROM quay.io/ascend/vllm-omni:v0.34.0@sha256:333cf2cc24da537be6b8bb7f6b740f375dce2efdc78194e900e3ba8b6eeb1fd6
 
 USER root
 WORKDIR /work

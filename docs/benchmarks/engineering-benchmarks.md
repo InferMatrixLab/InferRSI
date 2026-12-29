@@ -367,5 +367,7 @@ pins the upstream engine, model and two text-to-video-with-audio workloads.
 Each runs one warmup and three timed requests to `POST /v1/videos/sync`.
 Neither median may exceed its initial reference. Only candidates that pass the
 [video and audio checks](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/TASK.md#quality)
-receive a score: the smaller of the two speedups. The final independently
-retests the selected patch.
+receive a score: the geometric mean of both speedups in v2. The final
+independently retests the selected patch. `--target-speedup` sets a separate
+delivery goal; missing it does not erase a valid improvement.
+Never compare a frozen v1 score directly with a v2 score.

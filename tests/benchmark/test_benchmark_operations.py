@@ -14,7 +14,7 @@ from inferrsi.benchmark import registry
 from inferrsi.harness.executor import _benchmark_child
 
 PACKAGED_WORKLOADS = {
-    "minimax-h3-t2va": "minimax-h3-t2va-v1",
+    "minimax-h3-t2va": "minimax-h3-t2va-v2",
     "moe-forward-npu": "moe-shared-ep2-npu-v1",
     "omni-http-e2e": "omni-http-e2e-v1",
     "qwen21-denoise-npu": "qwen21-denoise-npu-v1",
