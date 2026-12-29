@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "id": "vllm-gr-onerec-npu-v1",
+  "title": "Offline OneRec constrained beam search with vLLM-GR",
+  "backend": "ascend",
+  "devices": 1,
+  "model": "OpenOneRec/OneRec-1.7B",
+  "dtype": "bfloat16",
+  "workload": {
+    "batch_sizes": [1, 4, 8],
+    "prompt_tokens_including_sid_begin": [128, 1024],
+    "constraint_mode": "table",
+    "beam_width": [128, 128, 128],
+    "candidate_width": [128, 128, 128],
+    "prefix_caching": false,
+    "chunked_prefill": false
+  },
+  "measurement": {
+    "minimum_pairs": 2,
+    "order": "Alternate baseline then candidate and candidate then baseline",
+    "metric": "Sum of the six per-shape P50 batch latencies in milliseconds per arm and pair",
+    "improvement_pct": "100 * (baseline - candidate) / baseline",
+    "gate": "Every pair must strictly exceed the caller's minimum improvement percentage"
+  },
+  "validation": [
+    "Preserve request order, all 128 ranked catalog SIDs, decoded text and cumulative scores",
+    "Check one TND Prefill and two full xLLM Decode replays per measured batch after warmup",
+    "Fail confirmed misses or fallbacks and treat incomplete evidence as inconclusive"
+  ],
+  "operations": ["evaluate", "assess", "iterate"],
+  "iteration": {
+    "candidate": "Cumulative Git diff as a single UTF-8 Python string literal",
+    "scope": "vllm_gr/platforms/npu/",
+    "selection": "Only changed candidates passing every measured pair are eligible"
+  }
+}
