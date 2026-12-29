@@ -117,3 +117,28 @@ def test_single_revision_can_report_expansion_without_claiming_a_delta(repo):
         measure(tree, {"bytes": 12}, anchor=tree)
     with pytest.raises(ValueError, match="missing"):
         measure(tree, {"bytes": 12}, anchor=anchor, extra_fixtures={"other/nonexistent"})
+
+def test_e2e_infrastructure_is_excluded_while_e2e_data_and_fixtures_count(repo):
+    tree, anchor = initial()
+    put("tests/e2e/Dockerfile", b"docker")
+    put("tests/e2e/hunyuan/Dockerfile.gpu", b"gpu")
+    put("tests/e2e/fetch-omni-main.sh", b"#!/bin/sh\n")
+    put("tests/e2e/task/README.md", b"readme\n")
+    put("tests/e2e/task/agent.json", b"{}")
+    put("tests/e2e/qwen_http/SHA256SUMS", b"abc\n")
+    put("tests/e2e/qwen4_ttft/acceptance.json", b"{}")
+    put("tests/fixtures/unrelated/new.dat", b"data")
+    changed = Tree.load(commit(tree.revision))
+    measured = measure(changed, {"bytes": 1}, anchor=anchor)
+    extra = set(measured.extra_fixtures)
+    assert not {path for path in extra if path.startswith("tests/e2e/") and (
+        path.endswith((".sh", ".md")) or path.rsplit("/", 1)[-1].startswith("Dockerfile"))}
+    assert {
+        "tests/e2e/task/agent.json", "tests/e2e/qwen_http/SHA256SUMS",
+        "tests/e2e/qwen4_ttft/acceptance.json", "tests/fixtures/unrelated/new.dat",
+    } <= extra
+    assert measured.totals["fixtures"]["bytes"] == 7 + 4 + 2 + 4 + 2
+    declared = measure(
+        changed, {"bytes": 1}, anchor=anchor, extra_fixtures={"tests/e2e/Dockerfile"},
+    )
+    assert "tests/e2e/Dockerfile" in declared.extra_fixtures

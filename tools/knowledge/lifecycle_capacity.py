@@ -15,7 +15,7 @@ from tools.knowledge.lifecycle_inputs import (
     compare,
 )
 
-# RFC #1393 §6.2. An increase needs a separate decision, never a moving PR baseline.
+# RFC #1393 搂6.2. An increase needs a separate decision, never a moving PR baseline.
 BASELINE = "47c8b60dabfa6557fb170a2a4ce0e9d6c632a7e5"
 BASELINE_BYTES = {
     "source": 5_934_508, "derived": 7_753_128, "fixtures": 936_540,
@@ -25,9 +25,12 @@ BASELINE_BYTES = {
 # at ee781a22c; raised under #1519 (fixtures includes the 56,830 B R3 follow-up
 # archive) and reset under #1948 after removing 9 unused v0.3.4 snapshot
 # fixtures (38,081 B) and accepting approved historical replay fixtures.
+# Fixtures exclude E2E infrastructure content (Dockerfiles, *.sh, *.md) inside
+# tests/e2e/** under #1997; E2E data and all other fixture rules stay counted.
 # Recheck before switching and at first release.
 # https://github.com/InferMatrixLab/InferRSI/issues/1393#issuecomment-7668682255
 # https://github.com/InferMatrixLab/InferRSI/issues/1948#issuecomment-8123368931
+# https://github.com/InferMatrixLab/InferRSI/issues/1997#issuecomment-8178401698
 LIMITS = {
     **BASELINE_BYTES,
     "source": 6_136_225,
@@ -43,6 +46,14 @@ class Measurement:
     extra_fixtures: list[str]
 
 
+def _e2e_infrastructure(path: str) -> bool:
+    """E2E Dockerfiles, shell scripts and Markdown docs are not fixture data."""
+    if not path.startswith("tests/e2e/"):
+        return False
+    name = path.rsplit("/", 1)[-1]
+    return name.startswith("Dockerfile") or name.endswith((".sh", ".md"))
+
+
 def _additional(tree: Tree, anchor: Tree, declared: set[str]) -> set[str]:
     """Include new fixture trees, test data, relocated baseline blobs and reviewed paths."""
     copies = {blob.oid for path, blob in anchor.files.items()
@@ -51,7 +62,8 @@ def _additional(tree: Tree, anchor: Tree, declared: set[str]) -> set[str]:
         if blob == anchor.files.get(path) or _bucket(path):
             continue
         if (blob.oid in copies or "fixtures" in path.split("/")[:-1]
-                or path.startswith("tests/") and not path.endswith((".py", ".pyi"))):
+                or path.startswith("tests/") and not path.endswith((".py", ".pyi"))
+                and not _e2e_infrastructure(path)):
             declared.add(path)
     return {p for p in declared if not _bucket(p)}
 
