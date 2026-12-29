@@ -147,10 +147,10 @@ Caller remains the director. InferRSI supplies primitives:
    **claim-bound** baseline (`base_digest` / claim snapshot), never against a
    newer Trunk HEAD that advanced after claim. Persist the metric on the
    ticket receipt. Charge happens here. The first successful charge also
-   freezes ticket globs to the owned paths so later in-glob writes cannot
-   join drain. Frozen ownership is persisted before the durable budget
-   write. After that charge, `narrow` refuses even if the ticket flag is
-   still missing.
+   freezes ticket globs to the paths owned at that charge, including after
+   an earlier narrow, so later writes outside that set cannot join drain.
+   Frozen ownership is persisted before the durable budget write. After
+   that charge, `narrow` refuses even if the ticket flag is still missing.
 5. **On RETAIN / fail** — mark terminal; lane may claim the next ticket
    immediately (no barrier).
 6. **On PASS** — enqueue into the merge queue; lane may claim the next ticket
@@ -184,6 +184,9 @@ As requested in maintainer review: keep attribution simple.
   (terminal), append a merge receipt with `verdict: discard_members` and no
   `new_head_digest`, and return the conflict paths to the caller. The merge
   worker does **not** auto-retry that ticket.
+- A queued ticket without a durable frozen literal ownership set is also
+  settled as `apply_failed` with `verdict: discard_members` before applying
+  any worktree content; ownership is never re-derived from a legacy glob.
 - **Always** boot + measure once on the applied tree under the frozen gate
   (`close_metric_source: stack_measure`). M0 does **not** reuse the ticket's
   pre-metric even on a true fast-forward (`base_digest == head_digest`), so
@@ -206,6 +209,8 @@ As requested in maintainer review: keep attribution simple.
   ordering and idempotency by `merge_seq` / `attempt_id`.
 - Failed / regressing tickets (including close that does not beat HEAD) are
   marked `discarded` and do not mutate HEAD.
+- An unreadable metric or invalid close comparison is a non-promote
+  `discard_members` receipt and `apply_failed` ticket, not a `RETAIN` result.
 
 MVP empirical acceptance (CPU, two lanes) follows the reviewer sketch:
 
@@ -449,3 +454,5 @@ Playbook `skill_library/playbooks/planning/continuous-lane-campaign` must
 3. Confirm **directory digest substrate** for v1.
 4. Confirm budget table (`measure_budget_started` charge point).
 5. Follow-up: device lease / confinement / Ascend qualify on `serve`/`drain`.
+6. Accept overlapping recommended globs, with live path ownership narrowed
+   before serve and frozen at first charge.
