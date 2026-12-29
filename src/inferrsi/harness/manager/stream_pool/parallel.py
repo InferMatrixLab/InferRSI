@@ -88,7 +88,7 @@ def schedule(candidates: deque, slots, operations):
                          if job.get("attempt_id") == options["retry_of"]), None)
         if slot is None:
             slot = next((s for s in slots if s not in batch), None)
-        if slot is None or slot in batch or any(r["operation_id"] == key for r in batch.values()):
+        if slot is None or slot in batch:
             break
         batch[slot] = {**candidates.popleft(), "operation_id": key or uuid.uuid4().hex}
     require(batch, "Round budget exhausted or no active session")
@@ -154,8 +154,14 @@ def run_search(search: PairedSearch, batches=(), *, devices, lease: DeviceLease,
         # Validate old receipts without letting them split an unfinished batch.
         pending = deque()
         settled = set(record.get("settled_operations", ()))
+        seen = {}
         for options in candidates:
             key = options.get("operation_id")
+            if key in seen:
+                require(seen[key] == options, "conflicting_operation")
+                continue
+            if key:
+                seen[key] = options
             if key in settled or record["phase"] != "open":
                 require(key in record["operations"], "search_closed")
                 search.submit(record["operations"][key]["slot_id"], **options)

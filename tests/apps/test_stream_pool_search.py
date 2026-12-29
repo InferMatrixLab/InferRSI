@@ -159,6 +159,57 @@ def test_replay_does_not_promote_a_partial_tie(pair, tmp_path, monkeypatch, repl
     assert result["final"]["source_attempt_id"] == jobs["op3"]["attempt_id"]
 
 
+@pytest.mark.parametrize("pair", ["policy"], indirect=True)
+@pytest.mark.parametrize("mode", ["duplicate", "replay", "unique", "conflict"])
+def test_repeated_operation_does_not_split_a_tie(pair, tmp_path, monkeypatch, capsys, mode):
+    pool, sessions = pair
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("INFERRSI_POOL_ROOT", str(pool))
+    monkeypatch.delenv("INFERRSI_BOX_LEASE_DIR", raising=False)
+    first, *groups = [[*candidate(tmp_path, i, value), "--operation-id", f"x{i}"]
+                      for i, value in enumerate((99, 90, 80, 70, 70))]
+    initial = cli(tmp_path, "search", *SETUP, *first)
+    if mode != "unique":
+        repeat = groups[1].copy()
+        if mode == "conflict":
+            repeat.extend(["--strategy", "different"])
+        groups.insert(2, repeat)
+    args = ["stream-pool", "search", *chain.from_iterable(groups), "--finish"]
+    batches = []
+    settled = {"x0"}
+    settle = PairedSearch.settle
+
+    def record_batch(search, **kwargs):
+        result = settle(search, **kwargs)
+        batches.append([k for k in result["settled_operations"] if k not in settled])
+        settled.update(result["settled_operations"])
+        if mode == "replay" and len(batches) == 1:
+            raise KeyboardInterrupt  # Lost reply after the first durable settlement.
+        return result
+
+    monkeypatch.setattr(PairedSearch, "settle", record_batch)
+    if mode == "replay":
+        with pytest.raises(KeyboardInterrupt):
+            main(args)
+    if mode == "conflict":
+        with pytest.raises(SystemExit) as exc:
+            main(args)
+        assert exc.value.code == 2 and "conflicting_operation" in capsys.readouterr().err
+        assert not batches and cli(tmp_path, "status") == initial
+    else:
+        assert main(args) == 0
+        result = cli(tmp_path, "status")
+        jobs = result["operations"]
+        assert [j["slot_id"] for j in jobs.values()] == ["A", "B", "A", "B", "A"]
+        assert result["best"]["attempt_id"] == jobs["x4"]["attempt_id"]
+        assert result["final"]["source_attempt_id"] == jobs["x4"]["attempt_id"]
+        assert batches == [["x1", "x2"], ["x3", "x4"]]
+    for slot, root in sessions.items():
+        state = json.loads((root / "state.json").read_bytes())
+        assert sum(a["kind"] == "final" for a in state["attempts"]) == (
+            mode != "conflict" and slot == "A")
+
+
 @pytest.mark.parametrize("pair", ["policy_exact", "policy_up_to"], indirect=True)
 def test_continue_on_the_slot_with_rounds_left(pair, tmp_path, monkeypatch):
     pool, _ = pair
