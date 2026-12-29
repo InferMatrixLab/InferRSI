@@ -430,16 +430,22 @@ def test_attribute_case_matching_is_independent_of_local_config(
     git(repo, "config", "--local", "core.ignoreCase", "false")
     options = {"revision": sha, "query": "cache", "paths": ["cache.probe"]}
     full = research_history(repo, **options)
-    bounded = research_history(repo, **options, max_bytes=4644)
+    sized = full | {"scan": full["scan"] | {"output_truncated": True, "truncated": True}}
+    byte_limit = len(report_bytes(sized)) - 1
+    while sized["scan"]["max_bytes"] != byte_limit:
+        sized["scan"]["max_bytes"] = byte_limit
+        byte_limit = len(report_bytes(sized)) - 1
+    bounded = research_history(repo, **options, max_bytes=byte_limit)
     assert full["items"][0]["stats"] == {
         "files": 1, "insertions": 0 if binary else 10000, "deletions": 0,
         "binary_files": int(binary),
     }
-    assert len(bounded["items"]) == int(binary)
+    assert not bounded["items"]
+    assert bounded["scan"]["output_truncated"]
     for index, ignore_case in enumerate(("false", "true", "false")):
         git(repo, "config", "--local", "core.ignoreCase", ignore_case)
         config = (repo / ".git/config").read_bytes()
-        for max_bytes, expected in ((4644, bounded), (None, full)):
+        for max_bytes, expected in ((byte_limit, bounded), (None, full)):
             output = tmp_path / f"report-{index}-{max_bytes}.json"
             arguments = ["research", "history", "--repo", str(repo), "--revision", sha,
                          "--query", "cache", "--path", "cache.probe", "--json",
