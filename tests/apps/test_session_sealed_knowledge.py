@@ -8,11 +8,54 @@ import pytest
 from inferrsi.apps import cli
 from inferrsi.harness.records import atomic_capture, knowledge_capture
 from inferrsi.knowledge import atomic_generation
+from tests.apps.test_optimization_session import round_arguments
 from tests.apps.test_optimization_session import session as session
 from tests.apps.test_optimization_session import task as task
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.knowledge.test_atomic_generation import build_release, make_author_root, write_json
 from tests.knowledge.test_atomic_reader import allow, excerpt
+
+
+def test_round_cites_sealed_read_and_delivered_atom(session, tmp_path, monkeypatch, capsys):
+    generation = build_release(make_author_root(tmp_path), tmp_path / "_atomic", permits=allow)
+    module = tmp_path / "knowledge/atomic/generation.py"
+    monkeypatch.setattr(atomic_generation, "__file__", str(module))
+    monkeypatch.setenv("INFERRSI_KNOWLEDGE_GENERATION", generation)
+    assert cli.main(["find", "analysis-example", "--session", str(session),
+                     "--kinds", "skill", "--limit", "1", "--no-external"]) == 0
+    hit, = json.loads(capsys.readouterr().out)["items"]
+    assert cli.main(hit["read_args"]) == 0
+    read = json.loads(capsys.readouterr().out)
+    path = read["reference"]["path"]
+    atom = read["receipt"]["delivered"][0]["ref"]
+    assert atom != hit["material_ref"]
+    args = round_arguments(session, 2)
+    state = session / "state.json"
+    before = state.read_bytes()
+    with pytest.raises(SystemExit):
+        cli.main([*args, "--knowledge-ref", f"{path}#{hit['material_ref']}"])
+    assert "delivered resources" in capsys.readouterr().err
+    assert state.read_bytes() == before
+
+    read_retained = knowledge_capture.read_retained
+
+    def mismatched_find(root, reference):
+        capture = read_retained(root, reference)
+        if reference["kind"] == "knowledge_search":
+            capture["items"][0]["revision"] = "different-revision"
+        return capture
+
+    with monkeypatch.context() as patched:
+        patched.setattr(knowledge_capture, "read_retained", mismatched_find)
+        with pytest.raises(SystemExit):
+            cli.main([*args, "--knowledge-ref", path])
+        assert "registered Find" in capsys.readouterr().err
+        assert state.read_bytes() == before
+
+    for i, citation in enumerate((path, f"{path}#{atom}"), start=2):
+        assert cli.main([*round_arguments(session, i), "--knowledge-ref", citation]) == 0
+        capsys.readouterr()
+        assert json.loads(state.read_bytes())["rounds"][-1]["knowledge_refs"] == [citation]
 
 
 def test_scoped_sealed_find_and_read(session, tmp_path, monkeypatch, capsys):
