@@ -7,7 +7,7 @@ from pathlib import Path
 from ...executor.device_lease import LeaseError
 from ...records.stream_pool.candidates import root_chains
 from ...records.stream_pool.observation import root_id
-from ...records.stream_pool.operations import operation
+from ...records.stream_pool.operations import operation, read_operation
 from ...records.stream_pool.projection import fields
 from ...records.stream_pool.receipts import content
 from .. import (
@@ -37,6 +37,16 @@ def _available(status):
             and status["remaining_search_seconds"] > 0)
 
 
+def bound_lease_dir(record, directory):
+    """Reuse the pool's resolved directory, including when the caller omits it."""
+    if not record or "lease_dir" not in record:
+        return directory
+    bound = Path(record["lease_dir"])
+    require(directory is None or directory.resolve() == bound,
+            "--lease-dir conflicts with the bound lease directory")
+    return bound
+
+
 class PairedSearch:
     """The host supplies the same typed Manager runner as the single-slot rehearsal."""
 
@@ -63,9 +73,18 @@ class PairedSearch:
                 require(root_id(self.sessions[slot]) == record["slots"][slot], "wrong_session")
             yield record, save
 
-    def start(self, *, devices, calibration=None, measure=None, lease_dir=None):
+    def start(self, *, devices, calibration=None, measure=None, lease_dir=None,
+              recover_control=None):
         """Bind both native histories before dispatch. Reopening cannot change the plan."""
+        # Reject before creating a writer lock, then recheck under it in case another
+        # caller bound the pool in the meantime.
+        if lease_dir is not None:
+            bound_lease_dir(read_operation(self.pool), lease_dir)
         with self._operation(start=True) as (record, save):
+            lease_dir = bound_lease_dir(record, lease_dir)
+            if recover_control is not None:
+                for session in self.sessions.values():
+                    recover_control(session)
             if lease_dir is not None and "lease_dir" not in record:
                 record["lease_dir"] = str(lease_dir.resolve())
                 if "plan" in record:

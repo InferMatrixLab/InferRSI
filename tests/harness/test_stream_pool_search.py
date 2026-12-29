@@ -178,6 +178,23 @@ def test_session_aliases_stay_bound_to_the_original_directories(pair, monkeypatc
     assert search.finalize("A")["source_attempt_id"] == job["attempt_id"]
 
 
+def test_reopen_checks_lease_before_changing_comparison(pair):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    leases = pool.parent / "leases"
+    search.start(devices=DEVICES, calibration=calibration(sessions), lease_dir=leases)
+    journal = pool / "control/operation.json"
+    lock = journal.with_suffix(".lock")
+    lock.unlink()
+    before = journal.read_bytes()
+    with pytest.raises(Conflict, match="bound lease directory"):
+        search.start(devices={**DEVICES, "A": "other"}, lease_dir=pool.parent / "other")
+    assert not lock.exists()
+    assert journal.read_bytes() == before
+    resumed = search.start(devices=DEVICES, lease_dir=pool / "../leases")
+    assert resumed["lease_dir"] == str(leases.resolve())
+
+
 @pytest.mark.parametrize("interrupt", [False, True])
 def test_abandon_unused_search_releases_only_its_own_sessions(pair, monkeypatch, interrupt):
     pool, sessions = pair

@@ -8,7 +8,7 @@ import pytest
 from inferrsi.harness import manager
 from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
 from inferrsi.harness.manager import _state
-from inferrsi.harness.manager.stream_pool import comparison
+from inferrsi.harness.manager.stream_pool import comparison, parallel
 from inferrsi.harness.manager.stream_pool import search as paired
 from inferrsi.harness.manager.stream_pool.parallel import run_search
 from inferrsi.harness.manager.stream_pool.search import PairedSearch
@@ -216,6 +216,45 @@ def journal(search):
     return json.loads((search.pool / "control/operation.json").read_text())
 
 
+def test_conflicting_lease_cannot_recover_a_pending_round(driver, monkeypatch):
+    search, options = driver
+    lease = options["lease"]
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(LeaseError, match="unconfirmed"):
+        patch.setattr(search, "_bind", interrupt)
+        run_search(search, [{"A": request_for(search, "A", 1, 75)}],
+                   calibration=calibration(search.sessions), **options)
+    pending = native(manager.SessionStatus(session=search.sessions["A"]))["pending"]
+    record = journal(search)
+    owner = {"search_id": record["search_id"], "session_id": record["slots"]["A"]}
+    assert lease.protected_by("cpu-a", owner)
+    other = DeviceLease(search.pool.parent / "other")
+    # Even a matching owner in a different directory must never be recovered.
+    with other.acquire("cpu-a") as held:
+        held.protect(owner)
+
+    def snapshot():
+        roots = (search.pool, *search.sessions.values(), lease.directory, other.directory)
+        return {p: p.read_bytes() for root in roots for p in root.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+    with monkeypatch.context() as patch:
+        patch.setattr(parallel, "recover_service_control", lambda *a, **kw: pytest.fail("recovery"))
+        patch.setattr(reopened, "run", lambda request: pytest.fail(request.action))
+        with pytest.raises(ValueError, match="bound lease directory"):
+            run_search(reopened, devices=DEVICES, lease=other)
+    assert snapshot() == before
+    closed = run_search(reopened, **options)
+    assert closed["final"]["source_attempt_id"] == pending["attempt_id"]
+    assert other.protected_by("cpu-a", owner)
+    with lease.acquire("cpu-a"), lease.acquire("cpu-b"):
+        pass
+
+
 def test_finish_closes_the_last_candidate_batch_in_one_settlement(driver, monkeypatch):
     search, options = driver
     settle = search.settle
@@ -411,11 +450,13 @@ def test_pending_recovery_uses_original_devices(driver, monkeypatch):
 
 def test_parallel_reopens_existing_search_without_top_level_devices(driver):
     search, options = driver
-    search.start(devices=DEVICES, calibration=calibration(search.sessions))
+    legacy = search.start(devices=DEVICES, calibration=calibration(search.sessions))
+    assert "lease_dir" not in legacy
     with search._operation() as (record, save):
         record.pop("devices", None)
         save(record)
     closed = run_search(search, [{"A": request_for(search, "A", 1, 74)}], **options)
+    assert journal(search)["lease_dir"] == str(options["lease"].directory.resolve())
     assert closed["final"]["verdict"] == "PASS"
 
 

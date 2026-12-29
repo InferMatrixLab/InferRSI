@@ -98,15 +98,14 @@ def schedule(candidates: deque, slots, operations):
 def run_search(search: PairedSearch, batches=(), *, devices, lease: DeviceLease,
                limits=None, calibration=None, end_search=True, candidates=()):
     """Run explicit batches or pair submitted candidates after recovering native attempts."""
-    for root in search.sessions.values():
-        recover_service_control(root, lease)
     groups = {slot: device_group(value) for slot, value in devices.items()}
     measure = None
     if calibration is None and limits is not None:
         calibration = {"devices": devices, "baselines": search.sessions, "limits": limits}
         measure = partial(_measure, search.sessions, groups, lease)
     record = search.start(devices=devices, calibration=calibration, measure=measure,
-                          lease_dir=lease.directory)
+                          lease_dir=lease.directory,
+                          recover_control=partial(recover_service_control, lease=lease))
     original = record.get("devices", record["plan"].get("devices", devices))
     for slot in {job["slot_id"] for job in record["operations"].values()}:
         groups[slot] = device_group(original.get(slot))

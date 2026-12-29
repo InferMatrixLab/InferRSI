@@ -35,7 +35,7 @@ def _search(pool, record, args):
     from ....harness.executor.device_lease import LeaseError
     from ....harness.manager.stream_pool.comparison import device_group
     from ....harness.manager.stream_pool.parallel import run_search
-    from ....harness.manager.stream_pool.search import PairedSearch
+    from ....harness.manager.stream_pool.search import PairedSearch, bound_lease_dir
     from ...workflows.session import run
 
     candidates = args.candidates or []
@@ -49,7 +49,7 @@ def _search(pool, record, args):
     if len(sessions) != len(slots):
         raise ValueError("Duplicate --slot name")
     devices = {name: group for name, _, group in slots}
-    lease_dir = args.lease_dir
+    lease_dir = bound_lease_dir(record, args.lease_dir)
     limits = {metric: {"bias": float(bias), "interference": float(interference)}
               for metric, bias, interference in args.calibration_limit or []}
     if record:
@@ -63,10 +63,6 @@ def _search(pool, record, args):
         if "sessions" in record:
             sessions = {s: Path(record["sessions"][s]) for s in plan["order"]}
         devices = bound
-        if "lease_dir" in record:
-            if lease_dir is not None and lease_dir.resolve() != Path(record["lease_dir"]):
-                raise ValueError("--lease-dir conflicts with the bound lease directory")
-            lease_dir = Path(record["lease_dir"])
         if "limits" in plan and any(plan["limits"].get(k) != v for k, v in limits.items()):
             raise ValueError("--calibration-limit conflicts with the frozen calibration")
     if len(sessions) != 2:

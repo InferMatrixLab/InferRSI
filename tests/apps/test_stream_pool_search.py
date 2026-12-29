@@ -17,7 +17,7 @@ from inferrsi.apps.cli.arguments import _session_parser, _stream_pool_parser
 from inferrsi.harness.executor.device_lease import DeviceLease
 from inferrsi.harness.manager import EvaluateSessionRound
 from inferrsi.harness.manager.stream_pool.comparison import _overlap
-from inferrsi.harness.manager.stream_pool.parallel import schedule
+from inferrsi.harness.manager.stream_pool.parallel import run_search, schedule
 from inferrsi.harness.manager.stream_pool.search import PairedSearch
 from tests.harness.test_stream_pool_search import DEVICES, calibration, native
 from tests.harness.test_stream_pool_search import pair as pair
@@ -187,11 +187,37 @@ def test_search_honors_host_and_explicit_bindings(pair, tmp_path, monkeypatch):
                      ["--slot", "B", sessions["B"], "other"],
                      ["--lease-dir", "other"], ["--calibration-limit", "a", "2", "1"]):
         cli(tmp_path, "search", *conflict, *one, error=conflict[0])
+    assert not (tmp_path / "other").exists()
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(host.directory))
     cli(tmp_path, "search", *one, error="INFERRSI_BOX_LEASE_DIR")
     assert cli(tmp_path, "status") == initial
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
     assert cli(tmp_path, "search", *SETUP, *one)["best"]["slot_id"] == "A"
+
+
+@pytest.mark.parametrize("pair", ["policy"], indirect=True)
+def test_python_resumes_cli_search_only_with_bound_lease(pair, tmp_path, monkeypatch):
+    pool, sessions = pair
+    monkeypatch.setenv("INFERRSI_POOL_ROOT", str(pool))
+    monkeypatch.delenv("INFERRSI_BOX_LEASE_DIR", raising=False)
+    initial = cli(tmp_path, "search", *SETUP)
+    search = PairedSearch(pool, sessions, run=native)
+    candidate(tmp_path, 1, 80)
+    jobs = [dict(candidate=tmp_path / "c1", hypothesis="Policy 1", operation_id="one")]
+    other = DeviceLease(tmp_path / "other")
+    files = [pool / "control/operation.json", *(s / "state.json" for s in sessions.values())]
+    before = [p.read_bytes() for p in files]
+    with pytest.raises(ValueError, match="bound lease directory"):
+        run_search(search, candidates=jobs, devices=DEVICES, lease=other)
+    assert [p.read_bytes() for p in files] == before
+    assert not list(other.directory.iterdir())
+
+    monkeypatch.chdir(pool)
+    lease = DeviceLease(Path("../leases"))
+    result = run_search(search, candidates=jobs, devices=DEVICES, lease=lease, end_search=False)
+    assert result["search_id"] == initial["search_id"]
+    closed = cli(tmp_path, "search", "--lease-dir", "pool/../leases", "--finish")
+    assert closed["final"]["source_attempt_id"] == result["operations"]["one"]["attempt_id"]
 
 
 @pytest.mark.parametrize("pair", ["policy"], indirect=True)
