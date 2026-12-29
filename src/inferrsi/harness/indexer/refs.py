@@ -25,11 +25,9 @@ def verify_knowledge_refs(contexts, refs, *, read_retained) -> list[str]:
             if pinned:
                 search = next((entry for entry in contexts if entry["kind"] == "knowledge_search"
                                and entry["path"] == reference.get("search_ref")), None)
-                scope = ("diagnosis_id", "reference_epoch", "stage_id")
-                if (not search or any(search.get(key) != reference.get(key) for key in scope)
-                        or not atomic_capture.matches_scoped_read(
-                            capture, reference, read_retained(search),
-                        )):
+                if not search or not atomic_capture.matches_scoped_read(
+                    capture, reference, read_retained(search), search,
+                ):
                     raise ValueError("Cite a sealed Read bound to its registered Find")
             if not any(not separator or entry["ref"] == item
                        for entry in knowledge_capture.delivered_contexts(capture)):

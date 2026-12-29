@@ -39,11 +39,11 @@ def _item(hit, delivered):
             "declared_used": False, "rejected_reason": None}
 
 
-def _sealed_read(root, campaign_id, ref, found, row, search):
+def _sealed_read(root, campaign_id, ref, found, row, search, search_ref):
     """A generation-pinned Read selects a Find hit and may deliver different child atoms."""
     capture = read_retained(root, ref)
     request = capture.get("request", {})
-    valid = (atomic_capture.matches_scoped_read(capture, ref, found)
+    valid = (atomic_capture.matches_scoped_read(capture, ref, found, search_ref)
              and capture["campaign_id"] == campaign_id
              and capture["context_id"] == row["context_id"]
              and found["context_id"] == search["context_id"])
@@ -141,7 +141,8 @@ def _retrievals(root, campaign_id, contexts, queries, captures, citations):
                 sealed[parent] = (found if "knowledge_generation" in request
                                   and "decision" not in request else None)
             if sealed[parent]:
-                _sealed_read(root, campaign_id, ref, sealed[parent], row, search)
+                _sealed_read(root, campaign_id, ref, sealed[parent], row, search,
+                             registered[parent])
                 continue
         if row["state"] != "verified":
             continue

@@ -38,9 +38,10 @@ from inferrsi.benchmark.summary import comparison as metrics_comparison
 from inferrsi.harness import manager
 from inferrsi.harness.executor import run_task_protocol
 from inferrsi.harness.manager import benchmark_grading, session_runtime_identity
+from inferrsi.harness.records import atomic_capture
 from inferrsi.harness.records.artifact_primitives import digest, file_lock, sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json
-from inferrsi.harness.records.knowledge_capture import verify_capture
+from inferrsi.harness.records.knowledge_capture import delivered_contexts, verify_capture
 from inferrsi.knowledge.atomic.delivery import assemble_context_text
 from inferrsi.knowledge.atomic.generation import RELEASE_INTAKE_PIN
 from inferrsi.knowledge.atomic.knowledge_operations import KnowledgeReader
@@ -1426,7 +1427,7 @@ def _matches_campaign(plan, trial, campaign_plan, host, *, number=1):
 
 def _linked_read(snapshot, campaign_id, references):
     """Require a verified Find before its nonempty Read in the round's ordered inputs."""
-    hits = {}
+    searches = {}
     for ref in references:
         if ref["kind"] not in ("knowledge_search", "delivered_context"):
             continue
@@ -1434,13 +1435,21 @@ def _linked_read(snapshot, campaign_id, references):
         if not capture:
             continue
         if ref["kind"] == "knowledge_search":
-            hits[ref["path"]] = {(item["ref"], item["revision"]) for item in capture["items"]}
+            searches[ref["path"]] = ref, capture
             continue
         search = ref.get("search_ref")
-        if search not in hits or capture["request"].get("search_ref") != search:
+        if search not in searches or capture["request"].get("search_ref") != search:
             continue
+        search_ref, found = searches[search]
+        if capture["request"].get("mode") == "pinned_selection":
+            # The selected hit owns the revision. Its delivered atoms have their own IDs.
+            if (atomic_capture.matches_scoped_read(capture, ref, found, search_ref)
+                    and any(delivered_contexts(capture))):
+                return ref
+            continue
+        hits = {(item["ref"], item["revision"]) for item in found["items"]}
         for context in capture["contexts"]:
-            if ((context["ref"], context["revision"]) in hits[search]
+            if ((context["ref"], context["revision"]) in hits
                     and (context.get("content")
                          or any(item["content"] for item in context.get("resources", [])))):
                 return ref

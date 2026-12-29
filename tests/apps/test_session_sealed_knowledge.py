@@ -6,6 +6,8 @@ import json
 import pytest
 
 from inferrsi.apps import cli
+from inferrsi.apps.delivery.snapshot import Snapshot
+from inferrsi.apps.workflows import benchmark_compare
 from inferrsi.harness.records import atomic_capture, knowledge_capture
 from inferrsi.knowledge import atomic_generation
 from tests.apps.test_optimization_session import round_arguments
@@ -56,6 +58,14 @@ def test_round_cites_sealed_read_and_delivered_atom(session, tmp_path, monkeypat
         assert cli.main([*round_arguments(session, i), "--knowledge-ref", citation]) == 0
         capsys.readouterr()
         assert json.loads(state.read_bytes())["rounds"][-1]["knowledge_refs"] == [citation]
+
+    inputs = json.loads(state.read_bytes())["rounds"][0]["contexts"]
+    snapshot = Snapshot(session, "comparison")
+    campaign = read["context"]["campaign_id"]
+    assert benchmark_compare._linked_read(snapshot, campaign, inputs) == inputs[1]
+    assert benchmark_compare._linked_read(snapshot, campaign, inputs[::-1]) is None
+    other_scope = [{**inputs[0], "diagnosis_id": "other"}, inputs[1]]
+    assert benchmark_compare._linked_read(snapshot, campaign, other_scope) is None
 
 
 def test_scoped_sealed_find_and_read(session, tmp_path, monkeypatch, capsys):
