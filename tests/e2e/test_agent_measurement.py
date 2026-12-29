@@ -513,6 +513,32 @@ def test_static_errors_retry_before_measurement(tmp_path, monkeypatch, patch_rep
         None,
     ),
     (
+        "def old(f=lambda: missing, x=0): pass\n",
+        "def old(f=lambda: missing, x=1): pass\n",
+        None,
+    ),
+    (
+        "def old(f=lambda: missing, x=0): return f()\n",
+        "def old(f=lambda: 0, x=missing): return f()\n",
+        "1 F821",
+    ),
+    (
+        "def old(f=lambda: missing): return 0\n",
+        "def old(f=lambda: 0): return missing\n",
+        "1 F821",
+    ),
+    (
+        "def old(f=lambda: 0): return missing\n",
+        "def old(f=lambda: missing): return 0\n",
+        "1 F821",
+    ),
+    (
+        "def old(\n    μ=missing, x=0): return μ\n",
+        "def old(\n    μ=missing, x=1): return μ\n",
+        None,
+    ),
+    ("x = missing\npass\n", "class C(missing):\n    pass\n", "1 F821"),
+    (
         "def f(x=missing, y=0):\n    pass\n",
         "def f(x=0, y=missing):\n    pass\n",
         "1 F821",

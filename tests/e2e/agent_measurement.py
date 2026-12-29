@@ -148,21 +148,19 @@ def _python_layout(source):
                 # A default can survive a change to another parameter. Match headers
                 # by declaration in the enclosing block, independently of body signatures.
                 first = node.decorator_list[0] if node.decorator_list else node
-                if node.lineno == block[0].lineno:
-                    headers[scope] = [node.lineno]
-                header_rows = [row for row in range(first.lineno, block[0].lineno) if row in rows]
-                if header_rows:
-                    params = ()
-                    if not isinstance(node, ast.ClassDef):
-                        params = tuple(arg.arg for arg in ast.iter_child_nodes(node.args)
-                                       if isinstance(arg, ast.arg))
-                    kind = (type(node).__name__, (node.name, params), "header")
-                    header_scope = _register_block(
-                        blocks, parent, kind, (rows[row] for row in header_rows)
-                    )
-                    headers[header_scope] = header_rows
-                    for row in header_rows:
-                        scopes[row - 1] = header_scope
+                body = block[0]
+                parts = {row: rows[row] for row in range(first.lineno, body.lineno) if row in rows}
+                # AST columns count UTF-8 bytes. On a shared line the suite starts here.
+                prefix = lines[start].encode("utf-8")[:body.col_offset].decode("utf-8")
+                if prefix.strip():
+                    parts[body.lineno] = prefix
+                params = ()
+                if not isinstance(node, ast.ClassDef):
+                    params = tuple(arg.arg for arg in ast.iter_child_nodes(node.args)
+                                   if isinstance(arg, ast.arg))
+                kind = (type(node).__name__, (node.name, params), "header")
+                header_scope = _register_block(blocks, parent, kind, parts.values())
+                headers[header_scope] = parts
     return {row: (scopes[row - 1], line) for row, line in rows.items()}, statements, blocks, headers
 
 
@@ -188,6 +186,10 @@ def _align_blocks(before, after):
 def _statement_index(line, column, starts):
     offset = len(line[:column].encode("utf-8"))
     return sum(start <= offset for start in starts)
+
+
+def _header_sites(headers):
+    return {row: (scope, text) for scope, parts in headers.items() for row, text in parts.items()}
 
 
 def _retained_python_issues(previous, source, issues):
@@ -227,6 +229,8 @@ def _retained_python_issues(previous, source, issues):
         if len(old_header) == len(new_header):
             rows.update(zip(old_header, new_header, strict=True))
 
+    old_sites = _header_sites(old_headers)
+    new_sites = _header_sites(new_headers)
     retained = set()
     for issue in issues:
         old_row = issue["location"]["row"]
@@ -235,11 +239,22 @@ def _retained_python_issues(previous, source, issues):
         new_row = rows[old_row]
         old_scope, old_line = before[old_row]
         new_scope, new_line = after[new_row]
+        column = issue["location"]["column"]
+        header_limit = 0
+        if old_row in old_sites and column <= len(old_sites[old_row][1]):
+            # Match only the header prefix, never a same-named reference in the body.
+            if new_row not in new_sites:
+                continue
+            old_scope, old_line = old_sites[old_row]
+            new_scope, new_line = new_sites[new_row]
+        elif new_row in new_sites:
+            # Conversely, a statement cannot donate a diagnostic to a new header.
+            header_limit = len(new_sites[new_row][1])
         if old_scope not in scopes or scopes[old_scope] != new_scope:
             continue
-        column = issue["location"]["column"]
         if old_line == new_line:
-            retained.add((issue["code"], issue["message"], new_row, column))
+            if column > header_limit:
+                retained.add((issue["code"], issue["message"], new_row, column))
             continue
         start = column - 1
         end = issue["end_location"]["column"] - 1
@@ -250,7 +265,7 @@ def _retained_python_issues(previous, source, issues):
                 new_column = right + start - left
                 old_index = _statement_index(old_line, start, old_statements.get(old_row, ()))
                 new_index = _statement_index(new_line, new_column, new_statements.get(new_row, ()))
-                if old_index == new_index:
+                if new_column >= header_limit and old_index == new_index:
                     retained.add((issue["code"], issue["message"], new_row, new_column + 1))
                 break
     return retained
