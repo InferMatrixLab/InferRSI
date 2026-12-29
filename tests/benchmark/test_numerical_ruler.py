@@ -61,6 +61,7 @@ def _measured_record(
     *,
     contract: TensorContract = CONTRACT,
     gate: NumericalRulerGate = GATE,
+    dataset: str = DATASET,
     **overrides,
 ) -> dict:
     metrics = {name: ratio for name in METRICS}
@@ -69,6 +70,7 @@ def _measured_record(
         "id": sample_id,
         "status": "MEASURED",
         "reasons": [],
+        "dataset": dataset,
         "contract": contract.record(),
         "gate": gate.record(),
         "controls": {field: CONTROL[field] for field in gate.matched_controls},
@@ -246,7 +248,7 @@ def test_legal_tiled_accumulation_order_passes_while_core_downgrade_fails():
     ref = TensorArtifact(ref_t, CONTROL)
     good = TensorArtifact(tiled_cand, CONTROL)
 
-    res_good = measure_sample("tiled_bf16", ruler, ref, good, CONTRACT, GATE)
+    res_good = measure_sample("tiled_bf16", ruler, ref, good, CONTRACT, GATE, dataset=DATASET)
     report_good = summarize(
         [res_good],
         CONTRACT,
@@ -265,7 +267,7 @@ def test_legal_tiled_accumulation_order_passes_while_core_downgrade_fails():
 
     downgraded = (fake_fp8_quant(a).float() @ fake_fp8_quant(b).float()).to(torch.bfloat16)
     bad = TensorArtifact(downgraded, CONTROL)
-    res_bad = measure_sample("downgraded_fp8", ruler, ref, bad, CONTRACT, GATE)
+    res_bad = measure_sample("downgraded_fp8", ruler, ref, bad, CONTRACT, GATE, dataset=DATASET)
     report_bad = summarize([res_bad], CONTRACT, GATE, dataset=DATASET)
     assert report_bad["verdict"] == "FAIL" and report_bad["passed"] is False
     assert any("budget_ratio" in r for r in report_bad["reasons"])
@@ -286,6 +288,7 @@ def test_round_toward_zero_truncation_is_caught_by_signed_bias():
         TensorArtifact(rz_cand_t, CONTROL),
         CONTRACT,
         GATE,
+        dataset=DATASET,
     )
     report = summarize([res], CONTRACT, GATE, dataset=DATASET)
     assert report["verdict"] == "FAIL"
@@ -307,6 +310,7 @@ def test_missing_prescale_underflow_is_caught_by_norm_ratio():
         TensorArtifact(collapsed_t, CONTROL),
         CONTRACT,
         GATE,
+        dataset=DATASET,
     )
     report = summarize([res], CONTRACT, GATE, dataset=DATASET)
     assert report["verdict"] == "FAIL"
@@ -326,7 +330,9 @@ def test_overflowing_bar_is_inconclusive_and_strict_json_safe():
     ref = TensorArtifact(torch.tensor([[1e200, 1.0]], dtype=torch.float64), CONTROL)
     cand = TensorArtifact(torch.tensor([[5e199, 1.0]], dtype=torch.float64), CONTROL)
 
-    res = measure_sample("bar_overflow", ruler, ref, cand, fp64_contract, wide_gate)
+    res = measure_sample(
+        "bar_overflow", ruler, ref, cand, fp64_contract, wide_gate, dataset=DATASET
+    )
     assert res["status"] == "INCONCLUSIVE"
     assert all(r.startswith("nonfinite_tolerance_bar:") for r in res["reasons"])
     rep = summarize([res], fp64_contract, wide_gate, dataset=DATASET)
@@ -334,7 +340,9 @@ def test_overflowing_bar_is_inconclusive_and_strict_json_safe():
     assert json.loads(json.dumps(rep, allow_nan=False))["verdict"] == "INCONCLUSIVE"
 
     cand_blowup = TensorArtifact(torch.tensor([[1e200, -1e200]], dtype=torch.float64), CONTROL)
-    res_fail = measure_sample("cand_overflow", ruler, ruler, cand_blowup, fp64_contract, GATE)
+    res_fail = measure_sample(
+        "cand_overflow", ruler, ruler, cand_blowup, fp64_contract, GATE, dataset=DATASET
+    )
     assert res_fail["status"] == "FAIL"
     rep_fail = summarize([res_fail], fp64_contract, GATE, dataset=DATASET)
     assert json.loads(json.dumps(rep_fail, allow_nan=False))["verdict"] == "FAIL"
@@ -352,7 +360,9 @@ def test_dual_mode_nan_and_padded_tail_isolation():
     r_art = TensorArtifact(ruler_t, CONTROL, valid_tokens=12, padding_dim=0)
     p_art = TensorArtifact(ref_t, CONTROL, valid_tokens=12, padding_dim=0)
     c_ok = TensorArtifact(cand_ok, CONTROL, valid_tokens=12, padding_dim=0)
-    res_isolated = measure_sample("isolated", r_art, p_art, c_ok, prop_contract, GATE)
+    res_isolated = measure_sample(
+        "isolated", r_art, p_art, c_ok, prop_contract, GATE, dataset=DATASET
+    )
     rep_ok = summarize(
         [res_isolated],
         prop_contract,
@@ -443,6 +453,7 @@ def test_propagate_infinity_respects_format_infinity_capability():
         TensorArtifact(cand_fnuz, CONTROL),
         fnuz_contract,
         GATE,
+        dataset=DATASET,
     )
     assert (
         summarize(
@@ -494,6 +505,7 @@ def test_zero_ulp_power_of_two_metamorphic_rule_catches_double_scaling():
         CONTRACT,
         meta_gate,
         metamorphic={"qk_descale_reciprocal": TensorArtifact(cand_t.clone(), CONTROL)},
+        dataset=DATASET,
     )
     assert (
         summarize(
@@ -577,8 +589,12 @@ def test_large_quantile_subsample_and_even_median_json_safety():
     )
     r_one = TensorArtifact(torch.tensor([1.0], dtype=torch.float64), CONTROL)
     c_two = TensorArtifact(torch.tensor([2.0], dtype=torch.float32), CONTROL)
-    s1 = measure_sample("even_m1", r_one, c_two, c_two, fp32_contract, tiny_mult_gate)
-    s2 = measure_sample("even_m2", r_one, c_two, c_two, fp32_contract, tiny_mult_gate)
+    s1 = measure_sample(
+        "even_m1", r_one, c_two, c_two, fp32_contract, tiny_mult_gate, dataset=DATASET
+    )
+    s2 = measure_sample(
+        "even_m2", r_one, c_two, c_two, fp32_contract, tiny_mult_gate, dataset=DATASET
+    )
     even_rep = summarize([s1, s2], fp32_contract, tiny_mult_gate, dataset=DATASET)
     assert even_rep["verdict"] == "FAIL"
     assert all(math.isfinite(v) for v in even_rep["aggregate"]["median"].values())
@@ -622,7 +638,13 @@ def test_fp8_single_rounding_zero_norm_scaling_and_propagate_precedence(tmp_path
             CONTROL,
         )
         fp8_res = measure_sample(
-            "fp8_single_round", r_fp8, ref_fp8, cand_fp8, fp8_contract, unit_gate
+            "fp8_single_round",
+            r_fp8,
+            ref_fp8,
+            cand_fp8,
+            fp8_contract,
+            unit_gate,
+            dataset=DATASET,
         )
         fp8_rep = summarize(
             [fp8_res],
@@ -642,7 +664,9 @@ def test_fp8_single_rounding_zero_norm_scaling_and_propagate_precedence(tmp_path
     )
     for vec in ([0.0, 0.0], [1e-200, 1e-200]):
         art = TensorArtifact(torch.tensor(vec, dtype=torch.float64), CONTROL)
-        exact_res = measure_sample("exact_vec", art, art, art, fp64_vec, tight_unit_gate)
+        exact_res = measure_sample(
+            "exact_vec", art, art, art, fp64_vec, tight_unit_gate, dataset=DATASET
+        )
         exact_rep = summarize(
             [exact_res],
             fp64_vec,
@@ -659,7 +683,7 @@ def test_fp8_single_rounding_zero_norm_scaling_and_propagate_precedence(tmp_path
     nonzero_vs_zero = measure_sample("nz_vs_zero", z_art, z_art, nz_art, fp64_vec, tight_unit_gate)
     assert nonzero_vs_zero["status"] == "FAIL"
     tiny_collapse = measure_sample(
-        "tiny_collapse", tiny_art, tiny_art, z_art, fp64_vec, tight_unit_gate
+        "tiny_collapse", tiny_art, tiny_art, z_art, fp64_vec, tight_unit_gate, dataset=DATASET
     )
     assert (
         summarize([tiny_collapse], fp64_vec, tight_unit_gate, dataset=DATASET)["verdict"] == "FAIL"
@@ -2249,13 +2273,46 @@ def test_summarize_rejects_cross_plan_records_without_torch(tmp_path):
             HARNESS_SETTINGS["frozen benchmark and bound"],
         )["status"] == "infrastructure_failure"
 
-    for stripped_key in ("contract", "gate", "controls"):
+    for stripped_key in ("dataset", "contract", "gate", "controls"):
         unbound = {k: v for k, v in rec.items() if k != stripped_key}
         ub_rep = summarize(
             [unbound], base_contract, base_gate, dataset=DATASET, retained_evidence=ret
         )
         assert ub_rep["verdict"] == "INCONCLUSIVE" and ub_rep["passed"] is None
         assert ub_rep["aggregate"] is None
+
+    null_ds = {**rec, "dataset": None}
+    null_ds_rep = summarize(
+        [null_ds], base_contract, base_gate, dataset=DATASET, retained_evidence=ret
+    )
+    assert null_ds_rep["verdict"] == "INCONCLUSIVE" and null_ds_rep["passed"] is None
+    assert null_ds_rep["aggregate"] is None
+
+    stale_pre_fail = {
+        "id": "stale_forbid",
+        "status": "FAIL",
+        "reasons": ["candidate_nonfinite: 2 non-finite active elements"],
+        "dataset": DATASET,
+        "contract": base_contract.record(),
+        "gate": base_gate.record(),
+        "artifacts": rec["artifacts"],
+    }
+    stale_to_prop = summarize(
+        [stale_pre_fail], prop_contract, base_gate, dataset=DATASET, retained_evidence=ret
+    )
+    assert stale_to_prop["verdict"] == "INCONCLUSIVE" and stale_to_prop["passed"] is None
+
+    stale_fp16_to_prop = summarize(
+        [stale_pre_fail],
+        TensorContract(dtype="float16", shape=(4, 8), nan_policy="propagate"),
+        base_gate,
+        dataset=DATASET,
+        retained_evidence=ret,
+    )
+    assert stale_fp16_to_prop["verdict"] == "FAIL" and stale_fp16_to_prop["passed"] is False
+    assert stale_fp16_to_prop["samples"][0]["reasons"] == [
+        "candidate_tensor_contract: dtype float32 != float16"
+    ]
 
     valid_over_agg = {
         **_measured_record("valid_hi", 0.9, contract=base_contract, gate=strict_mult_gate),
@@ -2332,7 +2389,7 @@ def test_measure_sample_records_bind_frozen_contract_and_gate_end_to_end(tmp_pat
         aggregate_budget_limit=1.0,
     )
 
-    rec_loose = measure_sample("s1", r_art, p_art, c_art, fp32_1, loose_gate)
+    rec_loose = measure_sample("s1", r_art, p_art, c_art, fp32_1, loose_gate, dataset=DATASET)
     matching_rep = summarize(
         [rec_loose], fp32_1, loose_gate, dataset=DATASET, retained_evidence=ret
     )
@@ -2341,7 +2398,9 @@ def test_measure_sample_records_bind_frozen_contract_and_gate_end_to_end(tmp_pat
         tmp_path, matching_rep, HARNESS_SETTINGS["frozen benchmark and bound"]
     )["status"] == "completed"
 
-    fresh_strict = measure_sample("s1", r_art, p_art, c_art, fp32_1, strict_gate)
+    fresh_strict = measure_sample(
+        "s1", r_art, p_art, c_art, fp32_1, strict_gate, dataset=DATASET
+    )
     assert summarize(
         [fresh_strict], fp32_1, strict_gate, dataset=DATASET, retained_evidence=ret
     )["verdict"] == "FAIL"
@@ -2381,6 +2440,78 @@ def test_measure_sample_records_bind_frozen_contract_and_gate_end_to_end(tmp_pat
     assert reused_shape2["verdict"] == "FAIL" and reused_shape2["passed"] is False
     assert reused_shape2["aggregate"] is None
 
+    fp32_shape2 = TensorContract(dtype="float32", shape=(2,), nan_policy="forbid")
+    stale_shape_fail = measure_sample(
+        "s_shape", r_art, p_art, c_art, fp32_shape2, loose_gate, dataset=DATASET
+    )
+    assert stale_shape_fail["status"] == "FAIL"
+    stale_shape_to_1 = summarize(
+        [stale_shape_fail], fp32_1, loose_gate, dataset=DATASET, retained_evidence=ret
+    )
+    assert stale_shape_to_1["verdict"] == "INCONCLUSIVE" and stale_shape_to_1["passed"] is None
+
+    agg_gate = NumericalRulerGate(
+        matched_controls=(*GATE.matched_controls, "seed"),
+        multipliers={m: 2.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=0.75,
+    )
+    r2_art = write_loaded("tensors/r2.pt", [1.0], torch.float64)
+    p2_art = write_loaded("tensors/p2.pt", [1.125], torch.float32)
+    c2_exact = write_loaded("tensors/c2.pt", [1.0], torch.float32)
+    ret_both = {
+        **ret,
+        "tensors/r2.pt": r2_art.sha256,
+        "tensors/p2.pt": p2_art.sha256,
+        "tensors/c2.pt": c2_exact.sha256,
+    }
+    rec_a = measure_sample("sa", r_art, p_art, c_art, fp32_1, agg_gate, dataset=DATASET)
+    alone_a = summarize([rec_a], fp32_1, agg_gate, dataset=DATASET, retained_evidence=ret)
+    assert alone_a["verdict"] == "FAIL" and alone_a["passed"] is False
+
+    rec_b_other = measure_sample(
+        "sb_other", r2_art, p2_art, c2_exact, fp32_1, agg_gate, dataset="other-dataset"
+    )
+    mixed_other = summarize(
+        [rec_a, rec_b_other], fp32_1, agg_gate, dataset=DATASET, retained_evidence=ret_both
+    )
+    assert mixed_other["verdict"] == "FAIL" and mixed_other["passed"] is False
+    assert mixed_other["aggregate"]["median"]["max_abs"] == pytest.approx(1.0)
+
+    rec_b_unbound = measure_sample("sb_unbound", r2_art, p2_art, c2_exact, fp32_1, agg_gate)
+    mixed_unbound = summarize(
+        [rec_a, rec_b_unbound], fp32_1, agg_gate, dataset=DATASET, retained_evidence=ret_both
+    )
+    assert mixed_unbound["verdict"] == "FAIL" and mixed_unbound["passed"] is False
+    assert mixed_unbound["aggregate"]["median"]["max_abs"] == pytest.approx(1.0)
+    assert _inspect_harness(
+        tmp_path, mixed_unbound, HARNESS_SETTINGS["frozen benchmark and bound"]
+    )["status"] == "candidate_failure"
+
+    solo_unbound = summarize(
+        [rec_b_unbound],
+        fp32_1,
+        agg_gate,
+        dataset=DATASET,
+        retained_evidence={
+            "tensors/r2.pt": r2_art.sha256,
+            "tensors/p2.pt": p2_art.sha256,
+            "tensors/c2.pt": c2_exact.sha256,
+        },
+    )
+    assert solo_unbound["verdict"] == "INCONCLUSIVE" and solo_unbound["passed"] is None
+
+    rec_b_same = measure_sample(
+        "sb_same", r2_art, p2_art, c2_exact, fp32_1, agg_gate, dataset=DATASET
+    )
+    mixed_same = summarize(
+        [rec_a, rec_b_same], fp32_1, agg_gate, dataset=DATASET, retained_evidence=ret_both
+    )
+    assert mixed_same["verdict"] == "PASS" and mixed_same["passed"] is True
+    assert _inspect_harness(
+        tmp_path, mixed_same, HARNESS_SETTINGS["frozen benchmark and bound"]
+    )["status"] == "completed"
+
     vec_nonfin = [1.0, float("nan"), float("inf")]
     rn = write_loaded("tensors/rn.pt", vec_nonfin, torch.float64)
     pn = write_loaded("tensors/pn.pt", vec_nonfin, torch.float32)
@@ -2392,7 +2523,7 @@ def test_measure_sample_records_bind_frozen_contract_and_gate_end_to_end(tmp_pat
     }
     prop_3 = TensorContract(dtype="float32", shape=(3,), nan_policy="propagate")
     forbid_3 = TensorContract(dtype="float32", shape=(3,), nan_policy="forbid")
-    rec_prop = measure_sample("sn", rn, pn, cn, prop_3, loose_gate)
+    rec_prop = measure_sample("sn", rn, pn, cn, prop_3, loose_gate, dataset=DATASET)
     assert summarize(
         [rec_prop], prop_3, loose_gate, dataset=DATASET, retained_evidence=ret_n
     )["verdict"] == "PASS"
@@ -2404,3 +2535,32 @@ def test_measure_sample_records_bind_frozen_contract_and_gate_end_to_end(tmp_pat
     assert _inspect_harness(
         tmp_path, reused_forbid, HARNESS_SETTINGS["frozen benchmark and bound"]
     )["status"] == "infrastructure_failure"
+
+    rec_forbid_fail = measure_sample(
+        "sn_forbid", rn, pn, cn, forbid_3, loose_gate, dataset=DATASET
+    )
+    assert rec_forbid_fail["status"] == "FAIL" and "metrics" not in rec_forbid_fail
+    assert summarize(
+        [rec_forbid_fail], forbid_3, loose_gate, dataset=DATASET, retained_evidence=ret_n
+    )["verdict"] == "FAIL"
+    reused_prop = summarize(
+        [rec_forbid_fail], prop_3, loose_gate, dataset=DATASET, retained_evidence=ret_n
+    )
+    assert reused_prop["verdict"] == "INCONCLUSIVE" and reused_prop["passed"] is None
+    assert _inspect_harness(
+        tmp_path, reused_prop, HARNESS_SETTINGS["frozen benchmark and bound"]
+    )["status"] == "infrastructure_failure"
+
+    cn_bad_prop = write_loaded("tensors/cn_bad.pt", [1.0, 0.0, float("inf")], torch.float32)
+    sib_fail = measure_sample(
+        "sn_sib_fail", rn, pn, cn_bad_prop, prop_3, loose_gate, dataset=DATASET
+    )
+    with_valid_sib = summarize(
+        [rec_forbid_fail, sib_fail],
+        prop_3,
+        loose_gate,
+        dataset=DATASET,
+        retained_evidence={**ret_n, "tensors/cn_bad.pt": cn_bad_prop.sha256},
+    )
+    assert with_valid_sib["verdict"] == "FAIL" and with_valid_sib["passed"] is False
+    assert [s["status"] for s in with_valid_sib["samples"]] == ["INCONCLUSIVE", "FAIL"]

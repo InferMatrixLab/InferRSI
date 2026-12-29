@@ -1276,44 +1276,81 @@ def _audit_metamorphic_evidence(
     return fail_reasons, inc_reasons
 
 
-def _audit_measurement_plan(
+def _independent_contract_failures(
+    record: Mapping,
+    contract: TensorContract,
+    gate: NumericalRulerGate,
+) -> tuple[list[str], tuple[int, ...] | None]:
+    artifacts = record.get("artifacts")
+    if not isinstance(artifacts, Mapping):
+        return [], None
+    cand_meta = artifacts.get("candidate")
+    cand_shape: tuple[int, ...] | None = None
+    if isinstance(cand_meta, Mapping):
+        cand_defects = _artifact_contract_errors(cand_meta, contract)
+        if cand_defects:
+            return ["candidate_tensor_contract: " + d for d in cand_defects], None
+        cand_shape = tuple(cand_meta["shape"])
+    meta_arts = artifacts.get("metamorphic")
+    if not isinstance(meta_arts, Mapping):
+        return [], cand_shape
+    meta_fails = []
+    for rule in gate.metamorphic_rules:
+        m_item = meta_arts.get(rule.name)
+        if isinstance(m_item, Mapping):
+            m_defects = _artifact_contract_errors(
+                m_item, contract, expected_shape=cand_shape
+            )
+            if m_defects:
+                meta_fails.append(
+                    f"metamorphic_contract[{rule.name}]: {'; '.join(m_defects)}"
+                )
+    return meta_fails, cand_shape
+
+
+def _plan_identity_mismatches(
     record: Mapping,
     contract: TensorContract,
     gate: NumericalRulerGate,
     dataset: str,
-) -> tuple[list[str], list[str], tuple[int, ...] | None]:
-    artifacts = record.get("artifacts")
-    cand_meta = artifacts.get("candidate") if isinstance(artifacts, Mapping) else None
-    if not isinstance(cand_meta, Mapping):
-        return [], ["missing_candidate_artifact_metadata"], None
-    cand_defects = _artifact_contract_errors(cand_meta, contract)
-    if cand_defects:
-        return ["candidate_tensor_contract: " + d for d in cand_defects], [], None
-    cand_shape = tuple(cand_meta["shape"])
+    *,
+    cand_shape: tuple[int, ...] | None,
+    require_controls_and_refs: bool,
+) -> list[str]:
     plan_incs = []
-    ruler_meta = artifacts.get("ruler") if isinstance(artifacts, Mapping) else None
-    ref_meta = artifacts.get("precision_ref") if isinstance(artifacts, Mapping) else None
-    if not isinstance(ruler_meta, Mapping) or not isinstance(ref_meta, Mapping):
-        plan_incs.append("missing_reference_artifact_metadata")
-    else:
-        for role, r_meta in (("ruler", ruler_meta), ("precision_ref", ref_meta)):
-            r_shape = r_meta.get("shape")
-            if not isinstance(r_shape, (list, tuple)) or tuple(r_shape) != cand_shape:
-                plan_incs.append(f"{role}_shape {r_shape} != {list(cand_shape)}")
-        if ref_meta.get("dtype") != contract.dtype:
-            plan_incs.append(f"precision_ref_dtype {ref_meta.get('dtype')} != {contract.dtype}")
-        r_dt = ruler_meta.get("dtype")
-        if r_dt not in _MANTISSA_BITS or _MANTISSA_BITS[r_dt] < _MANTISSA_BITS[contract.dtype]:
-            plan_incs.append(f"ruler_dtype {r_dt} is narrower than contract {contract.dtype}")
-        c_vt = cand_meta.get("valid_tokens")
-        c_slice = (c_vt, cand_meta.get("padding_dim") if c_vt is not None else 0)
-        for role, r_meta in (("ruler", ruler_meta), ("precision_ref", ref_meta)):
-            r_vt = r_meta.get("valid_tokens")
-            r_slice = (r_vt, r_meta.get("padding_dim") if r_vt is not None else 0)
-            if r_slice != c_slice:
-                plan_incs.append(f"{role}_active_slice_mismatch")
+    if require_controls_and_refs:
+        artifacts = record.get("artifacts")
+        cand_meta = artifacts.get("candidate") if isinstance(artifacts, Mapping) else None
+        ruler_meta = artifacts.get("ruler") if isinstance(artifacts, Mapping) else None
+        ref_meta = artifacts.get("precision_ref") if isinstance(artifacts, Mapping) else None
+        if not isinstance(cand_meta, Mapping) or cand_shape is None:
+            plan_incs.append("missing_candidate_artifact_metadata")
+        elif not isinstance(ruler_meta, Mapping) or not isinstance(ref_meta, Mapping):
+            plan_incs.append("missing_reference_artifact_metadata")
+        else:
+            for role, r_meta in (("ruler", ruler_meta), ("precision_ref", ref_meta)):
+                r_shape = r_meta.get("shape")
+                if not isinstance(r_shape, (list, tuple)) or tuple(r_shape) != cand_shape:
+                    plan_incs.append(f"{role}_shape {r_shape} != {list(cand_shape)}")
+            if ref_meta.get("dtype") != contract.dtype:
+                plan_incs.append(
+                    f"precision_ref_dtype {ref_meta.get('dtype')} != {contract.dtype}"
+                )
+            r_dt = ruler_meta.get("dtype")
+            if r_dt not in _MANTISSA_BITS or _MANTISSA_BITS[r_dt] < _MANTISSA_BITS[contract.dtype]:
+                plan_incs.append(f"ruler_dtype {r_dt} is narrower than contract {contract.dtype}")
+            c_vt = cand_meta.get("valid_tokens")
+            c_slice = (c_vt, cand_meta.get("padding_dim") if c_vt is not None else 0)
+            for role, r_meta in (("ruler", ruler_meta), ("precision_ref", ref_meta)):
+                r_vt = r_meta.get("valid_tokens")
+                r_slice = (r_vt, r_meta.get("padding_dim") if r_vt is not None else 0)
+                if r_slice != c_slice:
+                    plan_incs.append(f"{role}_active_slice_mismatch")
 
-    if "dataset" in record and record["dataset"] is not None and record["dataset"] != dataset:
+    rec_dataset = record.get("dataset")
+    if not isinstance(rec_dataset, str) or not rec_dataset.strip():
+        plan_incs.append("measurement_dataset_unbound")
+    elif rec_dataset != dataset:
         plan_incs.append("measurement_dataset_mismatch")
 
     rec_contract = record.get("contract")
@@ -1334,22 +1371,23 @@ def _audit_measurement_plan(
             if rec_gate.get(key) != val:
                 plan_incs.append(f"measurement_gate_mismatch: {key}")
 
-    rec_controls = record.get("controls")
-    if not isinstance(rec_controls, Mapping):
-        plan_incs.append("measurement_controls_unbound")
-    else:
-        try:
-            _check_control(rec_controls, "sample.controls")
-        except ValueError:
-            plan_incs.append("measurement_controls_invalid")
+    if require_controls_and_refs:
+        rec_controls = record.get("controls")
+        if not isinstance(rec_controls, Mapping):
+            plan_incs.append("measurement_controls_unbound")
         else:
-            for field in gate.matched_controls:
-                if rec_controls.get(field) is None:
-                    plan_incs.append(f"control_missing: {field}")
-            if set(rec_controls) - set(gate.matched_controls):
-                plan_incs.append("measurement_controls_mismatch")
+            try:
+                _check_control(rec_controls, "sample.controls")
+            except ValueError:
+                plan_incs.append("measurement_controls_invalid")
+            else:
+                for field in gate.matched_controls:
+                    if rec_controls.get(field) is None:
+                        plan_incs.append(f"control_missing: {field}")
+                if set(rec_controls) - set(gate.matched_controls):
+                    plan_incs.append("measurement_controls_mismatch")
 
-    return [], plan_incs, cand_shape
+    return plan_incs
 
 
 def summarize(
@@ -1398,50 +1436,70 @@ def summarize(
         ):
             raise ValueError("An unmeasured sample needs FAIL or INCONCLUSIVE with reasons")
 
+        indep_fails, cand_shape = _independent_contract_failures(record, contract, gate)
         if status == "MEASURED" or has_metrics:
-            plan_fails, plan_incs, cand_shape = _audit_measurement_plan(
-                record, contract, gate, dataset
+            plan_incs = _plan_identity_mismatches(
+                record,
+                contract,
+                gate,
+                dataset,
+                cand_shape=cand_shape,
+                require_controls_and_refs=True,
             )
             meta_fails, meta_incs = _audit_metamorphic_evidence(
                 record, contract, gate, cand_shape
             )
-            contract_fails = [*plan_fails, *meta_fails]
-            if contract_fails or plan_incs:
+            if indep_fails or plan_incs:
                 record.pop("metrics", None)
-                if status == "FAIL":
-                    prev_reasons = list(record.get("reasons") or [])
-                    extra = [r for r in contract_fails if r not in prev_reasons]
-                    record = {**record, "status": "FAIL", "reasons": [*prev_reasons, *extra]}
-                elif contract_fails:
-                    record = {**record, "status": "FAIL", "reasons": contract_fails}
+                if indep_fails:
+                    record = {**record, "status": "FAIL", "reasons": indep_fails}
                 else:
                     record = {**record, "status": "INCONCLUSIVE", "reasons": plan_incs}
-            elif status == "MEASURED":
-                violations = _bar_violations(record["metrics"])
-                if violations:
+            else:
+                violations = [*_bar_violations(record["metrics"]), *meta_fails]
+                if status == "FAIL":
+                    prev = list(record["reasons"])
+                    extra = [r for r in violations if r not in prev]
+                    record = {**record, "status": "FAIL", "reasons": [*prev, *extra]}
+                elif violations:
                     record = {**record, "status": "FAIL", "reasons": violations}
-                elif meta_incs:
-                    record = {**record, "status": "INCONCLUSIVE", "reasons": meta_incs}
-                else:
-                    record = {**record, "status": "PASS", "reasons": []}
-            elif status == "INCONCLUSIVE":
-                violations = _bar_violations(record["metrics"])
-                if violations:
-                    record = {**record, "status": "FAIL", "reasons": violations}
-        elif status == "INCONCLUSIVE":
-            artifacts = record.get("artifacts")
-            cand_meta = artifacts.get("candidate") if isinstance(artifacts, Mapping) else None
-            cand_defects = (
-                _artifact_contract_errors(cand_meta, contract)
-                if isinstance(cand_meta, Mapping)
-                else []
+                elif status == "MEASURED":
+                    if meta_incs:
+                        record = {**record, "status": "INCONCLUSIVE", "reasons": meta_incs}
+                    else:
+                        record = {**record, "status": "PASS", "reasons": []}
+        elif status == "FAIL":
+            plan_incs = _plan_identity_mismatches(
+                record,
+                contract,
+                gate,
+                dataset,
+                cand_shape=cand_shape,
+                require_controls_and_refs=False,
             )
-            if cand_defects:
-                record = {
-                    **record,
-                    "status": "FAIL",
-                    "reasons": ["candidate_tensor_contract: " + d for d in cand_defects],
-                }
+            if plan_incs:
+                if indep_fails:
+                    record = {**record, "status": "FAIL", "reasons": indep_fails}
+                else:
+                    record = {**record, "status": "INCONCLUSIVE", "reasons": plan_incs}
+            elif indep_fails:
+                prev = list(record["reasons"])
+                extra = [r for r in indep_fails if r not in prev]
+                record = {**record, "status": "FAIL", "reasons": [*prev, *extra]}
+        elif status == "INCONCLUSIVE":
+            if indep_fails:
+                record = {**record, "status": "FAIL", "reasons": indep_fails}
+            elif any(k in record for k in ("contract", "gate", "dataset")):
+                plan_incs = _plan_identity_mismatches(
+                    record,
+                    contract,
+                    gate,
+                    dataset,
+                    cand_shape=cand_shape,
+                    require_controls_and_refs=False,
+                )
+                if plan_incs:
+                    record = {**record, "status": "INCONCLUSIVE", "reasons": plan_incs}
         samples.append(record)
 
     checked_retained = _validate_retained_evidence(retained_evidence, recorded_digests)
@@ -1744,6 +1802,9 @@ def compare_tensors(
         record = {
             "id": sample["id"],
             "artifacts": artifacts_record,
+            "contract": contract.record(),
+            "gate": gate.record(),
+            "dataset": dataset,
         }
         cand_fails = [*decoded_cand_fails]
         if "candidate" in loaded:
