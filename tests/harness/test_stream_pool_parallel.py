@@ -231,25 +231,82 @@ def test_partial_batch_preserves_frozen_tie_order(driver, monkeypatch, failure):
     assert all(j["verdict"] == "PASS" for j in closed["operations"].values())
 
 
-def test_undelivered_peer_does_not_hide_completed_attempt(driver):
+@pytest.mark.parametrize("replay", ["uninterrupted", "suffix", "full"])
+@pytest.mark.parametrize("pair,first,later,winner", [
+    (None, 90, 80, "A-3"), ("noise", 20, 19, "B-1"),
+], indirect=["pair"])
+def test_batch_replay_keeps_the_same_winner_and_single_final(driver, replay, first, later, winner):
     search, options = driver
+    batches = [{"B": request_for(search, "B", 1, first)}]
+
+    def submit_batches():
+        yield batches[0]
+        batches.append({"B": request_for(search, "B", 2, later),
+                        "A": request_for(search, "A", 3, later)})
+        yield batches[1]
+
+    search.start(devices=DEVICES, calibration=calibration(search.sessions))
+    if replay == "uninterrupted":
+        closed = run_search(search, submit_batches(), **options)
+    else:
+        with options["lease"].acquire("cpu-a"), pytest.raises(LeaseError, match="busy"):
+            run_search(search, submit_batches(), **options)
+        partial = journal(search)
+        assert partial["best"]["attempt_id"] == partial["operations"]["B-1"]["attempt_id"]
+        assert partial["operations"]["B-2"]["verdict"] == "PASS" and partial["final"] is None
+        search = PairedSearch(search.pool, search.sessions, run=native)
+        closed = run_search(search, batches if replay == "full" else batches[1:], **options)
+    jobs = closed["operations"]
+    assert set(jobs) == {"B-1", "B-2", "A-3"}
+    assert all(job["verdict"] == "PASS" for job in jobs.values())
+    assert closed["best"]["attempt_id"] == jobs[winner]["attempt_id"]
+    assert closed["final"]["source_attempt_id"] == jobs[winner]["attempt_id"]
+    assert run_search(search, batches, **options)["final"] == closed["final"]
+    a, b = (native(manager.SessionStatus(session=root)) for root in search.sessions.values())
+    assert (a["allocated_rounds"], b["allocated_rounds"]) == (1, 2)
+    finals = [*a["final_attempts"], *b["final_attempts"]]
+    assert len(finals) == 1 and finals[0]["attempt_id"] == closed["final"]["attempt_id"]
+    assert closed["final"]["slot_id"] == jobs[winner]["slot_id"]
+    assert closed["final"]["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("status", ["unchanged", "unavailable", "changed"])
+def test_undelivered_peer_does_not_hide_completed_attempt(driver, status):
+    search, options = driver
+    failed = False
 
     def run(request):
+        nonlocal failed
         if (isinstance(request, manager.EvaluateSessionRound)
                 and request.session == search.sessions["B"]):
+            failed = True
             raise TimeoutError("not delivered")
+        if failed and isinstance(request, manager.SessionStatus):
+            if status == "unavailable":
+                raise TimeoutError("status unavailable")
+            if status == "changed":
+                return {**native(request), "allocated_rounds": 1}
         return native(request)
 
     search.run = run
     batch = {s: request_for(search, s, i, 80) for i, s in enumerate(DEVICES, 1)}
-    with pytest.raises(TimeoutError, match="not delivered"):
+    error = "status unavailable" if status == "unavailable" else "not delivered"
+    with pytest.raises(TimeoutError, match=error):
         run_search(search, [batch], calibration=calibration(search.sessions), **options)
     jobs = journal(search)["operations"]
     assert jobs["A-1"]["verdict"] == "PASS"
-    assert "attempt_id" not in jobs["B-2"]
-    with pytest.raises(ValueError, match="unbound_round"):
-        run_search(search, [], **options)
     assert not native(manager.SessionStatus(session=search.sessions["B"]))["allocated_rounds"]
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+    if status != "unchanged":
+        assert "attempt_id" not in jobs["B-2"]
+        with pytest.raises(ValueError, match="unbound_round"):
+            run_search(reopened, [], **options)
+        return
+    assert "B-2" not in jobs
+    closed = run_search(reopened, [batch], **options)
+    assert closed["operations"]["A-1"] == jobs["A-1"]
+    assert closed["operations"]["B-2"]["verdict"] == "PASS"
+    assert closed["final"]["source_attempt_id"] == jobs["A-1"]["attempt_id"]
 
 
 def test_final_recovery_settles_existing_execution(driver, monkeypatch):
@@ -356,10 +413,16 @@ def test_manual_submission_leaves_device_assignment_to_host(driver, monkeypatch)
     assert not list(search.sessions["A"].rglob("group.txt"))
 
 
-def test_calibration_recovers_only_confirmed_launch_cleanup(driver, monkeypatch):
+@pytest.mark.parametrize("damage", [
+    "a1", "attempt_id", "run_id", "service_id", "flag_only", "failed", "missing_receipt",
+    "missing_directory", "request", "owner", "stop",
+])
+def test_calibration_recovers_only_confirmed_launch_cleanup(driver, monkeypatch, damage):
     from inferrsi.harness.manager import _service_stages
 
     search, options = driver
+    devices = ["cpu-a", "cpu-a-2"]
+    options["devices"] = {**DEVICES, "A": devices}
     run = _service_stages.paired_baseline
 
     def interrupt(*args):
@@ -369,22 +432,79 @@ def test_calibration_recovers_only_confirmed_launch_cleanup(driver, monkeypatch)
     with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
         patch.setattr(_service_stages, "paired_baseline", interrupt)
         run_search(search, [], limits=calibration(search.sessions)["limits"], **options)
-    directory = search.sessions["A"] / "calibration"
-    receipt, = directory.glob("attempt-*/a2/execution/execution.json")
-    data = receipt.read_text()
-    receipt.write_text(json.dumps({"cleanup_verified": False}))
+    root = search.sessions["A"]
+    directory, = (root / "calibration").glob("attempt-*")
+    a2 = directory / "a2"
+    path = a2 / {"request": "request.json", "owner": "service/owner.json",
+                 "stop": "execution/stop/result.json"}.get(damage, "execution/execution.json")
+    data = path.read_text()
+    changed = json.loads(data)
+    if damage == "a1":
+        path.write_text((directory / "execution/a1.json").read_text())
+    elif damage == "missing_directory":
+        directory.rename(directory.with_name("removed"))
+    elif damage == "missing_receipt":
+        path.unlink()
+    else:
+        if damage in ("flag_only", "failed"):
+            changed = {"cleanup_verified": damage == "flag_only"}
+        elif damage == "request":
+            changed["run_id"] = "other"
+        elif damage == "owner":
+            changed["domain_empty"] = False
+        elif damage == "stop":
+            changed["cleanup_complete"] = False
+        else:
+            changed["binding"][damage] = "other"
+        path.write_text(json.dumps(changed))
+    lease = options["lease"] = DeviceLease(options["lease"].directory)
     with pytest.raises(LeaseError, match="unconfirmed"):
         run_search(search, [], **options)
-    with options["lease"].acquire("cpu-b"), pytest.raises(LeaseError, match="quarantined"):
-        options["lease"].acquire("cpu-a")
-    receipt.write_text(data)
+    marker = directory.parent / "pending.json"
+    assert marker.is_file()
+    with lease.acquire("cpu-b"):
+        for device in devices:
+            with pytest.raises(LeaseError, match="quarantined"):
+                lease.acquire(device)
+    if damage == "missing_directory":
+        directory.with_name("removed").rename(directory)
+    path.write_text(data)
     assert run_search(search, [], **options)["phase"] == "closed"
-    with options["lease"].acquire("cpu-a"):
+    assert not marker.exists()
+    with lease.acquire("cpu-a"), lease.acquire("cpu-a-2"):
+        pass
+
+
+@pytest.mark.parametrize("after_first", [False, True])
+def test_calibration_interrupted_before_launch_releases_group(driver, monkeypatch, after_first):
+    from inferrsi.harness.manager import _service_stages
+
+    search, options = driver
+    root = search.sessions["A"]
+    lease = options["lease"]
+    execute = _service_stages.execute_attempt
+
+    def interrupt(root, directory, *args, **kwargs):
+        if not after_first or directory.name == "a2":
+            raise KeyboardInterrupt
+        return execute(root, directory, *args, **kwargs)
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(_service_stages, "execute_attempt", interrupt)
+        manager.measure_service_control(root, ("cpu-a", "cpu-a-2"), lease)
+    with pytest.raises(LeaseError, match="quarantined"):
+        lease.acquire("cpu-a")
+    manager.recover_service_control(root, DeviceLease(lease.directory))
+    assert not (root / "calibration/pending.json").exists()
+    with lease.acquire("cpu-a"), lease.acquire("cpu-a-2"):
         pass
 
 
 @pytest.mark.parametrize("pair", ["parallel"], indirect=True)
-def test_box_fallback_and_final_hold_the_cold_group(driver, monkeypatch):
+@pytest.mark.parametrize("reopen", [False, True])
+def test_box_fallback_and_final_hold_the_cold_group(driver, monkeypatch, reopen):
+    from inferrsi.harness.manager import _service_search
+
     search, options = driver
     lease = options["lease"]
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
@@ -399,6 +519,21 @@ def test_box_fallback_and_final_hold_the_cold_group(driver, monkeypatch):
     with lease.acquire("cpu-a"), pytest.raises(LeaseError, match="busy"):
         run_search(search, [batch], calibration=calibration(search.sessions), **options)
     assert not journal(search)["operations"]
+    if reopen:
+        group = ("cpu-a",)
+        job = search.submit("A", **batch["A"], acquire=lambda slot: group, defer_screening=True)
+        search.resume_round(job, group)
+        resident = lease.acquire("cpu-a")
+
+        def retire(root):
+            nonlocal resident
+            if root == search.sessions["A"] and resident:
+                resident.release()
+                resident = None
+            return True
+
+        monkeypatch.setattr(_service_search, "retire_idle_resident", retire)
+        search = PairedSearch(search.pool, search.sessions, run=native)
     assert run_search(search, [batch], **options)["final"]["verdict"] == "PASS"
     root = search.sessions["A"]
     rows = [a for a in manager.observe_service_records(root)[1]["attempts"]

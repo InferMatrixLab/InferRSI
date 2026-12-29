@@ -192,7 +192,6 @@ def _calibrate(plan, pair, controls, calibration):
             and not any(_overlap(a, b) for a in [left, right, *serial] for b in parallel),
             "invalid_interference_control")
 
-    # A cold pair's service envelope includes downtime between launches.
     if any("windows" in row for row in parallel):
         require(any(_overlap(a, b) for a in parallel[0]["windows"]
                     for b in parallel[1]["windows"]), "invalid_interference_control")
@@ -210,7 +209,6 @@ def _calibrate(plan, pair, controls, calibration):
             base = _exact(reference[key])
             gap = _span(first["values"][key], second["values"][key])
         else:
-            # Rounding either mean before the inclusive bias check can change the verdict.
             a, b = (mean(map(_exact, row["samples"][key])) for row in (first, second))
             base, gap = (a + b) / 2, abs(a - b)
             reference[key] = float(base)

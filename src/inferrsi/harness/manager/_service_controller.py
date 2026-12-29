@@ -5,9 +5,33 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 
+from ..evaluator.service_evidence import service_reference_cleanup
 from ..executor.device_lease import LeaseError
 from ..records import service_io
 from ..records.atomic_json import durable_write_json
+
+
+def _launch_identity(request):
+    return {key: request[key] for key in ("attempt_id", "service_id", "run_id")}
+
+
+def _control_cleanup(directory, launches):
+    if not isinstance(launches, dict) or launches.keys() not in (set(), {"a1"}, {"a1", "a2"}):
+        return False
+    for launch, identity in launches.items():
+        child = directory if launch == "a1" else service_io.safe_path(directory, "a2")
+        receipt = service_io.safe_path(child, "execution/execution.json")
+        if launch == "a1" and receipt.with_name("a1.json").exists():
+            receipt = receipt.with_name("a1.json")
+        run = service_io.read(receipt)
+        request = service_io.read(service_io.safe_path(child, "request.json"))
+        if (run.get("status") != "completed" or run.get("external_cleanup_verified") is not True
+                or run.get("client_cleanup_verified") is False
+                or not service_io.same_json(request, run.get("binding"))
+                or identity != _launch_identity(request)
+                or not service_reference_cleanup(child, run)):
+            return False
+    return True
 
 
 def recover_service_control(root, lease):
@@ -25,11 +49,12 @@ def recover_service_control(root, lease):
             for device in sorted(control["devices"]):
                 if lease.protected_by(device, owner):
                     locks.enter_context(lease.recover(device, owner))
-            if directory.exists():
-                last = "a2/" if (directory / "a2").exists() else ""
-                path = service_io.safe_path(directory, last + "execution/execution.json")
-                if not path.is_file() or service_io.read(path).get("cleanup_verified") is not True:
-                    raise LeaseError("Control cleanup unconfirmed")
+            try:
+                cleaned = _control_cleanup(directory, control.get("launches"))
+            except (OSError, ValueError, KeyError):
+                cleaned = False
+            if not cleaned:
+                raise LeaseError("Control cleanup unconfirmed")
         marker.unlink()
 
 
@@ -62,11 +87,18 @@ def measure_service_control(root, devices, lease):
         }
         directory = service_io.safe_path(root, job["path"])
         directory.parent.mkdir(exist_ok=True)
+        control = {"path": job["path"], "devices": list(devices), "launches": {}}
+        marker = directory.parent / "pending.json"
+
+        def before_launch(launch, child):
+            if launch not in control["launches"]:
+                request = service_io.read(child / "request.json")
+                control["launches"][launch] = _launch_identity(request)
+                durable_write_json(marker, control)
+
         with ExitStack() as locks:
             if lease:
-                marker = directory.parent / "pending.json"
-                durable_write_json(marker, {"path": job["path"], "devices": list(devices)},
-                                   exclusive=True)
+                durable_write_json(marker, control, exclusive=True)
                 try:
                     owner = {"calibration": str(directory)}
                     locks.enter_context(lease.reserve_many(devices, owner))
@@ -74,7 +106,9 @@ def measure_service_control(root, devices, lease):
                     marker.unlink()
                     return None
             directory.mkdir()
-            execution = stages.paired_baseline(root, directory, plan, job, deadline)
+            execution = stages.paired_baseline(
+                root, directory, plan, job, deadline, before_launch if lease else None,
+            )
             if execution.get("cleanup_verified") is not True:
                 raise LeaseError("Control cleanup unconfirmed")
         if lease:

@@ -28,7 +28,7 @@ def _control(row):
 
 def _native_lease(plan, group):
     settings = plan["evaluation_settings"]
-    service_device_environment(settings, group)
+    service_device_environment(settings, group, error_cls=LeaseError)
     if device := settings.get("cold_device_lease"):
         if group != (device,):
             raise LeaseError("Device group differs from cold device lease")
@@ -65,6 +65,11 @@ def _measure(sessions, groups, lease, pair):
                   "parallel": {s: _control(row) for s, row in parallel.items()}}
 
 
+def _release(session):
+    if not release_service_resources(session):
+        raise LeaseError("Service cleanup unconfirmed")
+
+
 @contextmanager
 def _allocation(session, group, lease, owner):
     require(root_id(session) == owner["session_id"], "wrong_session")
@@ -73,20 +78,19 @@ def _allocation(session, group, lease, owner):
     native = _native_lease(plan, group)
     with ExitStack() as locks:
         if native:
-            # Native launches take their own locks. Check availability before admission.
+            if plan.get("box_round") and not state["pending"]:
+                _release(session)
             with ExitStack() as probe:
                 for device in sorted(group):
                     probe.enter_context(native.acquire(device))
         else:
             recovered = locks.enter_context(lease.reserve_many(group, owner))
-            if recovered and not state["pending"] and not release_service_resources(session):
-                raise LeaseError("Service cleanup unconfirmed")
+            if recovered and not state["pending"]:
+                _release(session)
         try:
             yield bool(plan.get("box_round"))
         finally:
-            if not release_service_resources(session):
-                raise LeaseError("Service cleanup unconfirmed")
-            # A cancelled search can still have positively verified cleanup.
+            _release(session)
             locks.close()
 
 
@@ -126,8 +130,8 @@ def run_search(search: PairedSearch, batches, *, devices, lease: DeviceLease,
 
     def complete(key, slot, future):
         future.result()
-        if slot in boxes and not release_service_resources(search.sessions[slot]):
-            raise LeaseError("Service cleanup unconfirmed")
+        if slot in boxes:
+            _release(search.sessions[slot])
         search.record_result(key)
 
     def batch(jobs):
@@ -151,6 +155,9 @@ def run_search(search: PairedSearch, batches, *, devices, lease: DeviceLease,
                         batch([job])
                 else:
                     batch(jobs)
+                if all(r["operation_id"] in record.get("settled_operations", ())
+                       for r in requests.values()):
+                    continue
                 last = isinstance(batches, Sequence) and index == len(batches)
                 record = search.settle(end_search=last)
         if record["phase"] != "closed":

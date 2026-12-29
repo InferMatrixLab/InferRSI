@@ -187,6 +187,23 @@ def service_choice(pending, execution):
     }
 
 
+def service_reference_cleanup(directory, result):
+    """Check the native owner and stop receipts for this service launch."""
+    try:
+        binding = result["binding"]
+        owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
+        stop = service_io.read(service_io.safe_path(directory, "execution/stop/result.json"))
+        return (
+            result["cleanup_verified"] is True
+            and owner["domain_empty"] is True
+            and all(owner.get(k) == v for k, v in binding.items())
+            and stop.get("binding") == binding
+            and stop["cleanup_complete"] is True
+        )
+    except (KeyError, ValueError, OSError, TypeError, AttributeError):
+        return False
+
+
 def service_reference_result(root, directory, plan, job, result, *, operator=None):
     """Verify cleanup independently of the quality and performance receipts."""
     assessment = result.get("assessment") or {}
@@ -197,19 +214,7 @@ def service_reference_result(root, directory, plan, job, result, *, operator=Non
             operator=operator,
         ))
         return cleaned, False
-    try:
-        binding = result["binding"]
-        owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
-        stop = service_io.read(service_io.safe_path(directory, "execution/stop/result.json"))
-        cleaned = (
-            result["cleanup_verified"] is True
-            and owner["domain_empty"] is True
-            and all(owner.get(k) == v for k, v in binding.items())
-            and stop.get("binding") == binding
-            and stop["cleanup_complete"] is True
-        )
-    except (KeyError, ValueError, OSError, TypeError, AttributeError):
-        return False, False
+    cleaned = service_reference_cleanup(directory, result)
     performance_only = job.get("reference_kind") in ("parent", "final_baseline")
     valid = (
         cleaned

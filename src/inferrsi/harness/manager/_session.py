@@ -502,7 +502,6 @@ def run_session(
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
         result = state.service_command(root, request, ranking_policy_for=ranking_policy_for)
         if request.action == "round" and request.dispatch_id and request.defer_screening:
-            # The controller binds the retained snapshot before continuing via RecoverSession.
             return result
         if request.action in ("round", "recover"):
             return state.continue_static_round(

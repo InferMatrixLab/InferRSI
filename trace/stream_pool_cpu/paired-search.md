@@ -63,22 +63,31 @@ admission. The two sessions then continue their admitted attempts outside
 the pool lock via `RecoverSession`. Each service receives its own
 `INFERRSI_SERVICE_DEVICES` and local workspace. The group must fit the
 host's visibility mask for that runtime. Native cold services and Box
-residents retain their own device locks. Box cold fallback and independent
-Final take the group lease for their execution. The CPU fixture assigns
-ports at launch and checks both service processes' measurement intervals.
+residents retain their own device locks. The driver retires idle residents
+after each round and before probing a reopened slot with no pending attempt.
+Box cold fallback and independent Final take the group lease for their
+execution. The CPU fixture simulates the idle owner's lock, assigns ports
+at launch and checks both service processes' measurement intervals.
 
 Each completed batch updates the search incumbent. An interrupted batch
 keeps the previous incumbent while accepted results are recorded. Replay
-the batch with the same operation IDs to finish it. Exhausting the iterable
-stops submissions and drains the search. Only the winning original session may
-run Final. The driver releases the losing group before Final and the winning
-group after cleanup. With no eligible winner it releases both and skips Final.
+the batch with the same operation IDs to finish it. A replay may include
+completed batches. Their operation IDs are saved with the incumbent so
+replaying them cannot promote a result from a later partial batch.
+Exhausting the iterable stops submissions and drains the search.
+Only the winner's original session may run Final. The driver releases
+the losing group before Final and the winning group after cleanup.
+With no eligible winner it releases both and skips Final.
 Cancellation leaves the search resumable. Reopen the same pool with the same
 sessions, device groups and lease directory. The driver reconciles pending
 attempts on their original groups before new work. For a reserved Final it
 reads the original receipt or recovers the matching native attempt. It
 never dispatches a second Final. An unconfirmed cleanup keeps the affected
-group quarantined. An empty iterable requests completion after recovery.
+group quarantined. Before each calibration launch can spawn a process,
+the Manager saves its attempt, service and run IDs in `calibration/pending.json`.
+Recovery checks each recorded launch against its request, execution, owner
+and stop receipts. An explicit empty launch record permits recovery before
+any process started. An empty iterable requests completion after recovery.
 
 ### Drive the synchronous interface manually
 
@@ -114,8 +123,10 @@ The Manager leaves other owners alone and keeps sessions with pending work,
 rounds or Final attempts bound to their original search.
 
 Reuse the operation ID after a lost reply. Recovery matches the dispatch ID
-and original session before waiting for that attempt. An uncertain dispatch
-without a matching native record blocks fresh submissions on both slots.
+and original session before waiting for that attempt. A failed deferred
+submission can be retried when native status confirms no pending attempt
+and an unchanged session history. An uncertain dispatch without a matching
+native record blocks fresh submissions on both slots.
 
 An in-flight attempt reserves its snapshot for this search. Both an accepted
 result and a measured `FAIL` keep that reservation after settlement. The

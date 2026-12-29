@@ -218,20 +218,22 @@ class PairedSearch:
                                         "dispatch_id": request.dispatch_id}
             try:
                 reply = self._dispatch(record, save, request, service_devices)
-            except OSError:
-                if not request.defer_screening:
+            except (OSError, ValueError) as exc:
+                if isinstance(exc, OSError) and not request.defer_screening:
                     raise
                 reply = self._status(slot)
-                if (reply["pending"] or {}).get("dispatch_id") != request.dispatch_id:
-                    raise
-            except ValueError:
-                # A rejected request with no native attempt must not strand the slot.
-                after = self._status(slot)
-                if (not after["pending"]
-                        and after["latest_observation"] == status["latest_observation"]):
+                if (reply["pending"] is None
+                        and (status["latest_observation"] or {}).get("attempt_id")
+                        and all(reply.get(key) == status[key] for key in (
+                            "latest_observation", "allocated_rounds", "reference_epoch",
+                            "final_attempts", "state",
+                        ))):
                     del jobs[operation_id]
                     save(record)
-                raise
+                    raise
+                if (isinstance(exc, ValueError)
+                        or (reply["pending"] or {}).get("dispatch_id") != request.dispatch_id):
+                    raise
             self._bind(record, job, reply)
             save(record)
             return job
@@ -272,12 +274,10 @@ class PairedSearch:
                 and result["round_number"] == job["round_number"]
                 and result.get("verdict") is not None, "round_pending")
         if job["revision"] is None:
-            # Screening binds the private revision after the snapshot was admitted.
             job["revision"] = result["observation"]["revision"]
         job["verdict"] = result["verdict"]
         if (job["verdict"] == "FAIL"
                 and not result["observation"]["execution"].get("measurements")):
-            # Release an in-flight reservation if screening stopped before measurement.
             job.pop("snapshot_id", None)
 
     def _select(self, record):
@@ -346,6 +346,7 @@ class PairedSearch:
                     self._wait(self._bound(record, save, job))
                     save(record)
             record["best"] = self._select(record)
+            record["settled_operations"] = list(record["operations"])
             if record["phase"] == "draining":
                 for slot, limit in record["exact"].items():
                     if (record["comparison"]["status"] == "INCONCLUSIVE"

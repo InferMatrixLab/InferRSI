@@ -44,6 +44,8 @@ def calibration(sessions):
 
 @pytest.fixture
 def pair(tmp_path, capsys, monkeypatch, request):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
     first = _make_service_campaign(tmp_path, capsys, "A", multistage=True)
     manifest = _make_manifest(tmp_path)
     manifest.with_name("inputs.json").write_text(json.dumps({

@@ -1,6 +1,7 @@
 """Stage boundaries inside the existing service campaign lock and round ledger."""
 
 import time
+from functools import partial
 from pathlib import Path
 
 from .. import evaluator, executor
@@ -41,7 +42,6 @@ def execute_attempt(root, directory, plan, pending, deadline, **options):
         options["device_lease"] = DeviceLease(resolve_box_lease_dir())
     elif (plan.get("box_round") and pending.get("service_devices")
           and pending["kind"] in ("round", "final") and not options.get("managed_search")):
-        # Box owns resident launches. Cold fallback and Final need their own lease.
         path = resolve_box_lease_dir(Path(plan["box_round"]["lease_dir"]), require_env=False)
         options["device_lease"] = DeviceLease(path)
     if (plan.get("candidate_pre_check") == "multistage"
@@ -63,7 +63,7 @@ def execute_attempt(root, directory, plan, pending, deadline, **options):
     return executor.execute_service_attempt(root, directory, plan, pending, deadline, **options)
 
 
-def paired_baseline(root, directory, plan, pending, deadline):
+def paired_baseline(root, directory, plan, pending, deadline, before_launch=None):
     """Re-use the normal attempt lifecycle, releasing the first owner before launching A2."""
     deadline = min(deadline, pending["started_at"] + plan["evaluation_timeout_seconds"])
     job = {**pending, "kind": "baseline_launch"}
@@ -79,9 +79,12 @@ def paired_baseline(root, directory, plan, pending, deadline):
                 "status": "running", "cleanup_verified": False,
             })
             child.mkdir()
-            run = execute_attempt(root, child, plan, job, deadline)
-        else:
-            first = run = execute_attempt(root, directory, plan, job, deadline, advisory=advisory)
+        run = execute_attempt(
+            root, child, plan, job, deadline, advisory=advisory if launch == "a1" else None,
+            before_runtime=partial(before_launch, launch, child) if before_launch else None,
+        )
+        if launch == "a1":
+            first = run
             atomic_write_json(directory / "execution/a1.json", first)
         cleaned, valid = evaluator.service_reference_result(
             root, child, plan, job, run, operator=operator_verifier(plan),

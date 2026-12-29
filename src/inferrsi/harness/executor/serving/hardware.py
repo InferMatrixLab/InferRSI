@@ -3,8 +3,6 @@
 import os
 from copy import deepcopy
 
-from ..device_lease import LeaseError
-
 GPU_RUNTIMES = {"vllm", "vllm_cuda", "vllm-cuda", "cuda", "gpu"}
 _SIZES = {
     "tp": "tensor_parallel_size", "dp": "data_parallel_size", "pp": "pipeline_parallel_size",
@@ -15,7 +13,7 @@ _FLAGS = {
 _ROLES = ("prefill", "decode")
 
 
-def service_device_environment(settings, devices):
+def service_device_environment(settings, devices, *, error_cls=ValueError):
     """Keep the declared group intact without widening the host's visibility mask."""
     runtime = str(settings["conditions"].get("runtime", "")).casefold()
     cuda, ascend = "CUDA_VISIBLE_DEVICES", "ASCEND_RT_VISIBLE_DEVICES"
@@ -31,7 +29,7 @@ def service_device_environment(settings, devices):
         if key in os.environ:
             allowed = {part.strip() for part in os.environ[key].split(",")}
             if not allowed.issuperset(devices):
-                raise LeaseError(f"Device group outside {key}")
+                raise error_cls(f"Device group outside {key}")
     return dict.fromkeys((*keys, "INFERRSI_SERVICE_DEVICES"), visible)
 
 

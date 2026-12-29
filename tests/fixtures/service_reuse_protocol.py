@@ -34,7 +34,10 @@ if pair := os.environ.get("INFERRSI_TEST_PAIR"):
         if stage:
             peer = "B" if slot == "A" else "A"
             (Path(pair) / slot / stage).touch()
+            until = time.monotonic() + 5
             while not (Path(pair) / peer / stage).exists():
+                if time.monotonic() >= until:
+                    raise AssertionError(f"Timed out waiting for slot {peer} at {stage}")
                 time.sleep(.01)
 
 
