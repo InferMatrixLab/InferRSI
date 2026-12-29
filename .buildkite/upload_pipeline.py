@@ -98,24 +98,6 @@ def pipeline_for(environment):
     steps = config["steps"]
     presets_path = PIPELINE_DIR / "common" / "ci_mirror_hardwares.yml"
     presets = yaml.safe_load(presets_path.read_text(encoding="utf-8"))
-    # Temporary manual reproduction. Never expand optimization or publishing jobs here.
-    mode = environment.get("HUNYUAN_NATIVE_PROFILE", "")
-    if mode not in ("", "0", "1", "smoke"):
-        raise ValueError("HUNYUAN_NATIVE_PROFILE must be 0, smoke or 1")
-    if mode in ("1", "smoke"):
-        build = next(step for group in steps for step in group.get("steps", [])
-                     if step.get("key") == "build-qwen-image-agent-a2")
-        job = {
-            "key": "hunyuan-native-profile", "mirror_hardwares": "910B2_4",
-            "label": "Hunyuan native profiler comparison",
-            "depends_on": build["key"], "timeout_in_minutes": 90 if mode == "smoke" else 660,
-            "command": "python3 -I tests/e2e/hunyuan/native_profile.py"
-                       + (" --smoke" if mode == "smoke" else ""),
-            "pass_env": ["PYTORCH_NPU_ALLOC_CONF=expandable_segments:True"],
-            "artifact_paths": ["buildkite-artifacts/hunyuan-native-*.json"],
-        }
-        expand([build, job], presets)
-        return {"steps": [build, job]}
     expand(steps, presets)
     for group in steps:
         if "benchmark_tasks" in group:
