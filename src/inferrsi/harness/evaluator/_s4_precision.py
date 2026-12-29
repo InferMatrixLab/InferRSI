@@ -43,6 +43,30 @@ def probabilities(top, k):
     return values
 
 
+def projection(top, k, binding):
+    """Snapshot the adapter's buffer and preserve anomalies without serializing NaNs."""
+    if not k:
+        if top is not None:
+            raise ValueError("Unexpected S4 probabilities")
+        return None
+    try:
+        values = probabilities(top, k)
+    except ValueError:
+        if binding:
+            raise
+        return "invalid"
+    return "nonfinite" if values is None else [[i, v] for i, v in top]
+
+
+def check_error(row, sampled, config, binding):
+    if "probability_error" in row and (
+        sampled or not config["top_k"]
+        or row["probability_error"] not in ("invalid", "nonfinite")
+        or (row["probability_error"] == "invalid" and binding)
+    ):
+        raise ValueError("Invalid S4 probability diagnostic")
+
+
 def _exceeds(value, limit):
     # Exponentiation and subtraction of two unit-scale masses can round a
     # boundary value upward even when the configured tolerance is small.
@@ -91,7 +115,8 @@ def point(config, prediction, reference, *, binding=True):
 
 def compare(config, sample, reference, *, binding=True):
     """Include the first disagreement in paired predictions, then check self-consistency."""
-    if not isinstance(sample, list) or not sample or len(sample) != len(reference):
+    if (not isinstance(sample, list) or not sample
+            or (reference is not None and len(sample) != len(reference))):
         raise ValueError("Incomplete S4 output")
     first = None
     first_gap = None
@@ -101,11 +126,12 @@ def compare(config, sample, reference, *, binding=True):
     equal = []
     uncertain = False
     lower = upper = 0
-    for position, (prediction, base) in enumerate(zip(sample, reference, strict=True), 1):
+    for position, prediction in enumerate(sample, 1):
+        base = reference[position - 1] if reference is not None else None
         check = point(config, prediction, base if first is None else None, binding=binding)
         violations += check.violations
         uncertain |= check.uncertain
-        equal.append(prediction[0] == base[0])
+        equal.append(base is None or prediction[0] == base[0])
         if check.lower is not None:
             lower = max(lower, check.lower)
             upper = max(upper, check.upper)

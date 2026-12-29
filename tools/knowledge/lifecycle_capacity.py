@@ -23,12 +23,15 @@ BASELINE_BYTES = {
 }
 # Fixed ceilings. Fixtures and evidence match verified post-R3/R4A main totals
 # at ee781a22c; raised under #1519 (fixtures includes the 56,830 B R3 follow-up
-# archive). Recheck before switching and at first release.
+# archive) and reset under #1948 after removing 9 unused v0.3.4 snapshot
+# fixtures (38,081 B) and accepting approved historical replay fixtures.
+# Recheck before switching and at first release.
 # https://github.com/InferMatrixLab/InferRSI/issues/1393#issuecomment-7668682255
+# https://github.com/InferMatrixLab/InferRSI/issues/1948#issuecomment-8123368931
 LIMITS = {
     **BASELINE_BYTES,
     "source": 6_136_225,
-    "fixtures": 1_786_268,
+    "fixtures": 1_870_000,
     "evidence": 24_506_434,
 }
 

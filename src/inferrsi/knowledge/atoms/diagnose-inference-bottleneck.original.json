@@ -13,9 +13,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "cd79716d97699e4b769844f133c280f21c5cc88e",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md",
-        "sha256": "19fd01f8183b1ae10c2cc4bf1d863f12b805354331f4a3fb7fda67e3f02d16d2"
+        "sha256": "2c873dd4e1ce583005b78a87e57605e04a79a58905869b6d88c3e4947c32e7b6"
       },
       {
         "type": "git",
@@ -100,9 +100,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/diagnose-inference-bottleneck/SKILL.md",
         "byte_range": [
           0,
-          11155
+          13017
         ],
-        "sha256": "19fd01f8183b1ae10c2cc4bf1d863f12b805354331f4a3fb7fda67e3f02d16d2"
+        "sha256": "2c873dd4e1ce583005b78a87e57605e04a79a58905869b6d88c3e4947c32e7b6"
       }
     }
   },
@@ -135,9 +135,9 @@
       "layer": "L2",
       "byte_range": [
         3279,
-        11155
+        13017
       ],
-      "sha256": "59982f7e9c446710cd19c098acd3585d62710d7ac32165e27f8f833b2f79cdef"
+      "sha256": "1a2b86437991d79dfcff558929031fb4c35f9003287273f892a509c5f011b567"
     }
   }
 }

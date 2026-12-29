@@ -185,3 +185,67 @@ def test_scheduler_counts_only_committed_decode_overlap(tmp_path, monkeypatch):
         facts = json.loads((tmp_path / f"{key[5:37]}.json").read_text())
         assert (facts["chunks"], facts["overlap_steps"], facts["kv_tokens"]) == (2, 1, 9)
         assert facts["launch"] == binding
+
+
+def test_isolated_client_resets_and_primes_only_p(tmp_path, monkeypatch):
+    client = _module("client")
+    receipt = tmp_path / "service.json"
+    receipt.write_text('{"endpoint":"http://127.0.0.1:8000"}')
+    binding = {"service_id": "fixture"}
+    monkeypatch.setenv("INFERRSI_S4_LOAD", json.dumps({"binding": binding, "isolated_mixed": {}}))
+    monkeypatch.setenv("S4_VLLM_TELEMETRY", str(tmp_path))
+    calls = []
+    success = True
+    hits = 1024
+
+    class Connection(list):
+        status = 200
+
+        def request(self, method, path, data=None, headers=None):
+            if data is None:
+                assert method == "POST"
+                assert path == "/reset_prefix_cache?reset_running_requests=false"
+                calls.append("reset")
+                return
+            body = json.loads(data)
+            key = body["request_id"]
+            tokens = [7] * body["max_tokens"]
+            self.extend(_stream(key, body["prompt"], tokens))
+            calls.append(body["cache_salt"])
+            facts = {"launch": binding, "request_id": key, "preemptions": 0,
+                     "input_tokens": len(body["prompt"]), "output_tokens": len(tokens),
+                     "top_k": 0, "cached_tokens": hits if len(body["prompt"]) == 2048 else 0}
+            (tmp_path / f"{key}.json").write_text(json.dumps(facts))
+
+        def getresponse(self):
+            return self
+
+        def read(self):
+            return json.dumps({"success": success})
+
+        def close(self):
+            pass
+
+    def measure(_, send, *, prepare):
+        prepare("S", ())
+        assert prepare("P", tuple(range(1024)))["primed_tokens"] == 1024
+        request = client.SimpleNamespace(kind="P", output_tokens=24, token_ids=range(2048))
+        assert send(request, 0, lambda *_: None)["cached_tokens"] == 1024
+
+    monkeypatch.setattr(client, "HTTPConnection", lambda *_: Connection())
+    monkeypatch.setattr(client, "measure", measure)
+    client.run(receipt, None, {"model": "test"})
+    assert calls[:2] == ["reset", "reset"] and calls[2] == calls[3]
+    hits = 2048
+    (tmp_path / "request.json").write_text(json.dumps(binding))
+    with monkeypatch.context() as diagnostic:
+        diagnostic.setenv("INFERRSI_ATTEMPT_REQUEST", str(tmp_path / "request.json"))
+        diagnostic.setenv("INFERRSI_S4_DIAGNOSTIC", "{}")
+        case = next(r for r in client.matrix("mixed") if r.kind == "P")
+        req = SimpleNamespace(**vars(case), media=None, token_ids=range(2048))
+        diagnostic.setattr(client, "diagnostic_load", lambda prepare, send: send(req))
+        with pytest.raises(ValueError, match="prefix reuse"):
+            client.run(receipt, None, {"model": "test"})
+    success = False
+    with pytest.raises(ValueError, match="reset"):
+        client.run(receipt, None, {"model": "test"})

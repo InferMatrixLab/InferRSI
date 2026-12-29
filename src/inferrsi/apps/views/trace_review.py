@@ -9,9 +9,10 @@ from pathlib import Path
 
 from ..storage._staging import staged
 from ..storage.artifacts import file_lock
-from . import case_trace
+from ..workflows import command_timing
+from . import case_trace, task_profile
 
-PRODUCER = "inferrsi.session-trace.v1"
+PRODUCER = command_timing.TRACE_PRODUCER
 MARKER = '<meta name="generator" content="InferRSI session trace">'
 MAX_BYTES = 16 * 1024 * 1024
 
@@ -134,27 +135,25 @@ def _owned(path):
     return doc
 
 
-def retained_profile(root, campaign_id):
-    """Recover only validated clock values. Never reuse saved narrative or verdicts."""
-    from .task_profile import retained_commands
-
-    directory = root / "trace"
-    if directory.is_symlink() or directory.resolve().parent != root.resolve():
-        return None
-    try:
-        previous = _owned(directory / "trace.json")
-        if previous.get("campaign_id") != campaign_id:
-            return None
-        return retained_commands(previous.get("history"))
-    except (OSError, ValueError, KeyError, IndexError, TypeError, RecursionError):
-        return None
-
-
-def managed_case(root, path, *, profile=None):
+def managed_case(root, path, *, timing=None):
     """Use identical case projection for automatic, native and checkout reviews."""
-    if profile is None:
-        profile = retained_profile(root, path["campaign_id"])
+    details = {}
+    profile = None
+    try:
+        segments, legacy = command_timing.read(root) if timing is None else timing
+        if segments:
+            profiles = [task_profile.retained_commands(s["history"]) for s in segments]
+            profile = profiles.pop()
+            details = {
+                "previous": profiles, "truncated": segments[0]["history"]["gap"] == "history_limit",
+            }
+        if legacy:
+            details["unverified_legacy"] = len(legacy["history"]["operations"])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        details = {"state": "invalid"}
     case = case_trace.from_search(path, profile=profile, feedback=counters(path))
+    if details:
+        case["extensions"]["command_timing"] = details
     from ...harness.records import agent_trace
 
     if agent_trace.enabled():
@@ -168,9 +167,8 @@ def managed_case(root, path, *, profile=None):
     return case
 
 
-def _publish(root, action, start_ns, end_ns):
+def _publish(root):
     from .managed_search_path import managed_path
-    from .task_profile import append_operation, project
 
     dest = root / "trace"
     marker = dest / ".owner"
@@ -194,12 +192,15 @@ def _publish(root, action, start_ns, end_ns):
         path = managed_path(root)
         if previous and previous.get("campaign_id") != path["campaign_id"]:
             raise ValueError("Trace belongs to a different session")
-        raw = append_operation(previous.get("history"), action=action,
-                               start_ns=start_ns, end_ns=end_ns)
-        case = managed_case(root, path, profile=project(raw))
+        timing = command_timing.read(root)
+        segments, _ = timing
+        if not segments:
+            raise ValueError("Missing committed command timing")
+        case = managed_case(root, path, timing=timing)
         counts = case["feedback"]
         data = case_trace.review([case], generator=PRODUCER, campaign_id=path["campaign_id"],
-                                 history=raw["history"], prefer_search=True)
+                                 history=segments[-1]["history"],
+                                 timing_source="receipt", prefer_search=True)
         payload, html = render_trace(data)
         if len(payload.encode()) > MAX_BYTES and "agent_trace" in case["extensions"]:
             del case["extensions"]["agent_trace"]
@@ -213,7 +214,7 @@ def _publish(root, action, start_ns, end_ns):
         return dashboard
 
 
-def refresh(session: Path, action: str, start_ns: int, end_ns: int):
+def refresh(session: Path, action: str):
     """Best effort after a CLI mutation. A diagnostic must not change its result."""
     if os.environ.get("INFERRSI_AUTO_TRACE") == "0" or action in {"status", "wait"}:
         return
@@ -222,13 +223,13 @@ def refresh(session: Path, action: str, start_ns: int, end_ns: int):
         if not (root / "state.json").is_file() or not (root / "campaign.json").is_file():
             return
         try:
-            dashboard = _publish(root, action, start_ns, end_ns)
+            dashboard = _publish(root)
         except BlockingIOError:
             if action != "final":
                 raise
             # Give a concurrent refresh a bounded opportunity to release the view.
             time.sleep(0.05)
-            dashboard = _publish(root, action, start_ns, end_ns)
+            dashboard = _publish(root)
         if action in {"start", "final"}:
             print(f"InferRSI · Local Search Path Dashboard: {session / 'trace' / dashboard.name}",
                   file=sys.stderr)

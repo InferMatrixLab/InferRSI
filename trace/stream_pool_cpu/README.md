@@ -16,6 +16,9 @@ For the separate, dependency-light CPU service lifecycle in Slice 2.2, see
 native retest and exercise lost replies, see [Rehearse a CPU Final](final.md).
 Neither example requires a scheduler installation.
 
+For two multi-stage sessions and one search-wide Final, see
+[Select a candidate across two CPU sessions](paired-search.md).
+
 ## Prepare an isolated environment
 
 Use Linux x86-64 with system CPython 3.12 at `/usr/bin/python3.12`, `uv`, `curl`,

@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 
+GPU_RUNTIMES = {"vllm", "vllm_cuda", "vllm-cuda", "cuda", "gpu"}
 _SIZES = {
     "tp": "tensor_parallel_size", "dp": "data_parallel_size", "pp": "pipeline_parallel_size",
 }
@@ -9,6 +10,31 @@ _FLAGS = {
     flag: k for k, name in _SIZES.items() for flag in ("-" + k, "--" + name.replace("_", "-"))
 }
 _ROLES = ("prefill", "decode")
+
+
+def supports_gpu_screening(settings):
+    """Identify eligible deployments without loading a model or an optional backend."""
+    if "mindie_screening" in settings:
+        return False
+    conditions = settings.get("conditions") or {}
+    runtime = str(conditions.get("runtime", "")).casefold()
+    if runtime not in GPU_RUNTIMES:
+        return False
+    config = conditions.get("effective_config", {})
+    if not isinstance(config, dict):
+        return False
+    profile = config.get("hardware_profile", {})
+    if not isinstance(profile, dict):
+        return False
+    if "gpu_screening" in settings:
+        raw = settings["gpu_screening"]
+        return isinstance(raw, dict) and raw.get("enabled", True) is True
+    return (
+        runtime.startswith("vllm")
+        or "vllm" in config
+        or "vllm_version" in config
+        or ("model" in profile and ("serve_args" in profile or "prefill" in profile))
+    )
 
 
 def normalize_pd_plan(plan, *, error_cls=ValueError) -> tuple[tuple[str, str, dict], ...]:
@@ -28,6 +54,20 @@ def normalize_pd_plan(plan, *, error_cls=ValueError) -> tuple[tuple[str, str, di
     return tuple(instances)
 
 
+def launch_parallelism(args):
+    """Return only the parallel settings supplied by the launcher."""
+    options = {}
+    argv = iter(args)
+    for arg in argv:
+        flag, sep, value = arg.replace("_", "-").partition("=")
+        key = _FLAGS.get(flag)
+        if key:
+            options[_SIZES[key]] = int(value if sep else next(argv, ""))
+        elif flag in ("--enable-expert-parallel", "-ep", "--no-enable-expert-parallel"):
+            options["enable_expert_parallel"] = flag != "--no-enable-expert-parallel"
+    return options
+
+
 def _service_topology(service):
     if not isinstance(service, dict):
         raise ValueError("Missing hardware profile service")
@@ -45,17 +85,9 @@ def _service_topology(service):
 
     # Existing NPU profiles omit unit dimensions. Check the launcher's effective defaults
     # without rewriting its arguments or treating EP as another device multiplier.
-    sizes = dict.fromkeys(_SIZES, 1)
-    expert = False
-    argv = iter(args)
-    for arg in argv:
-        flag, sep, value = arg.replace("_", "-").partition("=")
-        key = _FLAGS.get(flag)
-        if key:
-            sizes[key] = int(value if sep else next(argv, ""))
-        elif flag in ("--enable-expert-parallel", "-ep", "--no-enable-expert-parallel"):
-            expert = flag != "--no-enable-expert-parallel"
-    if any(parallel[k] != v for k, v in sizes.items()) or parallel["expert_parallel"] != expert:
+    options = launch_parallelism(args)
+    if (any(parallel[k] != options.get(name, 1) for k, name in _SIZES.items())
+            or parallel["expert_parallel"] != options.get("enable_expert_parallel", False)):
         raise ValueError("Hardware profile parallelism differs from serve_args")
     return {"devices": devices, "parallelism": dict(parallel)}
 

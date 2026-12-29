@@ -4,6 +4,7 @@ import struct
 import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 
 class CleanupError(RuntimeError):
@@ -26,6 +27,8 @@ def load(image, config):
             return b"mismatch"
         if image == b"stale" and service:
             return b"older"
+        if image == b"stale-a2" and service and Path(sys.argv[3]).name == "a2":
+            return b"older-a2"
         if image == b"missing" and service:
             return b""
         return image

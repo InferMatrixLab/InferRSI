@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "gpu_screening",
+  "name": "GPU S1 screening and service replay",
+  "kind": "diagnostic",
+  "entrypoint": "prepare.py",
+  "artifacts": ["account.py", "probe.py", "replay.py", "README.md"]
+}

@@ -24,7 +24,9 @@ TASK_DIR = Path(__file__).resolve().parent
 MODEL_ASSETS = "model-assets.json"
 TASK_FILES = ("task.json", "TASK.md", "baseline.py", "benchmark.py", "optimization.py",
               "LICENSE", "NOTICE.md", MODEL_ASSETS)
-SPEC = json.loads((TASK_DIR / "task.json").read_bytes())
+# Parse and retain the same bytes, even if model validation takes minutes.
+TASK_BYTES = {name: (TASK_DIR / name).read_bytes() for name in TASK_FILES}
+SPEC = json.loads(TASK_BYTES["task.json"])
 PATCH_SCOPE = SPEC["scope"]
 SERVE_OVERRIDE = SPEC["serve_override_file"]
 DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info")
@@ -48,7 +50,7 @@ _GPU_RE = re.compile(
 
 
 def _validate_spec():
-    assets = json.loads((TASK_DIR / MODEL_ASSETS).read_bytes())
+    assets = json.loads(TASK_BYTES[MODEL_ASSETS])
     if not isinstance(assets, dict) or not assets:
         raise ValueError("Missing model asset digests")
     for name, digest in assets.items():
@@ -102,7 +104,7 @@ def fixed_serve_env(backend):
 
 
 def workload_sha256(backend):
-    """Fingerprint the measured contract; preserve the original CUDA fingerprint."""
+    """Fingerprint the measured contract, including backend-specific server settings."""
     measured = {key: SPEC[key]
                 for key in ("request", "scenarios", "serve_defaults", "serve_by_backend")
                 if key in SPEC}
@@ -349,12 +351,22 @@ def parser(*, require_reference=True):
                      help="Frozen reference directory with reference.json and retained videos")
     cli.add_argument("--tier", default=SPEC["quality"]["default_tier"],
                      choices=sorted(SPEC["quality"]["tiers"]))
+    cli.add_argument("--target-speedup", type=float,
+                     help="Independent geometric-mean speedup goal (>1), not a promotion threshold")
     cli.add_argument("--port", type=int, default=19700)
     cli.add_argument("--health-timeout", type=int, default=1800)
     return cli
 
 
 def check_inputs(args):
+    # Keep the same root through provenance, video comparison and reporting.
+    if args.reference is not None:
+        args.reference = args.reference.resolve()
+    if args.target_speedup is not None:
+        if not math.isfinite(args.target_speedup) or args.target_speedup <= 1:
+            raise ValueError("--target-speedup must be finite and greater than 1")
+        if not args.reference:
+            raise ValueError("--target-speedup requires a candidate and a reference")
     if not 1 <= args.port <= 65534 or args.health_timeout <= 0:
         raise ValueError("--port must be in 1..65534 and --health-timeout must be positive")
     for key in ("repo", "model", "reference"):
@@ -367,39 +379,70 @@ def check_inputs(args):
     if rev.returncode or rev.stdout.strip() != commit:
         raise ValueError(f"--repo does not contain the pinned baseline commit {commit}")
     if args.reference:
-        return reference_static(args.reference)
+        files = collect_tree_hashes(args.reference)
+        return reference_static(args.reference), files
+    return None, None
+
+
+def verify_reference(reference, files):
+    if not isinstance(files, dict) or not files:
+        raise ValueError("Missing frozen reference files")
+    if collect_tree_hashes(reference) != files:
+        raise ValueError("Frozen reference changed")
 
 
 def validate_arguments(arguments):
     args = parser().parse_args(arguments)
-    check_inputs(args)
+    _, files = check_inputs(args)
+    verify_reference(args.reference, files)
     for name in SPEC["model_sha256"]:
         if not (args.model / name).is_file():
             raise ValueError(f"--model lacks pinned asset {name}")
     return {"repo": str(args.repo.resolve()), "model": str(args.model.resolve()),
-            "reference": str(args.reference.resolve()), "tier": args.tier, "port": args.port,
-            "health_timeout": args.health_timeout,
-            "reference_files": collect_tree_hashes(args.reference)}
+            "reference": str(args.reference), "tier": args.tier, "port": args.port,
+            "health_timeout": args.health_timeout, "target_speedup": args.target_speedup,
+            "reference_files": files}
 
 
 def arguments(candidate, output, settings):
+    target = settings.get("target_speedup")
     return ["--candidate", str(candidate), "--output-dir", str(output),
             "--repo", settings["repo"], "--model", settings["model"],
             "--reference", settings["reference"], "--tier", settings["tier"],
             "--port", str(settings["port"]),
-            "--health-timeout", str(settings["health_timeout"])]
+            "--health-timeout", str(settings["health_timeout"]),
+            *(["--target-speedup", str(target)] if target is not None else [])]
 
 
-def _verify_snapshot(output, candidate):
+def verify_task(identity=None):
+    for name, data in TASK_BYTES.items():
+        if (TASK_DIR / name).read_bytes() != data:
+            raise ValueError("Task files changed after loading")
+        if identity is not None and identity[name] != hashlib.sha256(data).hexdigest():
+            raise ValueError("Evaluated task differs from the frozen task")
+
+
+def verify_snapshot(output, candidate, *, expected=None):
     identity = json.loads((output / "identity.json").read_bytes())
     if not isinstance(identity, dict) or set(identity) != {"candidate.py", *TASK_FILES}:
         raise ValueError("Missing evaluated source identities")
+    if expected is not None and identity != expected:
+        raise ValueError("Evaluated source identity changed")
     if identity["candidate.py"] != sha_file(candidate):
         raise ValueError("Task result is bound to another candidate")
-    if collect_tree_hashes(output / "snapshot") != identity:
+    if (output / "snapshot").is_symlink() or collect_tree_hashes(output / "snapshot") != identity:
         raise ValueError("Evaluated source snapshot changed")
-    if any(sha_file(TASK_DIR / name) != identity[name] for name in TASK_FILES):
-        raise ValueError("Evaluated task differs from the frozen task")
+    verify_task(identity)
+    return identity
+
+
+def verified_patch(output, candidate, *, expected=None):
+    identity = verify_snapshot(output, candidate, expected=expected)
+    patch = read_patch(output / "snapshot/candidate.py")
+    patch_path = output / "engine.patch"
+    if not patch_path.is_file() or patch_path.is_symlink() or patch_path.read_bytes() != patch:
+        raise ValueError("Patch and candidate disagree")
+    return identity["candidate.py"], patch
 
 
 PSNR_RE = re.compile(r"average:([0-9.]+|inf)")
@@ -774,15 +817,19 @@ def timing_gate(output, reference, clips=None):
             failed.append(name)
             scenarios[name] = sample
             continue
-        ratio = sample["median_s"] / reference["e2e"][name]
-        scenarios[name] = {**sample, "ratio": ratio, "over_cap": ratio / SPEC["measurement"]["cap"]}
+        baseline = reference["e2e"][name]
+        ratio = sample["median_s"] / baseline
+        if not math.isfinite(ratio) or ratio <= 0:
+            raise ValueError(f"Invalid timing ratio for {name}")
+        scenarios[name] = {**sample, "baseline_s": baseline, "ratio": ratio,
+                           "over_cap": ratio / SPEC["measurement"]["cap"]}
     violations = sorted(n for n, entry in scenarios.items()
                         if "failure" not in entry and entry["over_cap"] > 1)
     if failed:
         return {"scenarios": scenarios, "reason": "invalid_output_" + ",".join(sorted(failed)),
                 "speedup": None, "gate_ratio": None, "violations": violations}
     gate = max(s["over_cap"] for s in scenarios.values())
-    return {"scenarios": scenarios, "gate_ratio": gate, "speedup": 1 / gate,
+    return {"scenarios": scenarios, "gate_ratio": gate, "speedup": None,
             "violations": violations,
             "reason": "cap_exceeded_" + ",".join(violations) if violations else None}
 
@@ -790,23 +837,21 @@ def timing_gate(output, reference, clips=None):
 def evaluate(output, candidate, settings, *, replay=False):
     """Recompute the candidate result from retained measurement evidence."""
     output = Path(output)
-    _verify_snapshot(output, candidate)
-    patch = read_patch(candidate)
-    patch_path = output / "engine.patch"
-    if not patch_path.is_file() or patch_path.read_bytes() != patch:
-        raise ValueError("Patch and candidate disagree")
+    candidate_sha, patch = verified_patch(output, candidate, expected=settings.get("snapshot"))
     reference = Path(settings["reference"])
     reference_doc = reference_static(reference)
     reference_files = settings.get("reference_files")
-    if not isinstance(reference_files, dict) or not reference_files:
-        raise ValueError("Missing frozen reference files")
-    if collect_tree_hashes(reference) != reference_files:
-        raise ValueError("Frozen reference changed")
+    verify_reference(reference, reference_files)
     clips = _CandidateMedia(output, replay)
-    result = {"revision": reference_doc["build"]["commit"], "candidate_sha256": sha_file(candidate),
+    result = {"revision": reference_doc["build"]["commit"], "candidate_sha256": candidate_sha,
               "patch_sha256": hashlib.sha256(patch).hexdigest(),
               "reference_sha256": reference_files["reference.json"], "quality_passed": None,
               **timing_gate(output, reference_doc, clips)}
+    target = settings.get("target_speedup")
+    if target is not None:
+        if metric_value(target) <= 1:
+            raise ValueError("Invalid target speedup")
+        result.update(target_speedup=target, target_met=False)
     if not result["reason"]:
         quality = _evaluate_quality(output, settings["tier"], reference_doc, clips,
                                     reference if replay else None)
@@ -818,8 +863,20 @@ def evaluate(output, candidate, settings, *, replay=False):
     if result["reason"]:
         return {**result, "status": "candidate_failure", "verdict": "FAIL",
                 "score": None, "eligible": False}
-    return {**result, "status": "completed", "verdict": "PASS", "reason": "completed",
-            "score": result["speedup"], "eligible": bool(patch) and result["speedup"] > 1}
+    # Compare squared speedups before rounding: an exact target hit can lose a float ulp.
+    squared = math.prod(Fraction(str(s["baseline_s"])) / Fraction(str(s["median_s"]))
+                        for s in result["scenarios"].values())
+    raw = math.sqrt(squared)
+    if not math.isfinite(raw):
+        raise ValueError("Invalid geometric mean")
+    score = raw if patch else 1.0
+    reason = "completed"
+    if target is not None:
+        result["target_met"] = bool(patch) and squared >= Fraction(str(target)) ** 2
+        reason = "target_reached" if result["target_met"] else "target_not_reached"
+    return {**result, "status": "completed", "reason": reason,
+            "verdict": "PASS" if result.get("target_met", True) else "FAIL",
+            "raw_speedup": raw, "score": score, "speedup": score, "eligible": score > 1}
 
 
 def _reproduce_static_failure(candidate, settings):
@@ -837,6 +894,20 @@ def _reproduce_static_failure(candidate, settings):
     except PatchError as error:
         return error.reason
     return None
+
+
+def _evidence_digest(path):
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+        raise ValueError("Missing or linked replay evidence")
+    return sha_file(path)
+
+
+def _replay_documents(output):
+    # Pin small inputs before FFmpeg runs. Media and patch digests come from evaluate.
+    paths = [output / "identity.json", *sorted((output / "raw").glob("*.json"))]
+    if (output / "quality.json").is_file():
+        paths.append(output / "quality.json")
+    return {path.relative_to(output).as_posix(): _evidence_digest(path) for path in paths}
 
 
 def assess(directory, settings, execution):
@@ -877,20 +948,22 @@ def assess(directory, settings, execution):
             or (execution.get("status"), execution.get("returncode")) != expected_exit):
         return inconclusive("incomplete_execution_or_task")
     try:
+        files = _replay_documents(output)
         data = evaluate(output, candidate, settings, replay=True)
+        if recorded != data:
+            return inconclusive("result_evidence_mismatch")
+
+        # Recheck the inputs after media replay, not just when the clips were first read.
+        verify_reference(Path(settings["reference"]), settings["reference_files"])
+        files.update({"mp4/" + name: digest for name, digest in data["media_sha256"].items()})
+        files["result.json"] = evidence["measurement/result.json"]
+        files["engine.patch"] = data["patch_sha256"]
+        if any(_evidence_digest(output / name) != digest for name, digest in files.items()):
+            return inconclusive("invalid_retained_evidence")
+        identity = verify_snapshot(output, candidate, expected=settings.get("snapshot"))
+        if identity["candidate.py"] != data["candidate_sha256"]:
+            return inconclusive("invalid_retained_evidence")
+        files.update({"snapshot/" + name: digest for name, digest in identity.items()})
     except (OSError, ValueError, KeyError, TypeError, OverflowError, InfrastructureError):
         return inconclusive("invalid_retained_evidence")
-    if recorded != data:
-        return inconclusive("result_evidence_mismatch")
-    for name, digest in data["media_sha256"].items():
-        evidence["measurement/mp4/" + name] = digest
-    evidence["measurement/identity.json"] = sha_file(output / "identity.json")
-    evidence["measurement/engine.patch"] = sha_file(output / "engine.patch")
-    for path in sorted((output / "snapshot").glob("*")):
-        if path.is_file():
-            evidence["measurement/snapshot/" + path.name] = sha_file(path)
-    for path in sorted((output / "raw").glob("*.json")):
-        evidence["measurement/raw/" + path.name] = sha_file(path)
-    if (output / "quality.json").is_file():
-        evidence["measurement/quality.json"] = sha_file(output / "quality.json")
-    return {**data, "evidence_files": evidence}
+    return {**data, "evidence_files": {"measurement/" + k: v for k, v in files.items()}}

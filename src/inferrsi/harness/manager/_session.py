@@ -276,12 +276,14 @@ def run_session(
             if lifetime == "attempt":
                 from inferrsi.harness.evaluator.project_objectives import review_service_targets
                 from inferrsi.harness.executor import prepare_service
+                from inferrsi.harness.manager._service_stages import validate_screening
 
                 runtime_identity = session_runtime_digest()
                 settings = prepare_service(
                     root, request, require_reference_guard=request.evaluation_mode is None,
+                    validate_screening=validate_screening,
                     review_targets=partial(
-                        review_service_targets, request.target_review,
+                        review_service_targets, request.target_review, defer=request.multistage,
                         python=request.python, evaluation_prefix=evaluation_prefix,
                     ),
                 )

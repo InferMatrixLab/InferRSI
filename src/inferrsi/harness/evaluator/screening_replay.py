@@ -1300,6 +1300,7 @@ def _replay_l1(
         "level": plan["candidate_pre_check"],
         "attempt_path": attempt_path,
         "attempt_id": attempt_id,
+        **({"snapshot_id": verified_snapshot} if "dispatch_id" in record else {}),
         "verdict": verdict,
         "feedback": feedback,
         "allow_downstream": recomputed["allow_downstream"] and not inverted,
@@ -1331,29 +1332,37 @@ def _stage_plan(root, plan, state, record):
 
 def _verify_s4(root, plan, state, record, tasks):
     """Replay a round against its own protocol and the references available at admission."""
-    if "s4" not in plan["evaluation_settings"]["sampling"]:
+    matrix = "s4" in plan["evaluation_settings"]["sampling"]
+    if not matrix and not plan.get("baseline_rule"):
         return
     execution = record["execution"]
     assessment = execution["assessment"]
     if assessment["verdict"] == "INCONCLUSIVE" and record["assessment"] == assessment:
-        if not service_evidence.matrix_exhausted(plan, record):
+        if not service_evidence.unsettled_s4_window(plan, record):
             return
     elif assessment["verdict"] not in ("PASS", "FAIL"):
         raise ValueError("Missing S4 execution decision")
-    if assessment["reason"] == "functional_check_rejected":
-        if ("s4_mode" in execution or "s4_stop" in execution
+    if assessment["reason"] in (
+        "functional_check_rejected", "cold_operator_mismatch", "cold_operator_incorrect",
+    ):
+        if (("s4_mode" in execution and assessment["reason"] != "cold_operator_incorrect")
+                or "s4_stop" in execution
                 or assessment["verdict"] != "FAIL"):
             raise ValueError("Functional rejection conflicts with S4 evidence")
-    elif execution.get("s4_mode") != "matrix":
-        raise ValueError("Missing S4 matrix execution")
+    elif execution.get("s4_mode") != ("matrix" if matrix else "task"):
+        raise ValueError("Missing S4 execution")
 
     # A subsequent refresh may have changed both the stage and the reference epoch.
     history = {k: record[k] for k in ("conditions", "reference_epoch", "stage_id",
                                        "stage_protocol", "protocol_id") if k in record}
     history["attempts"] = state["attempts"][:state["attempts"].index(record)]
     original = {**record, "assessment": assessment}
+    operator = None
+    if plan["evaluation_settings"].get("verify_cold_operator"):
+        from . import _cold_operator as operator
+
     reason = service_evidence.service_settlement_reason(
-        root, plan, history, original, task_checks=tasks,
+        root, plan, history, original, task_checks=tasks, operator=operator,
     )
     if reason == "incomplete_screening":
         if (record["assessment"].get("reason") != "incomplete_screening"

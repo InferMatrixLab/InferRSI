@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from ...evaluator import mixed_task
 from ...evaluator.service import (
     aggregate_service_measurements,
     service_quality_passed,
@@ -107,6 +108,10 @@ def validate_comparison_plan(plan: dict) -> None:
         _require(
             bool(settings["scenarios"] and settings["objectives"] and settings["quality"]),
             "Missing frozen scenarios, metrics or quality gate",
+        )
+        _require(
+            not mixed_task.uses_kl_fallback(settings),
+            "A single comparison sample cannot supply a mixed KL review window",
         )
     except (AttributeError, KeyError, TypeError) as error:
         raise ComparisonError("Incomplete frozen comparison plan") from error

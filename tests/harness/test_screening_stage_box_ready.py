@@ -101,19 +101,26 @@ def _formal_box_screening_campaign(tmp_path: Path, screen_mode: str, *, adaptive
     repo.mkdir(parents=True)
     protocol.mkdir(parents=True)
     _git(repo, "init", "-q")
-    matrix = screen_mode == "s4"
-    module = "scheduler" if matrix else "engine"
+    multistage = screen_mode in ("s4", "s4_task")
+    module = "scheduler" if multistage else "engine"
     baseline = _commit_engine(repo, "value + 1, 100", module)
     candidate = tmp_path / "cand-a"
     _git(repo, "worktree", "add", "--quiet", "--detach", str(candidate), baseline)
-    _commit_engine(candidate, "value + 9, 80" if matrix else "1 + value, 80", module)
+    _commit_engine(candidate, "value + 9, 80" if screen_mode == "s4" else "1 + value, 80", module)
 
-    if matrix:
+    if multistage:
         from tests.harness.test_s4 import configuration as s4_configuration
 
         configuration = s4_configuration()
         del configuration["commands"]["profile"]
         configuration["commands"]["measure"][1:3] = ["{protocol}/protocol.py", "s4"]
+        if screen_mode == "s4_task":
+            from inferrsi.harness.executor.serving.s4 import configure_task
+
+            del configuration["sampling"]["s4"]
+            configure_task(configuration, "mixed")
+            configuration["commands"]["measure"][1:3] = ["{protocol}/s4_task_client.py", "infer"]
+            shutil.copy(REPO_ROOT / "tests/fixtures/s4_task_client.py", protocol)
     else:
         configuration = settings()
         configuration["scenarios"] = [
@@ -133,9 +140,11 @@ def _formal_box_screening_campaign(tmp_path: Path, screen_mode: str, *, adaptive
     configuration["conditions"]["effective_config"] = {"fault": None}
     configuration["sampling"]["stage_timeout_seconds"] = 10.0
     configuration["sampling"]["candidate"]["repetitions"] = 1
-    configuration["sampling"]["baseline"]["repetitions"] = 1
+    configuration["sampling"]["baseline"]["repetitions"] = 2 if multistage else 1
     if adaptive:
-        configuration["sampling"]["s4"].update(ci_half_width_pct=75, stop="observe")
+        configuration["sampling"].update(adaptive=True, ci_half_width_pct=75)
+        if screen_mode == "s4":
+            configuration["sampling"]["s4"]["stop"] = "observe"
         for role in ("baseline", "candidate", "final"):
             configuration["sampling"][role]["repetitions"] = 7
     configuration["box_resident"] = {"enabled": True, "idle_timeout_seconds": 60.0}
@@ -176,12 +185,12 @@ def _formal_box_screening_campaign(tmp_path: Path, screen_mode: str, *, adaptive
         "session", "start", "project", "--session", str(root),
         "--repo", str(repo), "--include", f"{module}.py", "--protocol", str(protocol),
         "--instructions", str(instructions), "--evaluation-config", str(config_path),
-        "--target-review", str(review), "--rounds", "3" if matrix else "1",
+        "--target-review", str(review), "--rounds", "3" if multistage else "1",
         "--max-minutes", "4",
         "--evaluation-timeout-seconds", "40", "--final-reserve-seconds", "30",
         "--python", sys.executable, "--box-profile", str(profile_path),
     ]
-    if matrix:
+    if multistage:
         args.append("--multistage")
     assert cli_main(approved_start(args, overrides={"protocol.hot_reload_box": "on"})) == 0
     run_session_op(BaselineSession(session=root), project=None)
@@ -303,6 +312,33 @@ def test_async_multistage_waits_for_s4_and_settles_the_sealed_attempt(tmp_path, 
         assert record["revision"] == receipt["sealed_revision"]
         assert record["execution"]["resident"]["reused"]
         assert [s["id"] for s in record["execution"]["steps"]].count("measure-001") == 1
+        assert replay_screening_attempt_evidence(root, record["path"])["status"] == "verified"
+    finally:
+        retire_resident_box(root)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="S4 service isolation requires Linux")
+def test_async_task_box_audits_measurements_but_quality_is_offline(tmp_path, monkeypatch):
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
+    root, candidate = _formal_box_screening_campaign(tmp_path, "s4_task", adaptive=True)
+    try:
+        submitted = run_session_op(EvaluateSessionRound(
+            session=root, candidate=candidate, hypothesis="Review task output", async_round=True,
+        ), project=None)
+        settled = run_session_op(WaitSession(
+            session=root, attempt=submitted["attempt_id"], timeout=40,
+        ), project=None)
+        record = settled["latest_observation"]
+        assert record["selected"], record["assessment"]
+        execution = record["execution"]
+        assert execution["s4_mode"] == "task" and execution["evaluation_path"] == "box"
+        assert execution["measurements"]["median_ci"]["n"] == 5
+        stages = execution["box"]["drain_window_verification"]["stages"]
+        assert [(s["stage"], s["requests_verified"]) for s in stages] == [
+            ("warmup-001", 1), *[(f"measure-{i:03d}", 32) for i in range(1, 6)],
+        ]
         assert replay_screening_attempt_evidence(root, record["path"])["status"] == "verified"
     finally:
         retire_resident_box(root)
@@ -928,6 +964,20 @@ def test_native_s4_rejects_hidden_failure_or_incomplete_drain(native_s4_stage, e
     assert search._current_evidence["drain_window_verification"]["stages"] == [audit]
 
 
+def test_native_task_profile_requires_exact_physical_count(native_s4_stage):
+    search, proxy = native_s4_stage
+    search.settings["sampling"] = {"s4_mode": "task", "request_profile": "mixed"}
+    scope = search.begin_stage("measure-001", search.end)
+    for _ in range(33):
+        request = proxy._enter_counted_request()
+        proxy._record_completed(request)
+        proxy._exit_counted_request(request)
+    doc = {"status": "completed", "request_ids": [str(i) for i in range(32)]}
+    with pytest.raises(BoxSearchError, match="proxy counter"):
+        search.finish_stage(scope, doc, search.end, {"id": "measure-001"})
+    assert proxy._active_stage_id is None
+
+
 def test_native_vllm_box_search_finish_stage_fails_closed_on_stage_close_error():
     search = _native_search()
 
@@ -1389,3 +1439,26 @@ def test_box_ready_checks_metadata_modules_alongside_execution_witness(tmp_path)
         "model.types": {"Fields.total": ["class"]},
     }
     assert not service_evidence._box_ready(root, plan, record, execution, ready, receipt)
+
+
+@pytest.mark.parametrize("plain", [False, True])
+def test_native_s4_isolated_counts_guards_and_prime(native_s4_stage, plain):
+    from inferrsi.harness.executor.serving.s4 import configure_isolated
+    from tests.harness.test_s4 import configuration
+
+    search, proxy = native_s4_stage
+    config = configuration(builtin=not plain)
+    if plain:
+        del config["sampling"]["s4"]
+        config["sampling"]["s4_mode"] = "task"
+    search.settings = configure_isolated(config)
+    scope = search.begin_stage("measure-001", search.end)
+    assert scope[2] == 7 * (3 * 8 + 16 * 4) + 1
+    for _ in range(175):
+        request = proxy._enter_counted_request()
+        proxy._record_completed(request)
+        proxy._exit_counted_request(request)
+    step = {"id": "measure-001"}
+    doc = {"status": "completed", "physical_requests": 175}
+    search.finish_stage(scope, doc, search.end, step)
+    assert step["box_request_audit"]["requests_required"] == 175

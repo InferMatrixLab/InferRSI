@@ -201,6 +201,52 @@ def test_context_bytes_override_changes_delivery_and_is_recorded(tmp_path):
     assert tiny["cases"][0]["context_bytes"] == 1
 
 
+@pytest.mark.parametrize("fault_at", [1, 2], ids=["baseline", "candidate"])
+@pytest.mark.parametrize("stage", ["preview", "packing"])
+def test_compare_rejects_unreadable_hit(tmp_path, monkeypatch, fault_at, stage):
+    # Both arms rank the forbidden hit first. Losing it can look like a gain.
+    case = {
+        "id": "read-failure",
+        "split": "development",
+        "query": "qxrankprobe",
+        "filters": {"kind": "case"},
+        "limit": 2,
+        "context_bytes": 2048,
+        "relevant_ids": ["case.alternate"],
+        "forbidden_ids": ["case.qxrankprobe"],
+    }
+    output = tmp_path / "report.json"
+    kwargs = {
+        "query_suite": {"schema_version": 1, "cases": [case]},
+        "baseline_name": "default",
+        "candidate_name": "default",
+        "skill_root": REPO_ROOT / "tests/fixtures/indexer/ranking-corpus",
+        "output_path": output,
+    }
+    read = KnowledgeReader._read
+    reads = 0
+
+    def fail_once(reader, qualified, revision):
+        nonlocal reads
+        phase = "preview" if revision is None else "packing"
+        if qualified == "checkout:case.qxrankprobe" and phase == stage:
+            reads += 1
+            if reads == fault_at:
+                raise PermissionError("transient read failure")
+        return read(reader, qualified, revision)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(KnowledgeReader, "_read", fail_once)
+        with pytest.raises(ValueError, match=f"read-failure.*{stage}"):
+            compare_indexer_policies(**kwargs)
+    assert reads == fault_at
+    assert not output.exists()
+    control = compare_indexer_policies(**kwargs)
+    assert control["conclusion"]["kind"] == "no_change"
+    for arm in ("baseline", "candidate"):
+        assert control["cases"][0][arm]["forbidden_delivered"] == ["checkout:case.qxrankprobe"]
+
+
 @pytest.mark.parametrize("version", [1, 2])
 def test_cli_refuses_symlink_candidate_with_zero_writes(tmp_path, capsys, version):
     valid = _write_json(tmp_path / "valid.json", RankingPolicy("ok", version=version).receipt())

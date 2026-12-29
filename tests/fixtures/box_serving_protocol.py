@@ -285,6 +285,7 @@ def client(phase, receipt_path, result_path, binding, mode):
         headers = {"X-Box-Stage": stage} if stage else {}
 
         def infer(request, top_k, emit):
+            started = time.monotonic()
             if not hasattr(clients, "http"):
                 clients.http = HTTPConnection(urlsplit(url).netloc, timeout=5)
             clients.http.request("GET", "/infer", headers=headers)
@@ -294,7 +295,7 @@ def client(phase, receipt_path, result_path, binding, mode):
                 item = json.load(response)
             token = item["value"]
             if item["latency"] == 100:
-                time.sleep(0.02)
+                time.sleep(max(0, 0.02 - (time.monotonic() - started)))
             elif item["latency"] == 500:
                 time.sleep(0.12)
             elif item["latency"] == 71 and "measure-004" in os.environ["INFERRSI_S4_CONTEXT"]:

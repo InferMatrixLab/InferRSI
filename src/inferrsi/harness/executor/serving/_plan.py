@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from ...evaluator import _s4_matrix, _screening_evidence, mixed_task, s4
+from ...evaluator import _s4_isolated, _s4_matrix, _screening_evidence, mixed_task, s4
 from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
@@ -586,7 +586,8 @@ def validate_retained_service_protocol(root, plan, protocol_path):
     members(service_io.safe_path(root, protocol_path))
 
 
-def prepare_service(root, args, *, require_reference_guard=False, review_targets=None):
+def prepare_service(root, args, *, require_reference_guard=False, review_targets=None,
+                    validate_screening=None):
     from inferrsi import __version__
 
     settings = service_io.read(args.evaluation_config)
@@ -597,7 +598,7 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     validate_service_settings(
         settings, new_campaign=True, require_reference_guard=require_reference_guard,
     )
-    matrix = s4.mode(settings, level, new_campaign=True) == "matrix"
+    multistage = s4.mode(settings, level, new_campaign=True) is not None
     source, protocol = args.repo.resolve(), args.protocol.resolve()
     if args.repo.is_symlink() or args.protocol.is_symlink():
         raise ValueError("Project and protocol roots cannot be symbolic")
@@ -607,22 +608,26 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
 
     transitions = stages(settings, protocol, args.rounds)
     policies = {}
-    if matrix:
+    if multistage:
+        if validate_screening is not None:
+            validate_screening(settings)
+            for row in transitions:
+                validate_screening(row["settings"])
         initial = settings["staged_evaluation"]["initial_stage_id"] if transitions else "initial"
-        policies[initial] = _s4_matrix.freeze_policy(settings)
+        _s4_isolated.validate_inputs(settings, protocol)
+        policies[initial] = _s4_matrix.sampling_policy(settings)
     for row in transitions:
         if level == _screening_evidence.LEVEL:
             _screening_evidence.validate_stage(settings, row["settings"])
-        if s4.mode(row["settings"], level, new_campaign=True) == "matrix":
-            policies[row["stage_id"]] = _s4_matrix.freeze_policy(row["settings"])
+        if s4.mode(row["settings"], level, new_campaign=True) is not None:
+            _s4_isolated.validate_inputs(row["settings"], protocol)
+            policies[row["stage_id"]] = _s4_matrix.sampling_policy(row["settings"])
     if any("reference_guard" in row["settings"]
            and row["settings"]["reference_guard"] != settings.get("reference_guard")
            for row in transitions):
         raise ValueError("A stage cannot change the frozen reference guard")
     commit = service_revision(source, args.include)
     members(protocol)
-    if "mixed_review" in settings["sampling"]:
-        mixed_task.load(settings, protocol)
     if not args.instructions.is_file() or args.instructions.is_symlink():
         raise ValueError("Regular task instructions required")
     with stage_frozen_inputs(root) as frozen:
@@ -643,7 +648,7 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
         "runtime_version": __version__,
         **reviewed,
         "evaluation_settings": settings,
-        **({"s4_policy": policies} if policies else {}),
+        **({"baseline_rule": s4.BASELINE_RULE, "s4_policy": policies} if policies else {}),
         **({"profiler": settings["profiler"]} if "profiler" in settings else {}),
         **({"stage_transitions": transitions, "stage_refresh_final_baseline": True}
            if transitions else {}),

@@ -36,15 +36,15 @@
       "nodes": {
         "navigation": {
           "ref": "package:task-router-navigation",
-          "revision": "sha256:746b1f751d06ad9dff1d5ccb555f9d107afad35063f8d3898733cd98dddf0e35"
+          "revision": "sha256:77040ff4d6fef35dc62af050b22566d4580340687f2814c9bd5cccdadb3862ae"
         },
         "conditions": {
           "ref": "package:task-router-conditions",
-          "revision": "sha256:878149de5dfd147b1e3cbcdf1eefd384af195da2d19d929f22176428ea2a230a"
+          "revision": "sha256:de2de1609d2d6a140f29de629ef28ca3dd953e1d8600b489552561f9d4e21f5a"
         },
         "handoff": {
           "ref": "package:task-router-handoff",
-          "revision": "sha256:d7682430d2a5ac15bde08d753a4b5138cb888b5aac28f236c78b9bb7b3028a24",
+          "revision": "sha256:46f0e3d513920b6848fd1c224910efcfb5f432731fceaaef0115bda8e37536ac",
           "requires": [
             "conditions"
           ]
@@ -83,11 +83,11 @@
         },
         "task-independent-engine-condition": {
           "ref": "package:task-independent-engine-condition",
-          "revision": "sha256:8edb2bb5e3d2ddb933da296654dd3af59be165b61f3095aaeec94b77a2fd3075"
+          "revision": "sha256:ef4562287cef8692e9da3f2a5021dd9911029c316f70d68d44908db13489749d"
         },
         "task-independent-engine-route-card": {
           "ref": "package:task-independent-engine-route-card",
-          "revision": "sha256:21c6a577e796942cb7364015feb56f1d577fd8589c189dab22112d91b4aff396"
+          "revision": "sha256:92446c5cfd6ebbe6b61d5e9bc01b120820e11d92f8c9ca0d190843898d91086d"
         },
         "task-performance-condition": {
           "ref": "package:task-performance-condition",

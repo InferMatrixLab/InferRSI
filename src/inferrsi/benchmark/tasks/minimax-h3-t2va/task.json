@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "id": "minimax-h3-t2va-v1",
+  "id": "minimax-h3-t2va-v2",
   "title": "MiniMax-H3 T2VA end-to-end serving optimization on vLLM-Omni",
   "backend": "any",
   "backends": [
@@ -8,7 +8,7 @@
     "ascend"
   ],
   "devices": 4,
-  "revision": "ddb644a2d157af48fbddad33ca4e112cd8918763",
+  "revision": "06a28821a7f72bdb436c3df656b10f67fded0846",
   "model": "MiniMaxAI/MiniMax-H3",
   "model_revision": "12253298adb81e36757eabebb81d2ba1c0cc70cc",
   "dtype": "bfloat16",
@@ -57,11 +57,11 @@
     "ascend": {
       "diffusion-attention-backend": "FLASH_ATTN",
       "diffusion-offload-config": "{\"components\":[\"text_encoder\"],\"mode\":\"layer\"}",
-      "cache-config": "{\"minimax_h3_adaln_cache\":true,\"minimax_h3_adaln_cache_mb\":2048,\"minimax_h3_adaln_offload\":true}",
+      "cache-config": "{\"minimax_h3_adaln_cache\":true,\"minimax_h3_adaln_offload\":true}",
       "enforce-eager": "1"
     },
     "cuda": {
-      "cache-config": "{\"minimax_h3_adaln_cache\":true,\"minimax_h3_adaln_cache_mb\":2048,\"minimax_h3_adaln_offload\":true}"
+      "cache-config": "{\"minimax_h3_adaln_cache\":true,\"minimax_h3_adaln_offload\":true}"
     }
   },
   "serve_overridable": [
@@ -70,8 +70,9 @@
     "enforce-eager"
   ],
   "measurement": {
-    "metric": "gate_ratio",
-    "direction": "minimize",
+    "metric": "speedup",
+    "direction": "maximize",
+    "aggregation": "geometric_mean",
     "workload": "HTTP POST /v1/videos/sync, 1344x768 16:9, seed 1101, every scenario in scenarios",
     "warmups": 1,
     "runs": 3,

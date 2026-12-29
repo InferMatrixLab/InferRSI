@@ -1553,6 +1553,21 @@ def check_installed_record(package, expected):
         assert history["receipt"]["delivered"][0]["sha256"] == digest
 
 
+def check_installed_mlx_skill_scope(atomic):
+    from inferrsi.knowledge.atomic.library import InstalledKnowledge
+
+    apple = {
+        "audit-h3-metal-fasth3-semantics", "audit-h3-runtime-residency",
+        "generation-cache-lifecycle", "lazy-evaluation-stream-lifetimes", "lithos-metal",
+    }
+    knowledge = InstalledKnowledge(atomic)
+    for backend in ("cuda", "ascend", "mlx", None):
+        corpus = knowledge.corpus(("skill",), backend=backend)
+        names = {doc.identity for doc in corpus.documents}
+        assert names & apple == (apple if backend in ("mlx", None) else set()), backend
+        assert {"kernel-writing-guide", "model-sol-analysis"} <= names, backend
+
+
 checkout = os.environ.get("INFERRSI_CHECKOUT_RESOURCES")
 atomic_release = len(sys.argv) == 3 and sys.argv[1] == "--atomic-generation"
 if atomic_release:
@@ -1562,6 +1577,7 @@ if atomic_release:
     expected = sys.argv[2]
     atomic = InstalledGeneration(package / "_atomic", expected=expected)
     assert atomic.catalog and atomic.release_pinned
+    check_installed_mlx_skill_scope(atomic)
     assert (package / RELEASE_INTAKE_PIN).read_bytes() == f"{expected}\n".encode("ascii")
     check_installed_record(package, expected)
     for legacy in ("knowledge/data/skill_library", "data/skill_library"):
@@ -1792,7 +1808,17 @@ if atomic_release:
         assert inventory == expected_inventory
     print(f"Installed atomic Knowledge release matches {expected}")
 else:
+    from inferrsi.apps.cli.native_operator import _library_guide
+    from inferrsi.knowledge.atomic.knowledge_find import installed_skill_root
+
     inventory = check_legacy_knowledge(checkout)
+    guide = _library_guide(
+        installed_skill_root(), "kernel-writing-guide cann",
+        "playbooks/optimization/kernel-writing-guide/references/cann-custom-operator-development.md",
+    )
+    assert guide["knowledge_source"] == "packaged_data"
+    assert guide["status"] == "source_guide_ready"
+    assert "knowledge_generation" not in guide
     check_installed_indexer_compare(checkout)
 
 # #451 C1: the shared data/byte contracts ship as one package. The four retired root

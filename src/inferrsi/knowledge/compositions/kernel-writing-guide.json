@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/SKILL.md",
-        "sha256": "3007f738f9c32c64b49d4c2b86aab2ad3dd6ca327f07467f55de413ba7ac7d1c"
+        "sha256": "3f0085381ae5370f981a92dd0a1103905d575f43c78b19ee03b0b4cb52a77b4e"
       },
       {
         "type": "git",
@@ -326,7 +326,9 @@
       "playbooks/optimization/kernel-writing-guide/references/sglang-gdn-causal-conv-contract.md",
       "playbooks/optimization/kernel-writing-guide/references/sglang-gdn-source-files.json",
       "playbooks/optimization/kernel-writing-guide/references/vllm-ascend-custom-operator-development.md",
-      "playbooks/optimization/kernel-writing-guide/references/vllm-gdn-causal-conv-contract.md"
+      "playbooks/optimization/kernel-writing-guide/references/vllm-gdn-causal-conv-contract.md",
+      "playbooks/optimization/kernel-writing-guide/scripts/triton_tail.py",
+      "playbooks/optimization/kernel-writing-guide/scripts/verify_kernel.py"
     ],
     "composition": {
       "when": {},
@@ -339,94 +341,102 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:kernel-writing-guide.directory-original.navigation",
-          "revision": "sha256:ed4c8b57517d33a938ce3e91719d111588484844d8ec4772639cf1c532a208c7"
+          "revision": "sha256:0aaa405ee0cf20f1b8b473bd001cb56738d0527eafad3fa0b5c914691301719a"
         },
         "decision": {
           "ref": "checkout:kernel-writing-guide.directory-original.decision",
-          "revision": "sha256:09cb835d2cf265cfe0d242910ffa221b57e07c5e7fa0359663f3237ead8a9113"
+          "revision": "sha256:facd483e646e9eb49362708d35663d1c2db74a03f41dce9837912503a6f0fd54"
         },
         "procedure": {
           "ref": "checkout:kernel-writing-guide.directory-original.procedure",
-          "revision": "sha256:29e3850affade51a439179d41ae73359594fdf40c2409f47e7be393cdeedd2e7",
+          "revision": "sha256:cc545909083f49ace70259215ae095f7a39e069505098eb420483d0f9a5f2b0a",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:kernel-writing-guide.directory-original",
-          "revision": "sha256:f0e573bf069a36e6098597f233934064c283f27505f22388c644bbbd71a9ca24"
+          "revision": "sha256:7572c02e9dc0f906df8929cab47f9c3f9923a93fd4f3fe116f9670ff646368dd"
         },
         "case-causal-conv1d-dispatch-state": {
           "ref": "checkout:kernel-writing-guide.case-causal-conv1d-dispatch-state",
-          "revision": "sha256:c0a880a555128df93ce6a0a2430fa8acc0e6a7c216915a5a1d09cfbc3196ee28"
+          "revision": "sha256:17182bcfa3f663cdc3fb85ebc140159be67e2f293dacc3c9cb0482eba4ad198b"
         },
         "case-hf-qwen35-gdn-binding": {
           "ref": "checkout:kernel-writing-guide.case-hf-qwen35-gdn-binding",
-          "revision": "sha256:4f6e968b2bda9be22107915301cff3375d24559d9b76344aee61030704b41e99"
+          "revision": "sha256:4b7d2adf2ea03485d236ec8fdf4361f7877bbefb8bd5a020b27063a5bf98ff39"
         },
         "case-sglang-gdn-source-contract-data": {
           "ref": "checkout:kernel-writing-guide.case-sglang-gdn-source-contract-data",
-          "revision": "sha256:33860ee1b529762282f5cd8421220b16f96fb705b5f68412b53c757969c87134"
+          "revision": "sha256:ef56a71d5bc5bd66f4444f2394746b20434053c7d4a114f47370694716426f21"
         },
         "case-sglang-gdn-source-contract": {
           "ref": "checkout:kernel-writing-guide.case-sglang-gdn-source-contract",
-          "revision": "sha256:861d8cdbd0ff6948dec9388b71fa9e3ccff87bf5db06a94bc3f281555272621f"
+          "revision": "sha256:1deaa2d72347b6c883c5f3eac9de6e650cafabad798b9cd43045c94c64a15614"
         },
         "case-vllm-gdn-causal-conv-contract": {
           "ref": "checkout:kernel-writing-guide.case-vllm-gdn-causal-conv-contract",
-          "revision": "sha256:e64e55f878e33f02422dbf4a5ee8dcecb9978bce46b53670969980814693daaa"
+          "revision": "sha256:c62e33ec83498a8b2535262292bbc90f04d97ea1b2348292290dcd87f11c5014"
         },
         "case-vllm-gdn-source-contract-data": {
           "ref": "checkout:kernel-writing-guide.case-vllm-gdn-source-contract-data",
-          "revision": "sha256:ba283bc424016486461a00f99cbe81d245f0b1f438c4f42cb9e78a33aac51778"
+          "revision": "sha256:37d70e664edcfc02afea36fdbc70f1546ad556cf4aa509cf5c09032c3c15a426"
         },
         "case-vllm-gdn-source-contract": {
           "ref": "checkout:kernel-writing-guide.case-vllm-gdn-source-contract",
-          "revision": "sha256:9b53cf0d12a2c577c5afb75e1cb8156da783471d98f3a6c88bfdbbe8d094978b"
+          "revision": "sha256:78ac8223f5dd2f259857112dd237e0c49add051a4bce60fefad73ffb31e3b122"
         },
         "akg-affine-tail-guards": {
           "ref": "checkout:kernel-writing-guide.akg-affine-tail-guards",
-          "revision": "sha256:24b84ff34864196e291761af53d5f45c2d7a4e745728b2b9c8f1509348f0a6e0"
+          "revision": "sha256:ed6d80a88fe4b4bd0254014027b8489ff21fa26a5ad1feff1fb57c0cf06570a8"
         },
         "causal-conv1d-contract": {
           "ref": "checkout:kernel-writing-guide.causal-conv1d-contract",
-          "revision": "sha256:eb42a26881396d9eb4347984df5a7e2c92ff3101a5160fcfef9d50dc0d2b16a8"
+          "revision": "sha256:d4ed2fce78f6ff48fa3031e6f11704060b2142cfc222e81235efc954e731d607"
         },
         "hf-qwen35-gdn-binding": {
           "ref": "checkout:kernel-writing-guide.hf-qwen35-gdn-binding",
-          "revision": "sha256:6866b396d3b0f9fabe64dbcde2e21fdd89e6e7cf668ed6f047bd00b7c25feb2b"
+          "revision": "sha256:b9bf7fce0bdf8fdc425eff5495360f2dfda1c11980bdc45a33057ba038dee73a"
         },
         "hf-qwen35-gdn-source-data": {
           "ref": "checkout:kernel-writing-guide.hf-qwen35-gdn-source-data",
-          "revision": "sha256:3f226b0a1db127987d6d36e002f0c107c398b4cf1670e52a330f731c4f19aee5"
+          "revision": "sha256:e770d3d5324391f6893da607d7cb1844c25e3a7a78a57f5f6f6e059819367699"
         },
         "sglang-license": {
           "ref": "checkout:kernel-writing-guide.sglang-license",
-          "revision": "sha256:223867f48e33020efdc3ad242c967c6c55599db23ea56b3fc8ca923bbc76c9c6"
+          "revision": "sha256:a095f543d746d9e53f27f1f248da6aeaf3ba9c69cfb6e4eb7f0cb85ecd6da727"
         },
         "pplx-gdn-caller-context-data": {
           "ref": "checkout:kernel-writing-guide.pplx-gdn-caller-context-data",
-          "revision": "sha256:c547c6878e311529da1ccd1bcf4d1f50f9e362f9ab9cd4f8a4b1c7f6765d44cc"
+          "revision": "sha256:bf1008e059200ffdde5078f08451c96edc769e65077569ca50f171f0f1904299"
         },
         "sglang-gdn-causal-conv-contract": {
           "ref": "checkout:kernel-writing-guide.sglang-gdn-causal-conv-contract",
-          "revision": "sha256:8ddad3dbff79b6d4668252172a27298f25fc41de6200e01755361a53849ff68a"
+          "revision": "sha256:634402faf558f704b74118f13852f47274825e37f139acc99b9994697675f3c4"
         },
         "sglang-gdn-source-files-data": {
           "ref": "checkout:kernel-writing-guide.sglang-gdn-source-files-data",
-          "revision": "sha256:dafc94c102b6d31bb5689f502e7ceabec04a872f2045d37398395d909bf53552"
+          "revision": "sha256:7ed837530dd91ce773fe7919f4d375b43ede3617a2d652f935e14d52c0f7f692"
         },
         "vllm-gdn-causal-conv-contract": {
           "ref": "checkout:kernel-writing-guide.vllm-gdn-causal-conv-contract",
-          "revision": "sha256:d00b9dace499f4253896933a29efa8c1771e25d01223e33c36b029cec46ceebd"
+          "revision": "sha256:11664b8336cbdc3565a6ee8f8f91e74161a75ae8fab4c48439e20510d3941502"
         },
         "cann-custom-operator-development": {
           "ref": "checkout:kernel-writing-guide.cann-custom-operator-development",
-          "revision": "sha256:2e456bc6b728e8c2a54ab911d0a101f13e62835557188d3e77d31ff50f88991f"
+          "revision": "sha256:45a1f458f8d114e6b43d537e7e209757aeb817be08d2456eaab016d05486f9ec"
         },
         "vllm-ascend-custom-operator-development": {
           "ref": "checkout:kernel-writing-guide.vllm-ascend-custom-operator-development",
-          "revision": "sha256:a7960d10ece8b87a58bec43da9a0758f0979c5669a51914bd40e63ceda9712d9"
+          "revision": "sha256:1c99c3ccb0941aff907ac2fc7eda16a2ae956abf1ce7f0b387c17e772d1c4571"
+        },
+        "triton-tail-script": {
+          "ref": "checkout:kernel-writing-guide.triton-tail",
+          "revision": "sha256:da65d431a06bdb85cfc69e71b35e11b6458b2ce0879bccddc4d9dcce514ddc18"
+        },
+        "verify-kernel-script": {
+          "ref": "checkout:kernel-writing-guide.verify-kernel",
+          "revision": "sha256:596c3a9ce3e44eb577767e100c68b0c14546acbdb85cf09fb07b38600354ffbb"
         }
       },
       "routes": {
@@ -469,7 +479,9 @@
             "sglang-gdn-causal-conv-contract",
             "sglang-gdn-source-files-data",
             "vllm-ascend-custom-operator-development",
-            "vllm-gdn-causal-conv-contract"
+            "vllm-gdn-causal-conv-contract",
+            "triton-tail-script",
+            "verify-kernel-script"
           ]
         }
       }
@@ -494,6 +506,8 @@
     "playbooks/optimization/kernel-writing-guide/references/sglang-gdn-causal-conv-contract.md": "sglang-gdn-causal-conv-contract",
     "playbooks/optimization/kernel-writing-guide/references/sglang-gdn-source-files.json": "sglang-gdn-source-files-data",
     "playbooks/optimization/kernel-writing-guide/references/vllm-ascend-custom-operator-development.md": "vllm-ascend-custom-operator-development",
-    "playbooks/optimization/kernel-writing-guide/references/vllm-gdn-causal-conv-contract.md": "vllm-gdn-causal-conv-contract"
+    "playbooks/optimization/kernel-writing-guide/references/vllm-gdn-causal-conv-contract.md": "vllm-gdn-causal-conv-contract",
+    "playbooks/optimization/kernel-writing-guide/scripts/triton_tail.py": "triton-tail-script",
+    "playbooks/optimization/kernel-writing-guide/scripts/verify_kernel.py": "verify-kernel-script"
   }
 }

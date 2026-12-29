@@ -1,0 +1,103 @@
+{
+  "parent": {
+    "s4_e2e_ms": {
+      "S": 0.3,
+      "M": 10,
+      "P": 10,
+      "D": 10,
+      "X": 10,
+      "H1": 10,
+      "H2": 10
+    },
+    "values": {
+      "a": 165.0266586560517
+    }
+  },
+  "candidate": {
+    "s4_e2e_ms": {
+      "S": 0.315,
+      "M": 8,
+      "P": 8,
+      "D": 8,
+      "X": 8,
+      "H1": 8,
+      "H2": 8
+    },
+    "values": {
+      "a": 198.42335529356575
+    }
+  },
+  "gate": {
+    "passed": false,
+    "metrics": {
+      "a": {
+        "value": 198.42335529356575,
+        "unit": "1/s",
+        "parent_change": 20.237152536136236,
+        "initial_change": 20.237152536136236,
+        "buckets": {
+          "S": {
+            "e2e_ms": 0.315,
+            "regression_limit_pct": 5,
+            "limits_passed": false,
+            "parent_speedup": 0.9523809523809523,
+            "initial_speedup": 0.9523809523809523
+          },
+          "M": {
+            "e2e_ms": 8,
+            "regression_limit_pct": 5,
+            "limits_passed": true,
+            "parent_speedup": 1.25,
+            "initial_speedup": 1.25
+          },
+          "P": {
+            "e2e_ms": 8,
+            "regression_limit_pct": 5,
+            "limits_passed": true,
+            "parent_speedup": 1.25,
+            "initial_speedup": 1.25
+          },
+          "D": {
+            "e2e_ms": 8,
+            "regression_limit_pct": 5,
+            "limits_passed": true,
+            "parent_speedup": 1.25,
+            "initial_speedup": 1.25
+          },
+          "X": {
+            "e2e_ms": 8,
+            "regression_limit_pct": 5,
+            "limits_passed": true,
+            "parent_speedup": 1.25,
+            "initial_speedup": 1.25
+          },
+          "H1": {
+            "e2e_ms": 8,
+            "regression_limit_pct": 5,
+            "limits_passed": true,
+            "parent_speedup": 1.25,
+            "initial_speedup": 1.25
+          },
+          "H2": {
+            "e2e_ms": 8,
+            "regression_limit_pct": 5,
+            "limits_passed": true,
+            "parent_speedup": 1.25,
+            "initial_speedup": 1.25
+          }
+        },
+        "parent_speedup": 1.2023715253613623,
+        "initial_speedup": 1.2023715253613623,
+        "limits_passed": false,
+        "gain_passed": true,
+        "thresholds": {
+          "threshold_type": "relative_percent",
+          "gain_threshold": 1,
+          "parent_regression_limit": 3,
+          "cumulative_regression_limit": 3
+        }
+      }
+    },
+    "reason": "performance_gate_not_met"
+  }
+}

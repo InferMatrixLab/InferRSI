@@ -521,15 +521,16 @@ def cold(campaign, tmp_path, monkeypatch, request):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     compiler = tmp_path / "build.py"
     compiler.write_text("import shutil, sys\nshutil.copyfile(sys.argv[1], sys.argv[2])\n")
-    commit(campaign["repo"], "baseline")
+    operator = getattr(request, "param", "rmsnorm")
+    baseline_fault = operator in ("stale", "stale-a2", "warmup")
+    commit(campaign["repo"], operator if baseline_fault else "baseline")
     directory = tmp_path / "prepared"
     data = profile()
-    operator = getattr(request, "param", "rmsnorm")
     if operator in ("contended_on", "contended_off"):
         campaign["start"].extend(["--static-check-timeout-seconds", "6"])
         operator = "cpu_only" if operator == "contended_on" else "multistage"
     advisory = operator in ("mindie", "cpu_only", "stale_stack", "deferred", "legacy")
-    if operator == "multistage" or advisory:
+    if operator == "multistage" or advisory or baseline_fault:
         campaign["start"].append("--multistage")
         operator = "rmsnorm"
     if advisory:
@@ -580,12 +581,68 @@ def cold(campaign, tmp_path, monkeypatch, request):
     shutil.copyfile(Path(__file__).parents[1] / "fixtures/stream_pool/ascend_driver.py",
                     protocol / "cann.py")
     campaign["start"][campaign["start"].index("engine.py")] = "hotspot.cpp"
+    if "--multistage" in campaign["start"]:
+        from inferrsi.harness.executor import service_revision
+        from tests.fixtures.target_review import service_review
+
+        policy["objectives"][0]["gain_threshold"] = 1
+        revision = service_revision(campaign["repo"], ["hotspot.cpp"])
+        review = service_review(
+            campaign["root"], policy["conditions"], revision, policy, protocol,
+            python=sys.executable, evaluation_prefix=[], attainable_value=1,
+        )
+        campaign["start"].extend(["--target-review", review])
     campaign["config"].write_text(json.dumps(policy))
-    if getattr(request, "param", None) == "deferred":
+    if getattr(request, "param", None) == "deferred" or baseline_fault:
         call(campaign, "start")
     else:
         begin(campaign)
     return campaign
+
+
+@pytest.mark.parametrize("cold, launch, reason", [
+    ("stale", "a1", "cold_operator_mismatch"),
+    ("stale-a2", "a2", "cold_operator_mismatch"),
+    ("warmup", "a1", "cold_operator_incorrect"),
+], indirect=["cold"])
+def test_paired_baseline_replays_cold_operator_rejection(cold, launch, reason):
+    root = cold["root"]
+    view = call(cold, "baseline", expected=2)
+    row = view["latest_observation"]
+    assert view["best"] is None and not view["can_finalize"]
+    assert row["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert row["assessment"]["reason"] == reason
+    assert row["execution"]["failed_launch"] == launch
+    assert row["execution"]["measurements"] is None and row["execution"]["cleanup_verified"]
+    attempt = root / row["path"]
+    assert (attempt / "a2").exists() == (launch == "a2")
+    failed = attempt if launch == "a1" else attempt / "a2"
+    assert not (failed / "execution/measure-001").exists()
+    plan = json.loads((root / "plan.json").read_text())
+    state = json.loads((root / "state.json").read_text())
+    assert state["initial_reference"] is None and state["comparison_parent"] is None
+    operator = _service_stages.operator_verifier(plan)
+
+    def replay():
+        return service_evidence.service_settlement_reason(root, plan, state, row, operator=operator)
+
+    assert service_evidence.evaluation_reason(root, plan, row, operator=operator) is None
+    assert replay() is None
+    evidence = "service-loaded.bin" if reason == "cold_operator_mismatch" else "service-257.bin"
+    for path in (failed / evidence, failed / "execution/stop/result.json",
+                 attempt / "service/owner.json"):
+        original = path.read_bytes()
+        path.write_bytes(b"{}")
+        assert replay()
+        path.write_bytes(original)
+    assert replay() is None
+    if launch == "a2":
+        path = failed / "execution/execution.json"
+        run = json.loads(path.read_text())
+        service, = (step for step in run["steps"] if step["id"] == "service")
+        service["started_at"] = row["started_at"]
+        path.write_text(json.dumps(run))
+        assert replay()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Requires Linux process-group observation")
