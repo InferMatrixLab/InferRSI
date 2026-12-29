@@ -476,6 +476,96 @@ def test_static_errors_retry_before_measurement(tmp_path, monkeypatch, patch_rep
 
 @pytest.mark.parametrize(("previous", "source", "error"), [
     (
+        "def old(get=lambda: missing):\n    return get()\n\n"
+        "def live(get=lambda: 0):\n    return get()\n",
+        "def live(get=lambda: missing):\n    return get()\n\n"
+        "def old(get=lambda: 0):\n    return get()\n",
+        "1 F821",
+    ),
+    (
+        "def old(get=lambda: missing):\n    return get()\n\n"
+        "def live(get=lambda: 0):\n    value = get()\n    return value\n",
+        "def live(get=lambda: 0):\n    value = get()\n    return value\n\n"
+        "def old(get=lambda: missing):\n    return get()\n",
+        None,
+    ),
+    (
+        "async def old(\n    get=lambda: missing,\n):\n    return get()\n",
+        "# shifted\nasync def live(\n    get=lambda: missing,\n):\n    return get()\n",
+        "3 F821",
+    ),
+    (
+        "async def old(\n    get=lambda: missing,\n):\n    return get()\n",
+        "# shifted\nasync def old(\n    get=lambda: missing,\n):\n    return get()\n",
+        None,
+    ),
+    (
+        "@missing\nclass Old:\n    pass\n\nclass Live:\n    pass\n",
+        "@missing\nclass Live:\n    pass\n\nclass Old:\n    pass\n",
+        "1 F821",
+    ),
+    (
+        "v = 0\ndef outer():\n    def old(f=v):\n        pass\n    v = 1\n",
+        "v = 0\ndef outer():\n    def live(f=v):\n        pass\n    v = 1\n",
+        "3 F823",
+    ),
+    (
+        "def old(f=lambda: missing, x=0):\n    pass\n",
+        "def old(f=lambda: missing, x=1):\n    pass\n",
+        None,
+    ),
+    (
+        "def old(f=lambda: missing, x=0): pass\n",
+        "def old(f=lambda: missing, x=1): pass\n",
+        None,
+    ),
+    (
+        "def old(f=lambda: missing, x=0): return f()\n",
+        "def old(f=lambda: 0, x=missing): return f()\n",
+        "1 F821",
+    ),
+    (
+        "def old(f=lambda: missing): return 0\n",
+        "def old(f=lambda: 0): return missing\n",
+        "1 F821",
+    ),
+    (
+        "def old(f=lambda: 0): return missing\n",
+        "def old(f=lambda: missing): return 0\n",
+        "1 F821",
+    ),
+    (
+        "def old(\n    μ=missing, x=0): return μ\n",
+        "def old(\n    μ=missing, x=1): return μ\n",
+        None,
+    ),
+    ("x = missing\npass\n", "class C(missing):\n    pass\n", "1 F821"),
+    (
+        "def f(x=missing, y=0):\n    pass\n",
+        "def f(x=0, y=missing):\n    pass\n",
+        "1 F821",
+    ),
+    (
+        "def f(x=missing):\n    return x\ndef f(y=0):\n    return y\n",
+        "def f(y=missing):\n    return y\ndef f(x=0):\n    return x\n",
+        "1 F821",
+    ),
+    (
+        "def f(x=missing):\n    return x\ndef f(y=0):\n    return y\n",
+        "def f(y=0):\n    return y\ndef f(x=missing):\n    return x\n",
+        None,
+    ),
+    (
+        "x = missing\ndef middle():\n    return 1\nx = 0\n",
+        "x = 0\ndef middle():\n    return 1\nx = missing\n",
+        "4 F821",
+    ),
+    (
+        "def old(f=missing): return f\ndef live():\n    return 0\n",
+        "def live():\n    return 0\ndef old(f=missing): return f\n",
+        None,
+    ),
+    (
         "def old():\n    return missing\ndef live():\n    return 0\n",
         "def old():\n    return 0\ndef live():\n    return missing\n",
         "4 F821",
