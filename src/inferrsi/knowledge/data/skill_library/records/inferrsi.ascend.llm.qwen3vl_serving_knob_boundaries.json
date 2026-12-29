@@ -61,14 +61,14 @@
       "id": "chunking-off",
       "kind": "historical_observation",
       "use": "effect",
-      "description": "Dec 28 retests changed only chunked prefill from on to off, retaining the 16384-token budget. Against Dec 27 A-T-r2 (116.831 s all-request E2E P99, 18 timeouts), the 07:19 and 08:25 UTC+8 windows reported 117.074 s with 19 timeouts and 117.778 s with 15, each over 3,600 requests. Both missed only the original P99 target.",
+      "description": "All three windows had effective --max-num-batched-tokens=16384. Reported all-request E2E P99 / timeout rate / success rate / ok-scope macro (UTC+8): A-T-r2 (Dec 27 15:13, chunked prefill on) 116.831 s / 0.500% / 99.028% / 12.365% (422/423 questions). Dec 28 retests changed only chunked prefill to off: Bprime-T-c3 (07:19) 117.074 s / 0.528% / 99.056% / 12.089%; C2prime-T-c4 (08:25) 117.778 s / 0.417% / 99.250% / 12.157%. Both covered 423/423 questions and missed only P99.",
       "when": {},
       "evidence_refs": ["t-report"],
       "limitations": ["INCONCLUSIVE. A previous-day reference cannot separate chunking from timing or possible co-resident load. The 120 s client timeout censors completion; elapsed time until the client catches a timeout does not reveal when the server would finish."],
       "review": {
         "state": "active",
         "evidence": "measurement",
-        "checked_through": "2026-12-28T05:29:50Z",
+        "checked_through": "2026-12-29T03:08:45Z",
         "recheck_by": "2027-06-28T00:00:00Z",
         "reason": "Subtracting the displayed A row gives P99 differences of +0.243 and +0.947 s but timeout count differences of +1 and -3. Only the reported contrasts were checked.",
         "revisit_when": ["A matched on/off series or a correction to the effective chunking mode is reported."]

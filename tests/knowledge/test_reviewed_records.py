@@ -105,6 +105,15 @@ def test_qwen3_vl_serving_decisions_require_the_measured_replay(purpose, expecte
     _, items = _read(identity, purpose, expected_measurements=2, **target)
     assert set(items) == expected
     assert all(item["evidence"] for item in items.values())
+    if purpose == "effect":
+        off = items["chunking-off"]
+        assert "A-T-r2" in off["text"] and "--max-num-batched-tokens=16384" in off["text"]
+        assert any("INCONCLUSIVE" in limit for limit in off["limitations"])
+        report = "https://github.com/InferMatrixLab/InferRSI/issues/1835#issuecomment-8139957329"
+        assert any(
+            source["url"] == report and "section 3" in source["locator"].lower()
+            for source in off["evidence"]
+        )
     mismatches = {
         "model": "Qwen3-VL-8B-Instruct", "workload": "L2", "hardware": "4x910B3-TP4",
         "measurement": "ok-only-p99", "engine": "sglang", "engine_version": "0.34.0",
