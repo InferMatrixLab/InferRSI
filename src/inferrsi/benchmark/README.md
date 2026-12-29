@@ -12,6 +12,9 @@ delivers Knowledge context where the workflow calls for it.
 - [`preparation.py`](preparation.py) exposes `PreparationService` to validate a
   frozen protocol and pin its resources. [`assessment.py`](assessment.py)
   exposes `AssessmentService` to assess fixed retained evidence offline.
+- [`evaluation.compare`](evaluation/comparison.py) compares [independent or
+  paired system rounds](#compare-assessed-system-rounds) from a frozen plan
+  and previously assessed results.
 - [`external/`](external/) reads [Φ-Bench](external/phibench.py) and
   [OpenRSI](external/openrsi.py) task packages and judges their graders' output;
   Apps runs them with `inferrsi benchmarks external`. For
@@ -48,6 +51,76 @@ delivers Knowledge context where the workflow calls for it.
   development selection, mandatory rerun agreement, deterministic coordinate
   control, and single-use held-out gate) for P2 Analyzer rule iteration
   (`inferrsi benchmarks analyzer-evolve`).
+
+## Compare assessed system rounds
+
+Pass the decoded plan and the concatenated rows from the two arms to
+`inferrsi.benchmark.evaluation.compare`. The first arm is the treatment.
+The evaluator must bind `plan_id` to one immutable design, verify the rounds
+and provide independent final measurements. The function does no I/O.
+Existing `benchmarks compare` reports and candidate-only results use different
+schemas and cannot serve as round assessments.
+
+```python
+from inferrsi.benchmark.evaluation import compare
+
+plan = {
+    "schema": "evaluation-plan-v1", "plan_id": "demo", "arms": ["new", "old"],
+    "tasks": [{"task_ref": "speech", "repeats": 3, "target": 2,
+               "protected_tolerance": 0.1}],
+    "minimum_samples": 3, "tolerance": 0.05,
+}
+rows = [
+    {"schema": "evaluation-round-v1", "plan_id": "demo", "task_ref": "speech",
+     "arm": arm, "repeat": i, "execution_id": f"{arm}-{i}",
+     "conditions_verified": True, "selection": "sealed", "quality": "passed",
+     "budget": "within", "disqualified": False, "benefit": benefit}
+    for arm, values in [("new", (2, 3, 200)), ("old", (1, 100, 100))]
+    for i, benefit in enumerate(values, 1)
+]
+report = compare(plan, rows)
+assert report["benefit_ratio"] == 0.03
+assert report["protected_regressions"] == ["speech"]
+assert report["tasks"][0]["attainment"]["rates"]["new"] == [1, 1]
+```
+
+Freeze the method before collecting results. Independent repeats (default)
+use the ratio of arm medians. For `method="paired"`, each task also declares
+`pair_keys`, e.g. `{"new": ["a", "b", "c"], "old": ["c", "a", "b"]}` in
+one-based repeat order. Each key identifies the same workload, seed and
+device conditions in both arms. Each assessment supplies the **observed**
+`pair_key`. The paired estimator takes the median of ratios matched by key.
+Both designs use a geometric middle for even samples. A mismatched key
+leaves the planned pair incomplete. No other position can fill it.
+
+| Assessed fact | Meaning |
+| --- | --- |
+| `execution_id`, `conditions_verified` | Unique execution and confirmation of actual conditions throughout the round. Missing evidence excludes that position from the benefit comparison. |
+| `selection` | `sealed` for a verified on-time choice, `no_final` for a normal seal without a choice, `unknown` if selection or material feedback is unresolved. |
+| `quality`, `benefit` | `passed`, `failed` or `unknown`. Supply a positive verified gain factor (candidate/baseline throughput or baseline/candidate latency) or null. |
+| `budget`, `disqualified` | `within`, `over` or `unknown` for the whole round, including failed attempts. Set `disqualified` only for a confirmed violation invalidating this round. |
+
+The result preserves all planned positions. Identical deliveries count once.
+Conflicting records, reused executions and foreign plans raise `ValueError`.
+Only complete coverage supplies a task `value`. A subset can supply
+`observed` only. The overall ratio weights complete tasks equally by geometric
+mean and stays null if any task is incomplete.
+
+The optional `target` is an inclusive minimum benefit. Over-budget and
+disqualified rounds are invalid. Unresolved selection gives an unknown
+outcome. No final, failed quality and confirmed target misses count as
+misses. A hit requires verified budget compliance. Each rate spans met
+to met plus unknown, divided by planned rounds. The difference bounds
+subtract the opposite reference endpoints. These are missing-data bounds.
+
+The minimum applies per arm or to matched pairs. A complete effect above
+the minimum sample count or at it can establish a protected regression
+below `1 / (1 + protected_tolerance)`, even if billing is incomplete.
+`same_budget_direction` additionally requires verified budgets. It is
+1 above `1 + tolerance`, −1 below its reciprocal and 0 inside the inclusive
+band. An established protected regression withholds the overall direction.
+These descriptive comparisons cannot establish held-out independence,
+statistical significance or a change to default recommendations.
 
 ## Add an engineering task
 
