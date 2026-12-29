@@ -381,6 +381,7 @@
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/apps/test_session_scoped_records.py",
+      "tests/apps/test_session_sealed_knowledge.py",
       "tests/benchmark/test_benchmark_compare.py",
       "tests/benchmark/test_benchmark_compare_indexer.py",
       "tests/benchmark/test_qwen_http.py",
