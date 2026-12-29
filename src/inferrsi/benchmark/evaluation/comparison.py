@@ -83,7 +83,6 @@ def _target_rates(arms, positions, target):
 
 
 def _median_square(values):
-    """Keep the geometric middle exact, including when its square root is irrational."""
     ordered = sorted(values)
     n = len(ordered)
     return ordered[(n - 1) // 2] * ordered[n // 2]
@@ -100,11 +99,6 @@ def _task_value(square):
 
 
 def _aggregate(squares):
-    """Round the 2N-th root of N squared task ratios once, as in median_ratio.
-
-    Scaling by a power of two puts the root in [2**(bits-1), 2**(bits+1)).
-    Keep two guard bits and mark any discarded fraction in the lowest bit.
-    """
     if None in squares:
         return None
     if len(squares) == 1:
