@@ -1,6 +1,7 @@
 """CPU service processes with synthetic measurements and S2 probe results."""
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -216,6 +217,10 @@ def journal(search):
     return json.loads((search.pool / "control/operation.json").read_text())
 
 
+def snapshot(*roots):
+    return {p: p.read_bytes() for root in roots for p in root.rglob("*") if p.is_file()}
+
+
 def test_conflicting_lease_cannot_recover_a_pending_round(driver, monkeypatch):
     search, options = driver
     lease = options["lease"]
@@ -236,23 +241,67 @@ def test_conflicting_lease_cannot_recover_a_pending_round(driver, monkeypatch):
     with other.acquire("cpu-a") as held:
         held.protect(owner)
 
-    def snapshot():
-        roots = (search.pool, *search.sessions.values(), lease.directory, other.directory)
-        return {p: p.read_bytes() for root in roots for p in root.rglob("*") if p.is_file()}
-
-    before = snapshot()
+    roots = (search.pool, *search.sessions.values(), lease.directory, other.directory)
+    before = snapshot(*roots)
     reopened = PairedSearch(search.pool, search.sessions, run=native)
     with monkeypatch.context() as patch:
         patch.setattr(parallel, "recover_service_control", lambda *a, **kw: pytest.fail("recovery"))
         patch.setattr(reopened, "run", lambda request: pytest.fail(request.action))
         with pytest.raises(ValueError, match="bound lease directory"):
             run_search(reopened, devices=DEVICES, lease=other)
-    assert snapshot() == before
+    assert snapshot(*roots) == before
     closed = run_search(reopened, **options)
     assert closed["final"]["source_attempt_id"] == pending["attempt_id"]
     assert other.protected_by("cpu-a", owner)
     with lease.acquire("cpu-a"), lease.acquire("cpu-b"):
         pass
+
+
+@pytest.mark.parametrize("replace_in_place", [False, True])
+def test_unused_slot_cannot_recover_foreign_control(driver, monkeypatch, replace_in_place):
+    from inferrsi.harness.manager import _service_stages
+
+    search, options = driver
+    lease = options["lease"]
+    other = shutil.copytree(search.sessions["B"], search.pool.parent / "other")
+    opened = run_search(search, candidates=[request_for(search, "A", 1, 75)],
+                        end_search=False, **options)
+    assert list(opened["operations"]) == ["A-1"]
+    original = search.sessions["B"]
+    if replace_in_place:
+        original = original.rename(search.pool.parent / "original")
+        other = other.rename(search.sessions["B"])
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(_service_stages, "execute_attempt", interrupt)
+        manager.measure_service_control(other, ("cpu-b",), lease)
+    assert (other / "calibration/pending.json").is_file()
+    assert (lease.directory / "cpu-b.quarantined").is_file()
+    roots = (search.pool, search.sessions["A"], original, other, lease.directory)
+    before = snapshot(*roots)
+    recovered = []
+
+    def recover(root, lease):
+        recovered.append(root)
+        manager.recover_service_control(root, lease)
+
+    monkeypatch.setattr(parallel, "recover_service_control", recover)
+    reopened = PairedSearch(search.pool, {**search.sessions, "B": other}, run=native)
+    with pytest.raises(ValueError, match="wrong_session"):
+        run_search(reopened, end_search=False, **options)
+    assert not recovered
+    assert snapshot(*roots) == before
+
+
+def test_missing_unused_slot_still_allows_fallback(driver):
+    search, options = driver
+    run_search(search, end_search=False, **options)
+    search.sessions["B"].rename(search.pool.parent / "offline")
+    closed = run_search(search, candidates=[request_for(search, "A", 1, 75)], **options)
+    assert closed["final"]["slot_id"] == "A"
 
 
 def test_finish_closes_the_last_candidate_batch_in_one_settlement(driver, monkeypatch):

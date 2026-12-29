@@ -57,7 +57,7 @@ class PairedSearch:
         self.run = run
 
     @contextmanager
-    def _operation(self, *, start=False, abandon=False):
+    def _operation(self, *, start=False, abandon=False, check_slots=()):
         with operation(self.pool, ()) as (chains, record, _, save):
             if record is None:
                 require(start, "unknown_search")
@@ -69,21 +69,24 @@ class PairedSearch:
             require(start or abandon or record["phase"] != "binding", "search_not_bound")
             require(abandon or record["phase"] != "abandoned", "search_abandoned")
             record.pop("dispatch", None)
-            for slot in {job["slot_id"] for job in record["operations"].values()}:
-                require(root_id(self.sessions[slot]) == record["slots"][slot], "wrong_session")
+            required = {job["slot_id"] for job in record["operations"].values()}
+            for slot in required.union(check_slots):
+                root = self.sessions[slot]
+                require(root_id(root) == record["slots"][slot]
+                        and ("sessions" not in record or root == Path(record["sessions"][slot])),
+                        "wrong_session")
             yield record, save
 
     def start(self, *, devices, calibration=None, measure=None, lease_dir=None,
               recover_control=None):
         """Bind both native histories before dispatch. Reopening cannot change the plan."""
-        # Reject before creating a writer lock, then recheck under it in case another
-        # caller bound the pool in the meantime.
         if lease_dir is not None:
             bound_lease_dir(read_operation(self.pool), lease_dir)
-        with self._operation(start=True) as (record, save):
+        available = {s: root for s, root in self.sessions.items() if root.exists()}
+        with self._operation(start=True, check_slots=available) as (record, save):
             lease_dir = bound_lease_dir(record, lease_dir)
             if recover_control is not None:
-                for session in self.sessions.values():
+                for session in available.values():
                     recover_control(session)
             if lease_dir is not None and "lease_dir" not in record:
                 record["lease_dir"] = str(lease_dir.resolve())
