@@ -1,6 +1,7 @@
 """Stage boundaries inside the existing service campaign lock and round ledger."""
 
 import time
+from pathlib import Path
 
 from .. import evaluator, executor
 from ..evaluator import _paired_baseline, _s4_isolated, _s4_matrix, _screening_evidence, s4
@@ -38,6 +39,11 @@ def execute_attempt(root, directory, plan, pending, deadline, **options):
     """Bind device ownership and optional screening outside the generic CPU executor."""
     if "cold_device_lease" in plan["evaluation_settings"]:
         options["device_lease"] = DeviceLease(resolve_box_lease_dir())
+    elif (plan.get("box_round") and pending.get("service_devices")
+          and pending["kind"] in ("round", "final") and not options.get("managed_search")):
+        # Box owns resident launches. Cold fallback and Final need their own lease.
+        path = resolve_box_lease_dir(Path(plan["box_round"]["lease_dir"]), require_env=False)
+        options["device_lease"] = DeviceLease(path)
     if (plan.get("candidate_pre_check") == "multistage"
             and "mindie_screening" in plan["evaluation_settings"]):
         from ..executor.serving import _mindie

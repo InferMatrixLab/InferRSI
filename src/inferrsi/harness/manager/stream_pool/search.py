@@ -1,9 +1,10 @@
-"""One synchronous CPU search across two independent service sessions."""
+"""One search across two independent service sessions."""
 
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
+from ...executor.device_lease import LeaseError
 from ...records.stream_pool.candidates import root_chains
 from ...records.stream_pool.observation import root_id
 from ...records.stream_pool.operations import operation
@@ -12,13 +13,21 @@ from ...records.stream_pool.receipts import content
 from .. import (
     EvaluateSessionRound,
     FinalizeSession,
+    RecoverSession,
     SessionStatus,
     WaitSession,
     bind_service_sessions,
     observe_service_records,
     unbind_service_sessions,
 )
-from .comparison import choose, common_protocol, conditions, domain, freeze, live_protocol
+from .comparison import (
+    choose,
+    common_protocol,
+    conditions,
+    domain,
+    freeze,
+    live_protocol,
+)
 from .final_evidence import check_final_receipt, require
 from .settlement import collect_settlement, multistage_candidates
 
@@ -49,14 +58,13 @@ class PairedSearch:
                 require(root_id(self.sessions[slot]) == record["slots"][slot], "wrong_session")
             yield record, save
 
-    def start(self, *, devices, calibration=None):
+    def start(self, *, devices, calibration=None, measure=None):
         """Bind both native histories before dispatch. Reopening cannot change the plan."""
         with self._operation(start=True) as (record, save):
-            if record["phase"] == "binding":
+            if "plan" not in record:
                 domains = {}
                 exact = {}
                 for slot, session in self.sessions.items():
-                    require(root_id(session) == record["slots"][slot], "wrong_session")
                     try:
                         plan, state, summary, _ = observe_service_records(session)
                     except (OSError, ValueError, KeyError, RuntimeError):
@@ -70,16 +78,21 @@ class PairedSearch:
                     domains[slot] = domain(plan)
                     if plan["round_mode"] == "exact":
                         exact[slot] = plan["round_limit"]
-                plan = freeze(self.sessions, domains, devices, calibration)
+                plan = freeze(self.sessions, domains, devices, calibration, measure=measure)
                 record.update(plan=plan, comparison=fields(plan, "status", "fallback", "reason"),
-                              exact=exact)
+                              exact=exact, devices=devices)
                 save(record)
+            if record["phase"] == "binding":
+                for slot, session in self.sessions.items():
+                    require(root_id(session) == record["slots"][slot], "wrong_session")
                 bind_service_sessions(self.sessions.values(), record["search_id"],
                                       self.pool / "control/operation.json")
                 record["phase"] = "open"
                 save(record)
-            elif (record["phase"] != "closed" and record["comparison"]["status"] == "comparable"
-                  and content(record["plan"]["devices"]) != content(devices)):
+            if (record["phase"] != "closed" and record["comparison"]["status"] == "comparable"
+                    and content(record["plan"]["devices"]) != content(devices)):
+                if not record["operations"]:
+                    record["devices"] = devices
                 record["comparison"] = {"status": "INCONCLUSIVE", "reason": "device_group_changed",
                                         "fallback": record["plan"]["order"][0]}
                 save(record)
@@ -97,9 +110,11 @@ class PairedSearch:
             unbind_service_sessions(self.sessions.values(), record["search_id"],
                                     self.pool / "control/operation.json")
 
-    def _dispatch(self, record, save, request):
+    def _dispatch(self, record, save, request, service_devices):
         dispatch = {"session": str(request.session), "action": request.action,
                     "dispatch_id": request.dispatch_id}
+        if service_devices:
+            dispatch["service_devices"] = list(service_devices)
         if request.action == "final":
             dispatch["target"] = record["best"]
         else:
@@ -135,11 +150,19 @@ class PairedSearch:
             require(row.get("snapshot_id"), "missing_candidate_snapshot")
             job["snapshot_id"] = row["snapshot_id"]
 
-    def _fallback_slot(self, record):
+    def _bound(self, record, save, job):
+        if "attempt_id" not in job:
+            self._bind(record, job, self._status(job["slot_id"]))
+            save(record)
+        return job
+
+    def _fallback_slots(self, record):
         used = {job["slot_id"] for job in record["operations"].values()}
         if used:
-            return next(s for s in record["plan"]["order"] if s in used)
-        for slot in record["plan"]["order"]:
+            yield next(s for s in record["plan"]["order"] if s in used)
+            return
+        preferred = record["comparison"].get("fallback")
+        for slot in sorted(record["plan"]["order"], key=lambda s: s != preferred):
             if "local" in record["plan"] and not record["plan"]["local"][slot]:
                 continue
             try:
@@ -151,38 +174,56 @@ class PairedSearch:
                 continue
             if (status["state"] == "active" and not status["pending"]
                     and status["remaining_search_seconds"] > 0):
-                return slot
+                yield slot
+
+    def _fallback_slot(self, record, acquire=None):
+        for slot in self._fallback_slots(record):
+            if acquire:
+                try:
+                    acquire(slot)
+                except LeaseError:
+                    continue
+            return slot
+        if acquire:
+            raise LeaseError("No available fallback slot")
         return None
 
-    def submit(self, slot: str, operation_id: str, **options):
+    def submit(self, slot: str, operation_id: str, *, acquire=None, **options):
         """Reserve before calling the session. Lost replies are resolved from its history."""
-        root = self.sessions[slot]
-        request = EvaluateSessionRound(session=root, dispatch_id=uuid.uuid4().hex, **options)
         with self._operation() as (record, save):
             jobs = record["operations"]
+            single = record["comparison"]["status"] == "INCONCLUSIVE"
+            if single and acquire:
+                slot = (jobs[operation_id]["slot_id"] if operation_id in jobs
+                        else self._fallback_slot(record, acquire))
+            root = self.sessions[slot]
+            request = EvaluateSessionRound(session=root, dispatch_id=uuid.uuid4().hex, **options)
             identity = {"search_id": record["search_id"], "slot_id": slot,
                         "session_id": record["slots"][slot], "candidate": str(request.candidate),
                         "hypothesis": request.hypothesis, "retry_of": request.retry_of}
             if operation_id in jobs:
                 job = jobs[operation_id]
                 require(fields(job, *identity) == identity, "conflicting_operation")
-                if "attempt_id" not in job:
-                    self._bind(record, job, self._status(slot))
-                    save(record)
-                return job
+                return self._bound(record, save, job)
             require(record["phase"] == "open", "search_closed")
-            if record["comparison"]["status"] == "INCONCLUSIVE":
-                fallback = self._fallback_slot(record)
-                require(fallback == slot, "single_slot_fallback")
-                record["comparison"]["fallback"] = fallback
+            if single:
+                require(acquire or self._fallback_slot(record) == slot, "single_slot_fallback")
+                record["comparison"]["fallback"] = slot
             require(root_id(root) == record["slots"][slot], "wrong_session")
             require(all("attempt_id" in j for j in jobs.values()), "unresolved_submission")
             status = self._status(slot)
             require(not status["pending"] and not status["final_attempts"], "session_busy")
+            service_devices = acquire(slot) if acquire else None
             job = jobs[operation_id] = {**identity, "reference_epoch": status["reference_epoch"],
                                         "dispatch_id": request.dispatch_id}
             try:
-                reply = self._dispatch(record, save, request)
+                reply = self._dispatch(record, save, request, service_devices)
+            except OSError:
+                if not request.defer_screening:
+                    raise
+                reply = self._status(slot)
+                if (reply["pending"] or {}).get("dispatch_id") != request.dispatch_id:
+                    raise
             except ValueError:
                 # A rejected request with no native attempt must not strand the slot.
                 after = self._status(slot)
@@ -195,26 +236,49 @@ class PairedSearch:
             save(record)
             return job
 
-    def _wait(self, record, save):
-        for job in record["operations"].values():
+    def outstanding(self, record):
+        """Release the journal lock before handing work to the driver."""
+        for key, job in record["operations"].items():
             if "verdict" in job:
                 continue
-            slot = job["slot_id"]
             if "attempt_id" not in job:
-                self._bind(record, job, self._status(slot))
+                with self._operation() as (current, save):
+                    job = self._bound(current, save, current["operations"][key])
+            yield key, job
+
+    def resume_round(self, job, devices):
+        slot = job["slot_id"]
+        pending = self._status(slot)["pending"]
+        if pending and pending["attempt_id"] == job["attempt_id"]:
+            require(pending["dispatch_id"] == job["dispatch_id"]
+                    and pending["snapshot_id"] == job["snapshot_id"]
+                    and pending.get("service_devices") == list(devices), "unbound_round")
+            self.run(RecoverSession(session=self.sessions[slot]))
+
+    def record_result(self, operation_id):
+        with self._operation() as (record, save):
+            job = record["operations"][operation_id]
+            if "verdict" not in job:
+                self._wait(job)
                 save(record)
-            attempt = job["attempt_id"]
-            result = self.run(WaitSession(session=self.sessions[slot], attempt=attempt))
-            require(result.get("authoritative") and result.get("reached") == "settled"
-                    and result["session"] == str(self.sessions[slot])
-                    and result["attempt_id"] == attempt
-                    and result["round_number"] == job["round_number"], "round_pending")
-            job["verdict"] = result["verdict"]
-            if (job["verdict"] == "FAIL"
-                    and not result["observation"]["execution"].get("measurements")):
-                # Release an in-flight reservation if screening stopped before measurement.
-                job.pop("snapshot_id", None)
-            save(record)
+
+    def _wait(self, job):
+        slot = job["slot_id"]
+        attempt = job["attempt_id"]
+        result = self.run(WaitSession(session=self.sessions[slot], attempt=attempt))
+        require(result.get("authoritative") and result.get("reached") == "settled"
+                and result["session"] == str(self.sessions[slot])
+                and result["attempt_id"] == attempt
+                and result["round_number"] == job["round_number"]
+                and result.get("verdict") is not None, "round_pending")
+        if job["revision"] is None:
+            # Screening binds the private revision after the snapshot was admitted.
+            job["revision"] = result["observation"]["revision"]
+        job["verdict"] = result["verdict"]
+        if (job["verdict"] == "FAIL"
+                and not result["observation"]["execution"].get("measurements")):
+            # Release an in-flight reservation if screening stopped before measurement.
+            job.pop("snapshot_id", None)
 
     def _select(self, record):
         candidates = {}
@@ -277,7 +341,10 @@ class PairedSearch:
             if end_search:
                 record["phase"] = "draining"
                 save(record)
-            self._wait(record, save)
+            for job in record["operations"].values():
+                if "verdict" not in job:
+                    self._wait(self._bound(record, save, job))
+                    save(record)
             record["best"] = self._select(record)
             if record["phase"] == "draining":
                 for slot, limit in record["exact"].items():
@@ -294,7 +361,7 @@ class PairedSearch:
             save(record)
             return record
 
-    def finalize(self, slot: str):
+    def finalize(self, slot: str, *, acquire=None):
         """Consume the search right before calling the winning session, even on reply loss."""
         with self._operation() as (record, save):
             require(record["phase"] == "closed", "search_not_drained")
@@ -308,6 +375,7 @@ class PairedSearch:
                 require(before["can_finalize"] and not before["final_attempts"] and before["best"]
                         and before["best"]["attempt_id"] == target["holder_attempt_id"]
                         and target["attempt_id"] in before["accepted_attempt_ids"], "final_blocked")
+                service_devices = acquire(slot) if acquire else None
                 dispatch_id = uuid.uuid4().hex
                 reason = "Complete the paired search"
                 record["final"] = {"status": "reserved", "dispatch_id": dispatch_id,
@@ -315,27 +383,16 @@ class PairedSearch:
                                    "source_attempt_id": target["attempt_id"]}
                 request = FinalizeSession(session=self.sessions[slot], reason=reason,
                                           dispatch_id=dispatch_id)
-                self._dispatch(record, save, request)
+                self._dispatch(record, save, request, service_devices)
             final = record["final"]
             status = self._status(slot)
-            row = status["final"] or status["pending"]
-            require(final["status"] != "settled" or not status["pending"],
-                    "changed_final_receipt")
-            if not row:
-                require(not status["final_attempts"] and "attempt_id" not in final,
-                        "attempt_disappeared")
-                return final
-            require(row.get("hypothesis") == final["request_reason"]
-                    and row.get("dispatch_id") == final["dispatch_id"]
-                    and row.get("source_attempt_id") == target["attempt_id"],
-                    "unbound_final_attempt")
-            require(row["kind"] == "final" and row["revision"] == target["revision"]
-                    and row["candidate_id"] == target["candidate_id"]
-                    and row["reference_epoch"] == target["reference_epoch"]
-                    and row["protocol_path"] == target["protocol_path"]
-                    and final.setdefault("attempt_id", row["attempt_id"]) == row["attempt_id"],
-                    "final_mismatch")
-            if not status["pending"]:
+            row = self._final_row(final, target, status)
+            if status["pending"] and acquire:
+                require(row.get("service_devices") == list(acquire(slot)), "final_mismatch")
+                self.run(RecoverSession(session=self.sessions[slot]))
+                status = self._status(slot)
+                row = self._final_row(final, target, status)
+            if row and not status["pending"]:
                 receipt, = status["final_attempts"]
                 check_final_receipt(status, row, receipt)
                 require(receipt["attempt_id"] == row["attempt_id"]
@@ -344,3 +401,24 @@ class PairedSearch:
                 final.update(receipt, status="settled")
             save(record)
             return final
+
+    @staticmethod
+    def _final_row(final, target, status):
+        row = status["final"] or status["pending"]
+        require(final["status"] != "settled" or not status["pending"],
+                "changed_final_receipt")
+        if not row:
+            require(not status["final_attempts"] and "attempt_id" not in final,
+                    "attempt_disappeared")
+            return None
+        require(row.get("hypothesis") == final["request_reason"]
+                and row.get("dispatch_id") == final["dispatch_id"]
+                and row.get("source_attempt_id") == target["attempt_id"],
+                "unbound_final_attempt")
+        require(row["kind"] == "final" and row["revision"] == target["revision"]
+                and row["candidate_id"] == target["candidate_id"]
+                and row["reference_epoch"] == target["reference_epoch"]
+                and row["protocol_path"] == target["protocol_path"]
+                and final.setdefault("attempt_id", row["attempt_id"]) == row["attempt_id"],
+                "final_mismatch")
+        return row

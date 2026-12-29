@@ -1,12 +1,13 @@
 # Select a candidate across two CPU sessions
 
-Run the [paired search tests](../../tests/harness/test_stream_pool_search.py)
+Run the [search tests](../../tests/harness/test_stream_pool_search.py) and
+[parallel driver tests](../../tests/harness/test_stream_pool_parallel.py)
 from a checkout with the development dependencies installed. The service fixture
-uses loopback sockets. S2 probe reports and interference observations are
-synthetic. This exercise makes no device or performance claim.
+uses loopback sockets, real service processes and synthetic metrics and S2
+reports. This exercise makes no device or performance claim.
 
 ```sh
-python -m pytest -q tests/harness/test_stream_pool_search.py
+python -m pytest -q tests/harness/test_stream_pool_search.py tests/harness/test_stream_pool_parallel.py
 ```
 
 ## Search lifecycle
@@ -18,6 +19,68 @@ Use the same runner as the [CPU rehearsal](rehearse.py). Start after both
 sessions have established their baselines and before submitting any rounds.
 The host resolves relative session paths and symbolic links when creating
 the search. Each slot keeps its original directory identity.
+
+### Run the two slots together
+
+The [parallel driver](../../src/inferrsi/harness/manager/stream_pool/parallel.py)
+accepts an iterable of batches. Each maps the participating slots to
+`submit` arguments. Use the host's shared lease directory outside the pool
+and both session roots. The host supplies the task's per-metric bias and
+interference limits.
+
+```python
+from inferrsi.harness.executor.device_lease import DeviceLease
+from inferrsi.harness.manager.stream_pool.parallel import run_search
+from inferrsi.harness.manager.stream_pool.search import PairedSearch
+
+search = PairedSearch(pool, sessions, run=run)
+batches = [
+    {
+        "A": dict(operation_id="a1", candidate=first, hypothesis="Reduce copies"),
+        "B": dict(operation_id="b1", candidate=second, hypothesis="Fuse operations"),
+    },
+    {"B": dict(operation_id="b2", candidate=third, hypothesis="Reuse buffers")},
+]
+closed = run_search(search, batches, devices={"A": "cpu-a", "B": "cpu-b"},
+                    lease=DeviceLease(lease_dir), limits=limits)
+```
+
+With `limits`, the driver runs the original revision as a calibration
+control. It reuses serial baseline launches bound to the same groups when
+available. Otherwise it measures the groups in sequence. It then repeats the
+control concurrently. Each replay uses the native two-launch baseline in
+`calibration/attempt-*` under the session, outside the round history.
+The pool records run IDs, service lifetimes and measurement windows in the
+frozen plan. Concurrent controls need overlapping measurement windows.
+The interval between cold launches gives no evidence of interference.
+Supply `calibration=...` to reuse an existing set of observations.
+Without comparable evidence the driver runs the inputs serially on the
+first available slot in the declared order.
+
+The Manager admits one candidate at a time under the pool lock. It saves
+the actual retained snapshot, attempt and device group before the next
+admission. The two sessions then continue their admitted attempts outside
+the pool lock via `RecoverSession`. Each service receives its own
+`INFERRSI_SERVICE_DEVICES` and local workspace. The group must fit the
+host's visibility mask for that runtime. Native cold services and Box
+residents retain their own device locks. Box cold fallback and independent
+Final take the group lease for their execution. The CPU fixture assigns
+ports at launch and checks both service processes' measurement intervals.
+
+Each completed batch updates the search incumbent. An interrupted batch
+keeps the previous incumbent while accepted results are recorded. Replay
+the batch with the same operation IDs to finish it. Exhausting the iterable
+stops submissions and drains the search. Only the winning original session may
+run Final. The driver releases the losing group before Final and the winning
+group after cleanup. With no eligible winner it releases both and skips Final.
+Cancellation leaves the search resumable. Reopen the same pool with the same
+sessions, device groups and lease directory. The driver reconciles pending
+attempts on their original groups before new work. For a reserved Final it
+reads the original receipt or recovers the matching native attempt. It
+never dispatches a second Final. An unconfirmed cleanup keeps the affected
+group quarantined. An empty iterable requests completion after recovery.
+
+### Drive the synchronous interface manually
 
 ```python
 from inferrsi.harness.manager.stream_pool.search import PairedSearch
@@ -38,7 +101,8 @@ journal in `control/operation.json`. This journal holds the frozen plan,
 attempt bindings, incumbent and Final reservation. A second pool cannot
 claim either session. For a bound session the Manager checks each round
 and Final against the active dispatch in that journal. Standalone sessions
-retain their usual entry points. The CPU driver runs submissions synchronously.
+retain their usual entry points. Direct `submit()` calls remain synchronous.
+The manual host retains control of device assignment and leases.
 
 Before any submission, call `search.abandon()` to retire the pool and
 release its sessions. If binding was interrupted, reopen the same pool
@@ -109,7 +173,7 @@ original calibration stays in `plan` for inspection.
 | Measurement | Use |
 | --- | --- |
 | Two cold launches in each native baseline | Each slot's spread on the common scale. The larger spread sets the tie band per metric. |
-| Same original revision measured serially on both slots | Slot bias and one common reference. The native paired reducer merges bucket latencies before computing S4 rates. |
+| Same original revision measured serially on both slots | Slot bias and one common reference. |
 | Same control revision measured serially and concurrently on both slots | Per-slot interference relative to that slot's serial control. The host supplies values and start and end times for each run. |
 
 Device groups must be disjoint. Serial measurements cannot overlap work
@@ -132,6 +196,9 @@ spread in native units (`tie_native`, an exact fraction). A shared reference
 gives all candidates the same scale, so comparing their original values
 against this spread preserves normalized gain order. The pool uses the
 decimal observations for inclusive tie, bias and interference comparisons.
+For ordinary metrics, both slot means and their common reference stay exact
+from the cold-launch readings through the bias check. S4 rates still use
+the native paired reducer to merge bucket latencies before computing the rate.
 Rounded percentages are for reporting. Ties keep the eligible search
 incumbent across slots, then follow the declared slot order. Local parent
 changes and refreshes never replace the common reference.

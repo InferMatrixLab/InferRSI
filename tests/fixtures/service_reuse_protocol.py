@@ -16,6 +16,27 @@ attempt = Path(os.environ["INFERRSI_ATTEMPT_REQUEST"]).parent
 request = json.loads((attempt / "request.json").read_text())
 config = runpy.run_path(str(candidate / "engine.py"))["CONFIG"]
 
+if pair := os.environ.get("INFERRSI_TEST_PAIR"):
+    if phase == "service" and "INFERRSI_SERVICE_DEVICES" in os.environ:
+        group = os.environ["INFERRSI_SERVICE_DEVICES"]
+        (attempt / "group.txt").write_text(group)
+        for device in group.split(","):
+            assert (Path(pair) / "leases" / f"{device}.quarantined").is_file()
+    if phase == "measure":
+        slot = attempt.relative_to(pair).parts[0]
+        calibration = Path(pair) / slot / "campaign/calibration"
+        if calibration in attempt.parents and len(list(calibration.glob("attempt-*"))) == 2:
+            stage = "control"
+        elif config.get("meet") and attempt.parent.name != "final":
+            stage = "candidate"
+        else:
+            stage = None
+        if stage:
+            peer = "B" if slot == "A" else "A"
+            (Path(pair) / slot / stage).touch()
+            while not (Path(pair) / peer / stage).exists():
+                time.sleep(.01)
+
 
 def write(path, data):
     path.write_text(json.dumps(data), encoding="utf-8")

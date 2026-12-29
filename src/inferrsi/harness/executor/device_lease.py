@@ -281,6 +281,24 @@ class DeviceLease:
             held.confirm_cleanup(owner)
 
     @contextmanager
+    def reserve_many(self, device_ids, owner):
+        """Keep the owner's protection until the entire group exits cleanly."""
+        with ExitStack() as locks:
+            fresh = []
+            recovered = False
+            for device in sorted(device_ids):
+                if self.protected_by(device, owner):
+                    locks.enter_context(self.recover(device, owner))
+                    recovered = True
+                else:
+                    fresh.append(locks.enter_context(self.acquire(device)))
+            for lock in fresh:
+                lock.protect(owner)
+            yield recovered
+            for lock in fresh:
+                lock.confirm_cleanup(owner)
+
+    @contextmanager
     def guard(self, device_id: str):
         """Keep a recovery marker until the owner can prove its resource domain is empty."""
         with self.guard_many((device_id,)) as proof:

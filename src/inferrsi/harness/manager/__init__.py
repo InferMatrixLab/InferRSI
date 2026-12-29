@@ -37,7 +37,13 @@ from ._requests import (
 )
 from ._runner import run_experiment
 from ._runtime import session_runtime_identity
-from ._service_controller import bind_service_sessions, unbind_service_sessions
+from ._service_controller import (
+    bind_service_sessions,
+    measure_service_control,
+    recover_service_control,
+    release_service_resources,
+    unbind_service_sessions,
+)
 from ._session import (
     MissingManagedReferenceGuard,
     delegation_host_available,
@@ -55,7 +61,8 @@ from ._state import (
 from .search.engine import EngineSearchPlan, read_engine_search, run_engine_search
 
 __all__ = [
-    "bind_service_sessions", "unbind_service_sessions",
+    "bind_service_sessions", "measure_service_control", "recover_service_control",
+    "release_service_resources", "unbind_service_sessions",
     "candidate_draft", "delegation_host_available", "draft_host_available",
     "consult_session", "BaselineSession", "DiagnoseSession", "EvaluateSessionRound",
     "ExcludeSessionMechanism", "FinalizeSession", "ProfileSession",

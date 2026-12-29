@@ -1,10 +1,98 @@
 """Bind a host controller to service sessions without importing its scheduling policy."""
 
+import time
+import uuid
 from contextlib import ExitStack
 from pathlib import Path
 
+from ..executor.device_lease import LeaseError
 from ..records import service_io
 from ..records.atomic_json import durable_write_json
+
+
+def recover_service_control(root, lease):
+    """Release an interrupted control only on its own completed launch records."""
+    from ._state import _locked
+
+    marker = service_io.safe_path(root, "calibration/pending.json")
+    if not marker.exists():
+        return
+    with _locked(root):
+        control = service_io.read(marker)
+        directory = service_io.safe_path(root, control["path"])
+        owner = {"calibration": str(directory)}
+        with ExitStack() as locks:
+            for device in sorted(control["devices"]):
+                if lease.protected_by(device, owner):
+                    locks.enter_context(lease.recover(device, owner))
+            if directory.exists():
+                last = "a2/" if (directory / "a2").exists() else ""
+                path = service_io.safe_path(directory, last + "execution/execution.json")
+                if not path.is_file() or service_io.read(path).get("cleanup_verified") is not True:
+                    raise LeaseError("Control cleanup unconfirmed")
+        marker.unlink()
+
+
+def measure_service_control(root, devices, lease):
+    """Replay the original paired baseline without allocating a candidate round."""
+    from . import _service_stages as stages
+    from ._service_search import cleanup_pending
+    from ._state import _control, _locked, _service_deadline, _service_load
+
+    with _locked(root):
+        plan, state = _service_load(root, *_control(root))
+        deadline = _service_deadline(state) - plan["final_reserve_seconds"]
+        if (state["state"] != "active" or state["pending"] or state["rounds"]
+                or state.get("service_controller") or cleanup_pending(root)
+                or time.time() >= deadline):
+            raise ValueError("Service calibration requires an idle session before search")
+        initial = state["initial_reference"]
+        if (not initial or initial["conditions"] != state["conditions"]
+                or not plan.get("baseline_rule")):
+            raise ValueError("Missing paired reference")
+        attempt = uuid.uuid4().hex
+        job = {
+            "attempt_id": attempt, "path": f"calibration/attempt-{attempt}",
+            "kind": "baseline", "role": "baseline", "candidate_id": "baseline",
+            "protocol_path": state["protocol_path"], "conditions": state["conditions"],
+            "reference_epoch": state["reference_epoch"], "revision": plan["baseline_revision"],
+            "source_repo": plan["working_candidate"], "initial": None, "parent": None,
+            "service_devices": list(devices), "started_at": time.time(),
+            **stages.binding(state, plan),
+        }
+        directory = service_io.safe_path(root, job["path"])
+        directory.parent.mkdir(exist_ok=True)
+        with ExitStack() as locks:
+            if lease:
+                marker = directory.parent / "pending.json"
+                durable_write_json(marker, {"path": job["path"], "devices": list(devices)},
+                                   exclusive=True)
+                try:
+                    owner = {"calibration": str(directory)}
+                    locks.enter_context(lease.reserve_many(devices, owner))
+                except LeaseError:
+                    marker.unlink()
+                    return None
+            directory.mkdir()
+            execution = stages.paired_baseline(root, directory, plan, job, deadline)
+            if execution.get("cleanup_verified") is not True:
+                raise LeaseError("Control cleanup unconfirmed")
+        if lease:
+            marker.unlink()
+        return {**job, "execution": execution}
+
+
+def release_service_resources(root):
+    """Retire idle owners, keeping the session history and controller binding."""
+    from ._service_search import cleanup_pending, retire_idle_resident
+    from ._state import _control, _locked, _service_cleanup_confirmed
+
+    with _locked(root):
+        _, state = _control(root)
+        if state["pending"] or not retire_idle_resident(root) or cleanup_pending(root):
+            return False
+        return (not state["attempts"]
+                or _service_cleanup_confirmed(root, state, state["attempts"][-1]))
 
 
 def bind_service_sessions(sessions, search_id, journal):
