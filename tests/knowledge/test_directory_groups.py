@@ -8,11 +8,7 @@ import pytest
 from tests.knowledge.test_lifecycle_inputs import commit, put
 from tests.knowledge.test_lifecycle_inputs import repo as repo
 from tools.knowledge.lifecycle_inputs import Tree
-from tools.knowledge.lifecycle_release import (
-    FROZEN_PINS,
-    MIXED_DIRECTORY_EXCEPTIONS,
-    validate_directory_groups,
-)
+from tools.knowledge.lifecycle_release import FROZEN_PINS, validate_directory_groups
 from tools.knowledge.plan_pins import plan
 
 ATOMS = "src/inferrsi/knowledge/atoms/"
@@ -75,7 +71,7 @@ def test_rolling_and_fully_frozen_directory_groups_are_valid(repo):
     head = commit()
 
     assert validate_directory_groups(Tree.load(head)) == {
-        "groups": 2, "rolling": 1, "frozen": 1, "exceptions": 0,
+        "groups": 2, "rolling": 1, "frozen": 1,
     }
 
 
@@ -115,7 +111,7 @@ def test_legacy_package_composition_is_not_a_directory_group(repo):
     head = commit()
 
     assert validate_directory_groups(Tree.load(head)) == {
-        "groups": 0, "rolling": 0, "frozen": 0, "exceptions": 0,
+        "groups": 0, "rolling": 0, "frozen": 0,
     }
 
 
@@ -125,46 +121,5 @@ def test_current_tree_directory_groups_and_pin_plan_are_clean(monkeypatch):
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     groups = validate_directory_groups(Tree.load(head))
     assert groups["frozen"] == 0
-    assert groups["exceptions"] == len(MIXED_DIRECTORY_EXCEPTIONS) == 1
-    assert groups["groups"] == groups["rolling"] + groups["exceptions"]
+    assert groups["groups"] == groups["rolling"]
     assert plan(head)["status"] == "empty"
-
-
-def test_only_permitted_mixed_directory_group_is_valid(repo):
-    path, frozen_refs = next(iter(MIXED_DIRECTORY_EXCEPTIONS.items()))
-    name = path.removeprefix(COMPOSITIONS).removesuffix(".json")
-    frozen = sorted(frozen_refs)
-    put(ATOMS + "rolling.json", atom("rolling"))
-    for index, ref in enumerate(frozen):
-        put(ATOMS + f"frozen-{index}.json", atom(
-            ref.removeprefix("checkout:"), authority="checkout",
-        ))
-    put(path, directory_composition(
-        name, {
-            "skill/SKILL.md": ("original", frozen[0]),
-            "skill/reference.md": ("reference", frozen[1]),
-            "skill/other.md": ("other", "package:rolling"),
-        },
-    ))
-    put(FROZEN_PINS, frozen_manifest(*frozen))
-    head = commit()
-    assert validate_directory_groups(Tree.load(head)) == {
-        "groups": 1, "rolling": 0, "frozen": 0, "exceptions": 1,
-    }
-
-
-def test_permitted_path_with_unlisted_frozen_member_fails(repo):
-    path, _frozen_refs = next(iter(MIXED_DIRECTORY_EXCEPTIONS.items()))
-    name = path.removeprefix(COMPOSITIONS).removesuffix(".json")
-    put(ATOMS + "rolling.json", atom("rolling"))
-    put(ATOMS + "frozen.json", atom("frozen"))
-    put(path, directory_composition(
-        name, {
-            "skill/SKILL.md": ("original", "package:rolling"),
-            "skill/reference.md": ("reference", "package:frozen"),
-        },
-    ))
-    put(FROZEN_PINS, frozen_manifest("package:frozen"))
-    head = commit()
-    with pytest.raises(ValueError, match="mixed frozen directory groups: .*performance-ceiling"):
-        validate_directory_groups(Tree.load(head))

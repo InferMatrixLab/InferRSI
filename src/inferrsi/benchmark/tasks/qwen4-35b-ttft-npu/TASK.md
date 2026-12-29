@@ -15,7 +15,10 @@ DeltaNet (GDN) linear-attention layers, 10 Qwen Sparse Attention (QSA / GBSA) la
 Position Learning Enhancement (PLE / Engram n-gram table with CPU offload), gated residual
 connections, and a 3-token native Multi-Token Prediction (MTP) head.
 
-`task.json` defines structured `hardware_profiles`:
+All hardware profiles in `task.json` explicitly disable prefix caching with
+`--no-enable-prefix-caching` for both baseline and candidate. The launcher rejects
+attempts to re-enable it through `--extra-serve-arg`. Keep `--enable-prompt-tokens-details`
+to verify the cache count on every request. The default limit is zero.
 
 - **`a2` (default; context ceiling `--max-model-len 524288`):** Ascend A2 series, TP2 x DP1
   with expert parallelism (`2` allocated NPUs), `Eco-Tech/Qwen4-35B-A3B-w4a8` (Apache-2.0
@@ -89,7 +92,7 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
      --warmups 1 \
      --target-prompt-tokens 131072 \
      --prompt-token-tolerance 512 \
-     --max-cached-prefix-tokens 64 \
+     --max-cached-prefix-tokens 0 \
      --min-improvement-pct <gain-gate> \
      --max-tpot-regression-pct <decode-tpot-gate> \
      --min-needle-recall 1.0
@@ -164,7 +167,7 @@ The task CLI mirrors `qwen3-tts-npu` and imports no device libraries at discover
    inside `result.json`. It calibrates each of the six `workload.jsonl` cases (English
    and Chinese; early, middle, and late Needle depths) to ~131,072 tokens using the real
    `Qwen4Tokenizer`, prepends a unique high-entropy `PREFIX_NONCE` at token position 0 of
-   every warmup and measured request so prefix caching cannot false-hit across requests,
+   every warmup and measured request to keep inputs distinct,
    measures TTFT with `time.perf_counter_ns()` from HTTP dispatch to the first non-empty
    SSE token delta, and requires `usage.prompt_tokens` and
    `usage.prompt_tokens_details.cached_tokens` (enabled by `--enable-prompt-tokens-details`

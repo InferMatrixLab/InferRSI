@@ -503,6 +503,7 @@ def test_rollback_clean_zero_scan_and_leaked_in_doubt_isolation(tmp_path, monkey
 def test_post_arm_gc_freeze_fails_closed_in_child_process():
     script = (
         "import gc, importlib, sys, tempfile\n"
+        "gc.unfreeze()\n"
         "from pathlib import Path\n"
         "from time import monotonic\n"
         "from inferrsi.box.kernel.journal import Journal\n"

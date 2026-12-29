@@ -67,6 +67,7 @@ def test_isolated_qwen4_ttft_entry_prepares_its_bundled_workload(distribution, t
     assert (prepared / "benchmark.py").is_file() and (prepared / "baseline.py").is_file()
     policy = json.loads((prepared / "policy.json").read_text(encoding="utf-8"))
     assert policy["profile"] == "a2" and policy["target_prompt_tokens"] == 131072
+    assert policy["max_cached_prefix_tokens"] == 0
 
 
 def test_isolated_qwen4_pd_decode_entry_prepares_its_bundled_workload(distribution, tmp_path):
