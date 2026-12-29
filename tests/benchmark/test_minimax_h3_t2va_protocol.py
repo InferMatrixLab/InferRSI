@@ -694,6 +694,34 @@ def test_replay_rejects_late_evidence_drift(measured, monkeypatch, changed):
     assert_inconclusive(assess(result))
 
 
+@pytest.mark.parametrize("name", [
+    "quality.json", "raw/50step_measure.json", "raw/8step_quality1.json",
+])
+@pytest.mark.parametrize("transient", [False, True])
+def test_replay_never_scores_a_late_document(measured, monkeypatch, name, transient):
+    make, evaluate, assess, _ = measured
+    candidate = make()
+    result = evaluate(candidate)
+    path = candidate.parent / "measurement" / name
+    content = path.read_bytes()
+    path.unlink()
+    probe, metrics = PROTOCOL.probe_mp4, PROTOCOL.quality_metrics
+
+    def restore(clip):
+        monkeypatch.setattr(PROTOCOL, "probe_mp4", probe)
+        path.write_bytes(content)
+        return probe(clip)
+
+    def compare(*args):
+        if transient:
+            path.unlink(missing_ok=True)
+        return metrics(*args)
+
+    monkeypatch.setattr(PROTOCOL, "probe_mp4", restore)
+    monkeypatch.setattr(PROTOCOL, "quality_metrics", compare)
+    assert_inconclusive(assess(result))
+
+
 def test_tampered_candidate_cannot_be_assessed(measured):
     make, evaluate, assess, _ = measured
     candidate = make(quality=quality_entry(psnr="inf"))

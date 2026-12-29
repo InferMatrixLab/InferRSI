@@ -653,7 +653,8 @@ def _request_failures(records, stage, digest, layout):
 
 def read_measurement(output, name, digest, layout=None, clips=None):
     """Only an explicit terminal bad response can justify a shortened sample."""
-    data = json.loads((output / "raw" / f"{name}_measure.json").read_bytes())
+    path = output / "raw" / f"{name}_measure.json"
+    data = json.loads(path.read_bytes()) if clips is None else clips.document(path)
     if not isinstance(data, dict) or data.get("scenario") != name:
         raise ValueError(f"Measurement evidence does not belong to scenario {name}")
     warmups, runs = data.get("warmups"), data.get("runs")
@@ -723,13 +724,32 @@ def quality_decision(thresholds, name, reference, records, metrics):
     return {**scores, "passed": not reasons, "reasons": reasons}
 
 
-class _CandidateMedia:
-    """Bind every response to a fixed path. Re-decode distinct bytes once per replay."""
+def _checked_file(path):
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+        raise ValueError("Missing or linked evidence")
+    return path
+
+
+class _CandidateEvidence:
+    """Read candidate JSON once before decoding media; never follow late arrivals."""
 
     def __init__(self, output, replay):
         self.root = output / "mp4"
+        paths = [output / "identity.json", *sorted((output / "raw").glob("*.json"))]
+        if (output / "quality.json").is_file():
+            paths.append(output / "quality.json")
+        self.documents = {_checked_file(path): path.read_bytes() for path in paths}
+        self.identity = self.document(output / "identity.json")
+        if not isinstance(self.identity, dict):
+            raise ValueError("Invalid source identity")
         self.digests = {}
-        self.decoded = {} if replay else None
+        self.replay = replay
+        self.decoded = {}
+
+    def document(self, path):
+        if path not in self.documents:
+            raise ValueError(f"Missing measurement evidence: {path.name}")
+        return json.loads(self.documents[path])
 
     def check(self, filename, record):
         path = self.root / filename
@@ -739,7 +759,7 @@ class _CandidateMedia:
         if digest != record.get("mp4_sha256"):
             raise ValueError("Candidate media digest mismatch")
         self.digests[filename] = digest
-        if self.decoded is not None and record["http_code"] == 200:
+        if self.replay and record["http_code"] == 200:
             if digest not in self.decoded:
                 self.decoded[digest] = probe_mp4(path)
             actual = self.decoded[digest]
@@ -757,7 +777,7 @@ def check_reference_video(source, reference, name):
 
 
 def _evaluate_quality(output, tier, reference, clips, reference_dir):
-    doc = json.loads((output / "quality.json").read_bytes())
+    doc = clips.document(output / "quality.json")
     policy = {"dataset": SPEC["quality"]["dataset"], "tier": tier,
               "thresholds": SPEC["quality"]["tiers"][tier]}
     if not isinstance(doc, dict) or any(doc.get(k) != v for k, v in policy.items()):
@@ -770,9 +790,9 @@ def _evaluate_quality(output, tier, reference, clips, reference_dir):
         records, paths = [], []
         for index in (1, 2):
             path = output / "raw" / f"{name}_quality{index}.json"
-            if not path.exists():
+            if path not in clips.documents:
                 continue
-            raw = json.loads(path.read_bytes())
+            raw = clips.document(path)
             runs = raw.get("runs") if isinstance(raw, dict) else None
             if (not isinstance(runs, list) or raw.get("scenario") != name or len(runs) != 1
                     or len(records) != index - 1 or not isinstance(runs[0], dict)):
@@ -837,12 +857,18 @@ def timing_gate(output, reference, clips=None):
 def evaluate(output, candidate, settings, *, replay=False):
     """Recompute the candidate result from retained measurement evidence."""
     output = Path(output)
-    candidate_sha, patch = verified_patch(output, candidate, expected=settings.get("snapshot"))
+    clips = _CandidateEvidence(output, replay)
+    return _evaluate(output, candidate, settings, clips)
+
+
+def _evaluate(output, candidate, settings, clips):
+    if "snapshot" in settings and settings["snapshot"] != clips.identity:
+        raise ValueError("Evaluated source identity changed")
+    candidate_sha, patch = verified_patch(output, candidate, expected=clips.identity)
     reference = Path(settings["reference"])
     reference_doc = reference_static(reference)
     reference_files = settings.get("reference_files")
     verify_reference(reference, reference_files)
-    clips = _CandidateMedia(output, replay)
     result = {"revision": reference_doc["build"]["commit"], "candidate_sha256": candidate_sha,
               "patch_sha256": hashlib.sha256(patch).hexdigest(),
               "reference_sha256": reference_files["reference.json"], "quality_passed": None,
@@ -854,7 +880,7 @@ def evaluate(output, candidate, settings, *, replay=False):
         result.update(target_speedup=target, target_met=False)
     if not result["reason"]:
         quality = _evaluate_quality(output, settings["tier"], reference_doc, clips,
-                                    reference if replay else None)
+                                    reference if clips.replay else None)
         result.update(quality=quality, quality_passed=quality["passed"])
         rejected = sorted(n for n, item in quality["scenarios"].items() if not item["passed"])
         if rejected:
@@ -896,20 +922,6 @@ def _reproduce_static_failure(candidate, settings):
     return None
 
 
-def _evidence_digest(path):
-    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
-        raise ValueError("Missing or linked replay evidence")
-    return sha_file(path)
-
-
-def _replay_documents(output):
-    # Pin small inputs before FFmpeg runs. Media and patch digests come from evaluate.
-    paths = [output / "identity.json", *sorted((output / "raw").glob("*.json"))]
-    if (output / "quality.json").is_file():
-        paths.append(output / "quality.json")
-    return {path.relative_to(output).as_posix(): _evidence_digest(path) for path in paths}
-
-
 def assess(directory, settings, execution):
     output = Path(directory) / "measurement"
     result_path = output / "result.json"
@@ -948,19 +960,21 @@ def assess(directory, settings, execution):
             or (execution.get("status"), execution.get("returncode")) != expected_exit):
         return inconclusive("incomplete_execution_or_task")
     try:
-        files = _replay_documents(output)
-        data = evaluate(output, candidate, settings, replay=True)
+        clips = _CandidateEvidence(output, replay=True)
+        data = _evaluate(output, candidate, settings, clips)
         if recorded != data:
             return inconclusive("result_evidence_mismatch")
 
         # Recheck the inputs after media replay, not just when the clips were first read.
         verify_reference(Path(settings["reference"]), settings["reference_files"])
+        files = {path.relative_to(output).as_posix(): hashlib.sha256(raw).hexdigest()
+                 for path, raw in clips.documents.items()}
         files.update({"mp4/" + name: digest for name, digest in data["media_sha256"].items()})
         files["result.json"] = evidence["measurement/result.json"]
         files["engine.patch"] = data["patch_sha256"]
-        if any(_evidence_digest(output / name) != digest for name, digest in files.items()):
+        if any(sha_file(_checked_file(output / name)) != digest for name, digest in files.items()):
             return inconclusive("invalid_retained_evidence")
-        identity = verify_snapshot(output, candidate, expected=settings.get("snapshot"))
+        identity = verify_snapshot(output, candidate, expected=clips.identity)
         if identity["candidate.py"] != data["candidate_sha256"]:
             return inconclusive("invalid_retained_evidence")
         files.update({"snapshot/" + name: digest for name, digest in identity.items()})
