@@ -1,10 +1,10 @@
-"""Single-device batch replay shared by CPU screening estimators."""
+"""Batch replay shared by CPU screening estimators."""
 
 from ...records import service_io as io
 
 
 def window_ms(window, table, batches, *, timeline=None):
-    """Advance a single virtual device through one equal-work request window."""
+    """Advance one virtual clock by the duration of each batch in the window."""
     remaining = dict(enumerate(window["requests"]))
     if any(
         type(r["length"]) is not int

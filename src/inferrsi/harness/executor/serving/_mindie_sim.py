@@ -3,6 +3,7 @@
 import json
 import sys
 import time
+from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 
@@ -21,10 +22,33 @@ def _dtype(value, default=None):
     return {"float32": "fp32", "float16": "fp16", "bfloat16": "bf16"}.get(name, name)
 
 
+def parallelism(config):
+    """Resolve one service. Expert parallelism shares the TP × DP ranks."""
+    profile = config.get("hardware_profile", {})
+    parallel = profile.get("parallelism", {})
+    if ("prefill" in profile or "decode" in profile or parallel.get("pp", 1) != 1
+            or config.get("pipeline_parallel_size", 1) != 1):
+        return None
+    result = {}
+    for key, field, default in (
+        ("tp", "tensor_parallel_size", 1), ("dp", "data_parallel_size", 1),
+        ("expert_parallel", "enable_expert_parallel", False),
+    ):
+        value = parallel.get(key, config.get(field, default))
+        if (type(value) is not type(default) or (key != "expert_parallel" and value < 1)
+                or type(config.get(field, value)) is not type(value)
+                or config.get(field, value) != value):
+            return None
+        result[key] = value
+    devices = profile.get("devices", result["tp"] * result["dp"])
+    if type(devices) is not int or devices != result["tp"] * result["dp"]:
+        return None
+    return result
+
+
 def _deployment(conditions, identity):
     config = conditions["effective_config"]
     profile = config.get("hardware_profile", {})
-    parallel = profile.get("parallelism", {})
     runtime = conditions["runtime"].casefold()
     model = profile.get("model", conditions["model"]).rsplit("/", 1)[-1].casefold()
     precision = _dtype(conditions["precision"])
@@ -48,10 +72,8 @@ def _deployment(conditions, identity):
     if (runtime not in {"cann", "ascend", "npu", "mindie", "vllm-ascend", "vllm_ascend"}
             or identity["model"].casefold() != model or config.get("soc") != identity["sku"]
             or type(config.get("engram_cpu_offload", False)) is not bool
-            or parallel.get("tp", 1) != identity["tp"]
-            or parallel.get("dp", 1) != 1 or parallel.get("pp", 1) != 1
-            or profile.get("devices", identity["tp"]) != identity["tp"]
-            or parallel.get("expert_parallel")):
+            or parallelism(config) != {"tp": identity["tp"], "dp": identity.get("dp", 1),
+                                       "expert_parallel": identity.get("expert_parallel", False)}):
         return None
     return method, precision, kv
 
@@ -67,24 +89,26 @@ def resolve(sim, identity):
     if not deployment:
         raise ValueError("Unsupported MindIE deployment")
     method, dtype, kv = deployment
-    tp = identity["tp"]
+    tp, dp = identity["tp"], identity.get("dp", 1)
+    devices = tp * dp
+    ep = devices if identity.get("expert_parallel") else 1
     env = sim.RuntimeEnv(cann_version=config["cann"]) if config.get("cann") else sim.RuntimeEnv()
     options = dict(quant=method, kv_cache_dtype=kv)
     if "engram_cpu_offload" in config:
         options["engram_cpu_offload"] = config["engram_cpu_offload"]
     spec = sim.SimulationSpec(
         model=identity["model"], admission_tier="structural_probe", env=env,
-        hardware=sim.HardwareTarget(sku=identity["sku"], num_devices=tp),
-        parallel=sim.ParallelSpec(tp=tp, dp=1, pp=1),
+        hardware=sim.HardwareTarget(sku=identity["sku"], num_devices=devices),
+        parallel=sim.ParallelSpec(tp=tp, dp=dp, ep=ep, pp=1),
         opt=sim.OptimizationSpec(**options),
     )
     scenario = sim.resolve_scenario(spec)
     quant = scenario.quant
     weight = _A8_WEIGHTS.get(method, dtype)
     if (scenario.model_spec.name.casefold() != identity["model"].casefold()
-            or scenario.hardware.sku != identity["sku"] or scenario.hardware.num_devices != tp
-            or scenario.parallel.tp != tp or scenario.parallel.world_size != tp
-            or scenario.parallel.dp != 1 or scenario.parallel.pp != 1
+            or scenario.hardware.sku != identity["sku"] or scenario.hardware.num_devices != devices
+            or scenario.parallel.tp != tp or scenario.parallel.world_size != devices
+            or scenario.parallel.dp != dp or scenario.parallel.ep != ep or scenario.parallel.pp != 1
             or quant.quant_method != method or quant.weight_dtype != weight
             or quant.activation_dtype != dtype or quant.kv_cache_dtype != kv
             or (method in _A8_WEIGHTS and (quant.quant_activation_dtype != "int8"
@@ -116,7 +140,16 @@ def predict(case):
                                         context_lens=lengths, kv_hit_tokens=prefix)
         else:
             raise ValueError("Expected prefill or decode")
-        step = sim.predict(sim.resolve_step(scenario, request))
+        resolved = sim.resolve_step(scenario, request)
+        dp = scenario.parallel.dp
+        if dp > 1:
+            # Implicit SDK views repeat the batch on every replica.
+            request = replace(request, request_views=resolved.request_views)
+            resolved = sim.resolve_step(scenario, request)
+            expected = tuple((rank, request.request_views[rank::dp]) for rank in range(dp))
+            if resolved.requests_by_replica != expected:
+                raise ValueError("MindIE changed the global batch placement")
+        step = sim.predict(resolved)
         yield {"phase": shape["phase"], "lengths": list(lengths), "prefix": prefix,
                "ms": step.span_ms, "bottleneck": step.dominant_bottleneck,
                "calibration": step.calibration.status}

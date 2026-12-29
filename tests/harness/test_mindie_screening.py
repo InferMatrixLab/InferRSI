@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -88,6 +89,126 @@ def test_reuse_only_matching_costs(task, monkeypatch, changed):
     assert seen == [[extra]]
 
 
+@pytest.mark.parametrize("tp,dp,expert", [
+    (2, 1, False), (1, 2, False), (2, 2, False), (2, 1, True), (1, 2, True), (2, 2, True),
+])
+def test_parallel_s1_uses_the_frozen_deployment(task, tmp_path, tp, dp, expert):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    config = settings["conditions"]["effective_config"]
+    parallel = {"tp": tp, "dp": dp, "expert_parallel": expert}
+    config["hardware_profile"] = {"devices": tp * dp, "parallelism": parallel}
+    case.update(tp=tp)
+    policy = settings["mindie_screening"] = prepare.prepare(settings, case)
+    _plan.validate_mindie(settings)
+    identity = policy["identity"]
+    assert parallel.items() <= identity.items()
+    ep = tp * dp if expert else 1
+    sim = Mock()
+    scenario = sim.resolve_scenario.return_value
+    scenario.model_spec.name = identity["model"]
+    scenario.hardware = SimpleNamespace(sku=identity["sku"], num_devices=tp * dp)
+    scenario.parallel = SimpleNamespace(tp=tp, dp=dp, ep=ep, pp=1, world_size=tp * dp)
+    scenario.spec.env.cann_version = config["cann"]
+    scenario.quant = SimpleNamespace(quant_method="bf16", weight_dtype="bf16",
+                                     activation_dtype="bf16", kv_cache_dtype="bf16")
+    assert _mindie_sim.resolve(sim, identity) is scenario
+    sim.HardwareTarget.assert_called_once_with(sku=identity["sku"], num_devices=tp * dp)
+    sim.ParallelSpec.assert_called_once_with(tp=tp, dp=dp, ep=ep, pp=1)
+    for obj, field in [(scenario.hardware, "num_devices"), (scenario.parallel, "world_size"),
+                       (scenario.parallel, "tp"), (scenario.parallel, "dp"),
+                       (scenario.parallel, "ep")]:
+        value = getattr(obj, field)
+        setattr(obj, field, value + 1)
+        with pytest.raises(ValueError, match="different deployment"):
+            _mindie_sim.resolve(sim, identity)
+        setattr(obj, field, value)
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"])
+    assert read(tmp_path, "s1")["s1"]["step"] == policy["table"][0]
+    with pytest.raises(ValueError, match="single-device"):
+        prepare.prepare(settings, case, report={})
+    policy.update(short_measurement=True, hotspot={})
+    with pytest.raises(ValueError, match="Incompatible"):
+        _plan.validate_mindie(settings)
+
+
+def test_parallel_cache_and_legacy_dp(task):
+    plan, _, policy, case = task
+    settings = plan["evaluation_settings"]
+    policy["identity"].pop("dp", None)
+    policy["identity"].pop("expert_parallel", None)
+    case.pop("history")
+    assert prepare.prepare(settings, case, cached=policy)["table"] == policy["table"]
+    settings["conditions"]["effective_config"]["data_parallel_size"] = 2
+    result = prepare.prepare(settings, dict(case, dp=2), cached=policy)
+    assert not result["table"] and result["deferred"]["steps"] == case["steps"]
+    assert _mindie_sim.compatible(settings["conditions"], result["identity"])
+    assert not _mindie_sim.compatible(settings["conditions"], policy["identity"])
+    config = settings["conditions"]["effective_config"]
+    config["enable_expert_parallel"] = True
+    assert not _mindie_sim.compatible(settings["conditions"], result["identity"])
+    updated = prepare.prepare(settings, case, cached=dict(result, table=policy["table"]))
+    assert updated["identity"]["expert_parallel"] and not updated["table"]
+
+
+@pytest.mark.parametrize("change", [
+    {"hardware_profile": {"devices": 3, "parallelism": {"tp": 2}}},
+    {"hardware_profile": {"parallelism": {"pp": 2}}},
+    {"hardware_profile": {"prefill": {}, "decode": {}}},
+    {"hardware_profile": {"parallelism": {"dp": 2}}, "data_parallel_size": 1},
+    {"hardware_profile": {"parallelism": {"expert_parallel": True}},
+     "enable_expert_parallel": False},
+    {"enable_expert_parallel": 1},
+])
+def test_invalid_parallel_deployment_is_not_simulated(task, change):
+    plan, _, policy, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["effective_config"].update(change)
+    assert not _mindie_sim.compatible(settings["conditions"], policy["identity"])
+    with pytest.raises(ValueError, match="parallel"):
+        prepare.prepare(settings, case)
+
+
+@pytest.mark.parametrize("phase", ["prefill", "decode"])
+@pytest.mark.parametrize("lengths", [(128, 96, 64), (128,)])
+def test_dp_predicts_one_global_batch(monkeypatch, phase, lengths):
+    @dataclass
+    class Request:
+        request_views: tuple = ()
+
+    sim = Mock()
+    sim.PrefillRequest.return_value = sim.DecodeRequest.return_value = Request()
+    distributed = SimpleNamespace(requests_by_replica=((0, lengths[::2]), (1, lengths[1::2])))
+    implicit = SimpleNamespace(request_views=lengths,
+                               requests_by_replica=((0, lengths), (1, lengths)))
+    sim.resolve_step.side_effect = [implicit, distributed, implicit, implicit]
+    sim.predict.return_value.span_ms = 7
+    scenario = SimpleNamespace(parallel=SimpleNamespace(dp=2))
+    monkeypatch.setitem(sys.modules, "mindie_agent", SimpleNamespace(sim=sim))
+    monkeypatch.setattr(_mindie_sim, "resolve", lambda *_: scenario)
+    monkeypatch.setattr(_mindie_sim, "version", lambda _: "fixture")
+    job = {"identity": {"version": "fixture"},
+           "steps": [{"phase": phase, "lengths": list(lengths), "prefix": 4}]}
+    row, = _mindie_sim.predict(job)
+    assert row["ms"] == 7 and row["lengths"] == list(lengths) and row["prefix"] == 4
+    sim.resolve_step.assert_called_with(scenario, Request(lengths))
+    sim.predict.assert_called_once_with(distributed)
+    with pytest.raises(ValueError, match="batch placement"):
+        list(_mindie_sim.predict(job))
+    sim.predict.assert_called_once()
+
+
+@pytest.mark.parametrize("dp", [True, 0, -1, 1.5])
+def test_invalid_dp_never_reaches_sdk(task, dp):
+    plan, _, policy, case = task
+    settings = plan["evaluation_settings"]
+    with pytest.raises(ValueError, match="parallel"):
+        prepare.prepare(settings, dict(case, dp=dp))
+    policy["identity"]["dp"] = dp
+    with pytest.raises(ValueError, match="Invalid MindIE"):
+        _plan.validate_mindie(settings)
+
+
 def test_profiler_requires_a_unique_compatible_capture(task):
     plan, _, _, case = task
     settings = plan["evaluation_settings"]
@@ -128,8 +249,16 @@ def test_profiler_requires_a_unique_compatible_capture(task):
         prepare.prepare(settings, case, report=report)
 
 
-def test_cpu_replay_and_recovery(task, tmp_path):
-    plan, pending, _, _ = task
+@pytest.mark.parametrize("parallel", [False, True])
+def test_cpu_replay_and_recovery(task, tmp_path, parallel):
+    plan, pending, _, case = task
+    if parallel:
+        settings = plan["evaluation_settings"]
+        settings["conditions"]["effective_config"].update(
+            tensor_parallel_size=2, data_parallel_size=2, enable_expert_parallel=True,
+        )
+        del case["tp"]
+        settings["mindie_screening"] = prepare.prepare(settings, case)
     screening.begin(tmp_path, plan, pending, ["R2_scheduler"])
     result = read(tmp_path, "s1")["s1"]
     if result.get("reason") == "cpu_isolation_unavailable":
@@ -417,7 +546,7 @@ def test_quantized_deployment(task, recipe, method, weight, kv):
     scenario = sim.resolve_scenario.return_value
     scenario.hardware = SimpleNamespace(sku=identity["sku"], num_devices=1)
     scenario.model_spec.name = identity["model"]
-    scenario.parallel = SimpleNamespace(tp=1, world_size=1, dp=1, pp=1)
+    scenario.parallel = SimpleNamespace(tp=1, world_size=1, dp=1, ep=1, pp=1)
     scenario.spec.env.cann_version = "9.2.1"
     scenario.spec.opt.engram_cpu_offload = True
     scenario.quant = SimpleNamespace(quant_method=method, weight_dtype=weight,
@@ -468,7 +597,7 @@ def test_resolved_precision_must_match_the_requested_deployment(task):
     sim.resolve_scenario.return_value = SimpleNamespace(
         hardware=SimpleNamespace(sku="Ascend910_9362", num_devices=1),
         model_spec=SimpleNamespace(name="example"),
-        parallel=SimpleNamespace(tp=1, world_size=1, dp=1, pp=1),
+        parallel=SimpleNamespace(tp=1, world_size=1, dp=1, ep=1, pp=1),
         quant=SimpleNamespace(quant_method="bf16", weight_dtype="bf16",
                               activation_dtype="bf16", kv_cache_dtype="bf16"),
     )
