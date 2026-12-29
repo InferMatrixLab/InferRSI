@@ -94,11 +94,17 @@ def h3_final_status(session_state, best_kind, outcome_kind, assessment):
                 and assessment.get("score") == 1.0 and assessment.get("eligible") is False
                 and target is not True and verdict in ("PASS", "FAIL")):
             return "baseline_retained"
-        if (best_kind == "candidate" and assessment.get("eligible") is True
-                and (assessment.get("speedup") or 0) > 1):
-            if target is False and verdict == "FAIL":
-                return "target_not_reached"
-            if verdict == "PASS" and target is not False and outcome_kind == "improved":
+        score, speedup = assessment.get("score"), assessment.get("speedup")
+        if (best_kind == "candidate" and finite_number(score) and finite_number(speedup)
+                and score == speedup):
+            eligible = assessment.get("eligible")
+            if target is False and verdict == "FAIL" and outcome_kind == "undetermined":
+                if score == 1.0 and eligible is False:
+                    return "no_improvement"
+                if score > 1 and eligible is True:
+                    return "target_not_reached"
+            if (score > 1 and eligible is True and verdict == "PASS"
+                    and target is not False and outcome_kind == "improved"):
                 return "improved"
     return "FAIL" if verdict == "FAIL" else "INCONCLUSIVE"
 

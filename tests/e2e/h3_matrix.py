@@ -307,6 +307,21 @@ def check_inputs(root, spec):
         raise ValueError("Frozen inputs changed")
 
 
+def verify_scored_inventory(snapshot, scenarios, media, evidence):
+    # The task may stop early on a terminal bad response, never on a scored attempt.
+    policy = load(snapshot.path("frozen/task.json"))["measurement"]
+    for scene in scenarios:
+        for phase in ("warmup", "run"):
+            for index in range(1, policy[phase + "s"] + 1):
+                if not media.get(f"measure_{scene}_{phase}{index}.mp4"):
+                    raise ValueError("Missing H3 measurement clip")
+        for repeat in (1, 2):
+            if not media.get(f"quality{repeat}_{scene}_run1.mp4") or not evidence.get(
+                f"measurement/raw/{scene}_quality{repeat}.json"
+            ):
+                raise ValueError("Missing H3 quality repeat")
+
+
 def check_record(snapshot, spec, record, session, number=None):
     # Delivery checks the bytes. Require the H3 inventory and the original execution binding,
     # including for a rejected round whose assessment has no usable speedup.
@@ -370,9 +385,11 @@ def check_record(snapshot, spec, record, session, number=None):
         )
     ):
         raise ValueError("Incomplete H3 evidence")
+    if not rejected:
+        verify_scored_inventory(snapshot, spec["medians_s"], result["media_sha256"], evidence)
 
 
-def profile_id(directory, spec, number, retained, recorded):
+def profile_id(directory, spec, number, retained, recorded, measurement):
     # Diagnostic loss is not a loss of independently measured performance.
     work = directory / "workspace" / f"profile-{number}"
     receipt = work / "capture/execution.json"
@@ -382,7 +399,10 @@ def profile_id(directory, spec, number, retained, recorded):
     try:
         (path,) = (directory / "artifacts").glob(f"*_round-profile-{number}.json")
         data = load(path)
-        if recorded and data["evidence_id"] == recorded and data == benchmark_profile.h3_profile(
+        if not recorded or data["evidence_id"] != recorded:
+            return None
+        consumed = decode(measurement)["profile"]
+        if consumed == data == benchmark_profile.h3_profile(
             work, number, retained, spec["reference_sha256"]
         ):
             return recorded
@@ -414,6 +434,7 @@ def knowledge(snapshot, record, number):
 
 def collect_rounds(directory, session, snapshot, state, result, spec, cached):
     rounds = state["rounds"]
+    diagnoses = {d["id"]: d["measurement_summary"] for d in state.get("diagnoses", [])}
     profiles, reads, citations, attempts = [], [], [], []
     retained = spec["baseline_sha256"]
     first = None
@@ -428,7 +449,8 @@ def collect_rounds(directory, session, snapshot, state, result, spec, cached):
         read, cited = knowledge(snapshot, record, number)
         reads.append(read)
         citations.append(cited)
-        pid = profile_id(directory, spec, number, retained, attempt.get("profile_id"))
+        pid = profile_id(directory, spec, number, retained, attempt.get("profile_id"),
+                         diagnoses.get(record.get("diagnosis_id")))
         profiles.append(pid)
         attempts.append({**attempt, "profile_id": pid})
         if attempt["selected"]:
@@ -694,14 +716,17 @@ def collect_result(root, spec, arm):
         return row
 
 
-def reread(root):
+def reread(root, *, bound=None, attempted=None):
+    """Rebuild every attempted row, including on a failed launch. Never rerun a trial."""
     root = output_path(root)
-    if not any((root / name).is_file() for name in ("plan.json", "bound.json")):
+    if bound is None and not any((root / name).is_file() for name in ("plan.json", "bound.json")):
         raise ValueError("Expected an existing H3 matrix directory")
     expected = None
     try:
         frozen = load(root / "plan.json")
         spec = load(root / "bound.json")
+        if bound is not None and spec != bound:
+            raise ValueError("Matrix binding changed during execution")
         arms = frozen["arms"]
         expected = plan(
             argparse.Namespace(
@@ -718,19 +743,20 @@ def reread(root):
         if not expected.items() <= frozen.items():
             raise ValueError("Invalid matrix layout or plan")
         check_inputs(root, spec)
+        rows = [collect_result(root, spec, a) for a in arms[:attempted]]
+        # Reading all earlier sessions can be slow. Never publish against a changed reference.
+        check_inputs(root, spec)
     except INVALID:
         # Never copy arm IDs or success flags from damaged documents into a new report.
         spec = {
             "arms": [],
             "requested_effort": None,
             "target_speedup": None,
-            **(expected or {}),
+            **(bound or expected or {}),
             "reference_seconds": None,
             "medians_s": None,
         }
-        rows = [incomplete(a, "frozen_inputs_unverified") for a in spec["arms"]]
-    else:
-        rows = [collect_result(root, spec, a) for a in arms]
+        rows = [incomplete(a, "frozen_inputs_unverified") for a in spec["arms"][:attempted]]
     report(root, spec, rows)
     return bool(rows) and all(r["complete"] for r in rows)
 
@@ -802,31 +828,24 @@ def run(args, spec):
     run_trial(cmd, root / "prepare", args.evaluation_timeout, env)
     spec = bind(root, spec)
     atomic_write_json(root / "bound.json", spec)
-    rows = []
     seconds = args.arm_minutes * 60 + ARM_CLEANUP_S
     command = (sys.executable, "-B", "-m", "pytest", "-o", "addopts=", "-p", "no:cacheprovider",
                "-qs", str(HERE / "test_benchmark_optimization.py"))
-    for index, arm in enumerate(spec["arms"]):
-        check_inputs(root, spec)
-        if args.deadline - time.time() < seconds * (len(spec["arms"]) - index):
-            raise TimeoutError("Insufficient time for complete remaining arms")
-        step = arm["id"]
-        arm_env = dict(env, BENCHMARK_TASK=TASK, BENCHMARK_MODE=arm["mode"],
-                       H3_RUN_DIR=str(root / step), **providers[step])
-        try:
-            run_trial(command, root / (step + "-execution"), seconds, arm_env,
-                      rates=spec.get("rates", {}).get(arm["requested_model"]))
-        except (KeyboardInterrupt, RuntimeError, OSError, ValueError):
-            report(root, spec, [*rows, collect_result(root, spec, arm)])
-            raise
+    attempted = 0
+    for arm in spec["arms"]:
         try:
             check_inputs(root, spec)
-        except INVALID:
-            report(root, spec, [incomplete(a, "frozen_inputs_unverified") for a in spec["arms"]])
-            raise
-        rows.append(collect_result(root, spec, arm))
-        report(root, spec, rows)
-        if not rows[-1]["complete"]:
+            if args.deadline - time.time() < seconds * (len(spec["arms"]) - attempted):
+                raise TimeoutError("Insufficient time for complete remaining arms")
+            step = arm["id"]
+            arm_env = dict(env, BENCHMARK_TASK=TASK, BENCHMARK_MODE=arm["mode"],
+                           H3_RUN_DIR=str(root / step), **providers[step])
+            attempted += 1
+            run_trial(command, root / (step + "-execution"), seconds, arm_env,
+                      rates=spec.get("rates", {}).get(arm["requested_model"]))
+        finally:
+            complete = reread(root, bound=spec, attempted=attempted)
+        if not complete:
             raise RuntimeError("Arm stopped; check retained evidence before any recovery")
 
 

@@ -133,10 +133,16 @@ def test_h3_arms_use_identical_evidence_and_stop_safely(tmp_path, monkeypatch, s
     monkeypatch.setattr(driver, "_check_sandbox", lambda *args: None)
     monkeypatch.setattr(driver, "profile_retained", profile)
     monkeypatch.setattr(driver, "ask", ask)
+    # Identical search observations need not reproduce in the independent final.
+    tie = {**result, "eligible": False, "speedup": 1.0, "score": 1.0, "gate_ratio": 1.0,
+           "scenarios": {name: {"baseline_s": seconds, "median_s": seconds,
+                                "samples_s": [seconds] * 3, "ratio": 1.0, "over_cap": 1.0}
+                         for name, seconds in baseline["e2e"].items()}}
     monkeypatch.setattr(driver, "read_session_records",
-                        lambda _: ({}, {"final": {"assessment": result}}, {}))
+                        lambda _: ({}, {"final": {"assessment": final}}, {}))
     monkeypatch.setattr(subprocess, "run", execute)
-    for mode in ("direct", "rsi"):
+    for mode, final, expected in (("direct", result, "target_not_reached"),
+                                  ("rsi", tie, "no_improvement")):
         run = tmp_path / mode
         environment.update(BENCHMARK_MODE=mode, H3_RUN_DIR=str(run))
         candidate = tmp_path / f"{mode}.py"
@@ -169,7 +175,7 @@ def test_h3_arms_use_identical_evidence_and_stop_safely(tmp_path, monkeypatch, s
             }
         assert calls.count("round") == (1 if stop == "signal" else 2)
         assert calls.count("final") == (stop is None) and "recover" not in calls
-        assert report["status"] == ("INCONCLUSIVE" if stop else "target_not_reached")
+        assert report["status"] == ("INCONCLUSIVE" if stop else expected)
         if stop in ("pending", "missing"):
             assert report["pending"] is (True if stop == "pending" else None)
             assert "export" not in calls

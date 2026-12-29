@@ -120,6 +120,7 @@ python3 -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' < "$work/
 | 自动对照结果 | 含义与下一步 |
 | --- | --- |
 | `improved` / `target_not_reached` | 独立终测有提升，前者达标，后者未达标。搜索时未达标的有效提升仍可晋级。 |
+| `no_improvement` | 搜索选中的候选在独立终测中与基线持平（1.0×）。保留成绩并继续下一组，不算组间收益。 |
 | `baseline_retained` / `final_rejected` | 留用基线或终测明确拒绝；保留记录并继续下一组，不算组间收益。 |
 | `INCONCLUSIVE` | 证据不足，该轮占一次尝试，自动对照停止。先核对调度器、进程和 `session status`，不要盲目重投。 |
 

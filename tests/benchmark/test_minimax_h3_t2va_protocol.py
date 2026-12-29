@@ -316,9 +316,10 @@ def measured(engine, bench, monkeypatch):
         return dict(record, mp4_sha256=sha(path))
 
     def fake_probe(path):
-        if path.parent == reference / "reference":
-            return run_record(1., path.name.split("_")[0])["mp4"]
-        return json.loads(path.read_bytes())
+        data = path.read_bytes()
+        if data.startswith(b"fake-reference-"):
+            return run_record(1., data.removeprefix(b"fake-reference-").decode())["mp4"]
+        return json.loads(data)
 
     monkeypatch.setattr(PROTOCOL, "probe_mp4", fake_probe)
 
@@ -423,7 +424,8 @@ def test_observed_terminal_error_still_rejects_candidate(measured, stage, index,
     ]
 
 
-def test_real_media_replay(engine, bench, monkeypatch):
+@pytest.fixture
+def real_replay(engine, bench, monkeypatch):
     if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
         pytest.skip("requires FFmpeg and ffprobe")
     root, repo, _, task, model, reference = engine
@@ -479,6 +481,11 @@ def test_real_media_replay(engine, bench, monkeypatch):
             task, sha(task / "optimization.py"), "assess", directory=root, settings=settings,
             execution={"status": "completed", "returncode": 0})
 
+    return output, clip, settings, quality, result, replay
+
+
+def test_real_media_replay(real_replay):
+    output, clip, _, quality, result, replay = real_replay
     accepted = replay()
     assert accepted["eligible"] and accepted["score"] == pytest.approx((10 * 20) ** 0.5)
     target = output / "mp4/quality2_50step_run1.mp4"
@@ -504,22 +511,53 @@ def test_real_media_replay(engine, bench, monkeypatch):
     write_json(output / "quality.json", quality)
     write_json(output / "result.json", result)
     assert replay()["eligible"]
-    raw = output / "raw/50step_quality2.json"
-    second = json.loads(raw.read_bytes())
-    repeat = output / "mp4/quality2_50step_run1.mp4"
-    # Even matching file digests cannot stand in for decoded PCM or repeat fidelity.
-    for video, audio in (("testsrc2=s=64x36:r=24:d=0.25", "sine=f=880:d=0.25"),
-                         ("color=blue:s=64x36:r=24:d=0.25", "sine=d=0.25")):
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", video,
-                        "-f", "lavfi", "-i", audio, "-c:v", "mpeg4", "-c:a", "aac", str(repeat)],
-                       check=True, timeout=30)
-        changed = bench.probe_mp4(repeat)
-        assert changed["layout"] == media["layout"] and sha(repeat) != sha(clip)
-        assert (changed["audio_sha256"] != media["audio_sha256"]) == ("880" in audio)
-        result["media_sha256"][repeat.name] = second["runs"][0]["mp4_sha256"] = sha(repeat)
+
+
+@pytest.mark.parametrize("side", ["candidate", "reference"])
+@pytest.mark.parametrize("operation", ["probe_mp4", "quality_metrics"])
+def test_replay_pins_media_during_ffmpeg(real_replay, monkeypatch, side, operation):
+    output, clip, settings, quality, result, replay = real_replay
+    execution = {"status": "completed", "returncode": 0}
+    assert PROTOCOL.assess(output.parent, settings, execution)["eligible"]
+    reference = Path(settings["reference"])
+    rel = quality["scenarios"]["50step"]["reference_video"]
+    target = output / "mp4/quality2_50step_run1.mp4" if side == "candidate" else reference / rel
+    # Keep the layout but change only PCM for decode, or only pixels for comparison.
+    decode = operation == "probe_mp4"
+    video = "testsrc2=s=64x36:r=24:d=0.25" if decode else "color=blue:s=64x36:r=24:d=0.25"
+    audio = "sine=f=880:d=0.25" if decode else "sine=d=0.25"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", video,
+                    "-f", "lavfi", "-i", audio, "-c:v", "mpeg4", "-c:a", "aac", str(target)],
+                   check=True, timeout=30)
+    changed = PROTOCOL.probe_mp4(target)
+    media = PROTOCOL.probe_mp4(clip)
+    assert changed["layout"] == media["layout"] and sha(target) != sha(clip)
+    assert (changed["audio_sha256"] != media["audio_sha256"]) == decode
+    if side == "candidate":
+        raw = output / "raw/50step_quality2.json"
+        second = json.loads(raw.read_bytes())
+        result["media_sha256"][target.name] = second["runs"][0]["mp4_sha256"] = sha(target)
         write_json(raw, second)
         write_json(output / "result.json", result)
-        assert_inconclusive(replay())
+    else:
+        settings["reference_files"][rel] = sha(target)
+    assert_inconclusive(replay())
+
+    # Show the good clip only while FFmpeg runs, restoring the bad bytes before the final hash.
+    retained, run = target.read_bytes(), getattr(PROTOCOL, operation)
+    inputs = set()
+
+    def swap(*paths):
+        inputs.update(paths)
+        shutil.copyfile(clip, target)
+        try:
+            return run(*paths)
+        finally:
+            target.write_bytes(retained)
+
+    monkeypatch.setattr(PROTOCOL, operation, swap)
+    assert_inconclusive(PROTOCOL.assess(output.parent, settings, execution))
+    assert inputs and not any(path.exists() for path in inputs)
 
 
 @pytest.mark.parametrize("time50,target,met", [
@@ -810,10 +848,13 @@ def cli_service(engine, bench, monkeypatch):
     monkeypatch.setattr(bench, "start_server", start)
     monkeypatch.setattr(bench, "stop_server", lambda proc: None)
     monkeypatch.setattr(bench, "run_request", fake_request)
-    monkeypatch.setattr(PROTOCOL, "ffmpeg_metric",
-                        lambda reference, candidate, filter_name, pattern: (
-                            "inf" if filter_name == "psnr" and "quality2" in str(candidate)
-                            else (0.995 if filter_name == "ssim" else 45.0)))
+
+    def fake_metric(reference, candidate, filter_name, pattern):
+        if filter_name == "ssim":
+            return 0.995
+        return "inf" if reference == candidate or candidate.name.startswith("quality2_") else 45.
+
+    monkeypatch.setattr(PROTOCOL, "ffmpeg_metric", fake_metric)
     return start, times
 
 

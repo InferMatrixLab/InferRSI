@@ -5,8 +5,9 @@ import subprocess
 import sys
 import time
 from argparse import Namespace
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import benchmark_profile
 import h3_matrix as matrix
@@ -169,10 +170,14 @@ def test_h3_profile_is_bound_not_a_score_and_never_retried(tmp_path, monkeypatch
         matrix.digest(retained),
         summary["evidence_id"],
     )
-    assert matrix.profile_id(*expected) == summary["evidence_id"]
+    evidence = json.dumps({"profile": summary})
+    assert matrix.profile_id(*expected, evidence) == summary["evidence_id"]
+    # An export from the other arm can have the same retained baseline and profile ID.
+    mismatch = json.dumps({"profile": {**summary, "kernels": []}})
+    assert matrix.profile_id(*expected, mismatch) is None
     (db,) = (tmp_path / "one/workspace/profile-5/traces/PROF_0").glob("*.db")
     db.write_bytes(b"lost rank")
-    assert matrix.profile_id(*expected) is None and len(calls) == 5
+    assert matrix.profile_id(*expected, evidence) is None and len(calls) == 5
 
 
 def save(path, data):
@@ -180,13 +185,7 @@ def save(path, data):
     path.write_text(json.dumps(data))
 
 
-def settled(path):
-    save(path.with_name("settled.json"), {"execution": matrix.digest(path)})
-
-
-def frozen(root, rounds=1):
-    spec = matrix.plan(arguments(rounds=rounds, target_speedup=5.0))
-    save(root / "plan.json", spec)
+def prepare_reference(root, spec):
     ref = root / "reference"
     videos = {k: f"{k}.mp4" for k in ("8step", "50step")}
     save(
@@ -209,13 +208,20 @@ def frozen(root, rounds=1):
             argv=[matrix.TASK, "--repo", "engine", "--model", "assets", "--output-dir", str(ref)],
         ),
     )
-    settled(root / "prepare/execution.json")
+    receipt = root / "prepare/execution.json"
+    save(receipt.with_name("settled.json"), {"execution": matrix.digest(receipt)})
+
+
+def frozen(root, rounds=1):
+    spec = matrix.plan(arguments(rounds=rounds, target_speedup=5.0))
+    save(root / "plan.json", spec)
+    prepare_reference(root, spec)
     spec = matrix.bind(root, spec)
     save(root / "bound.json", spec)
     return spec
 
 
-def arm_session(root, spec, arm, outcome="improved"):
+def arm_session(root, spec, arm, outcome="improved", *, omit=None):
     # Real session commits and selection; only the trial is synthetic.
     directory = root / arm["id"]
     session = directory / "workspace/session"
@@ -289,18 +295,25 @@ def arm_session(root, spec, arm, outcome="improved"):
         save(output / "identity.json", matrix.reference_files(output / "snapshot"))
         (output / "engine.patch").write_bytes(b"" if final and baseline else b"patch")
         scenarios = {}
+        flat = baseline or (final and outcome == "no_improvement")
         for k, b in spec["medians_s"].items():
-            median = b if baseline or k == "8step" else 8.0
+            median = b if flat or k == "8step" else 8.0
             scenarios[k] = dict(baseline_s=b, median_s=median, samples_s=[median] * 3)
             save(output / f"raw/{k}_measure.json", dict(scenario=k))
-            save(output / f"mp4/{k}.mp4", k)
+            for tag in ("warmup1", "run1", "run2", "run3"):
+                save(output / f"mp4/measure_{k}_{tag}.mp4", k)
+            for repeat in ((1,) if rejected else (1, 2)):
+                save(output / f"mp4/quality{repeat}_{k}_run1.mp4", k)
+                save(output / f"raw/{k}_quality{repeat}.json", dict(scenario=k))
+        if final and omit:
+            (output / omit).unlink()
         quality = dict(
             tier="strict",
             passed=not rejected,
             scenarios={k: {"passed": not rejected} for k in scenarios},
         )
         save(output / "quality.json", quality)
-        score = None if rejected else 1.0 if baseline else 5.0
+        score = None if rejected else 1.0 if flat else 5.0
         met = score == 5.0
         save(
             output / "result.json",
@@ -425,7 +438,7 @@ def test_recollect_uses_native_observations_never_cached_delivery(tmp_path, monk
             "candidate.py",
             "execution/execution.json",
             "measurement/result.json",
-            "measurement/mp4/8step.mp4",
+            "measurement/mp4/measure_8step_run1.mp4",
             "measurement/raw/50step_measure.json",
         ):
             path = direct / record["path"] / name
@@ -476,6 +489,71 @@ def test_recollect_uses_native_observations_never_cached_delivery(tmp_path, monk
     assert not matrix.reread(tmp_path)
     invalid = matrix.load(tmp_path / "matrix.json")
     assert not invalid["all_complete"] and not invalid["pairs"] and not invalid["arms"]
+
+
+@pytest.mark.parametrize("missing", ["mp4/measure_8step_warmup1.mp4", "raw/50step_quality2.json"])
+def test_successful_final_cannot_omit_required_evidence(tmp_path, missing):
+    spec = frozen(tmp_path)
+    for arm in spec["arms"]:
+        arm_session(tmp_path, spec, arm, omit=missing if arm["mode"] == "direct" else None)
+    assert not matrix.reread(tmp_path)
+    assert not matrix.load(tmp_path / "matrix.json")["pairs"]
+
+
+@pytest.mark.parametrize("case", ["intact", "tie", "lost_clip", "lost_reference"])
+def test_live_report_rechecks_all_attempts(tmp_path, monkeypatch, case):
+    import test_benchmark_optimization as driver
+
+    root = tmp_path / "run"
+    args = arguments(
+        rounds=1, target_speedup=5.0, weak_model="small", output=root, deadline=time.time() + 200000
+    )
+    spec = matrix.plan(args)
+    monkeypatch.setattr(matrix, "sys", SimpleNamespace(platform="linux", executable=sys.executable))
+    monkeypatch.setattr(matrix.shutil, "which", lambda name: name)
+    monkeypatch.setattr(driver, "_check_sandbox", lambda *a: None)
+    monkeypatch.setattr(driver, "h3_provider", lambda env: {})
+    monkeypatch.setattr(driver, "h3_inputs", lambda *a: tmp_path / "assets")
+    monkeypatch.setenv("H3_REPO", str(tmp_path / "engine"))
+    (tmp_path / "engine").mkdir()
+    attempts = []
+
+    def trial(command, directory, seconds, env, **kwargs):
+        if directory.name == "prepare":
+            prepare_reference(root, spec)
+            return
+        arm = spec["arms"][len(attempts)]
+        attempts.append(arm["id"])
+        if case == "lost_reference" and len(attempts) == 3:
+            assert matrix.load(root / "matrix.json")["pairs"]["strong"]
+            (root / "reference/8step.mp4").unlink()
+            raise RuntimeError("trial failed")
+        outcome = "no_improvement" if case == "tie" and len(attempts) == 1 else "improved"
+        arm_session(root, matrix.load(root / "bound.json"), arm, outcome)
+        if case == "lost_clip" and len(attempts) == 2:
+            final = root / "strong-direct/workspace/session/final"
+            (clip,) = final.glob("*/measurement/mp4/measure_8step_run1.mp4")
+            clip.unlink()
+
+    monkeypatch.setattr(matrix, "run_trial", trial)
+    success = case in ("intact", "tie")
+    with nullcontext() if success else pytest.raises(RuntimeError):
+        matrix.run(args, spec)
+    live = matrix.load(root / "matrix.json")
+    count = {"lost_clip": 2, "lost_reference": 3}.get(case, 4)
+    assert attempts == [a["id"] for a in spec["arms"][:count]]
+    assert live["all_complete"] is success
+    if case == "tie":
+        first = live["arms"][0]
+        assert first["status"] == "no_improvement" and first["final"]["score"] == 1.0
+        assert first["accepted_steps"] == 1 and set(live["pairs"]) == {"weak"}
+    elif success:
+        assert set(live["pairs"]) == {"strong", "weak"}
+    else:
+        assert not live["pairs"] and live["arms"][0]["final"] is None
+    assert matrix.reread(root) is success
+    offline = matrix.load(root / "matrix.json")
+    assert offline["pairs"] == live["pairs"] and offline["arms"][:count] == live["arms"][:count]
 
 
 def test_settled_failures_are_not_gains_or_retries(tmp_path):

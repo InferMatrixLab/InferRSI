@@ -90,11 +90,13 @@ class ServeOverrideError(PatchError):
         super().__init__("invalid_serve_override", message)
 
 
-def sha_file(path):
+def sha_file(path, *, copy_to=None):
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for chunk in iter(lambda: stream.read(8 << 20), b""):
             digest.update(chunk)
+            if copy_to is not None:
+                copy_to.write(chunk)
     return digest.hexdigest()
 
 
@@ -727,10 +729,25 @@ def _checked_file(path):
     return path
 
 
+def _verified_media(path, expected, staged=None):
+    _checked_file(path)
+    if staged is None:
+        digest = sha_file(path)
+    else:
+        # FFprobe and FFmpeg reopen paths. Give them only the bytes hashed here.
+        with staged.open("xb") as stream:
+            digest = sha_file(path, copy_to=stream)
+        staged.chmod(0o400)
+        path = staged
+    if digest != expected:
+        raise ValueError("Retained media digest mismatch")
+    return path
+
+
 class _CandidateEvidence:
     """Read candidate JSON once before decoding media; never follow late arrivals."""
 
-    def __init__(self, output, replay):
+    def __init__(self, output, stage=None):
         self.root = output / "mp4"
         paths = [output / "identity.json", *sorted((output / "raw").glob("*.json"))]
         if (output / "quality.json").is_file():
@@ -740,7 +757,7 @@ class _CandidateEvidence:
         if not isinstance(self.identity, dict):
             raise ValueError("Invalid source identity")
         self.digests = {}
-        self.replay = replay
+        self.stage = stage
         self.decoded = {}
 
     def document(self, path):
@@ -749,17 +766,18 @@ class _CandidateEvidence:
         return json.loads(self.documents[path])
 
     def check(self, filename, record):
-        path = self.root / filename
-        if self.root.is_symlink() or path.is_symlink() or not path.is_file():
-            raise ValueError("Missing or linked candidate media")
-        digest = sha_file(path)
-        if digest != record.get("mp4_sha256"):
-            raise ValueError("Candidate media digest mismatch")
+        digest = record.get("mp4_sha256")
+        if not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
+            raise ValueError("Invalid candidate media digest")
+        replay = self.stage is not None and record["http_code"] == 200
+        # Rehash every retained file, but keep only one copy and decode per digest.
+        staged = self.stage / filename if replay and digest not in self.decoded else None
+        path = _verified_media(self.root / filename, digest, staged)
         self.digests[filename] = digest
-        if self.replay and record["http_code"] == 200:
-            if digest not in self.decoded:
-                self.decoded[digest] = probe_mp4(path)
-            actual = self.decoded[digest]
+        if replay:
+            if staged is not None:
+                self.decoded[digest] = path, probe_mp4(path)
+            path, actual = self.decoded[digest]
             fields = ("valid_decode", "layout", "audio", "audio_sha256", "has_video", "has_audio")
             if any(actual.get(k) != record["mp4"].get(k) for k in fields):
                 raise ValueError("Candidate media disagrees with the recorded decode")
@@ -773,7 +791,8 @@ def check_reference_video(source, reference, name):
         raise InfrastructureError(f"Missing or inconsistent reference for {name}")
 
 
-def _evaluate_quality(output, tier, reference, clips, reference_dir):
+def _evaluate_quality(output, settings, reference, clips):
+    tier = settings["tier"]
     doc = clips.document(output / "quality.json")
     policy = {"dataset": SPEC["quality"]["dataset"], "tier": tier,
               "thresholds": SPEC["quality"]["tiers"][tier]}
@@ -803,8 +822,10 @@ def _evaluate_quality(output, tier, reference, clips, reference_dir):
         if entry.get("reference_video") != rel:
             raise ValueError("Quality evidence names another reference")
         decision = quality_decision(policy["thresholds"], name, reference, records, entry)
-        if reference_dir is not None:
-            source = reference_dir / rel
+        if clips.stage is not None:
+            expected = settings["reference_files"][Path(rel).as_posix()]
+            source = _verified_media(Path(settings["reference"]) / rel, expected,
+                                     clips.stage / f"{name}_reference.mp4")
             check_reference_video(source, reference, name)
             if not decision.get("failure"):
                 actual = quality_metrics(source, *paths)
@@ -854,8 +875,15 @@ def timing_gate(output, reference, clips=None):
 def evaluate(output, candidate, settings, *, replay=False):
     """Recompute the candidate result from retained measurement evidence."""
     output = Path(output)
-    clips = _CandidateEvidence(output, replay)
-    return _evaluate(output, candidate, settings, clips)
+    if replay:
+        return _replay(output, candidate, settings)[0]
+    return _evaluate(output, candidate, settings, _CandidateEvidence(output))
+
+
+def _replay(output, candidate, settings):
+    with tempfile.TemporaryDirectory(prefix="minimax-h3-replay-") as temporary:
+        clips = _CandidateEvidence(output, Path(temporary))
+        return _evaluate(output, candidate, settings, clips), clips
 
 
 def _evaluate(output, candidate, settings, clips):
@@ -876,8 +904,7 @@ def _evaluate(output, candidate, settings, clips):
             raise ValueError("Invalid target speedup")
         result.update(target_speedup=target, target_met=False)
     if not result["reason"]:
-        quality = _evaluate_quality(output, settings["tier"], reference_doc, clips,
-                                    reference if clips.replay else None)
+        quality = _evaluate_quality(output, settings, reference_doc, clips)
         result.update(quality=quality, quality_passed=quality["passed"])
         rejected = sorted(n for n, item in quality["scenarios"].items() if not item["passed"])
         if rejected:
@@ -953,8 +980,7 @@ def assess(directory, settings, execution):
     if type(returncode) is not int or not matches_exit:
         return inconclusive("incomplete_execution_or_task")
     try:
-        clips = _CandidateEvidence(output, replay=True)
-        data = _evaluate(output, candidate, settings, clips)
+        data, clips = _replay(output, candidate, settings)
         if recorded != data:
             return inconclusive("result_evidence_mismatch")
 
