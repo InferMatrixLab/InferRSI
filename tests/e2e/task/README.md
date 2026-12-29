@@ -201,6 +201,25 @@ When `INFERRSI_E2E_PR_FORK`
 is set, `minicpmo-4-5-agent-a2-publish` downloads only this experiment's
 manifest and patch and publishes a draft independently of Qwen-Image.
 
+### Qwen3-Omni 30B A3B on four Ascend 910B2 devices
+
+With `NIGHTLY=1`, `qwen3-omni-agent-a2` shares the Omni image build and runs
+the upstream `test_qwen3_omni_datasets_npu_async_prefix` Seed-TTS C32 case.
+The upstream hardware label is A3. Measure the baseline and candidates on
+the same four 910B2 devices. The Thinker uses logical devices 0 and 1,
+Talker and Code2Wav share device 2, and Whisper and WavLM use device 3.
+Keep async chunking, Thinker prefix caching and the upstream English
+manifest and checksum. Use the shared model and dataset cache.
+
+The four-round search targets half the baseline mean audio RTF. The
+independent retest requires at least 5% lower mean RTF, no regression
+in TTFP or either throughput, and complete WER and speaker similarity
+coverage for all 1,088 samples with no quality regression. Only the eight
+requests per stage in the separate profiling replay omit scoring. Expect
+two Thinker workers and one each for Talker and Code2Wav. The
+`qwen3-omni-agent-a2-publish` job uses the shared `INFERRSI_E2E_PR_FORK`
+setting and only this experiment's artifacts.
+
 ### Packaged benchmarks in RSI Test
 
 Both groups run pytest. The rolling project entry is `test_agent_optimization.py`.

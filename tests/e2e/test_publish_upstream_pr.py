@@ -33,7 +33,7 @@ def test_hunyuan_publication_uses_the_four_card_omni_experiment():
         return next(config["image"] for plugin in step["plugins"]
                     for name, config in plugin.items() if name.startswith("docker#"))
 
-    for other in ("qwen-image-agent-a2", "minicpmo-4-5-agent-a2"):
+    for other in ("qwen-image-agent-a2", "minicpmo-4-5-agent-a2", "qwen3-omni-agent-a2"):
         assert steps[other]["depends_on"] == shared
         assert image(experiment) == image(steps[other]) + "-hunyuan"
     assert experiment["secrets"] == steps["qwen-image-agent-a2"]["secrets"]
@@ -63,18 +63,21 @@ def test_url_uses_experiment_prefix(monkeypatch):
             filename(TASK, {"metrics_prefix": invalid})
 
 
-def test_minicpm_publication_uses_its_own_experiment_and_quality_gates():
+@pytest.mark.parametrize(("experiment", "count", "load"), [
+    ("minicpmo-4-5-agent-a2", 2, 64),
+    ("qwen3-omni-agent-a2", 4, 32),
+])
+def test_seed_tts_publication_uses_its_own_experiment_and_quality_gates(experiment, count, load):
     pipeline = runpy.run_path(str(PUBLISHER.with_name("upload_pipeline.py")))["pipeline_for"]
     steps = {step["key"]: step for step in pipeline({"BENCHMARK_TASKS": ""})["steps"][0]["steps"]}
-    experiment = "minicpmo-4-5-agent-a2"
     publish = steps[experiment + "-publish"]
-    assert steps[experiment]["agents"]["queue"] == "910B2_2"
+    assert steps[experiment]["agents"]["queue"] == f"910B2_{count}"
     assert publish["agents"]["queue"] == "cpu"
     assert publish["depends_on"] == publish["env"]["EXPERIMENT_STEP"] == experiment
     task = steps[experiment]["env"]["INFERRSI_TEST_AGENT_TASK"]
     assert publish["env"]["INFERRSI_TEST_AGENT_TASK"] == task
     config = json.loads((REPOSITORY / task).read_bytes())
-    assert config["device"] == {"model": "Ascend 910B2", "count": 2}
+    assert config["device"] == {"model": "Ascend 910B2", "count": count}
     assert config["upstream_pr"]["repository"] == "vllm-project/vllm-omni"
     benchmark = config["omni_bench"]
     rows = {name: {"baseline": 1, "candidate": 1, "direction": direction}
@@ -82,7 +85,13 @@ def test_minicpm_publication_uses_its_own_experiment_and_quality_gates():
     rows["mean_audio_rtf"]["candidate"] = 0.95
     wer = rows["seed_tts_content_error_mean"]
     wer.update(baseline=0, candidate=0)
-    comparison = {f"{case}.c64": rows for case in benchmark["upstream_cases"]}
+    assert benchmark["concurrency"] == load
+    assert config["session"]["rounds"] == 4
+    if experiment == "qwen3-omni-agent-a2":
+        assert config["model"]["repo_id"] == "Qwen/Qwen3-Omni-30B-A3B-Instruct"
+        assert steps[experiment]["env"]["SEED_TTS_EVAL_DEVICE"] == "npu:3"
+        assert steps[experiment]["env"]["SEED_TTS_SIM_DEVICE"] == "npu:3"
+    comparison = {f"{case}.c{load}": rows for case in benchmark["upstream_cases"]}
     manifest = {
         "final_attempt_id": "a" * 32,
         "final_retest_initiator": "agent",

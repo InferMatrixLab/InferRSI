@@ -35,14 +35,18 @@ def _quality_protocol(root, task_name, repetitions=1):
 @pytest.mark.parametrize("wer,similarity,expected", [
     (0, 0.9, True), (0, 0.95, True), (0.01, 0.9, False), (0, 0.89, False),
 ])
-def test_audio_quality_checks_every_scored_sample(tmp_path, monkeypatch, wer, similarity, expected):
-    config, key = _quality_protocol(tmp_path, "minicpmo-4-5-agent.json", repetitions=2)
+@pytest.mark.parametrize("task", ["minicpmo-4-5-agent.json", "qwen3-omni-agent.json"])
+def test_audio_quality_checks_every_scored_sample(
+    tmp_path, monkeypatch, wer, similarity, expected, task,
+):
+    config, key = _quality_protocol(tmp_path, task, repetitions=2)
     assert key == "quality.seed_tts_passed"
-    load = config["upstream_cases"][0] + ".c64"
+    load = f"{config['upstream_cases'][0]}.c{config['concurrency']}"
     report = {
         **dict.fromkeys(config["metrics"], 1), "seed_tts_content_error_mean": 0,
         "seed_tts_sim_mean": 0.9, "seed_tts_content_evaluated": 1088,
-        "seed_tts_sim_evaluated": 1088, "max_concurrency": 64, "num_prompts": 1088,
+        "seed_tts_sim_evaluated": 1088, "max_concurrency": config["concurrency"],
+        "num_prompts": 1088,
         "completed": 1088, "failed": 0,
     }
     reference = tmp_path / "baseline"
@@ -923,3 +927,71 @@ def test_hunyuan_offline_worker_timings(tmp_path, monkeypatch, count):
         return
     durations, calls = omni_profile.read_kernels(tmp_path, profile, None)
     assert durations == {"MatMul": 12} and calls == {"MatMul": 4}
+
+
+def test_qwen3_omni_freezes_scored_c32_and_profiles_only_generation(tmp_path, monkeypatch):
+    task = json.loads((Path(__file__).parent / "task/qwen3-omni-agent.json").read_bytes())
+    bench = task["omni_bench"]
+    name, = bench["upstream_cases"]
+    assert task["profiling"] == {"requests": 8, "stages": [0, 1, 2], "replicas": {"0": 2}}
+    params = dict(bench["expected_params"], max_concurrency=[32])
+    del params["require_seed_tts_sim_coverage"]
+    params["dataset_source"] = {
+        "repo": "zhaochenyang20/seed-tts-eval", "manifest": "en/meta.lst", "count": 1088,
+    }
+    validation = {
+        "accuracy": True, "require_audio": True,
+        "accuracy_baseline": {"max_seed_tts_mean_wer": 0.05, "min_seed_tts_mean_sim": 0.75},
+    }
+    params["result_validation"] = validation
+    source = tmp_path / "source"
+    cases = source / upstream_omni.CONFIGS
+    cases.mkdir(parents=True)
+    (source / "pyproject.toml").touch()
+    config = cases / "test_qwen3_omni_non_full_duplex.json"
+    case = {
+        "test_name": name, "server_params": {"model": task["model"]["repo_id"]},
+        "benchmark_params": [{"max_concurrency": [64]}, params],
+    }
+    subprocess.run(["git", "init", "-q"], cwd=source, check=True)
+
+    def freeze(dest):
+        config.write_text(json.dumps([case]))
+        subprocess.run(["git", "add", "."], cwd=source, check=True)
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "commit", "-qm", "fixture"], cwd=source, check=True)
+        upstream_omni.freeze_runner(
+            source, dest, [name], task["model"]["repo_id"], concurrency=bench["concurrency"],
+            expected_params=bench["expected_params"],
+        )
+
+    frozen = tmp_path / "frozen"
+    freeze(frozen)
+    original = (frozen / "cases.json").read_bytes()
+    selected, = json.loads(original)[0]["benchmark_params"]
+    assert selected == {**params, "require_seed_tts_sim_coverage": True}
+    monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture")
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+
+    def inspect_replay(command, *, env, **kwargs):
+        directory = Path(env["INFERRSI_OMNI_RECEIPTS"])
+        replay, = json.loads((directory / "case.json").read_bytes())[0]["benchmark_params"]
+        assert replay["num_prompts"] == [8] and replay["max_concurrency"] == [32]
+        assert replay["result_validation"] == {
+            "accuracy": False, "require_audio": True, "accuracy_baseline": {},
+        }
+        assert replay["benchmark_env"]["SEED_TTS_WER_EVAL"] == "0"
+        assert replay["benchmark_env"]["SEED_TTS_SIM_EVAL"] == "0"
+        assert "require_seed_tts_sim_coverage" not in replay
+        raise TimeoutError("inspected replay")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(upstream_omni.subprocess, "run", inspect_replay)
+        with pytest.raises(TimeoutError, match="inspected replay"):
+            upstream_omni.run_upstream(source, tmp_path / "profile", frozen,
+                                       profile=task["profiling"])
+    assert (frozen / "cases.json").read_bytes() == original
+    validation["accuracy"] = False
+    with pytest.raises(ValueError, match="full English"):
+        freeze(tmp_path / "unscored")

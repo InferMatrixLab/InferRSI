@@ -1,0 +1,90 @@
+{
+  "platform": "linux",
+  "profiling": {
+    "requests": 8,
+    "stages": [0, 1, 2],
+    "replicas": {"0": 2}
+  },
+  "prompt": "Aim for a 2x speedup at C32 by reducing mean audio RTF to at most half of the local baseline. Mean English WER must not increase and mean speaker similarity must not decrease. Before every edit cite the retained version's measured operator or stage bottleneck and the expected effect. Preserve weights, English Seed-TTS inputs, async chunking, prefix caching, placement and evaluation settings. Do not publish a PR.",
+  "device": {
+    "model": "Ascend 910B2",
+    "count": 4
+  },
+  "model": {
+    "repo_id": "Qwen/Qwen3-Omni-30B-A3B-Instruct"
+  },
+  "session": {
+    "include": [
+      "vllm_omni"
+    ],
+    "instructions": "README.md",
+    "workload": "Qwen3-Omni-30B-A3B-Instruct English Seed-TTS async chunk with Thinker prefix caching",
+    "repetitions": 1,
+    "rounds": 4,
+    "max_minutes": 720,
+    "evaluation_timeout_seconds": 14400,
+    "final_reserve_seconds": 14400
+  },
+  "agent_command": [
+    "codex",
+    "exec",
+    "-"
+  ],
+  "upstream_pr": {
+    "repository": "vllm-project/vllm-omni",
+    "base": "main",
+    "title": "Reduce Qwen3-Omni audio RTF on four Ascend 910B2 devices",
+    "summary": "Optimize Qwen3-Omni-30B-A3B-Instruct for English Seed-TTS at concurrency 32 on Ascend 910B2. The independent retest compares audio RTF, TTFP, throughput, WER and speaker similarity.",
+    "contributor_intent": "- **Outcome** - Reduce mean audio real-time factor at concurrency 32.\n- **Scope** - Preserve model weights, async chunking, Thinker prefix caching, device placement and scoring.\n- **Users and needs** - Speech synthesis operators need faster audio generation without increasing WER or reducing speaker similarity."
+  },
+  "reference_guard": {
+    "max_age_seconds": 43200
+  },
+  "intake": {
+    "optimization.objective": "Reduce mean audio real-time factor",
+    "optimization.framework": "vllm",
+    "optimization.plane": "model",
+    "environment.backend": "ascend"
+  },
+  "omni_bench": {
+    "dataset_id": "seed-tts",
+    "concurrency": 32,
+    "metrics": {
+      "mean_audio_rtf": "minimize",
+      "mean_audio_ttfp_ms": "minimize",
+      "audio_throughput": "maximize",
+      "request_throughput": "maximize",
+      "seed_tts_content_error_mean": "minimize",
+      "seed_tts_sim_mean": "maximize"
+    },
+    "performance_gate": {
+      "max_regression_pct": 0,
+      "primary_metric": "mean_audio_rtf",
+      "min_improvement_pct": 5
+    },
+    "upstream_cases": [
+      "test_qwen3_omni_datasets_npu_async_prefix"
+    ],
+    "expected_params": {
+      "name": "async-prefix-seed-tts-c32",
+      "dataset_name": "seed-tts",
+      "backend": "openai-chat-omni",
+      "endpoint": "/v1/chat/completions",
+      "num_prompts": [1088],
+      "num_warmups": 32,
+      "temperature": 0,
+      "disable_shuffle": true,
+      "no_oversample": true,
+      "omni_isolate_prefix_cache": true,
+      "extra_body": {"modalities": ["text", "audio"]},
+      "seed_tts_wer_eval": true,
+      "require_seed_tts_sim_coverage": true,
+      "benchmark_env": {
+        "SEED_TTS_WER_EVAL": "1",
+        "SEED_TTS_SIM_EVAL": "1",
+        "SEED_TTS_UTMOS_EVAL": "0",
+        "ACC_BENCH_RESULT_DIR": "tests/e2e/accuracy/seed_tts/results"
+      }
+    }
+  }
+}

@@ -65,6 +65,22 @@ def _select_baseline(baseline, index, count, case_name):
                 raise ValueError(f"{field} must be numeric and finite")
 
 
+def _require_pinned_audio(params):
+    # Pinned Seed-TTS suites express coverage through result_validation instead
+    # of the older runner flag. Keep both upstream and local checks active.
+    source = params.get("dataset_source", {})
+    validation = params.get("result_validation", {})
+    limits = validation.get("accuracy_baseline", {})
+    if (source.get("repo") != "zhaochenyang20/seed-tts-eval"
+            or source.get("manifest") != "en/meta.lst"
+            or [source.get("count")] != params["num_prompts"]
+            or validation.get("accuracy") is not True or validation.get("smoke", False)
+            or validation.get("require_audio") is not True
+            or not {"max_seed_tts_mean_wer", "min_seed_tts_mean_sim"} <= limits.keys()):
+        raise ValueError("Expected full English Seed-TTS accuracy validation")
+    params.setdefault("require_seed_tts_sim_coverage", True)
+
+
 def freeze_runner(project, destination, names, model_id, *, serve_args=None, concurrency=None,
                   deploy_updates=None, expected_params=None, image_accuracy=False):
     if not names or len(set(names)) != len(names) or any(
@@ -127,6 +143,9 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
             case["benchmark_params"] = [params]
         if expected_params:
             for params in case["benchmark_params"]:
+                if (expected_params.get("require_seed_tts_sim_coverage") is True
+                        and "dataset_source" in params):
+                    _require_pinned_audio(params)
                 for key, value in expected_params.items():
                     if params.get(key) != value:
                         raise ValueError(f"Unexpected {key} in {case['test_name']}")
@@ -228,9 +247,12 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
                 # enabled and enforce token acceptance on the scored run only.
                 params.pop("require_speculative_stage", None)
                 # The diagnostic replay profiles generation only. Scoring models
-                # would add unrelated operators to the MiniCPM trace.
+                # would add unrelated operators to the generation trace.
                 if params.pop("seed_tts_wer_eval", False):
                     params.pop("require_seed_tts_sim_coverage", None)
+                    if "result_validation" in params:
+                        # A short profile is never a full-dataset accuracy run.
+                        params["result_validation"].update(accuracy=False, accuracy_baseline={})
                     params["benchmark_env"].update(SEED_TTS_WER_EVAL="0", SEED_TTS_SIM_EVAL="0")
             shutil.copyfile(Path(__file__).with_name("omni_profile.py"), runner / "omni_profile.py")
             profile_args = ["-p", "omni_profile"]
