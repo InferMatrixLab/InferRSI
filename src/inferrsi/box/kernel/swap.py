@@ -36,7 +36,7 @@ from weakref import ref
 
 from ..patch import MAX_DELTA_SOURCE_BYTES, PatchSpec, validate_delta_source, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
-from . import context_managers, jit, syntax
+from . import context_managers, frozen, jit, syntax
 from .branches import ActiveBranch, ClassBranch, class_branch_changes, class_branches
 from .buffer_repair import BufferRepair, verify_buffer_constructor
 from .dataclass_repair import DataclassRepair
@@ -917,6 +917,8 @@ class SourcePlan:
     created_code: CodeType | None = None
     reversals: list = field(default_factory=list)
     captures: dict = field(default_factory=dict)
+    frozen: tuple[frozen.FrozenCapture, ...] = ()
+    enumerated_helpers: bool = False
     guarded: dict = field(default_factory=dict)
     branch: ActiveBranch | None = None
     class_guards: dict[str, ClassBranch] = field(default_factory=dict)
@@ -1561,6 +1563,7 @@ class ManagedModule:
         annotation_caches=None,
         class_witnesses: Mapping[str, type] | None = None,
         allow_source_deltas: bool = False,
+        allow_frozen_captures: bool = False,
     ):
         self._init_bindings(module, allow_target, class_witnesses)
         self.annotation_caches = annotation_caches or {}
@@ -1571,6 +1574,7 @@ class ManagedModule:
         if HIT_HOOK in vars(module):
             raise BoxError("binding_mismatch", "module shadows reserved witness hook")
         self.allow_source_deltas = allow_source_deltas is True
+        self.allow_frozen_captures = allow_frozen_captures is True
         self.source = self.base_source = _read_source(self.path, allow_source_deltas)
         by_filename: dict[str, list[str]] = {}
         seen_codes: list[CodeType] = []
@@ -1657,6 +1661,7 @@ class ManagedModule:
         allow_target=None,
         class_witnesses: Mapping[str, type] | None = None,
         allow_source_deltas: bool = False,
+        allow_frozen_captures: bool = False,
     ) -> ManagedModule:
         """Validate a module and its targets read-only without instrumenting live code."""
         return cls(
@@ -1667,6 +1672,7 @@ class ManagedModule:
             allow_target=allow_target,
             class_witnesses=class_witnesses,
             allow_source_deltas=allow_source_deltas,
+            allow_frozen_captures=allow_frozen_captures,
         )
 
     @classmethod
@@ -1676,6 +1682,7 @@ class ManagedModule:
         managed._init_bindings(module, allow_target)
         managed.ephemeral = True
         managed.allow_source_deltas = False
+        managed.allow_frozen_captures = False
         managed.path = path.resolve()
         managed.source_root = managed.path.parent
         managed.source = managed.base_source = ""
@@ -2330,6 +2337,8 @@ class ManagedModule:
             paths = {target: entry[0] for target, entry in python.items()}
             live = _compile_witnesses(new, filename, self.module.__name__, paths)
             staged = []
+            local_edits = {}
+            frozen_heap = self.allow_frozen_captures and gc.get_freeze_count()
             all_old_codes = []
             for target, (path, canonical, stub, before) in python.items():
                 replacement = live[target]
@@ -2369,11 +2378,23 @@ class ManagedModule:
                         repair.bind_numbers(parent, replacement)
                     repair.resolve()
                 original = previous.function.__code__ if before is not None else None
-                old_signatures = _nested_signatures(before) if before is not None else {}
-                new_signatures = _nested_signatures(path[-1])
                 capture_edit = original is not None and (
                     previous.capture_checked or original.co_cellvars != replacement.co_cellvars
                 )
+                if (
+                    self.allow_frozen_captures
+                    and original is not None and target in self.bindings
+                    and (capture_edit or any(
+                        child.co_name.isidentifier()
+                        for root in (original, replacement) for child in _nested_codes(root)
+                    ))
+                ):
+                    local_edits[target] = before, path[-1]
+                    if frozen_heap:
+                        plan.codes[target] = CompiledCode(canonical, replacement, stub=stub)
+                        continue
+                old_signatures = _nested_signatures(before) if before is not None else {}
+                new_signatures = _nested_signatures(path[-1])
 
                 def pairs_from(parent):
                     return _nested_pairs(
@@ -2453,6 +2474,9 @@ class ManagedModule:
                     construction_nested=construction_nested,
                     constructed=constructed,
                 )
+            if local_edits:
+                plan.enumerated_helpers = not frozen_heap
+                plan.frozen = frozen.prepare(self, plan, local_edits, new.body)
         return plan
 
     def retains_definition(self, identities, *, defining_slot=None):
@@ -2556,7 +2580,12 @@ class ManagedModule:
                 for attr in ("__defaults__", "__kwdefaults__", "__annotations__"):
                     journal.attr(function, attr, getattr(defaults, attr))
             if not binding.context_decorators:
-                journal.attr(function, "__doc__", compiled.canonical.co_consts[0])
+                code = compiled.canonical
+                # Python 3.14 omits the leading None when the function has no docstring.
+                has_doc = not hasattr(inspect, "CO_HAS_DOCSTRING") or (
+                    code.co_flags & inspect.CO_HAS_DOCSTRING
+                )
+                journal.attr(function, "__doc__", code.co_consts[0] if has_doc else None)
         journal.attr(binding, "canonical_code", compiled.canonical)
         journal.attr(binding, "live_code", compiled.live)
 
@@ -2564,6 +2593,9 @@ class ManagedModule:
         namespace = vars(self.module)
         for target in plan.captures:
             journal.attr(self.bindings[target], "capture_checked", True)
+        if not plan.enumerated_helpers:
+            for proof in plan.frozen:
+                journal.attr(proof.binding, "capture_checked", True)
         for target, (repair, binding) in plan.buffer_repairs.items():
             mark = journal.mark()
             repair.apply(journal)

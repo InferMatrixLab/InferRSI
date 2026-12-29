@@ -33,12 +33,12 @@ from inferrsi.harness.records.box_transactions import AttemptTransactions
 def test_two_rank_delta_preflight_and_reversal(tmp_path):
     parent = (FIXTURE_DIR / "native_fixture.py").read_text(encoding="utf-8")
     old = "return value + 1"
-    new = "return value + 6"
+    new = "def local(): return value + 6\n    return local()"
     start = parent.encode().index(old.encode())
     delta = SourceDelta(((start, start + len(old), new),), source_hash(parent.replace(old, new, 1)))
     lab, box = _launch_http(
         tmp_path, "Ascend", ranks=2, enable_prefix_caching=False,
-        source_bases={MODULE: parent},
+        source_bases={MODULE: parent}, frozen_captures=True,
     )
     try:
         source = _ok(box.source(MODULE))

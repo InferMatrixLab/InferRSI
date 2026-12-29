@@ -1,5 +1,6 @@
 """Worker, graph, and fault-injection fixtures for native HTTP Box tests."""
 
+import gc
 import multiprocessing as mp
 import os
 import signal
@@ -244,6 +245,8 @@ class FakeWorker:
         reply = super().box_boot(*args)
         if "error" in reply:
             return reply
+        if self.box_service.config.allow_frozen_captures:
+            gc.freeze()
         commit = self.box_service.group_commit
         if self.rank == 0:
 

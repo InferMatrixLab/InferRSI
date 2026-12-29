@@ -96,6 +96,7 @@ class VllmConfig:
     preload_core_modules: tuple[str, ...] | None = None
     auto_bind_modules: bool = False
     allow_source_deltas: bool = False
+    allow_frozen_captures: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.model, str) or not self.model.strip():
@@ -106,7 +107,7 @@ class VllmConfig:
             raise ValueError("engine_args['model'] conflicts with config.model")
         if self.use_v2_model_runner is not None and type(self.use_v2_model_runner) is not bool:
             raise ValueError("use_v2_model_runner must be a bool or None")
-        for name in ("auto_bind_modules", "allow_source_deltas"):
+        for name in ("auto_bind_modules", "allow_source_deltas", "allow_frozen_captures"):
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f"{name} must be a bool")
         normalized = {
@@ -331,6 +332,7 @@ class VllmConfig:
             "observed_distributions": list(self.observed_distributions),
             **({"auto_bind_modules": True} if self.auto_bind_modules else {}),
             **({"allow_source_deltas": True} if self.allow_source_deltas else {}),
+            **({"allow_frozen_captures": True} if self.allow_frozen_captures else {}),
         }
 
     @classmethod
@@ -364,6 +366,7 @@ class VllmConfig:
                 preload_core_modules=data.get("preload_core_modules"),
                 auto_bind_modules=data.get("auto_bind_modules", False),
                 allow_source_deltas=data.get("allow_source_deltas", False),
+                allow_frozen_captures=data.get("allow_frozen_captures", False),
                 source_roots=data.get("source_roots"),
                 expected_versions=data.get("expected_versions"),
                 observed_distributions=tuple(

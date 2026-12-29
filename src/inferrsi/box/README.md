@@ -46,7 +46,8 @@ An unverifiable reversal isolates the participant until verified respawn.
   unchanged signatures, defaults, decorators, captured free variables and module bindings.
   An existing Python body can add or remove a local captured by its nested code
   when the worker can enumerate live closures and suspended frames at the safe point.
-  A frozen heap requires a restart for these edits.
+  Frozen heaps require a restart for these edits unless the worker enables
+  [direct local calls](#local-edits-on-restricted-workers).
   Omit `targets` on the wire or pass `targets=()` for structural discovery.
   Box applies the enrolled target policy to the discovered definitions.
   Existing class-field annotation edits require structural discovery, even when
@@ -114,9 +115,17 @@ An unverifiable reversal isolates the participant until verified respawn.
 
 ### Local edits on restricted workers
 
-`ManagedModule` and `VllmConfig` can enable bounded source deltas.
-This CPU path uses the existing target policy, safe point and patch stack.
+`ManagedModule` and `VllmConfig` accept two independent, disabled-by-default
+options. Both use the existing target policy, safe point and patch stack.
+CPU conformance covers these paths. Device qualification is separate.
 
+- `allow_frozen_captures=True` permits direct, synchronous local helpers on
+  frozen CPython 3.10–3.14 heaps. Keep workload admission closed through
+  prepare and commit, as for other Box edits. Box checks the parent and
+  candidate layouts, live frames and exact code references, including the
+  instrumented variants and journal. An escaping helper or an unaccounted
+  reference requires restart before installation. An unprovable reversal
+  isolates the worker with `in_doubt`.
 - `allow_source_deltas=True` enables bounded reconstruction. Pass the same
   flag to `discover_targets` when using it directly. Give the controller
   the sealed parent text for each participating module via `source_bases`.

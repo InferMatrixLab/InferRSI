@@ -753,6 +753,7 @@ def _launch_http(
     extra_engine_args: dict | None = None,
     preload_core_modules: tuple[str, ...] | None = None,
     source_bases=None,
+    frozen_captures=False,
 ):
     if os.name != "posix":
         pytest.skip("process groups require POSIX")
@@ -806,6 +807,7 @@ def _launch_http(
         allowed_targets=allowed_targets,
         preload_core_modules=preload_core_modules,
         allow_source_deltas=bool(source_bases),
+        allow_frozen_captures=frozen_captures,
         env=env,
     )
 

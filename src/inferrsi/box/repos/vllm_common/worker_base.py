@@ -281,6 +281,7 @@ class WorkerService:
             module,
             targets,
             allow_source_deltas=self.config.allow_source_deltas,
+            allow_frozen_captures=self.config.allow_frozen_captures,
             instrument=instrument,
             allow_target=lambda name: self._target_allowed(module_name, name),
             branch=self.branch,
