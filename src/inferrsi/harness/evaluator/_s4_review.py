@@ -191,7 +191,7 @@ def _review(root, anchor, waves, excess, confirmation, legacy_prefixes):
 
 
 def evaluate(root, directory, settings, job, documents, measured, final_baseline, task, *,
-             baseline_rule=s4.BASELINE_RULE, replay):
+             baseline_rule, replay):
     """Keep ordinals, reference tokens, differences and overlap details outside public records."""
     private = s4.private_directory(root, directory)
     if task:

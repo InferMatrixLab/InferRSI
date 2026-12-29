@@ -109,6 +109,11 @@ def test_legacy_adaptive_candidate_still_needs_seven():
     assert median_ci.verify([100] * 7, policy)["confidence"] == 0.95
 
 
+def test_review_requires_explicit_baseline_rule(tmp_path):
+    with pytest.raises(TypeError, match="required keyword-only argument: 'baseline_rule'"):
+        _s4_review.evaluate(tmp_path, tmp_path / "round", {}, {}, [], {}, None, None, replay=False)
+
+
 @pytest.mark.parametrize("sampled,remaining", [(True, 4), (False, 4), (True, 0)])
 def test_nonfinite_probability_is_a_replayable_violation(tmp_path, sampled, remaining):
     settings = configuration()
@@ -152,7 +157,7 @@ def test_nonfinite_probability_is_a_replayable_violation(tmp_path, sampled, rema
     for replaying in (False, True):
         review = _s4_review.evaluate(
             tmp_path, directory, settings, {"role": "candidate"}, docs,
-            {"samples": {"a": [100]}}, None, None, replay=replaying,
+            {"samples": {"a": [100]}}, None, None, baseline_rule=s4.BASELINE_RULE, replay=replaying,
         )
         assert review["review_skipped"] == "invalid_probabilities"
         assert s4.quality_result(settings, {}, docs, review=review)["violations"] == 1
@@ -212,7 +217,8 @@ def test_private_task_nonfinite_survives_replay(tmp_path, monkeypatch, sampled):
     initial = _s4_review.TaskWindow(tmp_path, baseline, "mixed", None, load=load)
     clean, _ = collect(initial, 2)
     _s4_review.evaluate(tmp_path, baseline, cfg, {"role": "baseline"}, clean,
-                        {"samples": {"a": [100, 100]}}, None, initial, replay=False)
+                        {"samples": {"a": [100, 100]}}, None, initial,
+                        baseline_rule=s4.BASELINE_RULE, replay=False)
     anchor = {"binding": {}, "path": "baseline/attempt.json"}
     directory = tmp_path / "candidate"
     task = _s4_review.TaskWindow(tmp_path, directory, "mixed", anchor, load=load)
@@ -232,7 +238,8 @@ def test_private_task_nonfinite_survives_replay(tmp_path, monkeypatch, sampled):
     def review(window, replaying):
         return _s4_review.evaluate(
             tmp_path, directory, cfg, {"role": "candidate", "initial": anchor}, docs,
-            {"samples": {"a": [100] * 7}}, None, window, replay=replaying,
+            {"samples": {"a": [100] * 7}}, None, window,
+            baseline_rule=s4.BASELINE_RULE, replay=replaying,
         )
 
     def replay_window():
