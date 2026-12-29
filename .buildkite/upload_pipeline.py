@@ -98,22 +98,6 @@ def pipeline_for(environment):
     steps = config["steps"]
     presets_path = PIPELINE_DIR / "common" / "ci_mirror_hardwares.yml"
     presets = yaml.safe_load(presets_path.read_text(encoding="utf-8"))
-    # Temporary PR diagnostic. Select before expanding any experiments or publishers.
-    diagnostic = environment.get("HUNYUAN_SHMEM_DIAG", "")
-    if diagnostic not in ("", "0", "1"):
-        raise ValueError("HUNYUAN_SHMEM_DIAG must be 0 or 1")
-    if diagnostic == "1":
-        build = next(step for group in steps for step in group.get("steps", [])
-                     if step.get("key") == "build-qwen-image-agent-a2")
-        job = {
-            "key": "hunyuan-shmem-diag", "label": "Hunyuan full model SHMEM diagnostic (4 NPUs)",
-            "depends_on": build["key"], "mirror_hardwares": "910B2_4",
-            "timeout_in_minutes": 90, "command": "python3 tests/e2e/shmem_diag.py",
-            "pass_env": ["PYTORCH_NPU_ALLOC_CONF=expandable_segments:True"],
-            "artifact_paths": ["buildkite-artifacts/shmem-diag/*"],
-        }
-        expand([build, job], presets)
-        return {"steps": [build, job]}
     expand(steps, presets)
     for group in steps:
         if "benchmark_tasks" in group:

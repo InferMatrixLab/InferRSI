@@ -186,6 +186,13 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
     if profile_case is not None:
         runner = runner / profile_case
     stage_upstream_runner(snapshot, frozen, runner)
+    if profile and profile.get("synchronize_npu_on_profile"):
+        # Install only in this replay's Python processes. Keep the engine snapshot intact.
+        shutil.copyfile(Path(__file__).with_name("npu_profile_sync.py"),
+                        runner / "npu_profile_sync.py")
+        with (runner / "sitecustomize.py").open("a", encoding="utf-8") as startup:
+            startup.write("from npu_profile_sync import WorkerProfileSync\n"
+                          "sys.meta_path.insert(0, WorkerProfileSync())\n")
     bin_dir = runner / "bin"
     bin_dir.mkdir()
     shim = bin_dir / "vllm"

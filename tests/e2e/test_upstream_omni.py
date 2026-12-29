@@ -704,6 +704,55 @@ def test_diagnostic_profile_brackets_upstream_benchmark(monkeypatch, stop_fails)
     assert module.run_benchmark is measure
 
 
+def test_hunyuan_profile_sync_in_worker_process(tmp_path, monkeypatch):
+    task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    assert task["profiling"]["synchronize_npu_on_profile"] is True
+    frozen = tmp_path / "frozen"
+    (frozen / "tests").mkdir(parents=True)
+    (frozen / "pyproject.toml").touch()
+    (frozen / "cases.json").write_text("[]")
+    source = tmp_path / "vllm_omni/diffusion/worker"
+    source.mkdir(parents=True)
+    for package in (source, source.parent, source.parent.parent):
+        (package / "__init__.py").touch()
+    worker = source / "diffusion_worker.py"
+    code = """
+class DiffusionWorker:
+    def profile(self, is_start=True, *, profiler_kwargs=None):
+        import torch
+        torch.calls.append("start" if is_start else "stop")
+        return profiler_kwargs
+"""
+    worker.write_text(code)
+    check = """
+import sys
+from types import SimpleNamespace
+calls = []
+sys.modules["torch"] = SimpleNamespace(
+    calls=calls, npu=SimpleNamespace(synchronize=lambda: calls.append("sync")))
+from vllm_omni.diffusion.worker.diffusion_worker import DiffusionWorker
+worker = DiffusionWorker()
+assert not calls
+assert worker.profile(True, profiler_kwargs={"on_trace_ready": None}) == {"on_trace_ready": None}
+worker.profile(is_start=False)
+print(",".join(calls))
+"""
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+    for name, profile, expected in (
+        ("timed", None, "start,stop"),
+        ("other", {"requests": 2}, "start,stop"),
+        ("hunyuan", task["profiling"], "sync,start,sync,sync,stop,sync"),
+    ):
+        output = tmp_path / name
+        upstream_omni.run_upstream(tmp_path, output, frozen, profile=profile)
+        runner = output / "upstream-runner"
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, (tmp_path, runner)))}
+        result = subprocess.check_output([sys.executable, "-c", check], env=env, text=True)
+        assert result.strip() == expected
+        assert worker.read_text() == code
+
+
 def test_hunyuan_profile_retry_disables_only_shape_recording(tmp_path, monkeypatch, capsys):
     task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
     frozen = tmp_path / "upstream-omni"
@@ -726,6 +775,7 @@ def test_hunyuan_profile_retry_disables_only_shape_recording(tmp_path, monkeypat
         args = replay["server_params"]["extra_cli_args"]
         settings = json.loads(args[args.index("--profiler-config") + 1])
         attempts.append(settings["torch_profiler_record_shapes"])
+        assert (Path(kwargs["cwd"]) / "npu_profile_sync.py").is_file()
         assert "--inferrsi-warmup-before-profile" in command
         assert "--inferrsi-offline-profile" in command
         assert replay["benchmark_params"][0]["num_prompts"] == [2]

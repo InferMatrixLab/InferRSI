@@ -373,6 +373,10 @@ Each run measures its own baseline on the allocated 910B2 devices.
 The independent retest requires at least 5% lower mean HTTP E2E latency
 and no throughput regression. Each diagnostic replay warms up one request before starting the profiler,
 then captures two requests. The warmup report is kept outside the measured reports.
+On both capture attempts, each diffusion worker synchronizes its NPU before
+and after starting and stopping the profiler to avoid a SHMEM barrier crash.
+This synchronization applies only to profiling replays. Timed inference and
+image accuracy checks use the unmodified worker.
 The first capture records tensor shapes. If collection fails, the existing retry
 disables shape recording to help diagnose crashes during SHMEM communication.
 Both attempts log the setting and require the same four workers and kernel timings.
