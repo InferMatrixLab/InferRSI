@@ -35,6 +35,9 @@ def _fixed_request_receipt(scenario, result):
             errors.add("duplicate_request_id")
             continue
         seen.add(request_id)
+        group_matches = outcome.get("group") == manifest[request_id]
+        if not group_matches:
+            errors.add("request_group_mismatch")
         status, duration = outcome.get("status"), outcome.get("duration")
         if status not in ("success", "timeout", "failure") or not (
             service_io.finite_number(duration) and duration >= 0
@@ -43,7 +46,8 @@ def _fixed_request_receipt(scenario, result):
             continue
         if status == "success":
             successes[request_id] = duration
-            groups[manifest[request_id]]["succeeded"] += 1
+            if group_matches:
+                groups[manifest[request_id]]["succeeded"] += 1
 
     if seen != manifest.keys():
         errors.add("missing_request_ids")

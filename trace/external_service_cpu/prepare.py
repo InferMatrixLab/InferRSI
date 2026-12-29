@@ -28,12 +28,18 @@ def write_calibration(root, protocol):
     ).strip()
     driver = runpy.run_path(str(protocol / "protocol.py"))
     compute = driver["compute"]
+    manifest = None
+    if settings["schema_version"] == 2:
+        expected = settings["scenarios"][0]["fixed_requests"]
+        actual = json.loads((protocol / "fixed-requests.json").read_text(encoding="utf-8"))
+        if actual != expected:
+            raise ValueError("CPU driver fixed requests differ from the evaluated plan")
+        manifest = actual["manifest"]
     faster = {**config, "algorithm": "formula"}
     assert compute(config) == compute(faster)
 
     def samples(variant):
-        if settings["schema_version"] == 2:
-            manifest = settings["scenarios"][0]["fixed_requests"]["manifest"]
+        if manifest is not None:
             return [driver["measure_fixed_requests"](
                 variant, manifest, clock=time.thread_time,
             )["seconds"] for _ in range(3)]

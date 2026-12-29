@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from inferrsi.harness import evaluator
 from inferrsi.harness.executor.serving._plan import validate_service_settings
 from tests.fixtures.target_review import functional_cpu_calibration
 from tests.repository import check_external_service_example as checker
@@ -76,3 +77,66 @@ def test_unequal_repetitions_require_v1(tmp_path, role, fixed):
             validate_service_settings(settings)
     else:
         validate_service_settings(settings)
+
+
+def _prepared_manifest(tmp_path, change):
+    example = Path(__file__).resolve().parents[2] / "trace/external_service_cpu"
+    setup = runpy.run_path(str(example / "prepare.py"))
+    root = setup["prepare"](tmp_path / "example", with_calibration=False, fixed_requests=True)
+    sidecar = root / "protocol/fixed-requests.json"
+    spec = json.loads(sidecar.read_text(encoding="utf-8"))
+    manifest = spec["manifest"]
+    if change == "swapped":
+        manifest["short-0"], manifest["long-0"] = manifest["long-0"], manifest["short-0"]
+    elif change == "reordered":
+        spec["manifest"] = dict(reversed(list(manifest.items())))
+    sidecar.write_text(json.dumps(spec), encoding="utf-8")
+    return setup, root, spec
+
+
+@pytest.mark.parametrize("change", ["matched", "reordered", "swapped"])
+def test_cpu_calibration_checks_actual_groups(tmp_path, change):
+    setup, root, _ = _prepared_manifest(tmp_path, change)
+    if change == "swapped":
+        with pytest.raises(ValueError, match="fixed requests differ from the evaluated plan"):
+            setup["write_calibration"](root, root / "protocol")
+        assert not (root / "calibration").exists()
+    else:
+        setup["write_calibration"](root, root / "protocol")
+        assert (root / "calibration/measurements.json").is_file()
+
+
+@pytest.mark.parametrize("change", ["matched", "reordered", "swapped"])
+def test_cpu_driver_groups_are_checked_for_every_outcome(tmp_path, change):
+    _, root, spec = _prepared_manifest(tmp_path, change)
+    protocol = root / "protocol/protocol.py"
+    source = protocol.read_text(encoding="utf-8")
+    original = "            compute(workload)"
+    assert source.count(original) == 1
+    protocol.write_text(source.replace(original, "            if request_id == 'short-0':\n"
+                                       "                raise TimeoutError\n" + original),
+                        encoding="utf-8")
+    driver = runpy.run_path(str(protocol))
+    config = json.loads((root / "project/config.json").read_text(encoding="utf-8"))
+    # The same elapsed times and timeout ID isolate grouping from P95/cohort drift.
+    ticks = iter(range(20))
+    receipt = driver["measure_fixed_requests"](config, spec["manifest"], clock=lambda: next(ticks))
+    assert receipt["successes"] == 9 and receipt["seconds"] == 1
+    assert {row["id"]: row["group"] for row in receipt["request_results"]} == spec["manifest"]
+    settings = json.loads((root / "evaluation.json").read_text(encoding="utf-8"))
+    measured = evaluator.aggregate_service_measurements(
+        settings, [{"scenarios": {"sum": receipt}}] * 3, "baseline",
+    )
+    cohorts = measured["request_cohorts"]["sum"]
+    assert all(len(cohort["success_ids"]) == 9 for cohort in cohorts)
+    if change == "swapped":
+        assert all(cohort["errors"] == ["request_group_mismatch"] for cohort in cohorts)
+        assert measured["values"] == {}
+        gate = evaluator.service_trial_gate({"evaluation_settings": settings},
+                                            {"role": "baseline"}, measured)
+        assert gate["reason"] == "invalid_service_request_evidence" and gate["inconclusive"]
+    else:
+        assert all(not cohort["errors"] for cohort in cohorts)
+        assert cohorts[0]["groups"]["short"]["completion_rate"] == 4 / 5
+        assert cohorts[0]["groups"]["long"]["completion_rate"] == 1
+        assert measured["values"] == {"compute": 1}

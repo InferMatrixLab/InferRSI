@@ -30,7 +30,8 @@ def receipt(long_ms, *, omit_long=False):
     outcomes = []
     for request_id, group in MANIFEST.items():
         success = group == "short" if omit_long else int(request_id.rsplit("-", 1)[1]) < 10
-        outcomes.append({"id": request_id, "status": "success" if success else "timeout",
+        outcomes.append({"id": request_id, "group": group,
+                         "status": "success" if success else "timeout",
                          "duration": 20 if group == "short" else long_ms})
     return {"scenarios": {"case": {
         "workload": "fixture", "requests": 40, "successes": 20, "timing_unit": "ms",
@@ -44,13 +45,19 @@ def measured(docs, role):
 
 
 @pytest.mark.parametrize("role", ["candidate", "final"])
-@pytest.mark.parametrize(("drift", "expected"), [(False, "PASS"), (True, "INCONCLUSIVE")])
+@pytest.mark.parametrize(("drift", "expected"), [
+    ("none", "PASS"), ("cohort", "INCONCLUSIVE"), ("group", "INCONCLUSIVE"),
+])
 def test_fixed_request_live_gate_and_retained_replay(tmp_path, role, drift, expected):
     baseline = {"measurements": measured([receipt(500)] * 3, "baseline"), "quality_score": 1}
     improved = receipt(20)
-    docs = [improved, receipt(500, omit_long=True) if drift else improved, improved]
+    middle = receipt(500, omit_long=True) if drift == "cohort" else receipt(20)
+    if drift == "group":
+        rows = middle["scenarios"]["case"]["request_results"]
+        rows[0]["group"], rows[20]["group"] = rows[20]["group"], rows[0]["group"]
+    docs = [improved, middle, improved]
     output = measured(docs, role)
-    assert output["samples"] == {"p95": [20, 20, 20]}
+    assert output["samples"] == {"p95": [20, 20] if drift == "group" else [20, 20, 20]}
     plan = {"evaluation_settings": DOC_SETTINGS,
             "performance_target": {"target_kind": "relative_improvement_pct", "target_value": 10}}
     job = {"path": "attempt", "role": role, "parent": baseline, "initial": baseline,
@@ -78,10 +85,16 @@ def test_fixed_request_live_gate_and_retained_replay(tmp_path, role, drift, expe
     gate = evaluator.service_trial_gate(plan, job, output)
     decision = evaluator.service_measurement_decision(role, None, gate, DOC_SETTINGS["quality"])
     quality_score = None
-    if drift:
+    if drift == "cohort":
         assert gate["reason"] == "service_success_ids_changed"
         assert {row["repetition"] for row in gate["mismatches"]} == {2}
         assert output["request_cohorts"]["case"][1]["groups"]["long"]["completion_rate"] == 0
+    elif drift == "group":
+        assert gate["reason"] == "invalid_service_request_evidence"
+        assert output["request_cohorts"]["case"][1]["errors"] == ["request_group_mismatch"]
+        assert output["request_cohorts"]["case"][1]["success_ids"] == (
+            output["request_cohorts"]["case"][0]["success_ids"]
+        )
     else:
         stage("quality", dataset="fixture", scorer="fixture", samples=1, unit="pts", score=1)
         quality_score = 1
@@ -91,11 +104,13 @@ def test_fixed_request_live_gate_and_retained_replay(tmp_path, role, drift, expe
         "binding": binding, "measurements": output, "quality_score": quality_score,
     })
     assert evaluation_reason(tmp_path, plan, job) is None
-    stage("measure-002", **receipt(500, omit_long=not drift))
+    stage("measure-002", **receipt(500, omit_long=drift == "none"))
     assert evaluation_reason(tmp_path, plan, job) == "unverifiable_evaluation_evidence"
 
 
-@pytest.mark.parametrize("failure", ["missing", "duplicate", "unknown", "count", "metric", "unit"])
+@pytest.mark.parametrize("failure", [
+    "missing", "duplicate", "unknown", "count", "metric", "unit", "group", "missing_group",
+])
 def test_invalid_fixed_request_receipts_are_inconclusive(failure):
     doc = receipt(20)
     result = doc["scenarios"]["case"]
@@ -110,6 +125,10 @@ def test_invalid_fixed_request_receipts_are_inconclusive(failure):
         result["successes"] += 1
     elif failure == "metric":
         result["latency"] -= 1
+    elif failure == "group":
+        rows[0]["group"] = "long"
+    elif failure == "missing_group":
+        rows[0].pop("group")
     else:
         result["timing_unit"] = "s"
     output = measured([doc] * 3, "candidate")
@@ -118,7 +137,10 @@ def test_invalid_fixed_request_receipts_are_inconclusive(failure):
     decision = evaluator.service_measurement_decision("candidate", None, gate, {})
     assert decision.assessment["verdict"] == "INCONCLUSIVE"
     assert decision.assessment["reason"] == "invalid_service_request_evidence"
-    assert output["request_cohorts"]["case"][0]["errors"]
+    errors = output["request_cohorts"]["case"][0]["errors"]
+    assert errors
+    if failure in ("group", "missing_group"):
+        assert "request_group_mismatch" in errors
 
 
 def test_final_compares_the_refreshed_baseline():

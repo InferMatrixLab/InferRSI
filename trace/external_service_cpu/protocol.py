@@ -41,7 +41,7 @@ def measure_fixed_requests(config, manifest, *, clock=time.perf_counter):
         else:
             status = "success"
         elapsed = max(clock() - started, 1e-12)
-        results.append({"id": request_id, "status": status, "duration": elapsed})
+        results.append({"id": request_id, "group": group, "status": status, "duration": elapsed})
     successful = sorted(row["duration"] for row in results if row["status"] == "success")
     rank = (95 * len(successful) + 99) // 100
     return {

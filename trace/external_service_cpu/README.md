@@ -41,14 +41,19 @@ v2 fixed-request protocol. Baseline, candidate and final runs must use the same
 number of repetitions so each round has a matching reference.
 The prepared evaluation configuration freezes each
 scenario's request IDs, groups, timing unit and nearest-rank P95 rule. Each
-measured repetition returns an outcome and duration for every planned ID.
+measured repetition returns an outcome, duration and actual driver group for
+every planned ID. The calibration and driver manifests must agree with the
+evaluated plan; object key order does not affect mapping equality.
 Warmup output does not enter the calculation.
 
 Before using P95 to judge a candidate or final, InferRSI verifies the reported
-counts and latency against the individual outcomes and checks the exact success
+counts, actual request groups and latency against the individual outcomes and
+checks the exact success
 IDs against the applicable references in the same scenario and repetition.
 Invalid evidence or a changed success set yields `INCONCLUSIVE` with a reason
-and the observed group completion rates. Online evaluation and retained replay
+and the group completion rates for outcomes attributable to the planned groups.
+A missing or different group is invalid evidence, not a comparable result.
+Online evaluation and retained replay
 use the same rule. Runners that only support service evaluation schema v1
 reject v2 plans. The original preparation command still creates a v1 plan.
 
