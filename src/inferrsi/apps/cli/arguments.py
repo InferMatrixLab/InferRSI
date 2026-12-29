@@ -332,6 +332,45 @@ def _optimization_start(start, *, project):
     start.add_argument("--python", default=sys.executable)
 
 
+def _direction_arguments(add, *, required=False):
+    add("--mechanism-id", metavar="ID", required=required,
+        help="The mechanism selected by the current direction policy")
+    add("--direction-receipt", metavar="ID", required=required,
+        help="Cite the current decision from session status")
+
+
+def _candidate_arguments(add):
+    add("--candidate", type=Path, required=True)
+    add("--hypothesis", required=True)
+    add("--strategy", help="Agent-declared optimization strategy")
+    add("--alternative", action="append",
+        help="Another option considered for this round (repeatable, "
+             "benchmark or AB/BA campaign)")
+    add("--selection-reason",
+        help="Why this candidate was chosen to try (benchmark or AB/BA)")
+    add(
+        "--knowledge-ref", action="append", metavar="RECEIPT",
+        help="Cite a delivered receipt for this round (repeatable). A one-shot "
+             "benchmark or AB/BA round accepts a path, path#item-ref or CANNBot "
+             "read receipt. A round with a per-attempt service instance accepts only "
+             "a local Read receipt from this session and the current reference epoch")
+    add("--mechanism-file", type=Path,
+        help="JSON mechanism with expected region/counter directions")
+    add("--usage-export", type=Path)
+
+
+def _retry_arguments(add):
+    add("--retry-of", help="Explicitly rerun this failed attempt in full")
+    add("--repair-protocol", type=Path,
+        help="Retain repaired execution scripts for an explicit full retry")
+    add("--repair-reason", help="Investigation and repair before a new attempt")
+
+
+def _cleanup_argument(add):
+    add("--cleanup-receipt", type=Path,
+        help="Investigation receipt proving interrupted resources were cleaned")
+
+
 def _optimization_actions(stages, *, project=False, historical=False, typed_start=False):
     start = stages.add_parser("start", help="Freeze explicit task conditions and search budget")
     if typed_start:
@@ -399,32 +438,13 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                      "(must match INFERRSI_BOX_LEASE_DIR when set)",
             )
         if name in ("round", "exclude-mechanism") and not (historical and project):
-            stage.add_argument("--mechanism-id", metavar="ID", required=name == "exclude-mechanism",
-                               help="The mechanism selected by the current direction policy")
-            stage.add_argument("--direction-receipt", metavar="ID",
-                               required=name == "exclude-mechanism",
-                               help="Cite the current decision from session status")
+            _direction_arguments(stage.add_argument, required=name == "exclude-mechanism")
         if name == "exclude-mechanism":
             stage.add_argument("--reason", required=True,
                                help="Evidence that the direction is infeasible; the policy "
                                     "reselects without spending an attempt")
         if name == "round":
-            stage.add_argument("--candidate", type=Path, required=True)
-            stage.add_argument("--hypothesis", required=True)
-            stage.add_argument("--strategy", help="Agent-declared optimization strategy")
-            stage.add_argument("--alternative", action="append",
-                               help="Another option considered for this round (repeatable, "
-                                    "benchmark or AB/BA campaign)")
-            stage.add_argument("--selection-reason",
-                               help="Why this candidate was chosen to try (benchmark or AB/BA)")
-            stage.add_argument(
-                "--knowledge-ref", action="append", metavar="RECEIPT",
-                help="Cite a delivered receipt for this round (repeatable). A one-shot "
-                     "benchmark or AB/BA round accepts a path, path#item-ref or CANNBot "
-                     "read receipt. A round with a per-attempt service instance accepts only "
-                     "a local Read receipt from this session and the current reference epoch")
-            stage.add_argument("--mechanism-file", type=Path,
-                               help="JSON mechanism with expected region/counter directions")
+            _candidate_arguments(stage.add_argument)
             if project:
                 stage.add_argument("--continue-after-final", metavar="ATTEMPT_ID",
                                    help="Reopen a project campaign after this failed final")
@@ -467,18 +487,10 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                 "--confirm-domain-empty", action="store_true",
                 help="Attest that the interrupted optimization attempt has no live processes",
             )
-        if name in ("round", "final"):
+        if name == "final":
             stage.add_argument("--usage-export", type=Path)
         if project and name in ("round", "baseline", "refresh-references"):
-            stage.add_argument("--retry-of", help="Explicitly rerun this failed attempt in full")
-            stage.add_argument(
-                "--repair-protocol",
-                type=Path,
-                help="Retain repaired execution scripts for an explicit full retry",
-            )
-            stage.add_argument(
-                "--repair-reason", help="Investigation and repair before a new attempt"
-            )
+            _retry_arguments(stage.add_argument)
         if name == "refresh-references":
             target = stage.add_mutually_exclusive_group(required=True)
             target.add_argument("--conditions", type=Path)
@@ -492,11 +504,7 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
         if name == "resume":
             stage.add_argument("--reason", required=True)
         if project and name in ("recover", "resume", "round", "baseline", "refresh-references"):
-            stage.add_argument(
-                "--cleanup-receipt",
-                type=Path,
-                help="Investigation receipt proving interrupted resources were cleaned",
-            )
+            _cleanup_argument(stage.add_argument)
         if name == "knowledge-read":
             stage.add_argument("--search-ref", required=True, help="Recorded CANNBot search path")
             stage.add_argument("--locator", required=True)
@@ -794,14 +802,66 @@ def _trace_parser(*, entry_protocol: str | None = None) -> argparse.ArgumentPars
     return root
 
 
+class _CandidateOption(argparse.Action):
+    """Keep each group of round options with the candidate that introduced it."""
+
+    def __init__(self, *args, repeat, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.repeat = repeat
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if self.dest == "candidate":
+            if namespace.candidates is None:
+                namespace.candidates = []
+            namespace.candidates.append({})
+        elif not namespace.candidates:
+            parser.error(f"{option_string} must follow --candidate")
+        current = namespace.candidates[-1]
+        if self.repeat:
+            current.setdefault(self.dest, []).append(values)
+        else:
+            current[self.dest] = values
+
+
+def _pool_search_arguments(command):
+    command.add_argument("--slot", nargs=3, action="append", metavar=("NAME", "SESSION", "DEVICES"),
+                         help="Bind a session and comma-separated device group at initialization")
+    command.add_argument("--lease-dir", type=Path, help="Shared host device lease directory")
+    command.add_argument("--calibration-limit", nargs=3, action="append",
+                         metavar=("METRIC", "BIAS", "INTERFERENCE"),
+                         help="Task limits for each ranking metric (repeatable)")
+    command.add_argument("--finish", action="store_true",
+                         help="Drain all rounds and run Final on the search winner")
+    command.set_defaults(candidates=None)
+
+    def add(flag, *, action=None, **options):
+        options.pop("required", None)
+        command.add_argument(flag, action=_CandidateOption, repeat=action == "append",
+                             default=argparse.SUPPRESS, **options)
+
+    _candidate_arguments(add)
+    _direction_arguments(add)
+    _retry_arguments(add)
+    _cleanup_argument(add)
+    add("--operation-id", help="Reuse this candidate's operation ID on replay")
+
+
 def _stream_pool_parser(
     *, entry_protocol: str | None = None, action: str | None = None
 ) -> argparse.ArgumentParser:
-    """Select an explicit offline grammar without changing the original replay grammar."""
+    """Keep the original fixture grammar separate from named operations."""
     root, commands = _parser_root(entry_protocol=entry_protocol)
-    if action in ("collect", "archive"):
+    if action in ("collect", "archive", "search", "status"):
         pool = commands.add_parser("stream-pool", allow_abbrev=False)
         actions = pool.add_subparsers(dest="pool_action", required=True)
+        if action in ("search", "status"):
+            command = actions.add_parser(action, allow_abbrev=False)
+            command.add_argument("--pool-root", type=Path, help="Override INFERRSI_POOL_ROOT")
+            if action == "search":
+                command.description = ("Submit one or more --candidate DIR --hypothesis TEXT "
+                                       "groups to a paired search.")
+                _pool_search_arguments(command)
+            return root
         if action == "archive":
             command = actions.add_parser(
                 "archive", allow_abbrev=False,
@@ -822,7 +882,8 @@ def _stream_pool_parser(
     command = commands.add_parser(
         "stream-pool", allow_abbrev=False,
         description="Two-slot CPU replay. Synthetic contract data, not a hardware result.",
-        epilog="Slot roots are relative to the fixture. Extend a run by appending events in order.",
+        epilog="Slot roots are relative to the fixture. Extend a run by appending events in order. "
+               "See also stream-pool {search,status,collect,archive} --help.",
     )
     command.add_argument("--pool-root", type=Path, required=True, help="Owns control/replay.json")
     command.add_argument(

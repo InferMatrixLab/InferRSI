@@ -1,5 +1,6 @@
 """One search across two independent service sessions."""
 
+import dataclasses
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 from ...executor.device_lease import LeaseError
 from ...records.stream_pool.candidates import root_chains
 from ...records.stream_pool.observation import root_id
-from ...records.stream_pool.operations import operation
+from ...records.stream_pool.operations import operation, read_operation
 from ...records.stream_pool.projection import fields
 from ...records.stream_pool.receipts import content
 from .. import (
@@ -32,6 +33,70 @@ from .final_evidence import check_final_receipt, require
 from .settlement import collect_settlement, multistage_candidates
 
 
+def _available(status):
+    return (status["state"] == "active" and not status["pending"]
+            and status["remaining_search_seconds"] > 0)
+
+
+def bound_lease_dir(record, directory):
+    """Reuse the pool's resolved directory, including when the caller omits it."""
+    if not record or "lease_dir" not in record:
+        return directory
+    bound = Path(record["lease_dir"])
+    require(directory is None or directory.resolve() == bound,
+            "--lease-dir conflicts with the bound lease directory")
+    return bound
+
+
+def round_identity(options):
+    """Keep non-default request options alongside the original replay fields."""
+    identity = {"candidate": str(options["candidate"]), "hypothesis": options["hypothesis"],
+                "retry_of": options.get("retry_of")}
+    extra = {}
+    for field in dataclasses.fields(EvaluateSessionRound):
+        key = field.name
+        if key in identity or key in ("session", "dispatch_id", "defer_screening"):
+            continue
+        value = options.get(key, field.default)
+        if value != field.default:
+            extra[key] = str(value.absolute()) if isinstance(value, Path) else value
+    return {**identity, "round_options": extra}
+
+
+def _operation_identity(record, slot, identity):
+    return {**identity, "search_id": record["search_id"], "slot_id": slot,
+            "session_id": record["slots"][slot]}
+
+
+def _check_replay(job, identity):
+    if "round_options" not in job:
+        identity = {k: v for k, v in identity.items() if k != "round_options"}
+    require(fields(job, *identity) == identity, "conflicting_operation")
+
+
+def _devices_changed(record, devices):
+    return (record["phase"] != "closed" and record["comparison"]["status"] == "comparable"
+            and content(record["plan"]["devices"]) != content(devices))
+
+
+def check_replays(record, replays, devices):
+    """Resolve explicit slots against the same bindings used at admission."""
+    single = record["comparison"]["status"] == "INCONCLUSIVE" or _devices_changed(record, devices)
+    declared = {}
+    for key, identity in replays:
+        job = record["operations"].get(key)
+        if single or "slot_id" not in identity:
+            if job is None:
+                continue
+            slot = job["slot_id"]
+        else:
+            slot = identity["slot_id"]
+        require(slot in record["slots"] and declared.setdefault(key, slot) == slot,
+                "conflicting_operation")
+        if job is not None:
+            _check_replay(job, _operation_identity(record, slot, identity))
+
+
 class PairedSearch:
     """The host supplies the same typed Manager runner as the single-slot rehearsal."""
 
@@ -42,7 +107,7 @@ class PairedSearch:
         self.run = run
 
     @contextmanager
-    def _operation(self, *, start=False, abandon=False):
+    def _operation(self, *, start=False, abandon=False, check_slots=()):
         with operation(self.pool, ()) as (chains, record, _, save):
             if record is None:
                 require(start, "unknown_search")
@@ -54,13 +119,35 @@ class PairedSearch:
             require(start or abandon or record["phase"] != "binding", "search_not_bound")
             require(abandon or record["phase"] != "abandoned", "search_abandoned")
             record.pop("dispatch", None)
-            for slot in {job["slot_id"] for job in record["operations"].values()}:
-                require(root_id(self.sessions[slot]) == record["slots"][slot], "wrong_session")
+            required = {job["slot_id"] for job in record["operations"].values()}
+            for slot in required.union(check_slots):
+                root = self.sessions[slot]
+                require(root_id(root) == record["slots"][slot]
+                        and ("sessions" not in record or root == Path(record["sessions"][slot])),
+                        "wrong_session")
             yield record, save
 
-    def start(self, *, devices, calibration=None, measure=None):
+    def start(self, *, devices, calibration=None, measure=None, lease_dir=None,
+              recover_control=None, replays=()):
         """Bind both native histories before dispatch. Reopening cannot change the plan."""
-        with self._operation(start=True) as (record, save):
+        def check_bindings(record):
+            directory = bound_lease_dir(record, lease_dir)
+            if record and "comparison" in record:
+                check_replays(record, replays, devices)
+            return directory
+
+        if lease_dir is not None:
+            check_bindings(read_operation(self.pool))
+        available = {s: root for s, root in self.sessions.items() if root.exists()}
+        with self._operation(start=True, check_slots=available) as (record, save):
+            lease_dir = check_bindings(record)
+            if recover_control is not None:
+                for session in available.values():
+                    recover_control(session)
+            if lease_dir is not None and "lease_dir" not in record:
+                record["lease_dir"] = str(lease_dir.resolve())
+                if "plan" in record:
+                    save(record)
             if "plan" not in record:
                 domains = {}
                 exact = {}
@@ -80,7 +167,9 @@ class PairedSearch:
                         exact[slot] = plan["round_limit"]
                 plan = freeze(self.sessions, domains, devices, calibration, measure=measure)
                 record.update(plan=plan, comparison=fields(plan, "status", "fallback", "reason"),
-                              exact=exact, devices=devices)
+                              exact=exact, devices=devices,
+                              sessions={s: str(root) for s, root in self.sessions.items()})
+                check_replays(record, replays, devices)
                 save(record)
             if record["phase"] == "binding":
                 for slot, session in self.sessions.items():
@@ -89,8 +178,7 @@ class PairedSearch:
                                       self.pool / "control/operation.json")
                 record["phase"] = "open"
                 save(record)
-            if (record["phase"] != "closed" and record["comparison"]["status"] == "comparable"
-                    and content(record["plan"]["devices"]) != content(devices)):
+            if _devices_changed(record, devices):
                 if not record["operations"]:
                     record["devices"] = devices
                 record["comparison"] = {"status": "INCONCLUSIVE", "reason": "device_group_changed",
@@ -134,6 +222,19 @@ class PairedSearch:
         require(status["session"] == str(root), "wrong_session")
         return status
 
+    def round_slots(self, record):
+        """Order new rounds by native usage, breaking ties in the frozen slot order."""
+        order = record["plan"]["order"]
+        if record["comparison"]["status"] == "INCONCLUSIVE":
+            yield from order
+            return
+        rounds = {}
+        for slot in order:
+            status = self._status(slot)
+            if _available(status) and status["completed_rounds"] < status["round_limit"]:
+                rounds[slot] = status["allocated_rounds"]
+        yield from sorted(rounds, key=rounds.__getitem__)
+
     def _bind(self, record, job, status):
         row = status["pending"] or status["latest_observation"]
         require(row and row["kind"] == "round" and row["hypothesis"] == job["hypothesis"]
@@ -172,8 +273,7 @@ class PairedSearch:
                 status = self._status(slot)
             except (OSError, ValueError):
                 continue
-            if (status["state"] == "active" and not status["pending"]
-                    and status["remaining_search_seconds"] > 0):
+            if _available(status):
                 yield slot
 
     def _fallback_slot(self, record, acquire=None):
@@ -192,20 +292,18 @@ class PairedSearch:
         """Reserve before calling the session. Lost replies are resolved from its history."""
         with self._operation() as (record, save):
             jobs = record["operations"]
+            require(record["phase"] == "open" or operation_id in jobs, "search_closed")
             single = record["comparison"]["status"] == "INCONCLUSIVE"
             if single and acquire:
                 slot = (jobs[operation_id]["slot_id"] if operation_id in jobs
                         else self._fallback_slot(record, acquire))
             root = self.sessions[slot]
             request = EvaluateSessionRound(session=root, dispatch_id=uuid.uuid4().hex, **options)
-            identity = {"search_id": record["search_id"], "slot_id": slot,
-                        "session_id": record["slots"][slot], "candidate": str(request.candidate),
-                        "hypothesis": request.hypothesis, "retry_of": request.retry_of}
+            identity = _operation_identity(record, slot, round_identity(options))
             if operation_id in jobs:
                 job = jobs[operation_id]
-                require(fields(job, *identity) == identity, "conflicting_operation")
+                _check_replay(job, identity)
                 return self._bound(record, save, job)
-            require(record["phase"] == "open", "search_closed")
             if single:
                 require(acquire or self._fallback_slot(record) == slot, "single_slot_fallback")
                 record["comparison"]["fallback"] = slot
@@ -263,6 +361,7 @@ class PairedSearch:
             if "verdict" not in job:
                 self._wait(job)
                 save(record)
+            return record
 
     def _wait(self, job):
         slot = job["slot_id"]
@@ -276,8 +375,10 @@ class PairedSearch:
         if job["revision"] is None:
             job["revision"] = result["observation"]["revision"]
         job["verdict"] = result["verdict"]
-        if (job["verdict"] == "FAIL"
-                and not result["observation"]["execution"].get("measurements")):
+        measurements = result["observation"]["execution"].get("measurements")
+        if measurements:
+            job["values"] = measurements["values"]
+        elif job["verdict"] == "FAIL":
             job.pop("snapshot_id", None)
 
     def _select(self, record):

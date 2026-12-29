@@ -8,7 +8,53 @@ reports. This exercise makes no device or performance claim.
 
 ```sh
 python -m pytest -q tests/harness/test_stream_pool_search.py tests/harness/test_stream_pool_parallel.py
+python -m pytest -q tests/apps/test_stream_pool_search.py
 ```
+
+## Submit candidates from the CLI
+
+The [CLI test](../../tests/apps/test_stream_pool_search.py) creates two
+multistage sessions with the same baseline, then edits only
+`scheduler/policy.py` in six candidate checkouts. The synthetic protocol
+supplies the task-side quality check. Each submission and status query runs
+in a fresh process. Run the six-candidate case alone from the checkout with
+
+```sh
+python -m pytest -q tests/apps/test_stream_pool_search.py -k across_processes
+```
+
+The commands below show the same sequence from the fixture directory.
+The two limits of 1 apply only to these synthetic measurements. For a project,
+use the [task's limits and real device groups](../../docs/guides/operations.md#search-across-two-local-sessions).
+
+```sh
+export INFERRSI_POOL_ROOT="$PWD/pool"
+inferrsi stream-pool search \
+  --slot A A/campaign cpu-a --slot B B/campaign cpu-b --lease-dir leases \
+  --calibration-limit a 1 1 --calibration-limit b 1 1
+inferrsi stream-pool search --candidate c1 --hypothesis "Policy 1" \
+  --candidate c2 --hypothesis "Policy 2"
+inferrsi stream-pool search --candidate c3 --hypothesis "Policy 3" \
+  --candidate c4 --hypothesis "Policy 4"
+inferrsi stream-pool status
+inferrsi stream-pool search --candidate c5 --hypothesis "Policy 5" \
+  --candidate c6 --hypothesis "Policy 6" --finish
+```
+
+Both synthetic latency metrics use the sequence 80, 90, 75, 60, 65, 70.
+After two batches, check that `phase` is `open`, `best` points to B's second
+round and `final` is null. Once closed, `final.source_attempt_id` matches
+that round's `attempt_id`. Repeating `--finish` returns the same receipt.
+Submitting all six groups together selects the same winner.
+
+For interrupted submissions, look up the ID under `operations` and repeat
+the corresponding group with `--operation-id ID`. A native `--retry-of`
+starts another attempt on the same session. Replaying an already settled
+operation checks its identity without taking a place in the next batch.
+When one session reaches its round limit, new candidates use the other
+comparable session. The pool stores its bindings in
+the existing `control/operation.json` journal. Status reads the last published
+record, including results awaiting batch settlement, without taking a lease.
 
 ## Search lifecycle
 
@@ -57,6 +103,17 @@ Supply `calibration=...` to reuse an existing set of observations.
 Without comparable evidence the driver runs the inputs serially on the
 first available slot in the declared order.
 
+When reopening a search, `run_search` checks a sequence of explicit batches
+in full before recovery. In comparable mode, each operation ID must keep
+the same slot and round options, including across batches. In single-slot
+fallback, an existing ID follows its recorded slot regardless of the batch
+key. Older journals can verify only the fields they recorded.
+
+Generators can build the next batch from earlier results. On an open search
+the driver checks the first yield before recovery. It checks each later
+batch before admitting any of its requests. A conflict in a later yield
+leaves earlier batches in place. A closed search never advances the generator.
+
 The Manager admits one candidate at a time under the pool lock. It saves
 the actual retained snapshot, attempt and device group before the next
 admission. The two sessions then continue their admitted attempts outside
@@ -74,7 +131,10 @@ keeps the previous incumbent while accepted results are recorded. Replay
 the batch with the same operation IDs to finish it. A replay may include
 completed batches. Their operation IDs are saved with the incumbent so
 replaying them cannot promote a result from a later partial batch.
-Exhausting the iterable stops submissions and drains the search.
+By default, exhausting the iterable stops submissions and drains the search.
+Pass `end_search=False` to keep accepting batches across calls. To finish
+later, call `run_search` with the remaining batches or an empty iterable
+and the default `end_search=True`.
 Only the winner's original session may run Final. The driver releases
 the losing group before Final and the winning group after cleanup.
 With no eligible winner it releases both and skips Final.
