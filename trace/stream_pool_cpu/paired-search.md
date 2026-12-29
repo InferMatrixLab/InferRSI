@@ -85,6 +85,12 @@ reads the original receipt or recovers the matching native attempt. It
 never dispatches a second Final. An unconfirmed cleanup keeps the affected
 group quarantined. Before each calibration launch can spawn a process,
 the Manager saves its attempt, service and run IDs in `calibration/pending.json`.
+For `cold_device_lease`, the Manager reserves the declared device once in
+`INFERRSI_BOX_LEASE_DIR`. Each launch uses that lock, records its identity
+in the quarantine owner and must confirm cleanup before the next launch.
+Box calibration uses the session's `box_round.lease_dir`, even when the pool
+lease directory differs. Recovery checks the original directory and the
+owners of the entire group before returning any member.
 Recovery checks each recorded launch against its request, execution, owner
 and stop receipts. An explicit empty launch record permits recovery before
 any process started. An empty iterable requests completion after recovery.

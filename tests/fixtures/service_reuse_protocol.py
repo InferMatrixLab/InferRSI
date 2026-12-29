@@ -17,6 +17,14 @@ request = json.loads((attempt / "request.json").read_text())
 config = runpy.run_path(str(candidate / "engine.py"))["CONFIG"]
 
 if pair := os.environ.get("INFERRSI_TEST_PAIR"):
+    cold_control = "INFERRSI_COLD_DEVICE" in os.environ and "calibration" in attempt.parts
+    if cold_control and phase == "precheck":
+        launch = "a2" if attempt.name == "a2" else "a1"
+        directory = attempt.parent if launch == "a2" else attempt
+        control = json.loads((directory.parent / "pending.json").read_text())
+        assert control["launches"][launch] == {
+            key: request[key] for key in ("attempt_id", "service_id", "run_id")
+        }
     if phase == "service" and "INFERRSI_SERVICE_DEVICES" in os.environ:
         group = os.environ["INFERRSI_SERVICE_DEVICES"]
         (attempt / "group.txt").write_text(group)
@@ -25,7 +33,8 @@ if pair := os.environ.get("INFERRSI_TEST_PAIR"):
     if phase == "measure":
         slot = attempt.relative_to(pair).parts[0]
         calibration = Path(pair) / slot / "campaign/calibration"
-        if calibration in attempt.parents and len(list(calibration.glob("attempt-*"))) == 2:
+        if cold_control or (calibration in attempt.parents
+                            and len(list(calibration.glob("attempt-*"))) == 2):
             stage = "control"
         elif config.get("meet") and attempt.parent.name != "final":
             stage = "candidate"

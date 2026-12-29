@@ -4,20 +4,20 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from functools import partial
-from pathlib import Path
 
-from ...executor.device_lease import DeviceLease, LeaseError, resolve_box_lease_dir
+from ...executor.device_lease import DeviceLease, LeaseError
 from ...executor.serving.hardware import service_device_environment
 from ...records.stream_pool.observation import root_id
 from ...records.stream_pool.projection import fields
 from .. import (
     measure_service_control,
+    native_service_lease,
     observe_service_records,
     recover_service_control,
     release_service_resources,
 )
 from .comparison import _overlap, device_group, paired_observation
-from .final_evidence import Conflict, require
+from .final_evidence import require
 from .search import PairedSearch
 
 
@@ -26,31 +26,10 @@ def _control(row):
             "values": row["measurements"]["values"]}
 
 
-def _native_lease(plan, group):
-    settings = plan["evaluation_settings"]
-    service_device_environment(settings, group, error_cls=LeaseError)
-    if device := settings.get("cold_device_lease"):
-        if group != (device,):
-            raise LeaseError("Device group differs from cold device lease")
-        return DeviceLease(resolve_box_lease_dir())
-    if box := plan.get("box_round"):
-        return DeviceLease(resolve_box_lease_dir(Path(box["lease_dir"]), require_env=False))
-    return None
-
-
 def _measure(sessions, groups, lease, pair):
     def control(slot):
         root, group = sessions[slot], groups[slot]
-        plan = observe_service_records(root)[0]
-        try:
-            native = _native_lease(plan, group)
-            if native and not plan.get("box_round"):
-                with native.acquire(group[0]):
-                    pass
-        except LeaseError as exc:
-            raise Conflict("device_unavailable") from exc
-        guard = None if plan["evaluation_settings"].get("cold_device_lease") else native or lease
-        row = measure_service_control(root, group, guard)
+        row = measure_service_control(root, group, lease)
         require(row is not None, "device_unavailable")
         require(row["execution"]["assessment"]["verdict"] == "PASS",
                 "invalid_interference_control")
@@ -75,7 +54,8 @@ def _allocation(session, group, lease, owner):
     require(root_id(session) == owner["session_id"], "wrong_session")
     plan, state, _, _ = observe_service_records(session)
     require(state["service_controller"]["search_id"] == owner["search_id"], "wrong_search")
-    native = _native_lease(plan, group)
+    service_device_environment(plan["evaluation_settings"], group, error_cls=LeaseError)
+    native = native_service_lease(plan, group)
     with ExitStack() as locks:
         if native:
             if plan.get("box_round") and not state["pending"]:

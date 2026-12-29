@@ -36,10 +36,16 @@ def gpu_s1_enabled(plan):
             and supports_gpu_screening(plan["evaluation_settings"]))
 
 
-def execute_attempt(root, directory, plan, pending, deadline, **options):
+def execute_attempt(root, directory, plan, pending, deadline, *, cold_control=None, **options):
     """Bind device ownership and optional screening outside the generic CPU executor."""
     if "cold_device_lease" in plan["evaluation_settings"]:
-        options["device_lease"] = DeviceLease(resolve_box_lease_dir())
+        if cold_control is not None:
+            if (pending["kind"] != "baseline_launch" or not options.get("before_runtime")
+                    or cold_control.directory != resolve_box_lease_dir()):
+                raise ValueError("Invalid cold calibration reservation")
+            options["device_lease"] = cold_control
+        else:
+            options["device_lease"] = DeviceLease(resolve_box_lease_dir())
     elif (plan.get("box_round") and pending.get("service_devices")
           and pending["kind"] in ("round", "final") and not options.get("managed_search")):
         path = resolve_box_lease_dir(Path(plan["box_round"]["lease_dir"]), require_env=False)
@@ -63,7 +69,9 @@ def execute_attempt(root, directory, plan, pending, deadline, **options):
     return executor.execute_service_attempt(root, directory, plan, pending, deadline, **options)
 
 
-def paired_baseline(root, directory, plan, pending, deadline, before_launch=None):
+def paired_baseline(
+    root, directory, plan, pending, deadline, before_launch=None, cold_control=None,
+):
     """Re-use the normal attempt lifecycle, releasing the first owner before launching A2."""
     deadline = min(deadline, pending["started_at"] + plan["evaluation_timeout_seconds"])
     job = {**pending, "kind": "baseline_launch"}
@@ -82,6 +90,7 @@ def paired_baseline(root, directory, plan, pending, deadline, before_launch=None
         run = execute_attempt(
             root, child, plan, job, deadline, advisory=advisory if launch == "a1" else None,
             before_runtime=partial(before_launch, launch, child) if before_launch else None,
+            cold_control=cold_control,
         )
         if launch == "a1":
             first = run

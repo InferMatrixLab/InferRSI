@@ -5,14 +5,37 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 
+from ..evaluator import s4
 from ..evaluator.service_evidence import service_reference_cleanup
-from ..executor.device_lease import LeaseError
+from ..executor.device_lease import DeviceLease, LeaseError, resolve_box_lease_dir
+from ..executor.serving.hardware import service_device_environment
 from ..records import service_io
 from ..records.atomic_json import durable_write_json
 
 
 def _launch_identity(request):
     return {key: request[key] for key in ("attempt_id", "service_id", "run_id")}
+
+
+def native_service_lease(plan, devices):
+    """Resolve the session's native device namespace, if it owns one."""
+    if device := plan["evaluation_settings"].get("cold_device_lease"):
+        if list(devices) != [device]:
+            raise LeaseError("Device group differs from cold device lease")
+        return DeviceLease(resolve_box_lease_dir())
+    if box := plan.get("box_round"):
+        return DeviceLease(resolve_box_lease_dir(Path(box["lease_dir"]), require_env=False))
+    return None
+
+
+def _control_owner(directory, control, cold):
+    owner = {"calibration": str(directory)}
+    # Older pool and Box reservations recorded only their attempt directory.
+    if "lease_dir" in control:
+        owner.update(lease_dir=control["lease_dir"], devices=control["devices"])
+    if cold:
+        owner["launches"] = control["launches"]
+    return owner
 
 
 def _control_cleanup(directory, launches):
@@ -25,36 +48,56 @@ def _control_cleanup(directory, launches):
             receipt = receipt.with_name("a1.json")
         run = service_io.read(receipt)
         request = service_io.read(service_io.safe_path(child, "request.json"))
-        if (run.get("status") != "completed" or run.get("external_cleanup_verified") is not True
-                or run.get("client_cleanup_verified") is False
+        attempt = directory.name.removeprefix("attempt-") + ("-a2" if launch == "a2" else "")
+        if (request.get("attempt_id") != attempt or run.get("status") != "completed"
+                or run.get("external_cleanup_verified") is not True
+                or run.get("client_cleanup_verified", True) is not True
                 or not service_io.same_json(request, run.get("binding"))
                 or identity != _launch_identity(request)
                 or not service_reference_cleanup(child, run)):
             return False
+        service, = (step for step in run["steps"] if step["id"] == "service")
+        stop, = (step for step in run["steps"] if step["id"] == "stop")
+        owner = service_io.read(service_io.safe_path(child, "service/owner.json"))
+        result = service_io.read(service_io.safe_path(child, "execution/stop/result.json"))
+        if (service["status"] != "completed" or service["pid"] != owner["pid"]
+                or result["status"] != "completed"):
+            return False
+        s4.verify_client(child, stop, result, child / "workspace")
     return True
 
 
 def recover_service_control(root, lease):
     """Release an interrupted control only on its own completed launch records."""
-    from ._state import _locked
+    from ._state import _control, _locked, _retained_service_plan
 
     marker = service_io.safe_path(root, "calibration/pending.json")
     if not marker.exists():
         return
     with _locked(root):
-        control = service_io.read(marker)
-        directory = service_io.safe_path(root, control["path"])
-        owner = {"calibration": str(directory)}
-        with ExitStack() as locks:
-            for device in sorted(control["devices"]):
-                if lease.protected_by(device, owner):
-                    locks.enter_context(lease.recover(device, owner))
-            try:
-                cleaned = _control_cleanup(directory, control.get("launches"))
-            except (OSError, ValueError, KeyError):
-                cleaned = False
-            if not cleaned:
-                raise LeaseError("Control cleanup unconfirmed")
+        try:
+            control = service_io.read(marker)
+            directory = service_io.safe_path(root, control["path"])
+            plan = _retained_service_plan(root, *_control(root))
+            cold = plan["evaluation_settings"].get("cold_device_lease")
+            devices = control["devices"]
+            lease = native_service_lease(plan, devices) or lease
+            lease_dir = str(lease.directory.resolve())
+            if (not devices or not isinstance(devices, list)
+                    or control.get("lease_dir", None if cold else lease_dir) != lease_dir):
+                raise ValueError("Calibration lease changed")
+            owner = _control_owner(directory, control, cold)
+            with ExitStack() as locks:
+                for device in sorted(devices):
+                    if control["launches"] == {} and not lease.protected_by(device, owner):
+                        # Interrupted before the reservation was published.
+                        locks.enter_context(lease.acquire(device))
+                    else:
+                        locks.enter_context(lease.recover(device, owner))
+                if not _control_cleanup(directory, control.get("launches")):
+                    raise ValueError("Missing calibration cleanup evidence")
+        except (OSError, ValueError, TypeError, KeyError, LeaseError) as exc:
+            raise LeaseError("Control cleanup unconfirmed") from exc
         marker.unlink()
 
 
@@ -87,32 +130,46 @@ def measure_service_control(root, devices, lease):
         }
         directory = service_io.safe_path(root, job["path"])
         directory.parent.mkdir(exist_ok=True)
-        control = {"path": job["path"], "devices": list(devices), "launches": {}}
+        cold = plan["evaluation_settings"].get("cold_device_lease")
+        try:
+            service_device_environment(plan["evaluation_settings"], devices, error_cls=LeaseError)
+            lease = native_service_lease(plan, devices) or lease
+        except LeaseError:
+            return None
+        control = {"path": job["path"], "devices": list(devices), "launches": {},
+                   "lease_dir": str(lease.directory.resolve())}
         marker = directory.parent / "pending.json"
+        held = None
 
         def before_launch(launch, child):
             if launch not in control["launches"]:
                 request = service_io.read(child / "request.json")
-                control["launches"][launch] = _launch_identity(request)
+                control["launches"] = {**control["launches"], launch: _launch_identity(request)}
                 durable_write_json(marker, control)
+                if held:
+                    held.bind_launch(control["launches"])
 
         with ExitStack() as locks:
-            if lease:
-                durable_write_json(marker, control, exclusive=True)
-                try:
-                    owner = {"calibration": str(directory)}
+            durable_write_json(marker, control, exclusive=True)
+            owner = _control_owner(directory, control, cold)
+            try:
+                if cold:
+                    held = locks.enter_context(lease.acquire(cold))
+                    held.protect(owner)
+                else:
                     locks.enter_context(lease.reserve_many(devices, owner))
-                except LeaseError:
-                    marker.unlink()
-                    return None
+            except LeaseError:
+                marker.unlink()
+                return None
             directory.mkdir()
             execution = stages.paired_baseline(
-                root, directory, plan, job, deadline, before_launch if lease else None,
+                root, directory, plan, job, deadline, before_launch, held,
             )
             if execution.get("cleanup_verified") is not True:
                 raise LeaseError("Control cleanup unconfirmed")
-        if lease:
-            marker.unlink()
+            if held:
+                held.confirm_cleanup(_control_owner(directory, control, cold))
+        marker.unlink()
         return {**job, "execution": execution}
 
 

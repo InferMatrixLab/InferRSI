@@ -40,6 +40,7 @@ from ._runtime import session_runtime_identity
 from ._service_controller import (
     bind_service_sessions,
     measure_service_control,
+    native_service_lease,
     recover_service_control,
     release_service_resources,
     unbind_service_sessions,
@@ -62,7 +63,7 @@ from .search.engine import EngineSearchPlan, read_engine_search, run_engine_sear
 
 __all__ = [
     "bind_service_sessions", "measure_service_control", "recover_service_control",
-    "release_service_resources", "unbind_service_sessions",
+    "native_service_lease", "release_service_resources", "unbind_service_sessions",
     "candidate_draft", "delegation_host_available", "draft_host_available",
     "consult_session", "BaselineSession", "DiagnoseSession", "EvaluateSessionRound",
     "ExcludeSessionMechanism", "FinalizeSession", "ProfileSession",

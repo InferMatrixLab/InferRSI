@@ -413,37 +413,201 @@ def test_manual_submission_leaves_device_assignment_to_host(driver, monkeypatch)
     assert not list(search.sessions["A"].rglob("group.txt"))
 
 
-@pytest.mark.parametrize("damage", [
-    "a1", "attempt_id", "run_id", "service_id", "flag_only", "failed", "missing_receipt",
-    "missing_directory", "request", "owner", "stop",
-])
-def test_calibration_recovers_only_confirmed_launch_cleanup(driver, monkeypatch, damage):
+@pytest.mark.parametrize("pair", ["cold"], indirect=True)
+def test_native_calibration_returns_both_groups_and_one_final(driver, monkeypatch):
+    search, options = driver
+    native_lease = options["lease"]
+    options["lease"] = DeviceLease(search.pool.parent / "pool-leases")
+    monkeypatch.setenv("INFERRSI_TEST_PAIR", str(search.pool.parent))
+    batch = {s: request_for(search, s, 1, value, meet=True)
+             for s, value in (("A", 80), ("B", 75))}
+    closed = run_search(search, [batch], limits=calibration(search.sessions)["limits"], **options)
+    assert closed["comparison"]["status"] == "comparable", closed["comparison"]
+    assert closed["final"]["slot_id"] == "B"
+    assert closed["final"]["verdict"] == "PASS"
+    assert run_search(search, [], **options)["final"] == closed["final"]
+    for slot, root in search.sessions.items():
+        assert not (root / "calibration/pending.json").exists()
+        assert len(list((root / "calibration").glob("attempt-*"))) == 1
+        state = manager.observe_service_records(root)[1]
+        assert sum(row["kind"] == "final" for row in state["attempts"]) == (slot == "B")
+    with native_lease.acquire("cpu-a"), native_lease.acquire("cpu-b"):
+        pass
+
+
+@pytest.mark.parametrize("pair", ["cold"], indirect=True)
+@pytest.mark.parametrize("launch", ["a1", "a2"])
+def test_native_calibration_interrupted_inside_guard(driver, monkeypatch, launch):
+    from inferrsi.harness.executor.serving import _attempt
+
+    search, options = driver
+    leases = options["lease"]
+    options["lease"] = DeviceLease(search.pool.parent / "pool-leases")
+    execute = _attempt._execute_stages
+
+    def interrupt(root, directory, *args, **kwargs):
+        result = execute(root, directory, *args, **kwargs)
+        if (directory.name == "a2") == (launch == "a2"):
+            assert result["cleanup_verified"] is True
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(_attempt, "_execute_stages", interrupt)
+        run_search(search, [], limits=calibration(search.sessions)["limits"], **options)
+    for slot, root in search.sessions.items():
+        with pytest.raises(LeaseError, match="quarantined"):
+            leases.acquire(DEVICES[slot])
+        pending = json.loads((root / "calibration/pending.json").read_text())
+        assert set(pending["launches"]) == ({"a1"} if launch == "a1" else {"a1", "a2"})
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+    assert run_search(reopened, [], **options)["phase"] == "closed"
+    for root in search.sessions.values():
+        assert not (root / "calibration/pending.json").exists()
+    with leases.acquire("cpu-a"), leases.acquire("cpu-b"):
+        pass
+
+
+@pytest.mark.parametrize("pair", ["cold"], indirect=True)
+def test_native_calibration_requires_original_reservation_and_launches(driver, monkeypatch):
     from inferrsi.harness.manager import _service_stages
 
     search, options = driver
-    devices = ["cpu-a", "cpu-a-2"]
-    options["devices"] = {**DEVICES, "A": devices}
+    root = search.sessions["A"]
+    leases = options["lease"]
+    pool = DeviceLease(search.pool.parent / "pool-leases")
     run = _service_stages.paired_baseline
 
     def interrupt(*args):
-        run(*args)
+        assert run(*args)["cleanup_verified"] is True
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(_service_stages, "paired_baseline", interrupt)
+        manager.measure_service_control(root, ("cpu-a",), pool)
+    marker = root / "calibration/pending.json"
+    control = json.loads(marker.read_text())
+    quarantine = leases.directory / "cpu-a.quarantined"
+    owner = quarantine.read_bytes()
+
+    def blocked():
+        with pytest.raises(LeaseError, match="unconfirmed"):
+            manager.recover_service_control(root, pool)
+        assert marker.exists()
+        with pytest.raises(LeaseError, match="quarantined"):
+            leases.acquire("cpu-a")
+
+    with monkeypatch.context() as patch:
+        patch.setenv("INFERRSI_BOX_LEASE_DIR", str(pool.directory))
+        blocked()
+    for change in ({"devices": ["cpu-b"]}, {"lease_dir": str(pool.directory)}, {"launches": {}},
+                   {"launches": {"a1": control["launches"]["a1"]}}):
+        marker.write_text(json.dumps({**control, **change}))
+        blocked()
+    marker.write_text(json.dumps(control))
+    quarantine.write_text('{"calibration":"unrelated"}')
+    blocked()
+    quarantine.write_bytes(owner)
+    manager.recover_service_control(root, pool)
+    assert not marker.exists()
+    with leases.acquire("cpu-a"):
+        pass
+
+
+def _box_plan(root, lease):
+    for name in ("plan.json", "campaign.json"):
+        path = root / name
+        data = json.loads(path.read_text())
+        data["box_round"] = {"registration": "cpu-fixture", "lease_dir": str(lease.directory)}
+        path.write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_box_calibration_reopens_original_group(driver, monkeypatch, shared):
+    from inferrsi.harness.manager import _service_stages
+
+    search, options = driver
+    leases = options["lease"]
+    if not shared:
+        options["lease"] = DeviceLease(search.pool.parent / "pool-leases")
+    options["devices"] = {**DEVICES, "A": ["cpu-a", "cpu-a-2"]}
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(leases.directory))
+    root = search.sessions["A"]
+    _box_plan(root, leases)
+    run = _service_stages.paired_baseline
+
+    def interrupt(*args):
+        assert run(*args)["cleanup_verified"] is True
         raise KeyboardInterrupt
 
     with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
         patch.setattr(_service_stages, "paired_baseline", interrupt)
         run_search(search, [], limits=calibration(search.sessions)["limits"], **options)
+    marker = root / "calibration/pending.json"
+    directory = root / json.loads(marker.read_text())["path"]
+    stop = directory / "a2/execution/stop/result.json"
+    data = stop.read_bytes()
+    stop.unlink()
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+    with pytest.raises(LeaseError, match="unconfirmed"):
+        run_search(reopened, [], **options)
+    assert marker.exists()
+    for device in options["devices"]["A"]:
+        with pytest.raises(LeaseError, match="quarantined"):
+            leases.acquire(device)
+    stop.write_bytes(data)
+    second = leases.directory / "cpu-a-2.quarantined"
+    owner = second.read_bytes()
+    second.write_text('{"calibration":"unrelated"}')
+    with pytest.raises(LeaseError, match="unconfirmed"):
+        run_search(reopened, [], **options)
+    assert marker.exists()
+    with pytest.raises(LeaseError, match="quarantined"):
+        leases.acquire("cpu-a")
+    second.write_bytes(owner)
+    assert run_search(reopened, [], **options)["phase"] == "closed"
+    assert not marker.exists()
+    with leases.acquire("cpu-a"), leases.acquire("cpu-a-2"):
+        pass
+
+
+@pytest.mark.parametrize("pair,devices", [
+    (None, ["cpu-a", "cpu-a-2"]), ("cold", ["cpu-a"]),
+], indirect=["pair"])
+@pytest.mark.parametrize("damage", [
+    "a1", "attempt_id", "run_id", "service_id", "flag_only", "failed", "missing_receipt",
+    "missing_directory", "request", "owner", "stop", "owner_pid", "stop_process",
+])
+def test_calibration_recovers_only_confirmed_launch_cleanup(driver, monkeypatch, damage, devices):
+    from inferrsi.harness.manager import _service_stages
+
+    search, options = driver
     root = search.sessions["A"]
+    options["devices"] = {**DEVICES, "A": devices}
+    run = _service_stages.paired_baseline
+
+    def interrupt(session, *args):
+        result = run(session, *args)
+        if session == root:
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(_service_stages, "paired_baseline", interrupt)
+        run_search(search, [], limits=calibration(search.sessions)["limits"], **options)
     directory, = (root / "calibration").glob("attempt-*")
     a2 = directory / "a2"
     path = a2 / {"request": "request.json", "owner": "service/owner.json",
-                 "stop": "execution/stop/result.json"}.get(damage, "execution/execution.json")
+                 "owner_pid": "service/owner.json", "stop": "execution/stop/result.json",
+                 "stop_process": "execution/stop/execution.json"}.get(
+                     damage, "execution/execution.json")
     data = path.read_text()
     changed = json.loads(data)
     if damage == "a1":
         path.write_text((directory / "execution/a1.json").read_text())
     elif damage == "missing_directory":
         directory.rename(directory.with_name("removed"))
-    elif damage == "missing_receipt":
+    elif damage in ("missing_receipt", "stop_process"):
         path.unlink()
     else:
         if damage in ("flag_only", "failed"):
@@ -452,12 +616,15 @@ def test_calibration_recovers_only_confirmed_launch_cleanup(driver, monkeypatch,
             changed["run_id"] = "other"
         elif damage == "owner":
             changed["domain_empty"] = False
+        elif damage == "owner_pid":
+            changed["pid"] += 1
         elif damage == "stop":
             changed["cleanup_complete"] = False
         else:
             changed["binding"][damage] = "other"
         path.write_text(json.dumps(changed))
     lease = options["lease"] = DeviceLease(options["lease"].directory)
+    search = PairedSearch(search.pool, search.sessions, run=native)
     with pytest.raises(LeaseError, match="unconfirmed"):
         run_search(search, [], **options)
     marker = directory.parent / "pending.json"
@@ -471,12 +638,18 @@ def test_calibration_recovers_only_confirmed_launch_cleanup(driver, monkeypatch,
     path.write_text(data)
     assert run_search(search, [], **options)["phase"] == "closed"
     assert not marker.exists()
-    with lease.acquire("cpu-a"), lease.acquire("cpu-a-2"):
-        pass
+    for device in devices:
+        with lease.acquire(device):
+            pass
 
 
+@pytest.mark.parametrize("pair,devices", [
+    (None, ("cpu-a", "cpu-a-2")), ("cold", ("cpu-a",)),
+], indirect=["pair"])
 @pytest.mark.parametrize("after_first", [False, True])
-def test_calibration_interrupted_before_launch_releases_group(driver, monkeypatch, after_first):
+def test_calibration_interrupted_before_launch_releases_group(
+    driver, monkeypatch, after_first, devices,
+):
     from inferrsi.harness.manager import _service_stages
 
     search, options = driver
@@ -491,13 +664,14 @@ def test_calibration_interrupted_before_launch_releases_group(driver, monkeypatc
 
     with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
         patch.setattr(_service_stages, "execute_attempt", interrupt)
-        manager.measure_service_control(root, ("cpu-a", "cpu-a-2"), lease)
+        manager.measure_service_control(root, devices, lease)
     with pytest.raises(LeaseError, match="quarantined"):
         lease.acquire("cpu-a")
     manager.recover_service_control(root, DeviceLease(lease.directory))
     assert not (root / "calibration/pending.json").exists()
-    with lease.acquire("cpu-a"), lease.acquire("cpu-a-2"):
-        pass
+    for device in devices:
+        with lease.acquire(device):
+            pass
 
 
 @pytest.mark.parametrize("pair", ["parallel"], indirect=True)
@@ -509,11 +683,7 @@ def test_box_fallback_and_final_hold_the_cold_group(driver, monkeypatch, reopen)
     lease = options["lease"]
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease.directory))
     for root in search.sessions.values():
-        for name in ("plan.json", "campaign.json"):
-            path = root / name
-            data = json.loads(path.read_text())
-            data["box_round"] = {"registration": "cpu-fixture", "lease_dir": str(lease.directory)}
-            path.write_text(json.dumps(data))
+        _box_plan(root, lease)
 
     batch = {"A": request_for(search, "A", 1, 75)}
     with lease.acquire("cpu-a"), pytest.raises(LeaseError, match="busy"):
