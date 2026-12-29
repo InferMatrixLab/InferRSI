@@ -38,11 +38,41 @@ def _control_owner(directory, control, cold):
     return owner
 
 
+def _committed_control(directory, control):
+    """Only committed launches could have started a precheck process."""
+    path = service_io.safe_path(directory, "control.json")
+    if not path.exists():
+        if "schema_version" in control and control["launches"]:
+            raise ValueError("Missing calibration launch record")
+        return control
+    recorded = service_io.read(path)
+    if recorded == control:
+        return control
+    # Pending and the cold owner can each be on either side of this binding.
+    launch = recorded.pop("binding", None)
+    if launch not in ("a1", "a2") or not isinstance(recorded["launches"], dict):
+        raise ValueError("Calibration launch record changed")
+    child = directory if launch == "a1" else service_io.safe_path(directory, "a2")
+    request = service_io.read(service_io.safe_path(child, "request.json"))
+    launches = recorded["launches"].copy()
+    identity = launches.pop(launch)
+    previous = {**recorded, "launches": launches}
+    if (control not in (previous, recorded) or identity != _launch_identity(request)
+            or launches.keys() != (set() if launch == "a1" else {"a1"})):
+        raise ValueError("Invalid calibration launch binding")
+    return previous
+
+
 def _control_cleanup(directory, launches):
     if not isinstance(launches, dict) or launches.keys() not in (set(), {"a1"}, {"a1", "a2"}):
         return False
-    for launch, identity in launches.items():
+    for launch in ("a1", "a2"):
         child = directory if launch == "a1" else service_io.safe_path(directory, "a2")
+        if launch not in launches:
+            if (service_io.safe_path(child, "service").exists()
+                    or service_io.safe_path(child, "execution/precheck/execution.json").exists()):
+                return False
+            continue
         receipt = service_io.safe_path(child, "execution/execution.json")
         if launch == "a1" and receipt.with_name("a1.json").exists():
             receipt = receipt.with_name("a1.json")
@@ -53,7 +83,7 @@ def _control_cleanup(directory, launches):
                 or run.get("external_cleanup_verified") is not True
                 or run.get("client_cleanup_verified", True) is not True
                 or not service_io.same_json(request, run.get("binding"))
-                or identity != _launch_identity(request)
+                or launches[launch] != _launch_identity(request)
                 or not service_reference_cleanup(child, run)):
             return False
         service, = (step for step in run["steps"] if step["id"] == "service")
@@ -86,15 +116,20 @@ def recover_service_control(root, lease):
             if (not devices or not isinstance(devices, list)
                     or control.get("lease_dir", None if cold else lease_dir) != lease_dir):
                 raise ValueError("Calibration lease changed")
-            owner = _control_owner(directory, control, cold)
+            committed = _committed_control(directory, control)
+            owner = _control_owner(directory, committed, cold)
+            if cold and committed != control and not lease.protected_by(cold, owner):
+                owner = _control_owner(directory, control, cold)
             with ExitStack() as locks:
                 for device in sorted(devices):
-                    if control["launches"] == {} and not lease.protected_by(device, owner):
-                        # Interrupted before the reservation was published.
-                        locks.enter_context(lease.acquire(device))
-                    else:
+                    if lease.protected_by(device, owner):
                         locks.enter_context(lease.recover(device, owner))
-                if not _control_cleanup(directory, control.get("launches")):
+                    elif committed["launches"] and "lease_dir" not in control:
+                        raise LeaseError("Cannot identify the original calibration lease")
+                    else:
+                        # Reservation not yet published, or this member already returned.
+                        locks.enter_context(lease.acquire(device))
+                if not _control_cleanup(directory, committed["launches"]):
                     raise ValueError("Missing calibration cleanup evidence")
         except (OSError, ValueError, TypeError, KeyError, LeaseError) as exc:
             raise LeaseError("Control cleanup unconfirmed") from exc
@@ -136,8 +171,8 @@ def measure_service_control(root, devices, lease):
             lease = native_service_lease(plan, devices) or lease
         except LeaseError:
             return None
-        control = {"path": job["path"], "devices": list(devices), "launches": {},
-                   "lease_dir": str(lease.directory.resolve())}
+        control = {"schema_version": 1, "path": job["path"], "devices": list(devices),
+                   "launches": {}, "lease_dir": str(lease.directory.resolve())}
         marker = directory.parent / "pending.json"
         held = None
 
@@ -145,9 +180,11 @@ def measure_service_control(root, devices, lease):
             if launch not in control["launches"]:
                 request = service_io.read(child / "request.json")
                 control["launches"] = {**control["launches"], launch: _launch_identity(request)}
+                durable_write_json(directory / "control.json", {**control, "binding": launch})
                 durable_write_json(marker, control)
                 if held:
                     held.bind_launch(control["launches"])
+                durable_write_json(directory / "control.json", control)
 
         with ExitStack() as locks:
             durable_write_json(marker, control, exclusive=True)

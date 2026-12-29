@@ -1,6 +1,7 @@
 """CPU service processes with synthetic measurements and S2 probe results."""
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -468,6 +469,89 @@ def test_native_calibration_interrupted_inside_guard(driver, monkeypatch, launch
         pass
 
 
+def _interrupt_unlink(patch, target):
+    unlink = Path.unlink
+
+    def interrupt(path, *args, **kwargs):
+        if path == target:
+            raise KeyboardInterrupt
+        return unlink(path, *args, **kwargs)
+
+    patch.setattr(Path, "unlink", interrupt)
+
+
+@pytest.mark.parametrize("pair", ["cold"], indirect=True)
+@pytest.mark.parametrize("launch", ["a1", "a2"])
+@pytest.mark.parametrize("when", ["before_pending", "before_bind", "after_bind", "after_callback"])
+def test_native_calibration_interrupted_at_precheck(driver, monkeypatch, launch, when):
+    from inferrsi.harness.executor import device_lease
+    from inferrsi.harness.executor.trials import external
+    from inferrsi.harness.manager import _service_controller
+
+    class Interrupted(BaseException):
+        """Leave the last durable state intact, even inside the executor."""
+
+    search, options = driver
+    root = search.sessions["A"]
+    leases = options["lease"]
+    marker = root / "calibration/pending.json"
+    write = _service_controller.durable_write_json
+    bind = device_lease._Held.bind_launch
+    trial = external.execute_trial
+
+    def publish(path, data, **kwargs):
+        if when == "before_pending" and path == marker and launch in data["launches"]:
+            raise Interrupted
+        write(path, data, **kwargs)
+
+    def interrupt(held, launches):
+        if launch in launches and when == "before_bind":
+            raise Interrupted
+        bind(held, launches)
+        if launch in launches and when == "after_bind":
+            raise Interrupted
+
+    def precheck(command, cwd, path, *args, **kwargs):
+        if (when == "after_callback" and path.name == "precheck"
+                and (path.parent.parent.name == "a2") == (launch == "a2")):
+            kwargs["before_spawn"]()
+            raise Interrupted
+        return trial(command, cwd, path, *args, **kwargs)
+
+    with monkeypatch.context() as patch, pytest.raises(Interrupted):
+        patch.setattr(_service_controller, "durable_write_json", publish)
+        patch.setattr(device_lease._Held, "bind_launch", interrupt)
+        patch.setattr(external, "execute_trial", precheck)
+        manager.measure_service_control(root, ("cpu-a",), leases)
+    control = json.loads(marker.read_text())
+    assert (launch in control["launches"]) == (when != "before_pending")
+    with pytest.raises(LeaseError, match="quarantined"):
+        leases.acquire("cpu-a")
+    if when == "after_callback":
+        with pytest.raises(LeaseError, match="unconfirmed"):
+            manager.recover_service_control(root, leases)
+        assert marker.exists()
+        with pytest.raises(LeaseError, match="quarantined"):
+            leases.acquire("cpu-a")
+        return
+    if launch == "a2":
+        stop = root / control["path"] / "execution/stop/result.json"
+        original = stop.read_bytes()
+        stop.unlink()
+        with pytest.raises(LeaseError, match="unconfirmed"):
+            manager.recover_service_control(root, leases)
+        with pytest.raises(LeaseError, match="quarantined"):
+            leases.acquire("cpu-a")
+        stop.write_bytes(original)
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        _interrupt_unlink(patch, marker)
+        manager.recover_service_control(root, leases)
+    with leases.acquire("cpu-a"):
+        pass
+    manager.recover_service_control(root, leases)
+    assert not marker.exists()
+
+
 @pytest.mark.parametrize("pair", ["cold"], indirect=True)
 def test_native_calibration_requires_original_reservation_and_launches(driver, monkeypatch):
     from inferrsi.harness.manager import _service_stages
@@ -522,6 +606,107 @@ def _box_plan(root, lease):
         path.write_text(json.dumps(data))
 
 
+def test_calibration_without_recorded_lease_directory_requires_original_owner(driver, monkeypatch):
+    from inferrsi.harness.manager import _service_stages
+
+    search, options = driver
+    root = search.sessions["A"]
+    leases = options["lease"]
+    run = _service_stages.paired_baseline
+
+    def interrupt(*args):
+        assert run(*args)["cleanup_verified"] is True
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(_service_stages, "paired_baseline", interrupt)
+        manager.measure_service_control(root, ("cpu-a",), leases)
+    marker = root / "calibration/pending.json"
+    control = json.loads(marker.read_text())
+    directory = root / control["path"]
+    (directory / "control.json").unlink()
+    marker.write_text(json.dumps({k: control[k] for k in ("path", "launches", "devices")}))
+    owner = {"calibration": str(directory)}
+    (leases.directory / "cpu-a.quarantined").write_text(json.dumps(owner))
+    with pytest.raises(LeaseError, match="unconfirmed"):
+        manager.recover_service_control(root, DeviceLease(search.pool.parent / "other"))
+    assert marker.exists() and leases.protected_by("cpu-a", owner)
+    manager.recover_service_control(root, leases)
+    assert not marker.exists()
+    with leases.acquire("cpu-a"):
+        pass
+
+
+@pytest.mark.parametrize("pair,devices", [
+    ("cold", ["cpu-a"]), (None, ["cpu-a", "cpu-a-2"]),
+], indirect=["pair"], ids=["cold", "box"])
+def test_calibration_reopens_after_confirmed_release(driver, monkeypatch, devices):
+    search, options = driver
+    root = search.sessions["A"]
+    leases = options["lease"]
+    options["lease"] = DeviceLease(search.pool.parent / "pool-leases")
+    options["devices"] = {**DEVICES, "A": devices}
+    marker = root / "calibration/pending.json"
+    target = marker
+    if len(devices) == 2:
+        _box_plan(root, leases)
+        monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(leases.directory))
+        target = leases.directory / "cpu-a-2.quarantined"
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        _interrupt_unlink(patch, target)
+        run_search(search, [], limits=calibration(search.sessions)["limits"], **options)
+    control = json.loads(marker.read_text())
+    assert set(control["launches"]) == {"a1", "a2"}
+    leases = DeviceLease(leases.directory)
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+
+    def blocked():
+        with pytest.raises(LeaseError, match="unconfirmed"):
+            run_search(reopened, [], **options)
+        assert marker.exists()
+        if len(devices) == 2:
+            with pytest.raises(LeaseError, match="quarantined"):
+                leases.acquire("cpu-a-2")
+
+    with leases.acquire("cpu-a"):
+        blocked()
+    other = {"calibration": "other"}
+    with leases.acquire("cpu-a") as held:
+        held.protect(other)
+    blocked()
+    with leases.recover("cpu-a", other):
+        pass
+    stop = root / control["path"] / "a2/execution/stop/result.json"
+    original = stop.read_bytes()
+    stop.unlink()
+    blocked()
+    stop.write_bytes(original)
+    owner = root / control["path"] / "a2/service/owner.json"
+    receipt = owner.read_bytes()
+    owner.write_text(json.dumps({**json.loads(receipt), "domain_empty": False}))
+    blocked()
+    owner.write_bytes(receipt)
+    marker.write_text(json.dumps({**control, "launches": {"a1": control["launches"]["a1"]}}))
+    blocked()
+    marker.write_text(json.dumps(control))
+    record = root / control["path"] / "control.json"
+    saved = record.read_bytes()
+    record.unlink()
+    blocked()
+    record.write_bytes(saved)
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        _interrupt_unlink(patch, marker)
+        run_search(reopened, [], **options)
+    assert marker.exists()
+    for device in devices:
+        with leases.acquire(device):
+            pass
+    assert run_search(reopened, [], **options)["phase"] == "closed"
+    assert not marker.exists()
+    assert stop.read_bytes() == original
+
+
 @pytest.mark.parametrize("shared", [False, True])
 def test_box_calibration_reopens_original_group(driver, monkeypatch, shared):
     from inferrsi.harness.manager import _service_stages
@@ -565,6 +750,12 @@ def test_box_calibration_reopens_original_group(driver, monkeypatch, shared):
     with pytest.raises(LeaseError, match="quarantined"):
         leases.acquire("cpu-a")
     second.write_bytes(owner)
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        _interrupt_unlink(patch, leases.directory / "cpu-a.quarantined")
+        run_search(reopened, [], **options)
+    assert marker.exists()
+    with leases.acquire("cpu-a-2"), pytest.raises(LeaseError, match="quarantined"):
+        leases.acquire("cpu-a")
     assert run_search(reopened, [], **options)["phase"] == "closed"
     assert not marker.exists()
     with leases.acquire("cpu-a"), leases.acquire("cpu-a-2"):

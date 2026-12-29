@@ -89,11 +89,22 @@ For `cold_device_lease`, the Manager reserves the declared device once in
 `INFERRSI_BOX_LEASE_DIR`. Each launch uses that lock, records its identity
 in the quarantine owner and must confirm cleanup before the next launch.
 Box calibration uses the session's `box_round.lease_dir`, even when the pool
-lease directory differs. Recovery checks the original directory and the
-owners of the entire group before returning any member.
-Recovery checks each recorded launch against its request, execution, owner
-and stop receipts. An explicit empty launch record permits recovery before
-any process started. An empty iterable requests completion after recovery.
+lease directory differs.
+
+Each calibration attempt keeps a copy of the group and launch IDs in
+`control.json`. Its `binding` field marks the next launch while the Manager
+updates `pending.json` and the cold owner. The Manager removes that field
+before the precheck can start. Recovery checks all earlier launches even
+when interrupted during this update. Once a launch can start, recovery
+requires its matching request, execution, process owner and stop receipts.
+
+Cleanup can finish before the Manager removes `pending.json`. On retry the
+Manager locks the whole original group, reacquiring already returned devices
+and checking the owner of each remaining reservation. A busy device, a
+different owner or missing cleanup evidence blocks recovery and leaves
+the remaining reservations in place. Older records with launches but no
+lease directory still require the original owner on every device. An empty
+iterable requests completion after recovery.
 
 ### Drive the synchronous interface manually
 
