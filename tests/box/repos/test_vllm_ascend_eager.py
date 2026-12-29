@@ -376,6 +376,20 @@ def _hit_hook_count(code) -> int:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("drift", [False, True])
+def test_delta_check_verifies_newly_registered_source(tmp_path, monkeypatch, drift):
+    lab, _, _, layers, _ = _build_stack(tmp_path, monkeypatch, allow_source_deltas=True)
+    sealed = LAYER_SOURCE + ("# other version\n" if drift else "")
+    box = Box(lab, source_bases={layers: sealed})
+    try:
+        assert layers not in lab.service.endpoint.log.modules
+        result = box.check("generate", {"prompt": "hello", "observe_targets": [f"{layers}:bias"]})
+        assert result["code"] == ("in_doubt" if drift else "ok")
+        assert box.accept_evidence(result) is not drift
+    finally:
+        box.close()
+
+
 def test_dynamic_module_registration_and_arbitrary_target(tmp_path, monkeypatch):
     lab, _, runner_mod, layers_mod, extra_mod = _build_stack(tmp_path, monkeypatch)
     box = Box(lab)

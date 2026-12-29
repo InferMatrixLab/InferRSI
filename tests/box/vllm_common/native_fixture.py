@@ -281,6 +281,14 @@ class FakeWorker:
 
             def prepare_fault(data, *, grouped=False):
                 command = Command.parse(data)
+                if command.operation_id == "stale-delta":
+                    managed = self.box_service.endpoint.log.modules[__name__]
+                    previous = managed.source
+                    managed.source += "# drift outside the edit\n"
+                    try:
+                        return prepare(data, grouped=grouped)
+                    finally:
+                        managed.source = previous
                 if command.operation_id == "dependent-store":
                     # On this rank the downstream assignment can run application code.
                     TokenLayer.base_offset = property(

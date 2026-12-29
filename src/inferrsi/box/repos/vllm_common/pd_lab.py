@@ -15,7 +15,7 @@ from ...patch import (
     uninstall_rebuild,
 )
 from ...protocol import BoxError, Command, Identity, decode, encode, receipt, source_hash
-from .config import parse_workload
+from .config import parse_workload, source_payload
 from .http_lab import _remaining
 from .participants import _fingerprints, _identity_next
 from .pd_proxy import COMPLETION, PDProxy, matches, native_id, require
@@ -535,17 +535,24 @@ class DisaggregatedPDLab:
             **{name: asdict(side._identity) for name, side in self.sides.items()},
         )
 
-    def _observe_module(self, command):
+    def _observe_module(self, command, *, seed=False):
         module = command.payload["module"]
         details, ranks = None, {}
         for name, side in self.sides.items():
             if module not in self.loaded[name]:
                 continue
-            raw, _ = side._participants.source(replace(command, expected=side._identity))
+            payload = source_payload(side.config, module) if seed else command.payload
+            raw, _ = side._participants.source(
+                replace(command, expected=side._identity, payload=payload)
+            )
             reply = decode(raw)
             require(reply["code"] == "ok", "PD source unavailable")
             item = reply["details"]
             require(item["registered"] is True, "unregistered PD binding")
+            require(
+                item.get("patch_stack") == [k for k, sides in self.active.items() if name in sides],
+                "PD source patch stack drifted",
+            )
             if details is not None:
                 require(
                     details["source_hash"] == item["source_hash"]
@@ -569,10 +576,16 @@ class DisaggregatedPDLab:
             probe = Command(
                 "source", uuid4().hex, uuid4().hex, deadline, self._identity, {"module": module}
             )
-            details, _ = self._observe_module(probe)
+            details, _ = self._observe_module(probe, seed=True)
             require(details is not None, "unresolved PD module source")
 
     def _source(self, command):
+        if command.payload.get("delta") and any(
+            command.payload["module"] in self.loaded[name]
+            and not getattr(side.config, "allow_source_deltas", False)
+            for name, side in self.sides.items()
+        ):
+            return receipt(command, self._identity, "restart_required")
         details, ranks = self._observe_module(command)
         if details is None:
             return receipt(command, self._identity, "restart_required")
@@ -663,7 +676,7 @@ class DisaggregatedPDLab:
                     uuid4().hex,
                     deadline,
                     side._identity,
-                    {"module": edit.module},
+                    source_payload(side.config, edit.module),
                 )
                 raw, _ = side._participants.source(probe)
                 reply = decode(raw)
@@ -1049,7 +1062,7 @@ class DisaggregatedPDLab:
                             operation_id=uuid4().hex,
                             transaction_id=uuid4().hex,
                             expected=side._identity,
-                            payload={"module": module},
+                            payload=source_payload(side.config, module),
                         )
                         raw, _ = side._participants.source(source)
                         reply = decode(raw)
@@ -1126,7 +1139,7 @@ class DisaggregatedPDLab:
         if command.operation == "install":
             patch_id, edits = install_specs(command.payload)
             require(
-                all(hashes[edit.module] == source_hash(edit.source) for edit in edits),
+                all(hashes[edit.module] == edit.candidate_hash for edit in edits),
                 "PD candidate hash mismatch",
             )
             if self._auto_bind_modules:

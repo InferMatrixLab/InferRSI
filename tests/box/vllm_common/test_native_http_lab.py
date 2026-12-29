@@ -752,6 +752,7 @@ def _launch_http(
     serve_args: tuple[str, ...] = (),
     extra_engine_args: dict | None = None,
     preload_core_modules: tuple[str, ...] | None = None,
+    source_bases=None,
 ):
     if os.name != "posix":
         pytest.skip("process groups require POSIX")
@@ -804,6 +805,7 @@ def _launch_http(
         allowed_modules=(MODULE,),
         allowed_targets=allowed_targets,
         preload_core_modules=preload_core_modules,
+        allow_source_deltas=bool(source_bases),
         env=env,
     )
 
@@ -844,7 +846,7 @@ def _launch_http(
         wait_timeout=wait_timeout,
         abort_timeout=abort_timeout,
     )
-    box = Box(lab, timeout=timeout)
+    box = Box(lab, timeout=timeout, source_bases=source_bases)
     return lab, box
 
 

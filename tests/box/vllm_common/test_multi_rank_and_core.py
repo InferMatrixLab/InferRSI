@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 from test_native_http_lab import (
+    FIXTURE_DIR,
     MODULE,
     TARGET,
     _fixture_state,
@@ -18,8 +19,8 @@ from test_native_http_lab import (
     _visible,
 )
 
-from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
-from inferrsi.box.protocol import BoxError, Command, Identity, decode, encode, receipt
+from inferrsi.box.patch import CompoundPatchSpec, PatchSpec, SourceDelta
+from inferrsi.box.protocol import BoxError, Command, Identity, decode, encode, receipt, source_hash
 from inferrsi.box.repos.vllm_common import http_lab
 from inferrsi.box.repos.vllm_common.participants import (
     Participants,
@@ -27,6 +28,36 @@ from inferrsi.box.repos.vllm_common.participants import (
     class_witness_rejection,
 )
 from inferrsi.harness.records.box_transactions import AttemptTransactions
+
+
+def test_two_rank_delta_preflight_and_reversal(tmp_path):
+    parent = (FIXTURE_DIR / "native_fixture.py").read_text(encoding="utf-8")
+    old = "return value + 1"
+    new = "return value + 6"
+    start = parent.encode().index(old.encode())
+    delta = SourceDelta(((start, start + len(old), new),), source_hash(parent.replace(old, new, 1)))
+    lab, box = _launch_http(
+        tmp_path, "Ascend", ranks=2, enable_prefix_caching=False,
+        source_bases={MODULE: parent},
+    )
+    try:
+        source = _ok(box.source(MODULE))
+        assert "source" not in source
+        identity = box.identity
+        patch = PatchSpec("edit", MODULE, identity.instance_id, identity.generation,
+                          source["source_hash"], ("render_token",), delta)
+        result = box.install(patch, operation_id="stale-delta")
+        assert result["code"] == "base_mismatch", result
+        assert box.identity == identity and _ok(box.source(MODULE))["patch_stack"] == []
+        _visible(lab, [1, 2])
+        assert box.install(replace(patch, patch_id="commit-fault"))["code"] == "rolled_back"
+        _visible(lab, [1, 2])
+        _ok(box.install(replace(patch, generation=box.identity.generation)))
+        _visible(lab, [6, 7])
+        _ok(box.uninstall())
+        _visible(lab, [1, 2])
+    finally:
+        assert box.close()
 
 
 def test_worker_multi_rank_compound_and_core_role_refusal(tmp_path):

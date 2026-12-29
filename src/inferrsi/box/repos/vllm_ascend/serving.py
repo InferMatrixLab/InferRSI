@@ -20,6 +20,7 @@ from ...protocol import (
     validate_receipt_header,
 )
 from ...serving import ServingAdmission
+from ..vllm_common.config import source_payload
 from .config import VllmAscendConfig
 from .runtime import VllmAscendFrontend, _start_engine
 
@@ -164,7 +165,8 @@ def _verify_worker(worker, identity, config, source_roots):
 async def _verify_parent(frontend, identity, parent_modules, deadline):
     for module, parent_hash in parent_modules.items():
         command_id = uuid4().hex
-        command = Command("source", command_id, command_id, deadline, identity, {"module": module})
+        payload = source_payload(frontend.config, module)
+        command = Command("source", command_id, command_id, deadline, identity, payload)
         raw = await frontend.handle(command.wire())
         reason = f"worker did not load the recorded parent source for {module!r}"
         try:
@@ -176,6 +178,7 @@ async def _verify_parent(frontend, identity, parent_modules, deadline):
             reply["code"] != "ok" or details.get("registered") is not True
             or details.get("module") != module or details.get("source_hash") != parent_hash
             or details.get("patch_stack") != []
+            or payload.get("delta") and "source" in details
         ):
             raise BoxError("binding_mismatch", reason)
 

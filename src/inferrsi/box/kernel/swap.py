@@ -34,7 +34,7 @@ from types import (
 from uuid import uuid4
 from weakref import ref
 
-from ..patch import PatchSpec, validate_source
+from ..patch import MAX_DELTA_SOURCE_BYTES, PatchSpec, validate_delta_source, validate_source
 from ..protocol import MAX_SOURCE_BYTES, BoxError, source_hash
 from . import context_managers, jit, syntax
 from .branches import ActiveBranch, ClassBranch, class_branch_changes, class_branches
@@ -54,9 +54,11 @@ _FUTURES = sum(getattr(__future__, name).compiler_flag for name in __future__.al
 _SHELL_METACLASS = "__inferrsi_box_live_body__"
 
 
-def _read_source(path: Path) -> str:
+def _read_source(path: Path, allow_source_deltas=False) -> str:
     try:
         with tokenize.open(path) as stream:
+            if allow_source_deltas is True:
+                return validate_delta_source(stream.read(MAX_DELTA_SOURCE_BYTES + 1))
             return validate_source(stream.read(MAX_SOURCE_BYTES + 1))
     except (OSError, SyntaxError, UnicodeError, BoxError) as exc:
         raise BoxError("binding_mismatch", "cannot read managed source") from exc
@@ -825,13 +827,14 @@ def discover_targets(
     allow_target: Callable[[str], bool] | None = None,
     branch=None,
     read_class_guard=None,
+    allow_source_deltas: bool = False,
 ) -> dict[str, tuple[Callable[[], object], ...]]:
     """Discover patchable synchronous functions, methods, and context manager bodies."""
     resolved_root = source_root.resolve(strict=True)
     path = _module_origin(module, resolved_root)
     if HIT_HOOK in vars(module):
         raise BoxError("binding_mismatch", "module shadows reserved witness hook")
-    source = _read_source(path)
+    source = _read_source(path, allow_source_deltas)
     parsed = _source_parser(source)
     tree, _ = parsed(str(path))
     guarded = class_branches(tree, module, read_class_guard, branch)
@@ -1557,6 +1560,7 @@ class ManagedModule:
         read_class_guard=None,
         annotation_caches=None,
         class_witnesses: Mapping[str, type] | None = None,
+        allow_source_deltas: bool = False,
     ):
         self._init_bindings(module, allow_target, class_witnesses)
         self.annotation_caches = annotation_caches or {}
@@ -1566,7 +1570,8 @@ class ManagedModule:
         self.path = _module_origin(module, self.source_root)
         if HIT_HOOK in vars(module):
             raise BoxError("binding_mismatch", "module shadows reserved witness hook")
-        self.source = self.base_source = _read_source(self.path)
+        self.allow_source_deltas = allow_source_deltas is True
+        self.source = self.base_source = _read_source(self.path, allow_source_deltas)
         by_filename: dict[str, list[str]] = {}
         seen_codes: list[CodeType] = []
         parsed = _source_parser(self.source)
@@ -1651,6 +1656,7 @@ class ManagedModule:
         *,
         allow_target=None,
         class_witnesses: Mapping[str, type] | None = None,
+        allow_source_deltas: bool = False,
     ) -> ManagedModule:
         """Validate a module and its targets read-only without instrumenting live code."""
         return cls(
@@ -1660,6 +1666,7 @@ class ManagedModule:
             instrument=False,
             allow_target=allow_target,
             class_witnesses=class_witnesses,
+            allow_source_deltas=allow_source_deltas,
         )
 
     @classmethod
@@ -1668,6 +1675,7 @@ class ManagedModule:
         module = ModuleType(name)
         managed._init_bindings(module, allow_target)
         managed.ephemeral = True
+        managed.allow_source_deltas = False
         managed.path = path.resolve()
         managed.source_root = managed.path.parent
         managed.source = managed.base_source = ""
@@ -1747,7 +1755,7 @@ class ManagedModule:
                 raise BoxError("binding_mismatch", "created module identity changed")
         elif (
             _module_origin(self.module, self.source_root) != self.path
-            or _read_source(self.path) != self.base_source
+            or _read_source(self.path, self.allow_source_deltas) != self.base_source
         ):
             raise BoxError("binding_mismatch", "managed source origin changed")
         if any(
@@ -1853,11 +1861,13 @@ class ManagedModule:
         )
         return hashlib.sha256(marshal.dumps(content, _MARSHAL_VALUE_FORMAT)).hexdigest()
 
-    def describe(self) -> dict:
+    def describe(self, *, delta=False) -> dict:
         self.verify()
+        if delta and not self.allow_source_deltas:
+            raise BoxError("restart_required", "source deltas are disabled")
         return {
             "module": self.module.__name__,
-            "source": self.source,
+            **({} if delta else {"source": validate_source(self.source)}),
             "source_hash": source_hash(self.source),
             "structure_hash": self.fingerprint(),
             "bindings": {

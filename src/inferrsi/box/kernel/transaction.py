@@ -18,7 +18,7 @@ from types import ModuleType
 from typing import Protocol
 from uuid import uuid4, uuid5
 
-from ..patch import PatchSpec, install_summary
+from ..patch import PatchSpec, SourceDelta, install_summary, rebuild_sources
 from ..protocol import BoxError, encode, source_hash
 from . import context_managers, jit, syntax
 from .buffer_repair import BufferRepair
@@ -263,6 +263,7 @@ class Change:
     creates: bool = False
     structural: bool = True
     imports: frozenset[str] = frozenset()
+    delta_parent: str | None = None
 
 
 @dataclass
@@ -482,6 +483,12 @@ class TransactionLog:
         modules = {
             name: created[name] if name in created else self.inspect_module(name) for name in edits
         }
+        parents = {
+            name: module.source for name, module in modules.items()
+            if module.allow_source_deltas and isinstance(edits[name].source, SourceDelta)
+        }
+        if any(isinstance(edit.source, SourceDelta) for edit in edits.values()):
+            edits = {e.module: e for e in rebuild_sources(edits.values(), parents, worker=True)}
         enrolled = (*self.modules.values(), *modules.values())
         changes = self._order_changes(
             {
@@ -496,6 +503,7 @@ class TransactionLog:
                     ),
                     creates=name in created,
                     structural=not edits[name].targets,
+                    delta_parent=parents.get(name),
                 )
                 for name, module in modules.items()
             },
@@ -687,6 +695,11 @@ class TransactionLog:
             )
             if not undo:
                 for change in changes:
+                    if (
+                        change.delta_parent is not None
+                        and change.module.source != change.delta_parent
+                    ):
+                        raise BoxError("base_mismatch", "delta parent changed after prepare")
                     if change.plan.retained_imports:
                         change.module.verify_retained_imports(change.plan.retained_imports)
                     for target, expected in change.plan.guarded.items():
