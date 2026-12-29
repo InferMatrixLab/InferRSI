@@ -15,12 +15,12 @@ from tests.repository.test_ci_pytest_reports import _bash
 
 EXAMPLES = {
     "a": ["tests/apps/test_cli.py::test_app[::]", "tests/apps/test_indexer_compare.py::test_x"],
-    "b": ["tests/apps/test_indexer_evolution_workflow.py::test_evolve"],
-    "c": ["tests/apps/test_project_service_reuse.py::test_reuse"],
-    "d": ["tests/apps/test_staged_evaluation.py::test_stage", "tests/benchmark/test_a.py::test_x"],
-    "e": ["tests/benchmark/test_qwen4_pd_decode_benchmark.py::test_decode"],
-    "f": ["tests/harness/test_box_resident_supervisor.py::test_box"],
-    "g": ["tests/harness/test_profile_delivery.py::test_delivery"],
+    "b": ["tests/apps/test_project_service_reuse.py::test_reuse"],
+    "c": ["tests/apps/test_staged_evaluation.py::test_stage", "tests/benchmark/test_a.py::test_x"],
+    "d": ["tests/benchmark/test_qwen4_pd_decode_benchmark.py::test_decode"],
+    "e": ["tests/harness/test_box_resident_supervisor.py::test_box"],
+    "f": ["tests/harness/test_s4.py::test_matrix"],
+    "g": ["tests/harness/test_stream_pool_search.py::test_search"],
     "h": [
         "tests/knowledge/test_compare_find_layouts.py::test_layout",
         "tests/new/test_future.py::test_y",
@@ -82,15 +82,21 @@ def test_compare_finished_reports_with_independent_collection(tmp_path):
         shards.verify(tmp_path, "3.11", expected)
 
 
-def test_ripgrep_install_follows_the_assistant_tests():
+@pytest.mark.parametrize(("command", "patterns"), [
+    ("rg --version", ["tests/apps/test_session_assist.py", "tests/knowledge/test_ripgrep.py"]),
+    (".[gpu-s1]", ["tests/harness/test_gpu_s1_*.py"]),
+])
+def test_dependency_install_follows_the_modules_that_need_it(command, patterns):
     root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load((root / ".github/workflows/ci-ready.yml").read_text("utf-8"))
     steps = workflow["jobs"]["pytest-shards"]["steps"]
-    install = next(step for step in steps if "rg --version" in step.get("run", ""))
-    modules = ["tests/apps/test_session_assist.py", "tests/knowledge/test_ripgrep.py"]
-    assert all((root / path).is_file() for path in modules)
-    groups = sorted({shards.shard_for(path) for path in modules})
-    condition = " || ".join(f"matrix.shard == '{group}'" for group in groups)
+    install, = (step for step in steps if command in step.get("run", ""))
+    groups = set()
+    for pattern in patterns:
+        modules = [path for path in root.glob(pattern) if path.is_file()]
+        assert modules, pattern
+        groups.update(shards.shard_for(path.relative_to(root).as_posix()) for path in modules)
+    condition = " || ".join(f"matrix.shard == '{group}'" for group in sorted(groups))
     assert install["if"] == "${{ " + condition + " }}"
     assert not install.get("continue-on-error")
     tests = next(step for step in steps if step.get("id") == "parallel-tests")
