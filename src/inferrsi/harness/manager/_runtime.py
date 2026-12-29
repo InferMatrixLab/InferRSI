@@ -81,7 +81,9 @@ def _module_imports(source: bytes, package: str, relative: str):
     return imports, source, hashlib.sha256(source).hexdigest()
 
 
-@functools.lru_cache(maxsize=2048)
+# Fit a complete scan, including both package and module candidates. A smaller
+# LRU can evict every spelling before the next scan reaches it.
+@functools.lru_cache(maxsize=4096)
 def _candidate_parts(name: str, package: bool):
     # Cache only spelling, never existence, directory entries or package precedence.
     parts = name.split(".")[1:]
