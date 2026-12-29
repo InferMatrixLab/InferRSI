@@ -958,7 +958,8 @@ def evaluation_reason(root, plan, record, *, operator=None):
         if private_s4 and plan.get("baseline_rule"):
             s4_review = _s4_review.evaluate(
                 root, directory, settings, record, docs, measured,
-                execution.get("final_baseline"), task, replay=True,
+                execution.get("final_baseline"), task,
+                baseline_rule=plan["baseline_rule"], replay=True,
             )
             if not service_io.same_json(execution["s4_review"], s4_review):
                 return "unverifiable_evaluation_evidence"

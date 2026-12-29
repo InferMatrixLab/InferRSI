@@ -221,7 +221,9 @@ topology support.
 ### Paired multistage baseline
 
 New `service_reuse` sessions started with `--multistage` freeze
-`baseline_rule="paired-service/v2"`. Existing v1 plans keep 95% for all roles.
+`baseline_rule="paired-service/v3"`. These sessions do not measure, record or
+gate on stable output prefixes. Existing v1 and v2 plans keep their prefix
+checks for both execution and replay. Only v1 uses 95% for all roles.
 Ordinary managed and one-shot sessions keep
 their original lifecycle. The rule supersedes the previous automatic choice of
 adaptive sampling for large matrix budgets. The client and workload are separate
@@ -279,13 +281,13 @@ for every scenario and reach convergence before applying the performance gate.
 A1 establishes the reference output. With Top-5 evidence, budget at least two
 baseline waves. Compare later waves against the first on common histories,
 including the first divergence. The threshold is 0.965 times the average
-agreement across those waves. A2 checks that threshold and the stable A1
-prefixes independently. An alert records at least half the waves below the
-threshold, a strict majority diverging inside a prefix, or missing coverage.
-Only subsequent trials use prefixes confirmed across both launches. Token-only
-matrices retain the prefix check without a Top-5 requirement. The usual matrix
-precision checks and task business gates still apply. Missing business evidence
-cannot be replaced by a consistency score.
+agreement across those waves. A2, candidates and final runs use the frozen
+threshold. A Top-5 alert means at least half of the waves fell below it.
+For task profiles, an alert triggers KL review as described below. For a
+matrix with Top-5 evidence, an alert still counts as a built-in quality
+violation. Token-only matrices keep their per-request precision checks
+without a cross-wave output gate. Missing business evidence cannot be
+replaced by a consistency score.
 
 The target declaration, calibration method, evidence and `attainable_value`
 are required at start. Omit `baseline_samples` for this rule. The plan records
@@ -366,10 +368,10 @@ unless the task already supplied `sampling.kl_limits`. Each limit must be
 finite and `0 <= mean <= max`. A2 cannot revise either limit.
 
 The built-in task check requires complete calibration and a passing KL review
-when triggered. An incomplete or over-limit KL review is `INCONCLUSIVE`
-and blocks selection. Stable prefixes are checked independently. A task-owned
-business scorer remains authoritative. Inspect `execution.s4_review.kl` for
-the review result, or `null` when no review was needed.
+when triggered. A passing review resolves the alert even if the chosen token
+changed. An incomplete or over-limit KL review is `INCONCLUSIVE` and blocks
+selection. A task-owned business scorer remains authoritative. Inspect
+`execution.s4_review.kl` for the review result, or `null` when no review was needed.
 
 ### Adaptive mixed baseline for S4 tasks
 

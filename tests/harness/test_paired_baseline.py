@@ -13,7 +13,14 @@ from inferrsi.harness.evaluator.service_evidence import evaluation_reason
 from tests.fixtures.service_reuse import call, diagnose, settings
 from tests.fixtures.service_reuse import campaign as campaign
 from tests.fixtures.target_review import calibrated_start
-from tests.harness.test_s4 import configuration, repetitions, start, submit, task_profile
+from tests.harness.test_s4 import (
+    assert_no_prefix_records,
+    configuration,
+    repetitions,
+    start,
+    submit,
+    task_profile,
+)
 
 
 def read(path):
@@ -89,13 +96,14 @@ def test_no_agreement_and_no_self_calibration():
 @pytest.mark.parametrize("waves,profile,business", [
     (3, "mixed", False), (5, "media", True), (8, "short", False),
 ])
-def test_task_uses_formal_window_for_top5_and_prefixes(campaign, waves, profile, business):
+def test_task_uses_formal_window_for_top5_and_kl(campaign, monkeypatch, waves, profile, business):
+    monkeypatch.setattr(mixed, "review_prefixes", lambda *_: pytest.fail("unexpected prefix"))
     config = task_profile(campaign, waves, profile, business)
     config["sampling"]["adaptive"] = waves == 8
     result = start(campaign, config)
     root = campaign["root"]
     plan = read(root / "plan.json")
-    assert plan["baseline_rule"] == s4.BASELINE_RULE
+    assert plan["baseline_rule"] == "paired-service/v3"
     assert "mixed_review" not in plan["evaluation_settings"]["sampling"]
     baseline = result["latest_observation"]
     assert evaluation_reason(root, plan, baseline) is None
@@ -113,19 +121,42 @@ def test_task_uses_formal_window_for_top5_and_prefixes(campaign, waves, profile,
     assert calibration["kl_limits"] == {"mean": 0, "max": 0}
     assert len(calibration["pilot_kl"]) == count - 1
     second = read(private / "a2/execution/review.json")
-    assert not second["review_required"] and second["confirmed_prefixes"] == calibration["prefixes"]
+    assert not second["review_required"]
     assert second["kl"] is None
     assert not list(path.rglob("requests.json"))
     first = submit(campaign, a=80)["latest_observation"]
     assert first["selected"] and "buckets" in first["assessment"]["performance"]["metrics"]["a"]
     assert evaluation_reason(root, plan, first) is None
     drift = submit(campaign, a=70)["latest_observation"]
-    assert drift["execution"]["s4_review"]["review_required"]
-    assert drift["selected"] is business
+    review = drift["execution"]["s4_review"]
+    assert not review["top5_alert"] and review["kl"]["passed"]
+    assert review["kl"]["mean"] == review["kl"]["max"] == 0
+    assert not review["review_required"] and drift["selected"]
+    assert evaluation_reason(root, plan, drift) is None
+    assert_no_prefix_records(root)
     calibration["rates"][0] += 1
     calibration_path.write_text(json.dumps(calibration))
     assert evaluation_reason(root, plan, baseline)
     assert not call(campaign, "status")["can_finalize"]
+
+
+@pytest.mark.parametrize("rule", ["paired-service/v1", "paired-service/v2"])
+def test_frozen_task_keeps_its_prefix_gate(campaign, monkeypatch, rule):
+    with monkeypatch.context() as patch:
+        patch.setattr(s4, "BASELINE_RULE", rule)
+        baseline = start(campaign, task_profile(campaign, 3, "mixed", False))["latest_observation"]
+    root = campaign["root"]
+    plan = read(root / "plan.json")
+    assert plan["baseline_rule"] == rule
+    private = root / ".private/s4" / baseline["path"]
+    assert read(private / "a2/execution/review.json")["confirmed_prefixes"] == (
+        read(private / "execution/review.json")["prefixes"]
+    )
+    drift = submit(campaign, a=70)["latest_observation"]
+    review = drift["execution"]["s4_review"]
+    assert review["kl"]["passed"] and review["review_required"] and not drift["selected"]
+    assert evaluation_reason(root, plan, baseline) is None
+    assert evaluation_reason(root, plan, drift) is None
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="S4 service isolation requires Linux")
@@ -157,7 +188,7 @@ def test_a2_cannot_recalibrate_on_top5_drift_with_identical_tokens(campaign, cli
     assert row["execution"]["failed_launch"] == "a2"
     review = read(root / ".private/s4" / row["path"] / "a2/execution/review.json")
     assert review["threshold"] == 0.965 and review["below_threshold"] == [1, 2, 3]
-    assert review["top5_alert"] and not review["prefix"]["alerts"]
+    assert review["top5_alert"] and "prefix" not in review
     if client == "task":
         assert review["kl"]["missing"] and not review["kl"]["passed"]
     assert read(root / row["path"] / "a2/execution/quality/result.json")["violations"] > 0
@@ -173,6 +204,7 @@ def test_task_kl_uses_a1_ids_and_replays_supplements_without_more_requests(campa
     start(campaign, config)
     root = campaign["root"]
     gate, _ = task_intake.campaign_gate(root / "intake.json")
+    assert "stable prefixes" not in gate["task_brief"]["quality_gate"]
     assert "truncated KL review with mean <= 0" in gate["task_brief"]["quality_gate"]
     plan = read(root / "plan.json")
     first = submit(campaign, a=79)["latest_observation"]

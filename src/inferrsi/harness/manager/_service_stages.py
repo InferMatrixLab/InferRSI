@@ -198,7 +198,7 @@ def append(root, plan, state, path):
         s4.mode(row["settings"], plan["candidate_pre_check"], new_campaign=True)
         _s4_isolated.validate_inputs(row["settings"], protocol)
         _s4_matrix.sampling_policy(
-            row["settings"], legacy=plan["baseline_rule"] != s4.BASELINE_RULE,
+            row["settings"], legacy=plan["baseline_rule"] == "paired-service/v1",
         )
     ids = {r["stage_id"] for r in state["stage_transitions"]}
     ids.update(a["stage_id"] for a in state["attempts"])
