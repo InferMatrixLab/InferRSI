@@ -209,9 +209,26 @@ def test_unnamed_profile_rejects_conflicting_launch(task, tmp_path, args):
     (1, 1, False, {"enable_expert_parallel": True}, ["--no-enable-expert-parallel"], True),
     (1, 1, False, {}, [], True),
     (1, 2, False, {}, [], False),
+    (1, 1, False, {"enable-expert-parallel": True}, [], False),
+    (1, 1, False, {"enable-expert-parallel": True, "enable_expert_parallel": False}, [], False),
+    (1, 1, True, {"enable_expert_parallel": True, "no-enable-expert-parallel": True}, [], False),
+    (2, 1, False, {"tensor-parallel-size": 1, "tensor_parallel_size": 2}, [], False),
+    (1, 1, False, {"data_parallel_size": 1, "data-parallel-size": 2}, [], False),
+    (1, 1, False, {"pipeline_parallel-size": 2}, [], False),
+    (1, 1, True, {"max-model-len": 4096}, ["-ep"], True),
 ])
 def test_native_box_s1_launch(task, tmp_path, monkeypatch, tp, dp, expert, engine, args, matches):
+    from inferrsi.box.repos.vllm_ascend.config import VllmAscendConfig
+    from inferrsi.box.repos.vllm_common import NativeHttpVllmLab
     from inferrsi.harness.evaluator import _l1_timing
+    from inferrsi.harness.executor.serving.hardware import launch_parallelism
+
+    lab = NativeHttpVllmLab(VllmAscendConfig("example", engine_args=engine), "fixture", None,
+                            serve_args=tuple(args))
+    launch = launch_parallelism(lab._argv(tmp_path / "env", tmp_path / "uds"))
+    actual = (launch["tensor_parallel_size"], launch["data_parallel_size"],
+              launch["pipeline_parallel_size"], launch.get("enable_expert_parallel", False))
+    assert (actual == (tp, dp, 1, expert)) is matches
 
     plan, pending, _, case = task
     settings = plan["evaluation_settings"]
@@ -262,6 +279,9 @@ def test_native_box_s1_launch(task, tmp_path, monkeypatch, tp, dp, expert, engin
     {"engine_args": {"pipeline_parallel_size": 2}},
     {"engine_args": {"data_parallel_size": True}},
     {"engine_args": {"enable_expert_parallel": 0}},
+    {"engine_args": {"tensor_parallel_size": 1, "tensor-parallel-size": 1}},
+    {"engine_args": {"data_parallel_size=2": True}},
+    {"engine_args": {"no_enable_expert_parallel": True}},
     {"engine_args": []}, {"serve_args": ["-tp", "bad"]}, {"pd": {}},
 ])
 def test_invalid_native_box_s1_launch(task, native):

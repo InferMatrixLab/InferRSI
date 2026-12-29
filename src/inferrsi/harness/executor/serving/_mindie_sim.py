@@ -16,6 +16,12 @@ _A8_WEIGHTS = {
     "w8a8": "int8", "w8a8_dynamic": "int8", "w8a8_static": "int8",
 }
 _C8 = {"w4a8c8": "w4a8", "w8a8c8": "w8a8"}
+_PARALLEL_FIELDS = {
+    "tensor_parallel_size": ("tp", 1),
+    "data_parallel_size": ("dp", 1),
+    "pipeline_parallel_size": ("pp", 1),
+    "enable_expert_parallel": ("expert_parallel", False),
+}
 
 
 def _dtype(value, default=None):
@@ -29,6 +35,18 @@ def _launch(args):
     if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
         raise ValueError("Expected a list of launch arguments")
     return launch_parallelism(args)
+
+
+def _canonical_parallel_keys(engine):
+    if not isinstance(engine, dict):
+        return False
+    for key in engine:
+        if not isinstance(key, str):
+            return False
+        field = key.partition("=")[0].replace("-", "_").removeprefix("no_")
+        if field in _PARALLEL_FIELDS and field != key:
+            return False
+    return True
 
 
 def parallelism(config, *, adapter=None):
@@ -47,17 +65,13 @@ def parallelism(config, *, adapter=None):
             if not isinstance(native, dict) or "pd" in native:
                 return None
             engine = native.get("engine_args", {})
-            if not isinstance(engine, dict):
+            if not _canonical_parallel_keys(engine):
                 return None
-            # Native Box appends serve_args after the engine flags.
             launches.append({**engine, **_launch(native.get("serve_args", []))})
     except ValueError:
         return None
     result = {}
-    for key, field, default in (
-        ("tp", "tensor_parallel_size", 1), ("dp", "data_parallel_size", 1),
-        ("pp", "pipeline_parallel_size", 1), ("expert_parallel", "enable_expert_parallel", False),
-    ):
+    for field, (key, default) in _PARALLEL_FIELDS.items():
         value = parallel.get(key, config.get(field, default))
         if (type(value) is not type(default) or (key != "expert_parallel" and value < 1)
                 or not same_json(config.get(field, value), value)
