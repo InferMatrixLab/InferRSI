@@ -83,10 +83,11 @@ IP、个人路径或默认加速比门槛：
 - **主指标**：客户端流式 SSE `time.perf_counter_ns()` 测得的 C1 128K 冷 Prefill 中位数 TTFT
   （HTTP 发出到首个非空 token delta），严格区分 warmup 与 measured 请求；同卡独立进程顺序
   执行，并支持传入多组配对目录完成 AB/BA 汇总。
-- **防 Prefix Cache 假命中**：每条 warmup 与 measured 请求在用户输入最前端注入唯一高熵
-  `PREFIX_NONCE`，所有 profile 启动参数默认包含 `--enable-prompt-tokens-details`，并在采集
-  与离线验收中**强制要求**服务端返回非负整数 `usage.prompt_tokens_details.cached_tokens <= max_cached_prefix_tokens`
-  （默认 64；缺失或为 `null` 一律失败 / `INCONCLUSIVE`），同时校验 `prompt_head_sha256` 唯一性。
+- **关闭前缀缓存**。所有 TTFT profile 都用 `--no-enable-prefix-caching` 启动基线和候选服务，
+  禁止通过 `--extra-serve-arg` 重新开启。保留 `--enable-prompt-tokens-details`，采集和离线验收
+  均要求每条预热和计时请求的 `usage.prompt_tokens_details.cached_tokens` 为非负整数，默认上限为 0。
+  每条请求仍带唯一的 `PREFIX_NONCE`，并校验 `prompt_head_sha256` 唯一性。
+  使用新配置时须重新冻结题包并采集基线。
 - **真实 128K 长度校准**：默认使用本地 `Qwen4Tokenizer`（`--tokenizer-mode hf`）校准每条提示词
   至 `131072 ± 512` token，并与服务端返回的 `usage.prompt_tokens` 双向交叉校验。
 - **正确性与 Decode TPOT 守卫**：在 128K 上下文前（~12%）、中（~50%）、后（~88%）嵌入高熵确定性
@@ -105,7 +106,7 @@ inferrsi benchmarks run qwen4-35b-ttft-npu prepare \
   --baseline-vllm-ascend-commit <40-hex-baseline-commit> \
   --concurrency 1 --warmups 1 \
   --target-prompt-tokens 131072 --prompt-token-tolerance 512 \
-  --max-cached-prefix-tokens 64 \
+  --max-cached-prefix-tokens 0 \
   --min-improvement-pct <gain-gate> \
   --max-tpot-regression-pct <decode-tpot-gate> \
   --min-needle-recall 1.0
