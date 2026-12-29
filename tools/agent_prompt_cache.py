@@ -2,9 +2,17 @@
 """Report prompt-cache use per request and per round from one recorded agent log.
 
     python tools/agent_prompt_cache.py LOG.jsonl [--format auto|codex|claude|anthropic-agent]
-        [--campaign ID] [--model ID] [--ttl-seconds 300] [-o report.json]
+        [--campaign ID] [--model ID] [--ttl-seconds 300] [--sanitized] [-o report.json]
 
-Offline and read-only: it reads one existing log and writes a JSON report.
+Offline and read-only: it reads one existing log and writes a JSON report. It refuses to
+write the report over the log. ``--sanitized`` replaces absolute timestamps with seconds
+since the first request, so a summary can be shared; prompts, tool contents and paths are
+never copied into any report.
+
+Codex repeats a ``token_count`` event without a new request; a repeat is recognized by an
+unchanged cumulative total. An event without that total cannot be told apart from a
+repeat, so it is counted, flagged ``dedup_unverified`` and the report is marked
+``incomplete_input``.
 
 Every report names the path that produced its requests. Codex rollouts, Claude Code
 sessions and the InferRSI direct Messages agent (``anthropic_agent.py`` events) count
@@ -34,8 +42,8 @@ FIELDS = ("input_tokens", "uncached_input_tokens", "cache_read_input_tokens",
           "cache_write_input_tokens", "output_tokens")
 PATHS = {"codex": "codex_rollout", "claude": "claude_code_session",
          "anthropic-agent": "inferrsi_anthropic_agent"}
-# Fields each path never records.
-UNAVAILABLE = {"codex": ["cache_write_input_tokens"],
+# Fields each path never records; Codex cache writes are available when a log carries them.
+UNAVAILABLE = {"codex": [],
                "claude": [],
                "anthropic-agent": ["cache_write_input_tokens", "uncached_input_tokens",
                                    "idle_seconds"]}
@@ -99,15 +107,22 @@ def _codex_events(rows, counts):
         elif kind_row == "event_msg" and kind == "token_count":
             info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
             total, last = info.get("total_token_usage"), info.get("last_token_usage")
-            # Codex repeats token_count for rate-limit updates without a new request.
-            if not isinstance(last, dict) or total == previous_total:
+            if not isinstance(last, dict):
                 continue
-            previous_total = total
+            unverified = not isinstance(total, dict)
+            if not unverified and total == previous_total:
+                counts["repeated_token_counts"] += 1
+                continue
+            previous_total = None if unverified else total
+            if "cache_write_input_tokens" in last:
+                counts["codex_write_fields"] += 1
             event = _request(at, row.get("timestamp"), total=_count(last.get("input_tokens")),
-                             read=_count(last.get("cached_input_tokens")), write=None,
+                             read=_count(last.get("cached_input_tokens")),
+                             write=_count(last.get("cache_write_input_tokens")),
                              output=_count(last.get("output_tokens")), model=model)
+            event["dedup_unverified"] = unverified
             usage = event["usage"]
-            # Codex has no cache-write count, so uncached is total minus cache-read.
+            # Codex input already includes cached tokens; writes are reported as a separate count.
             usage["uncached_input_tokens"] = (
                 usage["input_tokens"] - usage["cache_read_input_tokens"]
                 if None not in (usage["input_tokens"], usage["cache_read_input_tokens"])
@@ -201,17 +216,19 @@ def _aggregate(requests, label):
 
 
 def analyze(lines, *, log_format: str = "auto", ttl_seconds: float = 300.0,
-            campaign: str | None = None, model: str | None = None) -> dict:
+            campaign: str | None = None, model: str | None = None,
+            sanitized: bool = False) -> dict:
     """Build one report for one log; every row comes from the same producing path."""
     lines = list(lines)
     if log_format == "auto":
         log_format = _detect(lines)
-    counts = {"malformed_rows": 0, "sidechain_requests": 0}
+    counts = {"malformed_rows": 0, "sidechain_requests": 0, "repeated_token_counts": 0,
+              "codex_write_fields": 0}
     parse = {"codex": _codex_events, "claude": _claude_events,
              "anthropic-agent": _anthropic_agent_events}[log_format]
     events = list(parse(_rows(lines, counts), counts))
     requests, rounds, current, round_calls = [], [], [], set()
-    last_response = last_input = None
+    last_response = last_input = first_at = None
     compactions = 0
     waiting = None
     models = set()
@@ -232,8 +249,14 @@ def analyze(lines, *, log_format: str = "auto", ttl_seconds: float = 300.0,
             idle = (round(last_input - last_response, 3)
                     if None not in (last_input, last_response) and last_input >= last_response
                     else None)
-            request = {"index": len(requests) + 1, "timestamp": event["timestamp"],
+            if first_at is None:
+                first_at = event["at"]
+            when = ({"relative_seconds": None if None in (event["at"], first_at)
+                     else round(event["at"] - first_at, 3)}
+                    if sanitized else {"timestamp": event["timestamp"]})
+            request = {"index": len(requests) + 1, **when,
                        "idle_seconds": idle, "after_compaction": compactions > 0,
+                       "dedup_unverified": event.get("dedup_unverified", False),
                        **event["usage"],
                        "cache_read_ratio": _ratio(event["usage"]["cache_read_input_tokens"],
                                                   event["usage"]["input_tokens"])}
@@ -251,6 +274,11 @@ def analyze(lines, *, log_format: str = "auto", ttl_seconds: float = 300.0,
     if current:
         rounds.append(_aggregate(current, "after last round" if rounds else "unattributed"))
     timed = [r for r in requests if r["idle_seconds"] is not None]
+    unavailable = list(UNAVAILABLE[log_format])
+    if log_format == "codex" and not counts["codex_write_fields"]:
+        unavailable.append("cache_write_input_tokens")
+    unverified = sum(r["dedup_unverified"] for r in requests)
+    del counts["codex_write_fields"]
     return {
         "schema_version": 1,
         "path": PATHS[log_format],
@@ -258,7 +286,10 @@ def analyze(lines, *, log_format: str = "auto", ttl_seconds: float = 300.0,
         "model": model or (sorted(models)[0] if len(models) == 1 else sorted(models) or None),
         "round_count": len(round_calls),
         "ttl_seconds": ttl_seconds,
-        "unavailable": UNAVAILABLE[log_format],
+        "sanitized": sanitized,
+        "unavailable": unavailable,
+        "incomplete_input": unverified > 0,
+        "dedup_unverified_requests": unverified,
         **counts, "compactions": compactions,
         "total": _aggregate(requests, "all requests"),
         "by_idle": [
@@ -279,14 +310,20 @@ def main(argv=None) -> int:
     parser.add_argument("--model", help="model ID, when the log does not record it")
     parser.add_argument("--ttl-seconds", type=float, default=300.0,
                         help="cache lifetime used to flag long idle gaps")
+    parser.add_argument("--sanitized", action="store_true",
+                        help="report times relative to the first request instead of timestamps")
     parser.add_argument("-o", "--output", type=Path, help="write the JSON report here")
     args = parser.parse_args(argv)
     if not args.ttl_seconds > 0:
         parser.error("--ttl-seconds must be positive")
+    if (args.output and args.output.exists() and args.log.exists()
+            and args.output.samefile(args.log)):
+        parser.error("--output must not be the input log")
     with args.log.open(encoding="utf-8", errors="replace") as stream:
         try:
             report = analyze(stream, log_format=args.format, ttl_seconds=args.ttl_seconds,
-                             campaign=args.campaign, model=args.model)
+                             campaign=args.campaign, model=args.model,
+                             sanitized=args.sanitized)
         except ValueError as error:
             parser.error(str(error))
     text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"

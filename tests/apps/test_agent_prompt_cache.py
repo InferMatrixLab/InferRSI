@@ -155,6 +155,88 @@ def test_anthropic_agent_events_leave_write_uncached_and_idle_unavailable():
     assert request["cache_write_input_tokens"] is None and request["idle_seconds"] is None
 
 
+def codex_write_usage(seconds, cached, write, total):
+    event = codex_usage(seconds, 100, cached, 1, total)
+    event["payload"]["info"]["last_token_usage"]["cache_write_input_tokens"] = write
+    return event
+
+
+def codex_write_rows():
+    return [
+        {"timestamp": at(0), "type": "event_msg", "payload": {"type": "user_message"}},
+        codex_write_usage(1, 0, 20, 101),
+        codex_call(2, "r", ROUND),
+        codex_output(60, "r"),
+        codex_write_usage(67, 80, 5, 202),
+    ]
+
+
+def test_codex_keeps_cache_writes_and_explicit_zero():
+    report = TOOL.analyze(lines(codex_write_rows()))
+
+    assert [r["cache_write_input_tokens"] for r in report["requests"]] == [20, 5]
+    assert report["total"]["cache_write_input_tokens"] == 25
+    assert report["total"]["cache_read_ratio"] == 0.4
+    assert report["rounds"][0]["next_call_cache_write_input_tokens"] == 5
+    assert "cache_write_input_tokens" not in report["unavailable"]
+
+    rows = codex_write_rows()
+    rows[1] = codex_write_usage(1, 0, 0, 101)
+    del rows[4]["payload"]["info"]["last_token_usage"]["cache_write_input_tokens"]
+    first, second = TOOL.analyze(lines(rows))["requests"]
+    assert first["cache_write_input_tokens"] == 0 and second["cache_write_input_tokens"] is None
+
+
+@pytest.mark.parametrize("dropped", [(1,), (1, 4)])
+def test_codex_missing_cumulative_total_is_counted_and_flagged(dropped):
+    rows = codex_write_rows()
+    for index in dropped:
+        del rows[index]["payload"]["info"]["total_token_usage"]
+    report = TOOL.analyze(lines(rows))
+
+    assert report["total"]["requests"] == 2 and report["total"]["cache_read_ratio"] == 0.4
+    assert report["incomplete_input"] is True
+    assert report["dedup_unverified_requests"] == len(dropped)
+    assert [r["dedup_unverified"] for r in report["requests"]] == [
+        index in dropped for index in (1, 4)]
+
+
+def test_codex_repeated_cumulative_total_counts_once():
+    rows = codex_write_rows()
+    rows.insert(2, codex_write_usage(1, 0, 20, 101))
+    report = TOOL.analyze(lines(rows))
+
+    assert report["total"]["requests"] == 2 and report["repeated_token_counts"] == 1
+    assert report["incomplete_input"] is False
+
+
+def test_sanitized_report_has_relative_times_only():
+    report = TOOL.analyze(lines(codex_write_rows()), sanitized=True)
+
+    assert report["sanitized"] is True
+    assert [r["relative_seconds"] for r in report["requests"]] == [0.0, 66.0]
+    assert all("timestamp" not in r for r in report["requests"])
+    assert "2026-" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("alias", ["same", "symlink", "relative"])
+def test_cli_refuses_to_overwrite_the_input_log(tmp_path, monkeypatch, alias):
+    log = tmp_path / "rollout.jsonl"
+    log.write_text("\n".join(lines(codex_write_rows())) + "\n", encoding="utf-8")
+    original = log.read_bytes()
+    target = log
+    if alias == "symlink":
+        target = tmp_path / "link.jsonl"
+        target.symlink_to(log)
+    elif alias == "relative":
+        monkeypatch.chdir(tmp_path)
+        target = Path(".") / "rollout.jsonl"
+
+    with pytest.raises(SystemExit):
+        TOOL.main([str(log), "-o", str(target)])
+    assert log.read_bytes() == original
+
+
 def test_cli_writes_report_and_rejects_unknown_format(tmp_path):
     log = tmp_path / "rollout.jsonl"
     log.write_text("\n".join(lines([codex_usage(1, 10, 5, 1, 11)])) + "\n", encoding="utf-8")
