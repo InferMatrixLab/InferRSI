@@ -9,7 +9,12 @@ import pytest
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    historical_descriptor,
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -37,13 +42,14 @@ def generation(tmp_path_factory):
     originals = {}
     for ref, row in CASES.items():
         name = ref.partition(":")[2]
-        composition = json.loads((ATOMS.parent / "compositions" / (name + ".json")).read_bytes())
+        composition_path = ATOMS.parent / "compositions" / (name + ".json")
+        composition = historical_descriptor(composition_path)
         bindings = composition["case_resources"]
         assert set(bindings) == set(row["case_aliases"])
         for alias, old_path in row["case_aliases"].items():
             descriptor = ATOMS / f"{name}.{bindings[alias]}.json"
-            raw = stage_library_atom(descriptor, author, pinned)
-            desc = json.loads(descriptor.read_bytes())
+            raw = stage_historical_atom(descriptor, author, pinned)
+            desc = historical_descriptor(descriptor)
             assert {"bytes": len(raw), "sha256": digest(raw)} == BASELINE["files"][old_path]
             source = desc["metadata"]["sources"][0]
             assert (source["commit"], source["path"]) == (
@@ -51,10 +57,8 @@ def generation(tmp_path_factory):
                 (LIBRARY / old_path).as_posix(),
             )
             originals[old_path] = raw
-        shutil.copyfile(
-            ATOMS.parent / "compositions" / (name + ".json"),
-            author / "compositions" / (name + ".json"),
-        )
+        stage_historical_composition(composition_path, author)
+        revise_composition_nodes(author, pinned, composition, composition_path)
     assert len(originals) == 7
     target = root / "installed"
     revision = build_generation(

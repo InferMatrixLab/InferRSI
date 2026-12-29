@@ -8,7 +8,7 @@ from ..records import service_io
 
 SEEDS = (257, 389, 513)
 GUARD = bytes(range(64))
-_FORMAT = {"fp16": "e", "bf16": "H", "fp32": "f", "int32": "i", "int64": "q"}
+_FORMAT = {"fp16": "e", "bf16": "H", "fp32": "f", "int8": "b", "int32": "i", "int64": "q"}
 _LIMITS = {
     "fp16": (2**-14, 65504.0),
     "bf16": (2**-126, float.fromhex("0x1.fep127")),

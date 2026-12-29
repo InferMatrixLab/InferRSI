@@ -49,6 +49,18 @@ def test_multistage_mixed_route(tmp_path, path, probes):
     assert "L0_offline_sim" in result["l1_plan"]["downstream_todos"]
 
 
+def test_sequential_multistage_rejects_async_before_admission(tmp_path):
+    campaign = _make_harness(tmp_path, sequential=True)
+    campaign.start(multistage=True)
+    campaign.run(manager.BaselineSession)
+    campaign.diagnose()
+    state = campaign.root / "state.json"
+    before = state.read_bytes()
+    with pytest.raises(ValueError, match="--async requires"):
+        campaign.submit("Change schedule", async_round=True)
+    assert state.read_bytes() == before
+
+
 def test_cold_operator_uses_only_native_check(tmp_path):
     result = admit(tmp_path, ["hotspot.cpp"], mode="cold_operator")
     assert result["action"] == "settle" and result["allow_downstream"]
@@ -61,7 +73,7 @@ def test_cold_operator_uses_only_native_check(tmp_path):
 ])
 def test_sequential_screen_once_replay_and_settle(tmp_path, path, verdict):
     c = _make_harness(tmp_path, sequential=True)
-    c.start(candidate_pre_check="multistage")
+    c.start(multistage=True)
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write(path, "def kernel(x):\n    return x + 1\n")
@@ -90,8 +102,7 @@ def test_service_missing_device_coverage_preserves_parent_and_round(tmp_path, ca
     from tests.fixtures.service_reuse import begin, call
     from tests.harness.test_screening_replay import _make_service_campaign
 
-    campaign = _make_service_campaign(tmp_path, capsys, "svc")
-    campaign["start"].extend(["--candidate-pre-check", "multistage"])
+    campaign = _make_service_campaign(tmp_path, capsys, "svc", multistage=True)
     begin(campaign)
     root = campaign["root"]
     before = json.loads((root / "state.json").read_bytes())
@@ -124,7 +135,7 @@ def test_service_mixed_checks_require_bound_quality_receipt(tmp_path, capsys, co
     from tests.fixtures.service_reuse import begin, call
     from tests.harness.test_screening_replay import _make_service_campaign
 
-    campaign = _make_service_campaign(tmp_path, capsys, "svc")
+    campaign = _make_service_campaign(tmp_path, capsys, "svc", multistage=True)
     repo = campaign["repo"]
     (repo / "scheduler/loader").mkdir(parents=True)
     paths = [repo / "scheduler/policy.py", repo / "scheduler/loader/weights.py"]
@@ -145,7 +156,7 @@ def test_service_mixed_checks_require_bound_quality_receipt(tmp_path, capsys, co
         "def write(path, data):\n"
         f"    if phase == 'quality': data['screening_checks'] = {checks!r}",
     ))
-    campaign["start"].extend(["--include", "scheduler", "--candidate-pre-check", "multistage"])
+    campaign["start"].extend(["--include", "scheduler"])
     begin(campaign)
     for path in paths:
         path.write_text("value = 2\n")
@@ -172,14 +183,13 @@ def test_service_s2_manifest_and_frozen_precheck_both_required(tmp_path, capsys,
         _make_service_campaign,
     )
 
-    campaign = _make_service_campaign(tmp_path, capsys, "svc")
+    campaign = _make_service_campaign(tmp_path, capsys, "svc", multistage=True)
     manifest = _make_manifest(tmp_path)
     manifest.with_name("inputs.json").write_text(json.dumps({
         "model": "qwen2", "schema_version": 1, "graph_required": False,
         "entries": {"L1_B": "models/layer.py"},
     }))
-    campaign["start"].extend(["--candidate-pre-check", "multistage",
-                              "--l1-probe-manifest", str(manifest)])
+    campaign["start"].extend(["--l1-probe-manifest", str(manifest)])
     begin(campaign)
     _install_device_probe_dispatch(monkeypatch, {
         "stage": "S2", "status": "completed", "device_executed": True,
@@ -227,7 +237,7 @@ def test_s2_checks_frozen_assets_online_and_in_replay(tmp_path, monkeypatch, fau
         script.write_text(script.read_text().replace(
             "'correct': True", "'correct': True, 'screening_checks': {'L0_offline_sim': True}",
         ))
-    c.start(candidate_pre_check="multistage", l1_probe_manifest=manifest)
+    c.start(multistage=True, l1_probe_manifest=manifest)
     c.run(manager.BaselineSession)
     c.diagnose()
     source = "def kernel(x):\n    return x + 1\n"
@@ -275,7 +285,7 @@ def test_unsupported_bundle_never_requests_a_device(tmp_path, invalid):
             "schema_version": 1, "model": "qwen2", "graph_required": False,
             "config": {"hidden_size": 64}, "entries": {"L1_A": "kernels/op.py"},
         }))
-    c.start(candidate_pre_check="multistage", l1_probe_manifest=manifest)
+    c.start(multistage=True, l1_probe_manifest=manifest)
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write("kernels/op.py", "def kernel(x):\n    return x + 1\n")
@@ -291,7 +301,7 @@ def test_unsupported_bundle_never_requests_a_device(tmp_path, invalid):
 
 def test_static_block_still_rejects_before_execution(tmp_path):
     c = _make_harness(tmp_path, sequential=True)
-    c.start(candidate_pre_check="multistage")
+    c.start(multistage=True)
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write("kernels/op.py", "def kernel(:\n")
@@ -306,7 +316,7 @@ def test_completed_scan_with_coverage_gap_does_not_wait_out_cutoff(tmp_path, mon
     from inferrsi.harness.manager import _state, _static_round
 
     c = _make_harness(tmp_path, sequential=True)
-    c.start(candidate_pre_check="multistage")
+    c.start(multistage=True)
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write("scheduler/policy.py", "def choose(x):\n    return x + 1\n")
@@ -340,7 +350,7 @@ def test_mixed_task_needs_frozen_quality_checks_before_selection(tmp_path, provi
     script.write_text(script.read_text().replace(
         "'correct': True", f"'correct': True, 'screening_checks': {checks!r}",
     ))
-    c.start(candidate_pre_check="multistage")
+    c.start(multistage=True)
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write("scheduler/loader/weights.py", "def load():\n    return 2\n")
@@ -363,7 +373,7 @@ def test_recover_s0_exit_requires_durable_cleanup(tmp_path, monkeypatch, verifie
     from inferrsi.harness.manager import _static_round as sr
 
     c = _make_harness(tmp_path, sequential=True)
-    c.start(candidate_pre_check="multistage", static_check_timeout_seconds=0.75)
+    c.start(multistage=True, static_check_timeout_seconds=0.75)
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write("kernels/op.py", "def kernel(x):\n    return x+1\n")

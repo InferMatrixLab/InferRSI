@@ -30,6 +30,7 @@ unchanged.
 - **Local evaluators:** Choose a [configured comparison](skill-eval-comparison.md) or a [local engineering run](local-skill-evaluation.md).
 - **Independent reviewers:** Use the [reviewer qualification](skill-eval-reviewer-qualification.md) and [cloud replay](skill-eval-cloud-replay.md) procedures.
 - **Paid-run operators:** Follow the [budget rules](skill-eval-budget-core.md) and [full-context controls](skill-eval-full-context.md). The [#215 deployment](skill-eval-deployment-215.md) and [expired #253 authorization](skill-eval-historical-job.md) record historical runs.
+- **Direct Yibuapi evaluations:** Follow the [direct Yibuapi preflight](skill-eval-yibuapi-preflight.md) for read-agent provider setup, and use [incident quarantine](skill-eval-quarantine.md) for a verified stop.
 
 ## Conditions and outcomes
 

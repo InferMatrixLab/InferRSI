@@ -12,7 +12,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/calibrate-serving-simulation/SKILL.md",
         "sha256": "36c1a9f9723347e77e6076b4efb1e35c5967b21c0fd44eaf003ab176c5786bbb"
       },
@@ -130,34 +130,34 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:calibrate-serving-simulation.original.navigation",
-          "revision": "sha256:78b4a72c7f1e90162448d20da6338ba0c3e88fae48c4223714fd1416773d4c57"
+          "revision": "sha256:b811d2d1322fc7cf1e1529c08e461366c051cb9aa3b9b533433a284883556293"
         },
         "decision": {
           "ref": "checkout:calibrate-serving-simulation.original.decision",
-          "revision": "sha256:ae130f2775ab7489bb48bc799f051a313e13fdb7edba7054860bb67c91c66e83"
+          "revision": "sha256:f088ae0956877b26cb18906c963e013848914e5c672b1250f3e992a2d8fec391"
         },
         "procedure": {
           "ref": "checkout:calibrate-serving-simulation.original.procedure",
-          "revision": "sha256:a361af879b024310d06870a150ddc5d2194162d51b177643bdff5b4e98e7e14d",
+          "revision": "sha256:40177f77463676a4859ce9e116d1419e7a80499ca4665c5961a86f2c202f19e9",
           "requires": [
             "decision"
           ]
         },
         "original": {
           "ref": "checkout:calibrate-serving-simulation.original",
-          "revision": "sha256:27824f33aaeb87d8731f08a63b2cf59f9d402127a72aa1846ef6ff5ab10874b0"
+          "revision": "sha256:237a1b8597b85bd1094a6250c56f427934dd68f4f993cc8f1b68cc505360f0ae"
         },
         "readme": {
           "ref": "checkout:calibrate-serving-simulation.readme",
-          "revision": "sha256:55c27b8eb33ffc5969630bc7df3dcf51a2c83fbf38e3cff88acb133bcf32709f"
+          "revision": "sha256:6c6e545ae66b0074234e691e003a1c138225eb03d5f7f5a5841ab87ec92695de"
         },
         "source-record": {
           "ref": "checkout:calibrate-serving-simulation.source-record",
-          "revision": "sha256:9af1f6275dea66b68ba76bfb0db6319f9c16c60cfb59e8b5043e9b83c61bb35b"
+          "revision": "sha256:bcaeefc6da9493e6fd289eeab5d8a037db6decb18362e56b990434d126b24906"
         },
         "source-notes": {
           "ref": "checkout:calibrate-serving-simulation.source-notes",
-          "revision": "sha256:999d541dd845b959c0ea92d344ceea59d03b7ade3a85577e01c701107b0ca0d1"
+          "revision": "sha256:c8e88a48871490d5388073ba60e85f1fd446f7064911609e1d8232597a8278cb"
         }
       },
       "routes": {

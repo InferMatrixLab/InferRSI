@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/SKILL.md",
-        "sha256": "cec75f3a721dd13e6913b597d5373833a14c39d9048951a30c4864dd2c49aac8"
+        "sha256": "2f6061305991384727d6d0d4519ad9b230e19c49bb784e0bdc2ae5306d66e27d"
       },
       {
         "type": "unknown",
@@ -60,9 +60,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/SKILL.md",
         "byte_range": [
           0,
-          10247
+          10634
         ],
-        "sha256": "cec75f3a721dd13e6913b597d5373833a14c39d9048951a30c4864dd2c49aac8"
+        "sha256": "2f6061305991384727d6d0d4519ad9b230e19c49bb784e0bdc2ae5306d66e27d"
       }
     }
   },
@@ -86,18 +86,18 @@
       "layer": "L1",
       "byte_range": [
         0,
-        3971
+        4027
       ],
-      "sha256": "1304cde8819482a692d848e0bdf14d3c54c901eaed18da0fb90662c9f25c1a05"
+      "sha256": "a885473aa8550481c8626c9ff888dcd67491e4f71d42df81dd6ae2865ebde87d"
     },
     "procedure": {
       "skill_section": "procedure",
       "layer": "L2",
       "byte_range": [
-        3971,
-        10247
+        4027,
+        10634
       ],
-      "sha256": "94211469060abc682da0ce190c47a9f387489671126342a08112fd616407c207"
+      "sha256": "0c7f2c0cc1cf8565a60c559dfe130669794723dedcaf7548781559872304b505"
     }
   }
 }

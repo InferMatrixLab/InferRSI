@@ -516,6 +516,23 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotEqual(regular["dirty_hash"], id_b["dirty_hash"])
         self.assertNotEqual(regular["snapshot_hash"], id_b["snapshot_hash"])
 
+    def test_snapshot_excludes_only_the_named_output_path(self):
+        output = self.repo / "runs"
+        sibling = self.repo / "runs-previous"
+        sibling.mkdir()
+        (sibling / "source.py").touch()
+        missing = repository_identity(self.repo, exclude=output)
+        output.mkdir()
+        (output / "metrics.json").touch()
+        populated = repository_identity(self.repo, exclude=output)
+        self.assertTrue(missing["available"] and populated["available"])
+        self.assertEqual(
+            [row["path"] for row in populated["untracked"]], ["runs-previous/source.py"]
+        )
+        self.assertEqual(missing["snapshot_hash"], populated["snapshot_hash"])
+        single_file = repository_identity(self.repo, exclude=sibling / "source.py")
+        self.assertEqual([row["path"] for row in single_file["untracked"]], ["runs/metrics.json"])
+
     def test_untracked_self_directory_symlink_does_not_bypass_exclude(self):
         out_dir = self.repo / "results"
         out_dir.mkdir()

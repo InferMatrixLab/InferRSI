@@ -24,7 +24,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/casebooks/inference/inference-optimization-casebook/cases/drama3-rejected-directions.json",
         "sha256": "a2dc5db8aba62081c5743b12f854e74ae500c53bd57e2486260d0b5ae478638a"
       },
@@ -58,43 +58,43 @@
       "nodes": {
         "original": {
           "ref": "checkout:case.drama3-rejected-directions.original",
-          "revision": "sha256:a1ce299b00d6a0ceef621d1273d525d8ed6a2f3bb7d39b2abb2be4c8ca95bdc3"
+          "revision": "sha256:5aff9eeeae20c050d42b9c26865d780faee22852351d989460c60660c80c85b2"
         },
         "guide": {
           "ref": "checkout:case.drama3-rejected-directions.guide",
-          "revision": "sha256:891e949998aebd588e74336d108d520cc43bc8741b7142dc6d161a254779ee72"
+          "revision": "sha256:dce7cb3f2d0e883d42361757a2c9e056ed229a2a1cc2c13aca38bdd956511ae2"
         },
         "identity": {
           "ref": "checkout:case.drama3-rejected-directions.original.identity",
-          "revision": "sha256:22304724b64974a0f0b81f2680fb06b773d8048a59b16edfcf1894da73900f21"
+          "revision": "sha256:3d6053b63a3da1504006dc7f77473106fb91299ac05616f028186e01100f791a"
         },
         "origin-state": {
           "ref": "checkout:case.drama3-rejected-directions.original.origin-state",
-          "revision": "sha256:e0d50ef1887398ce1059b32902fc079de610f6b7cda45d1c66c63aad12024c7e"
+          "revision": "sha256:34e6f1d2a1442c82afb1762aaf0a928546251c360ce5abbc2c16bafd234fb2e6"
         },
         "resources": {
           "ref": "checkout:case.drama3-rejected-directions.original.resources",
-          "revision": "sha256:28d3e41ad3ceee23f92739213fc9ab04a5a2e377193f39b7e2a374be585f5199"
+          "revision": "sha256:fed563c6e626a7d3ca7314c244419bc4e19e081d0b729828801b008eb555321b"
         },
         "sources": {
           "ref": "checkout:case.drama3-rejected-directions.original.sources",
-          "revision": "sha256:972bf5b324830e9fcf99e4f596ca1836cc65144e9712de7cde7a5bb4862fe526"
+          "revision": "sha256:a7c9615cc017c56f83f5f461a4cc88daab39e78e2ebee143532ad0f7a39792e9"
         },
         "applicability": {
           "ref": "checkout:case.drama3-rejected-directions.original.applicability",
-          "revision": "sha256:2bb286ec6ffe88836f566558d589e0f39d61770f287844ce542585c58f749c99"
+          "revision": "sha256:e51e3f80065b9a5a1f10bd81e482147301493372ed20afe0810754e1fe5c4556"
         },
         "tags": {
           "ref": "checkout:case.drama3-rejected-directions.original.tags",
-          "revision": "sha256:ac03993f767a22fb53241142faaf800e396e43ad84e4d3133b7b3892637079d4"
+          "revision": "sha256:fc549d393a5aae7c8447c6880eaa79798d0a9f369f8dbe8a8456e3f4eb90f740"
         },
         "limits-attribution": {
           "ref": "checkout:case.drama3-rejected-directions.original.limits-attribution",
-          "revision": "sha256:019484272f43324a950638d947e7f10519cc5cfdabe8acbfe280e6e30552f6d2"
+          "revision": "sha256:0035e5ff7be6ec466bbfa8ce851b09d841999233b04c092866c11bb2d0292587"
         },
         "finding-0": {
           "ref": "checkout:case.drama3-rejected-directions.original.finding-0",
-          "revision": "sha256:c01c2db6029283055624c3c5278285b24488a26761fb1e249a3e821a9f2f1cf3",
+          "revision": "sha256:e6116d0a59d0692aba65f64a7c2f892241664aed9cca834c4d2a4a82af1b1622",
           "requires": [
             "origin-state",
             "sources",
@@ -104,7 +104,7 @@
         },
         "finding-1": {
           "ref": "checkout:case.drama3-rejected-directions.original.finding-1",
-          "revision": "sha256:7bd38374a0c27e6725cb866f722d7185d7ef2b507c8d1a24137788fe539e4b10",
+          "revision": "sha256:b8eaaa120252d3c168fd0d14e0b5aa14f30c5c22a6ac2baaa3857d9527ddbcda",
           "requires": [
             "origin-state",
             "sources",
@@ -114,7 +114,7 @@
         },
         "finding-2": {
           "ref": "checkout:case.drama3-rejected-directions.original.finding-2",
-          "revision": "sha256:80a405f669f84c662bcfd5a7142369140c68112b7ad5ae20a7c29e772f7ca4c9",
+          "revision": "sha256:5f91e4347427a9a62defdb2b44437e860c48bc29f915f92351da23b60a48ec65",
           "requires": [
             "origin-state",
             "sources",
@@ -124,7 +124,7 @@
         },
         "finding-3": {
           "ref": "checkout:case.drama3-rejected-directions.original.finding-3",
-          "revision": "sha256:e4ba2dfde8e80ce9a6a309a5397456402d15681216b1c1e05392751746cf2f11",
+          "revision": "sha256:71ea9458beaf1876d9fcec692679de27ae4859ef223aa3f92b7d0127f790f4eb",
           "requires": [
             "origin-state",
             "sources",
@@ -134,7 +134,7 @@
         },
         "finding-4": {
           "ref": "checkout:case.drama3-rejected-directions.original.finding-4",
-          "revision": "sha256:714592729833a92b4b29c15c105593e65de6589ef469a6b974698946183d0136",
+          "revision": "sha256:a25d2c5e2ca47d5a2492b4f10bbf5f2194f3795368213f5f4e534426f31f2921",
           "requires": [
             "origin-state",
             "sources",
@@ -144,7 +144,7 @@
         },
         "finding-5": {
           "ref": "checkout:case.drama3-rejected-directions.original.finding-5",
-          "revision": "sha256:1c4be5c17ec0878bbe470bbd9704b7a87c7b74fc43eed93c92d5ac929f2025c4",
+          "revision": "sha256:b5e933ea63b174515fc8a48a89232d013c507b59eb7798f04bc507de1650ab85",
           "requires": [
             "origin-state",
             "sources",
@@ -154,7 +154,7 @@
         },
         "finding-6": {
           "ref": "checkout:case.drama3-rejected-directions.original.finding-6",
-          "revision": "sha256:c3192628ef0168a95aab0da0dd9b256f5fe22288dbcdc78f0e619caf16309ed7",
+          "revision": "sha256:185dfc97219cb4cdf50ce0a66e76f899254d331e8bb55a153b00390d57ee9150",
           "requires": [
             "origin-state",
             "sources",

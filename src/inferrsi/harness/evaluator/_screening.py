@@ -1,7 +1,5 @@
-from ..records import service_io
 from . import _l1_gate as gate
-
-LEVEL = "multistage"
+from ._screening_evidence import LEVEL, incomplete
 
 
 def _precision_probe_plan(config, handoff):
@@ -140,45 +138,6 @@ def _pending_task(decision):
         "private_reason": "missing_task_entry_evidence", "allow_downstream": True,
         "device_executed": decision.get("device_executed", False),
     }
-
-
-def outstanding(record):
-    check = record.get("pre_check") or {}
-    return (check.get("candidate_pre_check") == LEVEL
-            and check.get("verdict") in ("INCONCLUSIVE", "timeout"))
-
-
-def incomplete(record, assessment, *, task_checks=()):
-    if not outstanding(record):
-        return False
-    observed = assessment.get("screening_checks", {})
-    if (task_checks and assessment.get("quality_passed") is True and isinstance(observed, dict)
-            and all(observed.get(name) is True for name in task_checks)):
-        return False
-    if assessment.get("verdict") == "FAIL":
-        return (assessment.get("quality_passed") is not False and assessment.get("reason") in (
-            "performance_gate_not_met", "cumulative_regression_limit_exceeded",
-        ))
-    return assessment.get("status") == "completed" or assessment.get("verdict") == "PASS"
-
-
-def service_incomplete(root, record, task_checks):
-    assessment = record["assessment"]
-    if task_checks and assessment.get("quality_passed") is True:
-        try:
-            execution = record["execution"]
-            step, = (s for s in execution["steps"] if s["id"] == "quality")
-            directory = service_io.safe_path(root, record["path"])
-            path = service_io.safe_path(directory, "execution/quality/result.json")
-            quality = service_io.read(path)
-            if (step["status"] != "completed" or quality["status"] != "completed"
-                    or quality != step["result"] or quality["binding"] != execution["binding"]
-                    or quality["binding"]["attempt_id"] != record["attempt_id"]):
-                return True
-            assessment = {**assessment, "screening_checks": quality.get("screening_checks")}
-        except (OSError, ValueError, KeyError, TypeError):
-            return True
-    return incomplete(record, assessment, task_checks=task_checks)
 
 
 def finalize(record, assessment, *, sequential=False, task_checks=()):

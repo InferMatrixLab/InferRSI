@@ -267,8 +267,9 @@ Review the JSON in this order.
    Use `budget_regressions` to review this PR and `budget_over` to check
    the cumulative release limits. A zero delta does not waive an excess.
    Compare `vs_baseline` with the original `47c8b60d` byte counts and
-   `vs_limit` with the [approved ceilings](https://github.com/InferMatrixLab/InferRSI/issues/1393#issuecomment-7668682255).
-   Only source and fixtures received additional space. Recheck all six
+   `vs_limit` with the approved ceilings ([#1393](https://github.com/InferMatrixLab/InferRSI/issues/1393#issuecomment-7668682255),
+   with fixtures and evidence updated in [#1519](https://github.com/InferMatrixLab/InferRSI/issues/1519)).
+   Only source, fixtures and evidence received additional space. Recheck all six
    buckets before default cutover and at the first release that includes it.
    The three baseline fixture directories always count. Check
    `extra_fixture_bytes` against the diff. To catch relocated examples,
@@ -331,6 +332,25 @@ events JSON in `knowledge_events`. Only submit public links. Workflow inputs
 may appear in run metadata or logs. The report omits submitted URLs.
 Inspect the temporary artifacts and
 link decisions to the owning change. Keep generated reports out of Git.
+
+## Mechanical re-pins
+
+After a source edit lands, run
+`PYTHONPATH=src python -m tools.knowledge.plan_pins --head <full-commit>` to
+list pending atom and composition pin changes. The planner updates only complete L3 original atoms whose source blob changed,
+plus generated parts located by their declared section or JSON pointers.
+Historical pins stay frozen when recorded in
+`tools/knowledge/orphan_retention.json`, `tools/knowledge/frozen_pins.json`, or
+bound as aliases of a `legacy_package_resources` composition; only the active
+registry marker and current pins roll forward. Rolling members of a directory
+Skill composition share one common source commit and refresh unchanged sibling
+pins together; mixed frozen groups are blocked. Excerpts without a locator and parts
+whose locator disappeared are reported under `blocked` with candidate byte
+ranges for manual review. The planner never edits `grant.json` or licenses; re-seal the
+grant separately through the existing release builder after committing the
+mechanical descriptor changes. `--apply` writes only when the checkout matches
+the planned head and every target file matches its planned blob. Re-running
+after the applied commit produces `status: empty`.
 
 ## Packaged format
 

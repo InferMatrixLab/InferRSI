@@ -98,7 +98,8 @@ class PDProxy:
         self.stage = self.probe = None
         self._probe_target: tuple[str, str] | None = None
         self._rr_seq = 0
-        self.active = self.completed = self.handlers = 0
+        self.active = self.admitted = self.completed = self.handlers = 0
+        self._stage_handlers = set()
         self.records = []
         self.server = self.thread = None
 
@@ -116,6 +117,7 @@ class PDProxy:
                 finally:
                     with proxy.condition:
                         proxy.handlers -= 1
+                        proxy._stage_handlers.discard(self)
                         proxy.condition.notify_all()
 
             def log_message(self, *args):
@@ -165,7 +167,15 @@ class PDProxy:
                 if self.path not in (COMPLETION, CHAT):
                     self.send_error(403)
                     return
-                if proxy.state != "SERVING" or self.bound_stage is None:
+                with proxy.condition:
+                    admitted = (
+                        proxy.state == "SERVING" and self.bound_stage is not None
+                        and self.bound_stage == proxy.stage
+                    )
+                    if admitted:
+                        proxy.admitted += 1
+                        proxy._stage_handlers.add(self)
+                if not admitted:
                     self.send_error(503)
                     return
                 try:
@@ -251,17 +261,24 @@ class PDProxy:
             if self.state != "SERVING" or self.active or self.stage is not None:
                 return False
             self.stage = stage
-            self.completed = 0
+            self.admitted = self.completed = 0
+            self._stage_handlers.clear()
             return True
 
-    def finish(self, stage, deadline):
+    def finish(self, stage, deadline, *, audit=None):
         with self.condition:
             require(self.stage == stage, "PD stage changed")
             self.stage = None
             self.condition.notify_all()
-            while self.active:
+            while self.active or (audit is not None and self._stage_handlers):
                 self.condition.wait(remaining(deadline))
             require(self.state == "SERVING", "PD stage lost its generation")
+            if audit is not None:
+                audit.update(
+                    admitted_requests_delta=self.admitted,
+                    failed_requests_delta=self.admitted - self.completed,
+                    in_flight=self.active,
+                )
             return self.completed
 
     def arm(self, prefill_name: str | None = None, decode_name: str | None = None):

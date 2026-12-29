@@ -12,7 +12,11 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration, filesystem_root
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     RELEASE_COMMIT,
@@ -42,14 +46,16 @@ def h3(tmp_path_factory):
     release = root / "release"
     shutil.copytree(RELEASE_ROOT, release)
     composition = ATOMS.parent / "compositions" / (NAME + ".json")
-    shutil.copyfile(composition, authored / "compositions" / composition.name)
-    paths = json.loads(composition.read_bytes())["directory_resources"]
+    declaration = stage_historical_composition(composition, authored)
+    paths = declaration["directory_resources"]
+    nodes = declaration["metadata"]["composition"]["nodes"]
     checksums = {}
     for logical, node in paths.items():
-        descriptor = ATOMS / f"{NAME}.{node}.json"
-        raw = stage_library_atom(descriptor, authored, release)
+        descriptor = ATOMS / (nodes[node]["ref"].removeprefix("checkout:") + ".json")
+        raw = stage_historical_atom(descriptor, authored, release)
         checksums[logical] = digest(raw)
     assert len(checksums) == 10 and digest(canonical(checksums)) == RESOURCE_DIGEST
+    revise_composition_nodes(authored, release, declaration, composition)
     target = root / "installed"
     generation = build_generation(
         authored, target, permits=allow, source_roots={RELEASE_COMMIT: release}

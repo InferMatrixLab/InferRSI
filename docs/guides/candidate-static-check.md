@@ -1,4 +1,4 @@
-# Candidate pre-checks (L0, L1 and multistage screening)
+# Candidate pre-checks and multistage rounds
 
 Add `--candidate-pre-check=l0` or `--candidate-pre-check=l1` (or legacy
 `--candidate-static-check`, mapped to `l0`) to `session start project` or
@@ -16,12 +16,26 @@ Git locally for immutable diff objects, with no external act-base checkout or sc
 
 ## Multistage screening for new sessions
 
-Use `--candidate-pre-check=multistage` on a new session to evaluate the
-[issue 1797](https://github.com/InferMatrixLab/InferRSI/issues/1797) path.
-Choose one mode at session start. The default stays off. Multistage runs the
-anti-cheating checks in S0 and S2 without also running the legacy L0 → L1
-pipeline. Existing plans retain their original screening rules, report repair
-and replay. To change modes, start another session in a new directory.
+Choose `--multistage` at `session start project` or `session start benchmark`.
+Python callers set `multistage=True` on the corresponding start request.
+This mode defaults to off and excludes the L0/L1 and legacy static selectors.
+The experimental `--candidate-pre-check=multistage` and its Python equivalent
+are no longer accepted. Existing plans and observations keep their frozen
+`candidate_pre_check` value, obligations and replay rules.
+
+S0 and S2 run against one retained snapshot. One-shot projects and benchmarks
+keep their task evaluators. Managed services use the
+[S4 matrix](service-reuse-campaigns.md#s4-request-matrix) by default.
+Pre-check and measurement evidence stay separate within a single attempt.
+Only the final assessment can promote the candidate.
+
+Only multistage service baselines can trigger deferred
+[MindIE preparation](../../trace/mindie_screening/README.md).
+S1 estimates and S3 short measurements are advisory. They share a budget of
+10% of a comparable full S4 run, including startup. S3 also requires explicit
+device authorization. Hot Box switches skip S1 and S3 and retain
+`commands.precheck` and all required S2 evidence. Operator and graph changes
+still require their device proofs.
 
 The retained candidate goes through the host scanner once. S0 validates the
 attempt, snapshot, baseline, workload, rules and cutoff. A timely confirmed
@@ -207,6 +221,17 @@ close only their own task obligations. Service replay also checks the retained
 quality result against the step and its attempt binding. Missing device
 evidence remains open.
 
+In a multistage service campaign the admitted candidate proceeds directly
+to [S4](service-reuse-campaigns.md#s4-request-matrix) within the same attempt.
+For the built-in matrix scorer, freeze an optional `commands.screening_checks`
+argv using a retained `{protocol}` script and `{result}`. It runs once after
+successful quality scoring when S2 has pending task checks. The command
+performs the task's offline checks without sending additional Box requests.
+Its JSON result must contain `status="completed"`, the complete `binding`
+from `INFERRSI_ATTEMPT_REQUEST` and the required `screening_checks` booleans.
+Missing, false or stale evidence leaves the candidate ineligible. A task
+that supplies its own quality command continues to report checks there.
+
 Coverage gaps can continue once within the remaining attempt budget after
 cleanup. Unknown identity or isolation prevents dispatch. An unresolved
 mandatory check prevents selection. A started ordinary or benchmark evaluation
@@ -224,6 +249,9 @@ run or a mismatched domain yields no receipt. This history entry leaves S2
 and same-window canary requirements open and grants no pool selection.
 The filtered `pre_check` observation and private replay records carry the
 decision. Multistage replay refuses a leftover `pre_check_report.json`.
+For a service matrix round, `replay_screening_attempt_evidence` also
+recomputes the S4 decision from the private request evidence and checks
+the final disposition of any outstanding S0 or S2 obligations.
 For an ordinary or sequential project round, call
 `inferrsi.harness.evaluator.screening_replay.replay_multistage_project_attempt_evidence`
 with the session root and relative attempt path. This verifies the private

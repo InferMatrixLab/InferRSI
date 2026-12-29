@@ -60,7 +60,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/measurement/inference-benchmark-design/references/gpu-measurement-validity.md",
         "sha256": "af8808e4ffab71eb285750630f76a54f910b98ae62367c03808d9f9716c071a1"
       },

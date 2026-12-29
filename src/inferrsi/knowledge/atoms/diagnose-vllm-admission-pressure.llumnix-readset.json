@@ -27,7 +27,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm/diagnose-vllm-admission-pressure/references/papers-20261015/references/llumnix-readset.md",
         "sha256": "3a2819d65ad24087c08530492ef39d8ea046ed1f780d53512f1d23e2b3578487"
       },

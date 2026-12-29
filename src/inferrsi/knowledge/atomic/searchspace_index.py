@@ -257,8 +257,8 @@ def layer_refs(found):
     return {number: (stages, sections) for number, (stages, sections) in layers.items()}
 
 
-def _candidate_ids(cell, paths):
-    """Read candidate declarations at the head of comma/semicolon-separated entries."""
+def _candidate_declarations(cell):
+    """Yield candidate IDs and link targets at the head of each cell entry."""
     first, depth = True, 0
     for token in CANDIDATE_TOKEN.finditer(cell):
         value = token[0]
@@ -271,11 +271,20 @@ def _candidate_ids(cell, paths):
             first = True
         elif first:
             first = False
-            if value.startswith("`") and value[1:-1] in paths:
-                yield value[1:-1]
-            elif (name := token["label"]) in paths:
-                if token["target"] == f"../{LIBRARY.as_posix()}/{paths[name]}":
-                    yield name
+            if value.startswith("`"):
+                yield value[1:-1], None
+            elif token["label"] is not None:
+                yield token["label"], token["target"]
+
+
+def _candidate_ids(cell, paths):
+    """Read candidate declarations at the head of comma/semicolon-separated entries."""
+    for name, target in _candidate_declarations(cell):
+        if target is None:
+            if name in paths:
+                yield name
+        elif name in paths and target == f"../{LIBRARY.as_posix()}/{paths[name]}":
+            yield name
 
 
 def _coordinate_pairs(root, paths):

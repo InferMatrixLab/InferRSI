@@ -45,8 +45,9 @@ def _windows_staging(path: Path, regular: Path):
     import msvcrt
 
     # Extended paths bypass Win32 normalization. Check the directory by identity.
-    extended = ("\\\\?\\UNC\\" + absolute[2:] if absolute.startswith("\\\\")
-                else "\\\\?\\" + absolute)
+    extended = (
+        "\\\\?\\UNC\\" + absolute[2:] if absolute.startswith("\\\\") else "\\\\?\\" + absolute
+    )
     parent = Path(extended).parent
     if not os.path.samefile(parent, path.parent):
         raise OSError(errno.EINVAL, "Staging directory differs from target directory", path)
@@ -84,9 +85,9 @@ def _discard_staging(stage: Path, fd: int | None) -> None:
         stage.unlink(missing_ok=True)
 
 
-def atomic_write_json(path: Path, value: object) -> None:
+def atomic_write_json(path: Path, value: object, *, indent: int | None = 2) -> None:
     path = Path(path)
-    payload = json.dumps(value, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    payload = json.dumps(value, ensure_ascii=False, indent=indent, allow_nan=False) + "\n"
     guard = None
     for attempt in range(REPLACE_ATTEMPTS):
         temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")

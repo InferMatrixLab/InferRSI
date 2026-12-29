@@ -119,6 +119,10 @@ def test_progress_must_match_round_and_stage(tmp_path):
 
 def test_box_before_and_after_submission(tmp_path):
     assert "--async" in guidance(tmp_path, "status", _ACTIVE, _PLAN)["round"]
+    multi = {**_PLAN, "candidate_static_check": True, "candidate_pre_check": "multistage"}
+    hint = guidance(tmp_path, "status", _ACTIVE, multi)
+    assert "--async" in hint["round"]
+    assert "S4" in hint["before_wait"]["multistage"]
     for change in ({"candidate_static_check": True}, {"candidate_pre_check": "l1"},
                    {"box_round": False}):
         assert "--async" not in guidance(tmp_path, "status", _ACTIVE, {**_PLAN, **change})["round"]

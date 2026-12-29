@@ -15,7 +15,12 @@ from inferrsi.apps.workflows.knowledge import read_selection
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.decision_cards import DecisionSource, UnknownFinding
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    historical_descriptor,
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root, write_json
 from tests.knowledge.test_atomic_reader import allow
 
@@ -95,7 +100,7 @@ def test_case_atoms_keep_both_complete_sources_and_the_original_credit(originals
     record = decision_source(ref, originals).record
     for suffix, resource in (("original", "case.json"), ("guide", record["content"])):
         identity = record["id"] + "." + suffix
-        descriptor = json.loads((ATOMS / (identity + ".json")).read_bytes())
+        descriptor = historical_descriptor(ATOMS / (identity + ".json"))
         meta = descriptor["metadata"]
         assert (descriptor["authority"], meta["id"]) == ("checkout", identity)
         for field in ("origin", "state", "applicability", "limitations", "attribution"):
@@ -120,7 +125,7 @@ def test_one_finding_and_its_shared_fields_reproduce_the_released_card(originals
     row = CASES[ref]
     expected = row["findings"][index]
     identity = ref.partition(":")[2]
-    descriptor = json.loads((ATOMS / (identity + ".original.json")).read_bytes())
+    descriptor = historical_descriptor(ATOMS / (identity + ".original.json"))
     raw = originals[row["case_aliases"]["case.json"]]
     shared = {}
     for name in ("origin-state", "sources", "applicability", "limits-attribution"):
@@ -157,9 +162,10 @@ def case_sources(root, originals):
         name = ref.partition(":")[2]
         for suffix in ("original", "guide"):
             filename = f"{name}.{suffix}.json"
-            stage_library_atom(ATOMS / filename, author, release)
-        shutil.copyfile(ATOMS.parent / "compositions" / (name + ".json"),
-                        author / "compositions" / (name + ".json"))
+            stage_historical_atom(ATOMS / filename, author, release)
+        composition = ATOMS.parent / "compositions" / (name + ".json")
+        declaration = stage_historical_composition(composition, author)
+        revise_composition_nodes(author, release, declaration, composition)
     return author, release
 
 

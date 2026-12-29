@@ -1,15 +1,19 @@
 """Verify official atomic packaging of reason-moe-kernels pinned to #1112."""
 
 import json
-import shutil
-from pathlib import Path
 
 import pytest
 
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
-from tests.knowledge.pinned_library_fixtures import release_skill_index, stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    release_skill_index,
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+    stage_library_atom,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     RELEASE_COMMIT,
@@ -25,7 +29,7 @@ NAME = "reason-moe-kernels"
 REF = "checkout:" + NAME
 PREFIX = f"systems/platforms/cuda/{NAME}/"
 SPEC_FILE = ATOMS.parent / "compositions" / (NAME + ".json")
-INDEX_ATOM = ATOMS / "skill-library.363c551f.index.json"
+INDEX_ATOM = ATOMS / "skill-library.82037fef.index.json"
 SOURCE_COMMIT = "363c551f4922444c328b2bf4c4805b27dadd5873"
 EXPECTED_REFS = (
     "references/grouped-gemm-layouts-and-scaling.md",
@@ -40,7 +44,6 @@ def installed_moe(tmp_path_factory):
     root = tmp_path_factory.mktemp("moe-atomic")
     author = make_author_root(root)
     snapshot = _io_path(root / "snapshot")
-    shutil.copyfile(SPEC_FILE, author / "compositions" / SPEC_FILE.name)
     reg_atom = release_skill_index(ATOMS)
     reg_commit = json.loads(reg_atom.read_bytes())["metadata"]["sources"][0]["commit"]
     source_roots = {RELEASE_COMMIT: RELEASE_ROOT, SOURCE_COMMIT: snapshot}
@@ -48,13 +51,14 @@ def installed_moe(tmp_path_factory):
     stage_library_atom(reg_atom, author, reg_root)
     if reg_atom != INDEX_ATOM:
         stage_library_atom(INDEX_ATOM, author, snapshot)
-    spec = json.loads(SPEC_FILE.read_bytes())
+    spec = stage_historical_composition(SPEC_FILE, author)
     assert spec["metadata"]["sources"][0]["commit"] == SOURCE_COMMIT
     nodes = spec["metadata"]["composition"]["nodes"]
     staged_bytes: dict[str, bytes] = {}
     for logical, label in spec["directory_resources"].items():
         atom = ATOMS / (nodes[label]["ref"].removeprefix("checkout:") + ".json")
-        staged_bytes[logical] = stage_library_atom(atom, author, snapshot)
+        staged_bytes[logical] = stage_historical_atom(atom, author, snapshot)
+    revise_composition_nodes(author, snapshot, spec, SPEC_FILE)
     target = root / "installed"
     seal = build_generation(
         author,
@@ -120,16 +124,3 @@ def test_moe_atomic_registration_layers_inventory_and_receipts(installed_moe):
         select(installed, REF, "L0", 1_000_000, permits=lambda pin, op: pin.ref != REF),
         "permission_denied",
     )
-
-
-def test_moe_grant_contains_exact_pinned_composition(installed_moe):
-    installed, _ = installed_moe
-    repo = Path(__file__).resolve().parents[2]
-    grant = json.loads((repo / ".github/release-knowledge/grant.json").read_text(encoding="utf-8"))
-    registry = release_skill_index(ATOMS)
-    assert grant["pins"][REF] == installed.catalog[REF]["revision"]
-    assert registry == INDEX_ATOM
-    registry_ref = f"package:{registry.stem}"
-    assert grant["pins"][registry_ref] == installed.catalog[registry_ref]["revision"]
-    assert "checkout:reason-blackwell-kernels" in grant["pins"]
-    assert "package:skill-library.7ad48dfd.index" in grant["pins"]

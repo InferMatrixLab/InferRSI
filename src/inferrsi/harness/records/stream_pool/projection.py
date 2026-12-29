@@ -204,7 +204,7 @@ def project(root: Path, plan: dict, state: dict, row: dict, *, unrun: bool) -> d
     result = fields(
         row, "attempt_id", "kind", "role", "path", "candidate_id", "revision", "reference_epoch",
         "conditions", "protocol_path", "round_number", "selected", "assessment",
-        "assessment_before_settlement", "switch_target",
+        "assessment_before_settlement", "switch_target", "dispatch_id", "source_attempt_id",
     )
     result.update(
         category=kind, parent=reference(row.get("parent")), initial=reference(row.get("initial")),
@@ -245,6 +245,20 @@ def project(root: Path, plan: dict, state: dict, row: dict, *, unrun: bool) -> d
             check_measurements = kind == "round" and (
                 row["assessment"].get("verdict") == "PASS" or bool(execution.get("measurements"))
             )
+            review = sampling.get("mixed_review")
+            adaptive = plan.get("baseline_rule") and sampling.get("adaptive") and kind != "baseline"
+            if (adaptive or review and review["policy"].get("ci_half_width_pct") is not None) and (
+                check_measurements or execution.get("measurements")
+            ):
+                field = "measurements" if adaptive else "mixed_review"
+                ci = (execution.get(field) or {}).get("median_ci", {})
+                count = ci.get("n")
+                if (ci.get("converged") is not True or type(count) is not int
+                        or not 0 < count <= result["sampling"]["repetitions"]):
+                    gaps.append(gap(f"{field}.median_ci", "invalid", "invalid_window",
+                                    row["path"]))
+                else:
+                    result["sampling"] = {**result["sampling"], "repetitions": count}
             _check_steps(root, row, result["sampling"], gaps, check_measurements=check_measurements)
             if check_measurements:
                 measurements = dict(execution.get("measurements") or {})

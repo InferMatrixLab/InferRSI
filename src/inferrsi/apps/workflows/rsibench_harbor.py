@@ -58,6 +58,16 @@ class InferRSICodex(Codex):
         await super().run(instruction + note, environment, context)
 
 
+def _accuracy_rule(scoring: dict) -> dict | None:
+    """Capture only the effective gate parameters. Missing evidence affects replay."""
+    gate = scoring.get("gate")
+    if not isinstance(gate, dict):
+        return None
+    rule = dict(center=gate.get("center"), tolerance=gate.get("tolerance"),
+                comparison=gate.get("comparison", "two_sided"))
+    return rule if evidence.valid_accuracy_rule(rule) else None
+
+
 def prepare(work: Path, request: dict) -> tuple[JobConfig, dict]:
     """Use the upstream compiler's exact snapshot. Only the agent and output location change."""
     config = _object(work, "config.json")
@@ -96,6 +106,7 @@ def prepare(work: Path, request: dict) -> tuple[JobConfig, dict]:
         data_manifest_sha256=inputs["data"]["manifest_sha256"],
         baseline_policy=runtime["baseline_policy"], baseline_source=baseline["source"],
         baseline_throughput=baseline["output_throughput"],
+        accuracy_rule=_accuracy_rule(scoring),
         engine_repo=runtime["engine_repo"], launch_sha256=runtime["source_launch_sha256"],
         sol_reference_sha256=runtime["sol_reference_sha256"],
         plugin_version=plugin["plugin_version"], runtime_version=plugin["runtime_version"],

@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d608a8bce3e7192e7da53528336a4b3d27533ddb",
         "path": "src/inferrsi/knowledge/data/skill_library/workflows/research/repository-evolution-analysis/SKILL.md",
-        "sha256": "0f48cc6a77b3ac861af698048be7c250c3ef5c225dc238b9a0e6d71208cbd93e"
+        "sha256": "924b751346272d89f7eead13670c3d19fbdb8af7aaf23ed375d168e1ae31becf"
       },
       {
         "url": "https://github.com/LearningToCommit/LearningToCommit",
@@ -181,9 +181,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/workflows/research/repository-evolution-analysis/SKILL.md",
         "byte_range": [
           0,
-          22892
+          22913
         ],
-        "sha256": "0f48cc6a77b3ac861af698048be7c250c3ef5c225dc238b9a0e6d71208cbd93e"
+        "sha256": "924b751346272d89f7eead13670c3d19fbdb8af7aaf23ed375d168e1ae31becf"
       }
     }
   },
@@ -216,9 +216,9 @@
       "layer": "L2",
       "byte_range": [
         4449,
-        22892
+        22913
       ],
-      "sha256": "b4b1e3f25edee40978060a3cc1613af09d5e0b8d3854d08545619f60f04990ef"
+      "sha256": "f9b2a6f6c1051540be955e5c5fd792b01dcaf2804edfa7b86a47b7f8d6007230"
     }
   }
 }

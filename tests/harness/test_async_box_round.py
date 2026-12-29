@@ -165,6 +165,7 @@ def _async_campaign(
     warmups: int = 1,
     idle_timeout_seconds: float = 60.0,
     fault: str | None = None,
+    pre_check: str | None = None,
     candidate_sources: tuple[tuple[str, str], ...] = (
         ("cand-a", "1 + value, 80"),
         ("cand-b", "value + 0 + 1, 70"),
@@ -255,6 +256,8 @@ def _async_campaign(
         "--evaluation-timeout-seconds", "60", "--final-reserve-seconds", "30",
         "--python", sys.executable, "--box-profile", str(profile_path),
     ]
+    if pre_check:
+        args.extend(["--candidate-pre-check", pre_check])
     assert main(approved_start(args, overrides={"protocol.hot_reload_box": "on"})) == 0
     _op(BaselineSession(session=root))
     _op(DiagnoseSession(
@@ -900,7 +903,18 @@ def test_cli_async_round_and_wait_exit_codes(tmp_path, monkeypatch, capsys):
     assert wait_payload["authoritative"] is True
 
 
-def test_async_rejected_on_non_box_service_campaign(tmp_path):
+@pytest.mark.parametrize("level", ["l0", "l1"])
+def test_async_box_keeps_legacy_prechecks_synchronous(tmp_path, monkeypatch, level):
+    root, _, candidates, _ = _async_campaign(tmp_path, monkeypatch, pre_check=level)
+    with pytest.raises(ValueError, match="L0/L1"):
+        _op(EvaluateSessionRound(
+            session=root, candidate=candidates[0][0], hypothesis="legacy", async_round=True,
+        ))
+    assert _control(root)[1]["pending"] is None
+
+
+@pytest.mark.parametrize("multistage", [False, True])
+def test_async_rejected_on_non_box_service_campaign(tmp_path, multistage):
     repo, protocol, root = (tmp_path / name for name in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
     protocol.mkdir(parents=True)
@@ -912,6 +926,8 @@ def test_async_rejected_on_non_box_service_campaign(tmp_path):
 
     configuration = settings()
     configuration["reference_guard"] = {"disabled": True, "reason": "non-box fixture"}
+    if multistage:
+        configuration["sampling"]["s4_mode"] = "task"
     configuration["scenarios"] = [
         {"id": "a", "workload": "synthetic", "requests": 2, "required_successes": 2}
     ]
@@ -932,6 +948,7 @@ def test_async_rejected_on_non_box_service_campaign(tmp_path):
         session=root, repo=repo, include=["engine.py"], protocol=protocol,
         instructions=instructions, rounds=2, max_minutes=10,
         evaluation_timeout_seconds=30, final_reserve_seconds=30, condition="non-box",
+        multistage=multistage,
         evaluation_mode="service_reuse", evaluation_config=config_path,
         python=sys.executable, evaluation_prefix="",
     ))

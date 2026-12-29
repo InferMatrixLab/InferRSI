@@ -12,7 +12,7 @@ from .project import relative_target_delta
 from .service import service_metric_change
 
 
-def _assess(objective, goal, calibration):
+def _assess(objective, goal, calibration, *, defer=False, baseline=None):
     name = objective["id"]
     target = objective["gain_threshold"]
     if (not isinstance(goal, dict) or not finite_number(goal.get("target"))
@@ -40,10 +40,10 @@ def _assess(objective, goal, calibration):
     evidence = calibration.get("calibration_evidence")
     if not isinstance(evidence, str) or not evidence.strip():
         raise ValueError(f"Supply calibration evidence and assumptions for {name}")
-    samples = calibration.get("baseline_samples")
+    samples = [] if defer else calibration.get("baseline_samples")
     attainable = calibration.get("attainable_value")
-    if (not isinstance(samples, list) or len(samples) < 2
-            or not all(finite_number(v) for v in samples)):
+    if not defer and (not isinstance(samples, list) or len(samples) < 2
+                      or not all(finite_number(v) for v in samples)):
         raise ValueError(f"Insufficient evidence for {name}: supply repeated baseline samples")
     if not finite_number(attainable):
         raise ValueError(f"Insufficient evidence for {name}: supply a calibrated attainable value")
@@ -54,7 +54,20 @@ def _assess(objective, goal, calibration):
         elif value <= 0:  # The ordinary AB/BA evaluator accepts only positive metric values.
             raise ValueError(f"Target calibration for {name} requires positive metric values")
 
-    baseline = (mean if objective["aggregate"] == "mean" else median)(samples)
+    proposal = {
+        **binding,
+        "target": target,
+        "source": goal["source"],
+        "target_reference": goal["target_reference"],
+        "method": calibration["method"],
+        "calibration_evidence": evidence,
+        "attainable_value": attainable,
+    }
+    if defer:
+        return {**proposal, "decision": "pending_baseline"}
+    measured = baseline is not None
+    if not measured:
+        baseline = (mean if objective["aggregate"] == "mean" else median)(samples)
     if not finite_number(baseline):
         raise ValueError(f"Nonfinite baseline for {name}")
     if objective["threshold_type"] == "relative_percent" and baseline == 0:
@@ -78,24 +91,32 @@ def _assess(objective, goal, calibration):
         spread = Fraction(str(max(samples))) - Fraction(str(min(samples)))
     if gain <= 0 or threshold > gain:
         verdict = "outside_attainable_range"
-    elif spread > 0 and threshold <= spread:
+    elif (measured or spread > 0) and threshold <= spread:
         verdict = "indistinguishable_from_baseline"
     else:
         verdict = "supported"
     return {
-        **binding,
-        "target": target,
-        "source": goal["source"],
-        "target_reference": goal["target_reference"],
-        "method": calibration["method"],
-        "calibration_evidence": evidence,
-        "attainable_value": attainable,
+        **proposal,
         "baseline_samples": samples,
         "baseline": baseline,
         "observed_noise": noise,
         "attainable_gain": headroom,
         "decision": verdict,
     }
+
+
+def measured_targets(settings, review, measurements):
+    """Keep the frozen proposal and use the two independent service aggregates as evidence."""
+    decisions = {}
+    for obj in settings["objectives"]:
+        if obj["gain"]:
+            name = obj["id"]
+            goal = review["objectives"][name]
+            decisions[name] = _assess(
+                obj, goal, {**goal, "baseline_samples": measurements["samples"][name]},
+                baseline=measurements["values"][name],
+            )
+    return decisions
 
 
 def _read(root, relative):
@@ -111,7 +132,8 @@ def _read(root, relative):
     return data
 
 
-def review_targets(path: Path | None, context: dict, objectives: list[dict]) -> dict:
+def review_targets(path: Path | None, context: dict, objectives: list[dict], *,
+                   defer=False) -> dict:
     """Bind the requested goals to independently recorded calibration and compute feasibility."""
     if path is None:
         raise ValueError("--target-review requires a calibration-backed goal review")
@@ -128,11 +150,12 @@ def review_targets(path: Path | None, context: dict, objectives: list[dict]) -> 
     if any(not isinstance(rows, dict) or set(rows) != names for rows in (goals, samples)):
         raise ValueError("Supply a goal and calibration for every declared gain objective")
     decisions = {
-        obj["id"]: _assess(obj, goals[obj["id"]], samples[obj["id"]]) for obj in objectives
+        obj["id"]: _assess(obj, goals[obj["id"]], samples[obj["id"]], defer=defer)
+        for obj in objectives
     }
     # Service selection accepts a gain on any enabled objective (and checks all
     # regression guards). Report each assessment and use the same any-gain rule.
-    if not any(row["decision"] == "supported" for row in decisions.values()):
+    if not defer and not any(row["decision"] == "supported" for row in decisions.values()):
         detail = ", ".join(
             f"{name}: {row['decision']} ({row['source']} target {row['target']:g}, "
             f"noise {row['observed_noise']:g}, attainable {row['attainable_gain']:g})"
@@ -167,14 +190,15 @@ def review_one_shot_targets(path, frozen, *, baseline, device_scope, comparison,
 
 
 def review_service_targets(path, conditions, revision, settings, protocol, *,
-                           python, evaluation_prefix):
+                           python, evaluation_prefix, defer=False):
     """Bind service gains to the calibrated launcher, workload and retained protocol files."""
     context = {
         "conditions": conditions, "baseline_revision": revision, "scenarios": settings["scenarios"],
         "python": python, "evaluation_prefix": evaluation_prefix,
         **{key: settings[key] for key in ("protocol_id", "commands", "sampling", "quality")},
     }
-    review = review_targets(path, context, [obj for obj in settings["objectives"] if obj["gain"]])
+    review = review_targets(path, context, [obj for obj in settings["objectives"] if obj["gain"]],
+                            defer=defer)
     snapshot = safe_path(path.parent, review["calibration"] + ".protocol")
     if not snapshot.is_dir() or snapshot.samefile(protocol):
         raise ValueError("Supply an independent copy of the calibrated service protocol")

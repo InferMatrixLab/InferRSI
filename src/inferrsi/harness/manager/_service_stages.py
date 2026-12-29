@@ -1,9 +1,14 @@
 """Stage boundaries inside the existing service campaign lock and round ledger."""
 
+import time
+
 from .. import evaluator, executor
+from ..evaluator import _paired_baseline, _s4_isolated, _s4_matrix, _screening_evidence, s4
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
 from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
+from ..executor.serving.hardware import supports_gpu_screening
 from ..records import service_io
+from ..records.atomic_json import atomic_write_json
 
 
 def operator_verifier(plan):
@@ -15,11 +20,89 @@ def operator_verifier(plan):
     return None
 
 
+def validate_screening(settings):
+    """Keep optional GPU model validation outside the generic executor's import graph."""
+    if "gpu_screening" in settings:
+        from ..executor.serving.gpu_s1.policy import validate_gpu_screening
+
+        validate_gpu_screening(settings)
+
+
+def gpu_s1_enabled(plan):
+    """Apply the frozen screening mode before loading the estimator or recording feedback."""
+    return (plan.get("candidate_pre_check") == _screening_evidence.LEVEL
+            and supports_gpu_screening(plan["evaluation_settings"]))
+
+
 def execute_attempt(root, directory, plan, pending, deadline, **options):
-    """Bind opt-in device ownership at the campaign boundary, outside CPU execution."""
+    """Bind device ownership and optional screening outside the generic CPU executor."""
     if "cold_device_lease" in plan["evaluation_settings"]:
         options["device_lease"] = DeviceLease(resolve_box_lease_dir())
+    if (plan.get("candidate_pre_check") == "multistage"
+            and "mindie_screening" in plan["evaluation_settings"]):
+        from ..executor.serving import _mindie
+
+        if pending["kind"] == "round" or _mindie.is_baseline(plan, pending):
+            options["advisory"] = _mindie.Attempt(
+                root, plan, pending, options.get("managed_search"),
+            )
+    elif gpu_s1_enabled(plan) and pending["kind"] == "round":
+        from ..executor.serving import _gpu_s1
+
+        managed = options.get("managed_search")
+        _gpu_s1.predict(
+            root, plan, pending, deadline=deadline, box=managed is not None,
+            hot=managed is not None and managed.reused,
+        )
     return executor.execute_service_attempt(root, directory, plan, pending, deadline, **options)
+
+
+def paired_baseline(root, directory, plan, pending, deadline):
+    """Re-use the normal attempt lifecycle, releasing the first owner before launching A2."""
+    deadline = min(deadline, pending["started_at"] + plan["evaluation_timeout_seconds"])
+    job = {**pending, "kind": "baseline_launch"}
+    advisory = None
+    if "mindie_screening" in plan["evaluation_settings"]:
+        from ..executor.serving import _mindie
+
+        advisory = _mindie.Attempt(root, plan, pending, None)
+    for launch in ("a1", "a2"):
+        child = service_io.safe_path(root, job["path"])
+        if launch == "a2":
+            atomic_write_json(directory / "execution/execution.json", {
+                "status": "running", "cleanup_verified": False,
+            })
+            child.mkdir()
+            run = execute_attempt(root, child, plan, job, deadline)
+        else:
+            first = run = execute_attempt(root, directory, plan, job, deadline, advisory=advisory)
+            atomic_write_json(directory / "execution/a1.json", first)
+        cleaned, valid = evaluator.service_reference_result(
+            root, child, plan, job, run, operator=operator_verifier(plan),
+        )
+        if not valid or run["assessment"]["verdict"] != "PASS":
+            return _paired_baseline.failed(first, run, launch, cleaned)
+        if launch == "a1":
+            if time.time() >= deadline:
+                return {**first, "measurements": None, "assessment": evaluator.service_assessment(
+                    "INCONCLUSIVE", "baseline_budget_exhausted",
+                )}
+            job = _paired_baseline.confirmation(job, evaluator.service_choice(job, first))
+    result = _paired_baseline.result(plan, first, run)
+    atomic_write_json(directory / "baseline.json", result["baseline"])
+    if advisory and result["assessment"]["verdict"] == "PASS":
+        advisory.finish(first, deadline)
+    return result
+
+
+def preparation_pending(root, attempt):
+    from ..executor.serving._attempt import COMMAND_DOMAIN_CLEAR, command_domain
+
+    if attempt.get("kind") not in ("baseline", "refresh"):
+        return False
+    suffix = "-baseline" if attempt["kind"] == "refresh" else ""
+    domain = command_domain(root, f".private/mindie/{attempt['attempt_id']}{suffix}", "simulation")
+    return domain is not None and domain not in COMMAND_DOMAIN_CLEAR
 
 
 def _check_reference_guard(plan, settings):
@@ -108,6 +191,15 @@ def append(root, plan, state, path):
         parent_only=plan.get("stage_parent_only", False),
     )
     _check_reference_guard(plan, row["settings"])
+    if plan.get("candidate_pre_check") == _screening_evidence.LEVEL:
+        _screening_evidence.validate_stage(plan["evaluation_settings"], row["settings"])
+        validate_screening(row["settings"])
+    if plan.get("baseline_rule"):
+        s4.mode(row["settings"], plan["candidate_pre_check"], new_campaign=True)
+        _s4_isolated.validate_inputs(row["settings"], protocol)
+        _s4_matrix.sampling_policy(
+            row["settings"], legacy=plan["baseline_rule"] != s4.BASELINE_RULE,
+        )
     ids = {r["stage_id"] for r in state["stage_transitions"]}
     ids.update(a["stage_id"] for a in state["attempts"])
     if row["stage_id"] in ids:
@@ -177,8 +269,6 @@ def report(plan, state, remaining):
 
 def references(root, plan, state, pending, *, deadline=None):
     """With no deadline, reconcile retained child runs only. Never launch on recovery."""
-    import time
-
     if pending.get("switch_target"):
         row = next_stage(state)
         plan = settings_for(root, plan, {**pending, "settings": row["settings"]})
@@ -232,6 +322,9 @@ def references(root, plan, state, pending, *, deadline=None):
             verified, valid = evaluator.service_reference_result(
                 root, directory, plan, job, result, operator=operator_verifier(plan),
             )
+            if (label == "baseline" and plan.get("candidate_pre_check") == "multistage"
+                    and preparation_pending(root, attempt)):
+                verified = valid = False
             if valid:
                 references.append(evaluator.service_choice(job, result))
                 runs.append(result)

@@ -11,7 +11,11 @@ from inferrsi.knowledge import atomic_generation
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.atomic_reader import AtomicReader, AtomPin, AtomUse
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_dense_evidence import stage_atom
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, make_author_root
 from tests.knowledge.test_atomic_reader import RELEASE, allow
@@ -74,7 +78,7 @@ def test_installed_reader_reopens_original_playbook_navigation_material(tmp_path
         old_entry = PurePosixPath(baseline["refs"][owner]["entrypoint"])
         atom_id = old_entry.parent.name + "." + path.stem
         descriptor = atom_id + ".json"
-        body = stage_library_atom(ATOMS / descriptor, authors, release)
+        body = stage_historical_atom(ATOMS / descriptor, authors, release)
         checksum = hashlib.sha256(body).hexdigest()
         assert baseline["files"][old_path] == {"bytes": len(body), "sha256": checksum}
         assert baseline["refs"][owner]["required_resources"][old_path] == checksum
@@ -140,11 +144,11 @@ def test_find_reopens_the_bottleneck_skill_and_trace_at_the_same_revision(
     }
     author, snapshot = make_author_root(tmp_path), tmp_path / "upstream"
     descriptor = ATOMS.parent / "compositions" / f"{name}.json"
-    shutil.copyfile(descriptor, author / "compositions" / descriptor.name)
-    spec = json.loads(descriptor.read_bytes())
+    spec = stage_historical_composition(descriptor, author)
     nodes = spec["metadata"]["composition"]["nodes"]
     assert {path: stage_atom(author, snapshot, nodes[node])
             for path, node in spec["directory_resources"].items()} == expected
+    revise_composition_nodes(author, snapshot, spec, descriptor)
     package = tmp_path / "package"
     generation = build_generation(author, package / "_atomic", permits=allow,
                                   source_roots={RELEASE: RELEASE_ROOT, commit: snapshot})

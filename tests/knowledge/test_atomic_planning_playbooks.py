@@ -12,7 +12,11 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -25,7 +29,12 @@ from tests.knowledge.test_atomic_casebooks import (
 from tests.knowledge.test_atomic_generation import RELEASE_ROOT, file_bytes, make_author_root
 from tests.knowledge.test_atomic_reader import allow
 
-RETIRED = frozenset({"assess-split-backward-schedule", "plan-activation-residency"})
+RETIRED = frozenset({
+    "assess-split-backward-schedule",
+    "checkpoint-recovery-consistency",
+    "choose-parallel-training-plan",
+    "plan-activation-residency",
+})
 RELEASED = {
     name: row for name, row in json.loads(
         (FIXTURES / "planning-playbooks-v0.3.4.json").read_bytes()
@@ -42,16 +51,17 @@ def installed_plans(tmp_path_factory):
     shutil.copytree(RELEASE_ROOT, release)
     for name, expected in RELEASED.items():
         composition = ATOMS.parent / "compositions" / (name + ".json")
-        shutil.copyfile(composition, authored / "compositions" / composition.name)
+        declaration = stage_historical_composition(composition, authored)
         released = {}
         for relative in ["SKILL.md", *expected["attachments"]]:
             guide = relative == "SKILL.md"
             part = "original" if guide else PurePosixPath(relative).stem
             descriptor = ATOMS / f"{name}.{part}.json"
-            raw = stage_library_atom(descriptor, authored, release)
+            raw = stage_historical_atom(descriptor, authored, release)
             logical = PurePosixPath("playbooks/planning", name, relative)
             released[logical.as_posix()] = digest(raw)
         assert digest(canonical(released)) == expected["resource_set_sha256"]
+        revise_composition_nodes(authored, release, declaration, composition)
     target = root / "installed"
     generation = build_generation(authored, target, permits=allow,
                                   source_roots={RELEASE_COMMIT: release})
@@ -141,7 +151,7 @@ def test_planning_layers_preserve_decisions_and_require_complete_delivery(instal
 
 def test_public_composition_navigation_reads_exact_installed_resources(installed_plans):
     installed, _ = installed_plans
-    name = "checkpoint-recovery-consistency"
+    name = "assess-serving-preemption"
     ref = "checkout:" + name
     revision = installed.catalog[ref]["revision"]
     _, bundle = installed.read_resolved(ref, revision=revision)

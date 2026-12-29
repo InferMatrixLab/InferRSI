@@ -125,6 +125,21 @@ def validate_fixed_requests(scenario):
         raise ValueError("Fixed-request manifest must group every planned request ID")
 
 
+def same_json(left, right):
+    """Match JSON values recursively without Python's bool/number coercion."""
+    if type(left) is not type(right):
+        return False
+    if type(left) is dict:
+        return left.keys() == right.keys() and all(
+            type(k) is str and same_json(v, right[k]) for k, v in left.items()
+        ) and all(type(k) is str for k in right)
+    if type(left) is list:
+        return len(left) == len(right) and all(
+            same_json(a, b) for a, b in zip(left, right, strict=True)
+        )
+    return (left is None or type(left) in (str, bool) or finite_number(left)) and left == right
+
+
 def finite_number(value):
     try:
         return type(value) in (int, float) and math.isfinite(value)

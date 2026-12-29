@@ -26,16 +26,55 @@ INTAKE_SOURCES = {
     "task-day-0": "7626c58f8158986770f0515888572ebb550d1751",
     "task-performance": "3b39dba9a02b14f5959a1be9740f9884226f8cca",
 }
-NATIVE_SOURCE = "80d0a33f24517e0cf4ab725786d380592b758a70"
-RETRIEVAL_POLICY_SOURCE = "85baa5263b92ff871ddec4e87638bd3f77381b08"
+CURRENT_SOURCES = {
+    "task-day-0": "7626c58f8158986770f0515888572ebb550d1751",
+    "task-independent-engine": "a55f2764d884439585b33de0d29b9388b63713c0",
+    "task-performance": "2696436b07765009545c976872e019515cd2d25f",
+    "inference-task-router": "37369503270dac3ca1b0bd053b4d43621be5e5c6",
+}
 PERFORMANCE_ATOM_SOURCES = {
-    "package:task-performance-navigation": NATIVE_SOURCE,
-    "package:task-performance-intake-prelude": RETRIEVAL_POLICY_SOURCE,
-    "package:task-performance-release-procedure": RETRIEVAL_POLICY_SOURCE,
-    "package:task-performance-support": RETRIEVAL_POLICY_SOURCE,
-    "package:task-performance-acceptance": NATIVE_SOURCE,
+    f"package:task-performance-{suffix}": CURRENT_SOURCES["task-performance"]
+    for suffix in (
+        "navigation", "intake-prelude", "release-procedure", "support", "acceptance",
+    )
+}
+TASK_ATOM_SOURCES = {
+    **PERFORMANCE_ATOM_SOURCES,
+    **{
+        f"package:task-day-0-{suffix}": CURRENT_SOURCES["task-day-0"]
+        for suffix in (
+            "acceptance", "intake-prelude", "intake-schema", "navigation",
+            "procedure", "support",
+        )
+    },
+    **{
+        f"package:task-independent-engine-{suffix}": CURRENT_SOURCES["task-independent-engine"]
+        for suffix in (
+            "acceptance", "condition", "navigation", "procedure", "route-card", "support",
+        )
+    },
+    "package:task-performance-intake-schema": INTAKE_SOURCES["task-performance"],
+    **{
+        f"package:task-router-{suffix}": CURRENT_SOURCES["inference-task-router"]
+        for suffix in ("conditions", "handoff", "navigation")
+    },
 }
 INTAKE_RESOURCE = "references/intake.json"
+CURRENT_ROUTE_CARDS = {
+    "task-independent-engine": {
+        "bytes": 926,
+        "sha256": "122c1bde4276b4838adff2a032183ba9b73820a9c797a5436b6eebf093c02967",
+        "seed_owners": {
+            "audit-llama-runtime-state": "systems/engines/llama-cpp/audit-llama-runtime-state",
+            "inference-benchmark-design": "playbooks/measurement/inference-benchmark-design",
+            "os-process-placement": "systems/platforms/host/os-process-placement",
+        },
+    },
+}
+
+
+def route_card(name):
+    return {**OLD["entries"][name]["route_card"], **CURRENT_ROUTE_CARDS.get(name, {})}
 
 
 @pytest.fixture(scope="module")
@@ -74,7 +113,10 @@ def generation(tmp_path_factory):
         spec = copy_descriptor("compositions", task)
         atoms.update(node["ref"].split(":", 1)[1] for node in spec["composition"]["nodes"].values())
     source_roots = {
-        OLD["commit"]: original, INTAKE_SOURCES["task-day-0"]: ROOT,
+        OLD["commit"]: original,
+        CURRENT_SOURCES["task-day-0"]: ROOT,
+        CURRENT_SOURCES["task-independent-engine"]: ROOT,
+        CURRENT_SOURCES["inference-task-router"]: ROOT,
     }
     for atom in sorted(atoms):
         if commit := PERFORMANCE_ATOM_SOURCES.get(f"package:{atom}"):
@@ -114,11 +156,7 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
     assert original.startswith(header)
     assert hashlib.sha256(original[len(header):]).hexdigest() == before["body_sha256"]
     host_guide = (skills / name / "SKILL.md").read_bytes()
-    guide_commit = (
-        RETRIEVAL_POLICY_SOURCE
-        if name == "task-performance"
-        else INTAKE_SOURCES.get(name, OLD["commit"])
-    )
+    guide_commit = CURRENT_SOURCES.get(name, OLD["commit"])
     guide_root = source_roots[guide_commit] / LIBRARY
     expected_guide = (guide_root / before["source"]).read_bytes()
     # The installed guide follows its sealed source revision even after authoring advances.
@@ -132,12 +170,12 @@ def test_all_published_task_owners_and_host_instructions(generation, name):
             primary_task_instructions(skills, name)
         return
     instructions = primary_task_instructions(skills, name).encode()
-    if name in INTAKE_SOURCES:
+    if name in CURRENT_SOURCES:
         assert instructions == primary_task_instructions(guide_root / "tasks", name).encode()
     else:
         assert len(instructions) == before["enter_instruction_bytes"]
         assert hashlib.sha256(instructions).hexdigest() == before["enter_instruction_sha256"]
-    card = before["route_card"]
+    card = route_card(name)
     data = skill_resource(skills, ROUTER, card["public_relative_path"]).read_bytes()
     assert len(data) == card["bytes"] and hashlib.sha256(data).hexdigest() == card["sha256"]
     assert set(json.loads(data)["candidate_skill_ids"]) == card["seed_owners"].keys()
@@ -222,8 +260,7 @@ def test_task_layers_preserve_source_ranges_and_refuse_partial_or_foreign_routes
         return reader.read_selection(ref, revision=installed.catalog[ref]["revision"],
                                      layer=layer, context={"task": task}, max_bytes=budget)
 
-    before = OLD["entries"][name]
-    card = before["route_card"]
+    card = route_card(name)
     other = next(task for task in sorted(PUBLIC_TASKS) if task != name)
     for layer in ("L0", "L1", "L2", "L3"):
         full = read(name, layer, name, 100_000)
@@ -236,9 +273,8 @@ def test_task_layers_preserve_source_ranges_and_refuse_partial_or_foreign_routes
         assert short.receipt["body_bytes"] == 0 and short.receipt["required_bytes"] == size
         for data, record in zip(full.bodies, full.receipt["delivered"], strict=True):
             path = record["source_path"].split("/data/skill_library/", 1)[1]
-            expected_commit = OLD["commit"]
+            expected_commit = TASK_ATOM_SOURCES.get(record["ref"], OLD["commit"])
             if record["ref"] in PERFORMANCE_ATOM_SOURCES:
-                expected_commit = PERFORMANCE_ATOM_SOURCES[record["ref"]]
                 assert name == "task-performance" and layer in {"L0", "L1", "L2"}
                 if record["ref"].endswith("intake-prelude"):
                     assert layer == "L2"
