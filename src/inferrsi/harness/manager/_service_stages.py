@@ -1,6 +1,8 @@
 """Stage boundaries inside the existing service campaign lock and round ledger."""
 
 import time
+from functools import partial
+from pathlib import Path
 
 from .. import evaluator, executor
 from ..evaluator import _paired_baseline, _s4_isolated, _s4_matrix, _screening_evidence, s4
@@ -34,10 +36,20 @@ def gpu_s1_enabled(plan):
             and supports_gpu_screening(plan["evaluation_settings"]))
 
 
-def execute_attempt(root, directory, plan, pending, deadline, **options):
+def execute_attempt(root, directory, plan, pending, deadline, *, cold_control=None, **options):
     """Bind device ownership and optional screening outside the generic CPU executor."""
     if "cold_device_lease" in plan["evaluation_settings"]:
-        options["device_lease"] = DeviceLease(resolve_box_lease_dir())
+        if cold_control is not None:
+            if (pending["kind"] != "baseline_launch" or not options.get("before_runtime")
+                    or cold_control.directory != resolve_box_lease_dir()):
+                raise ValueError("Invalid cold calibration reservation")
+            options["device_lease"] = cold_control
+        else:
+            options["device_lease"] = DeviceLease(resolve_box_lease_dir())
+    elif (plan.get("box_round") and pending.get("service_devices")
+          and pending["kind"] in ("round", "final") and not options.get("managed_search")):
+        path = resolve_box_lease_dir(Path(plan["box_round"]["lease_dir"]), require_env=False)
+        options["device_lease"] = DeviceLease(path)
     if (plan.get("candidate_pre_check") == "multistage"
             and "mindie_screening" in plan["evaluation_settings"]):
         from ..executor.serving import _mindie
@@ -57,7 +69,9 @@ def execute_attempt(root, directory, plan, pending, deadline, **options):
     return executor.execute_service_attempt(root, directory, plan, pending, deadline, **options)
 
 
-def paired_baseline(root, directory, plan, pending, deadline):
+def paired_baseline(
+    root, directory, plan, pending, deadline, before_launch=None, cold_control=None,
+):
     """Re-use the normal attempt lifecycle, releasing the first owner before launching A2."""
     deadline = min(deadline, pending["started_at"] + plan["evaluation_timeout_seconds"])
     job = {**pending, "kind": "baseline_launch"}
@@ -73,9 +87,13 @@ def paired_baseline(root, directory, plan, pending, deadline):
                 "status": "running", "cleanup_verified": False,
             })
             child.mkdir()
-            run = execute_attempt(root, child, plan, job, deadline)
-        else:
-            first = run = execute_attempt(root, directory, plan, job, deadline, advisory=advisory)
+        run = execute_attempt(
+            root, child, plan, job, deadline, advisory=advisory if launch == "a1" else None,
+            before_runtime=partial(before_launch, launch, child) if before_launch else None,
+            cold_control=cold_control,
+        )
+        if launch == "a1":
+            first = run
             atomic_write_json(directory / "execution/a1.json", first)
         cleaned, valid = evaluator.service_reference_result(
             root, child, plan, job, run, operator=operator_verifier(plan),

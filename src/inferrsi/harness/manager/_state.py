@@ -4250,6 +4250,8 @@ def service_command(root, request, *, ranking_policy_for=None):
             "contexts": list(state["contexts"]),
             "admission_failure": admission,
         }
+        if dispatch and dispatch.get("service_devices"):
+            pending["service_devices"] = dispatch["service_devices"]
         if getattr(request, "dispatch_id", None) is not None:
             pending["dispatch_id"] = request.dispatch_id
         if kind == "final" and target is not None:
