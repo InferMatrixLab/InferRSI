@@ -98,7 +98,10 @@ def test_actual_conditions_are_required_and_missing_rounds_keep_their_slots(make
     task, = compare(plan, rows)["tasks"]
     assert task["benefit_ratio"]["value"] is None
     assert task["positions"]["new"][0]["gaps"] == ["conditions_unverified"]
-    assert task["positions"]["old"][2]["gaps"] == ["missing_round"]
+    missing = task["positions"]["old"][2]
+    assert missing.keys() == task["positions"]["old"][0].keys()
+    assert missing["execution_id"] is missing["pair_key"] is None
+    assert missing["gaps"] == ["missing_round"]
     assert task["attainment"]["planned_per_arm"] == 3
     assert task["attainment"]["counts"]["old"]["unknown"] == 1
 

@@ -27,8 +27,11 @@ def _position(task, arm, repeat, row):
     target = task.get("target")
     position = {"arm": arm, "repeat": repeat}
     if row is None:
-        return {**position, "eligible": False, "benefit": None, "budget": "unknown",
-                "attainment": "unknown" if target is not None else None, "gaps": ["missing_round"]}
+        return {
+            **position, "execution_id": None, "pair_key": None,
+            "benefit": None, "eligible": False, "budget": "unknown", "gaps": ["missing_round"],
+            "attainment": "unknown" if target is not None else None,
+        }
 
     gaps = []
     if row["disqualified"]:
