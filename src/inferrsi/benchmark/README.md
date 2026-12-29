@@ -103,8 +103,10 @@ leaves the planned pair incomplete. No other position can fill it.
 The result preserves all planned positions. Identical deliveries count once.
 Conflicting records, reused executions and foreign plans raise `ValueError`.
 Only complete coverage supplies a task `value`. A subset can supply
-`observed` only. The overall ratio weights complete tasks equally by geometric
-mean and stays null if any task is incomplete.
+`observed` only. The overall ratio is the equal-weight geometric mean across
+tasks and stays null if any task is incomplete. It uses the exact product
+of the squared task ratios before rounding the final root. Two tasks with
+benefits of 10 versus 1 and 1 versus 10 therefore tie at zero tolerance.
 
 The optional `target` is an inclusive minimum benefit. Over-budget and
 disqualified rounds are invalid. Unresolved selection gives an unknown
@@ -113,9 +115,9 @@ misses. A hit requires verified budget compliance. Each rate spans met
 to met plus unknown, divided by planned rounds. The difference bounds
 subtract the opposite reference endpoints. These are missing-data bounds.
 
-The minimum applies per arm or to matched pairs. A complete effect above
-the minimum sample count or at it can establish a protected regression
-below `1 / (1 + protected_tolerance)`, even if billing is incomplete.
+The minimum applies per arm or to matched pairs. Once that minimum is met,
+a complete task ratio below `1 / (1 + protected_tolerance)` establishes
+a protected regression even if billing is incomplete.
 `same_budget_direction` additionally requires verified budgets. It is
 1 above `1 + tolerance`, −1 below its reciprocal and 0 inside the inclusive
 band. An established protected regression withholds the overall direction.

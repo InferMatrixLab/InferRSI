@@ -1,7 +1,8 @@
 """Recompute benefit and target attainment without dispatching any work."""
 
+import math
+import sys
 from fractions import Fraction
-from statistics import geometric_mean
 
 from ..comparison import _direction
 from ..summary import median_ratio, paired_ratio
@@ -78,6 +79,50 @@ def _target_rates(arms, positions, target):
     }
 
 
+def _median_square(values):
+    """Keep the geometric middle exact, including when its square root is irrational."""
+    ordered = sorted(values)
+    n = len(ordered)
+    return ordered[(n - 1) // 2] * ordered[n // 2]
+
+
+def _task_value(square):
+    if square is None:
+        return None
+    try:
+        value = median_ratio((Fraction(1), square))
+    except OverflowError:
+        return None
+    return value if value > 0 else None
+
+
+def _aggregate(squares):
+    """Round the 2N-th root of N squared task ratios once, as in median_ratio.
+
+    Scaling by a power of two puts the root in [2**(bits-1), 2**(bits+1)).
+    Keep two guard bits and mark any discarded fraction in the lowest bit.
+    """
+    if None in squares:
+        return None
+    if len(squares) == 1:
+        return _task_value(squares[0])
+    product = math.prod(squares)
+    degree = 2 * len(squares)
+    bits = sys.float_info.mant_dig + 2
+    exponent = product.numerator.bit_length() - product.denominator.bit_length()
+    scale = Fraction(2) ** (bits - exponent // degree)
+    scaled = product * scale ** degree
+    limit = scaled.numerator // scaled.denominator
+    root = 0
+    for bit in range(bits, -1, -1):
+        trial = root | (1 << bit)
+        if trial ** degree <= limit:
+            root = trial
+    if root ** degree != scaled:
+        root |= 1
+    return float(root / scale)
+
+
 def _matched(task, arms, positions):
     treatment, reference = arms
     by_key = {key: repeat for repeat, key in enumerate(task["pair_keys"][reference], 1)}
@@ -99,34 +144,34 @@ def _matched(task, arms, positions):
             "pair_key": key, "repeats": {treatment: repeat, reference: other},
             "ratio": float(ratio) if ratio is not None else None, "gap": gap,
         })
-    return pairs, median_ratio(ratios) if ratios else None, len(ratios)
+    return pairs, _median_square(ratios) if ratios else None, len(ratios)
 
 
 def _independent(arms, positions):
-    medians = []
+    squares = []
     for arm in arms:
         values = [Fraction(row["benefit"]) for row in positions[arm] if row["eligible"]]
         if not values:
             return None
-        medians.append(median_ratio(values))
-    ratio = paired_ratio(*medians)
-    return float(ratio) if ratio is not None else None
+        squares.append(_median_square(values))
+    return squares[0] / squares[1]
 
 
 def _benefit(plan, task, positions, method):
     arms = plan["arms"]
     counts = {arm: sum(row["eligible"] for row in positions[arm]) for arm in arms}
     if method == "paired":
-        pairs, observed, eligible = _matched(task, arms, positions)
+        pairs, square, eligible = _matched(task, arms, positions)
         unit, planned = "pair", task["repeats"]
         samples = eligible
     else:
         pairs = []
-        observed = _independent(arms, positions)
+        square = _independent(arms, positions)
         unit, planned = "position", 2 * task["repeats"]
         eligible = sum(counts.values())
         samples = min(counts.values())
 
+    observed = _task_value(square)
     gaps = []
     if eligible != planned:
         gaps.append("incomplete_coverage")
@@ -139,7 +184,7 @@ def _benefit(plan, task, positions, method):
         "eligible_positions": counts, "observed": observed,
         "value": observed if eligible == planned else None,
     }
-    return pairs, ratio, gaps
+    return pairs, ratio, gaps, square if ratio["value"] is not None else None
 
 
 def _compare_task(plan, task, indexed, method):
@@ -149,7 +194,7 @@ def _compare_task(plan, task, indexed, method):
         arm: [_position(task, arm, i, indexed.get((ref, arm, i))) for i in range(1, repeats + 1)]
         for arm in arms
     }
-    pairs, ratio, gaps = _benefit(plan, task, positions, method)
+    pairs, ratio, gaps, square = _benefit(plan, task, positions, method)
     protection = None
     if "protected_tolerance" in task:
         tolerance = task["protected_tolerance"]
@@ -165,18 +210,19 @@ def _compare_task(plan, task, indexed, method):
         "attainment": _target_rates(arms, positions, task["target"]) if "target" in task else None,
         "same_budget_direction": direction,
         "gaps": gaps if within else [*gaps, "budget_not_verified_within_limits"],
-    }
+    }, square
 
 
 def compare(plan: dict, results: list[dict]) -> dict:
     """Compare normalized system rounds in plan order, with the first arm as treatment."""
     method, repeats = validate_plan(plan)
     indexed = index_results(plan, results, method, repeats)
-    tasks = [_compare_task(plan, task, indexed, method) for task in plan["tasks"]]
-    effects = [task["benefit_ratio"]["value"] for task in tasks]
-    aggregate = None
-    if None not in effects:
-        aggregate = effects[0] if len(set(effects)) == 1 else geometric_mean(effects)
+    tasks, squares = [], []
+    for task in plan["tasks"]:
+        report, square = _compare_task(plan, task, indexed, method)
+        tasks.append(report)
+        squares.append(square)
+    aggregate = _aggregate(squares)
     regressions = [task["task_ref"] for task in tasks
                    if task["protection"] and task["protection"]["regression"]]
     direction = None

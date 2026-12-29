@@ -326,3 +326,48 @@ def test_even_samples_use_geometric_middle_and_task_weights_are_equal(method):
     assert [task["benefit_ratio"]["value"] for task in report["tasks"]] == [4, 1]
     assert report["benefit_ratio"] == pytest.approx(2)
     assert report["same_budget_direction"] == 1
+
+
+@pytest.mark.parametrize("paired", [False, True])
+@pytest.mark.parametrize("extra", [0, 1])
+@pytest.mark.parametrize("a,b", [(10, 1), (3, 11), (1e300, 1)])
+def test_offsetting_tasks_are_neutral_in_both_arm_orders(paired, extra, a, b):
+    plan = design(*[{"task_ref": str(i), "repeats": 1} for i in range(2 + extra)])
+    if paired:
+        plan["method"] = "paired"
+        for task in plan["tasks"]:
+            task["pair_keys"] = {"new": ["shared"], "old": ["shared"]}
+    rows = rounds(plan, new=(1,), old=(1,))
+    for row, value in zip(rows, (a, b, b, a)):
+        row["benefit"] = value
+    for arms in (["new", "old"], ["old", "new"]):
+        plan["arms"] = arms
+        result = compare(plan, rows)
+        assert result["benefit_ratio"] == 1
+        assert result["same_budget_direction"] == 0
+
+
+@pytest.mark.parametrize("toward,direction", [(0, -1), (2, 1)])
+def test_aggregate_preserves_a_one_step_difference(toward, direction):
+    plan = design({"task_ref": "audio", "repeats": 1}, {"task_ref": "text", "repeats": 1})
+    step = math.nextafter(1.0, toward)
+    rows = rounds(plan, new=(step,), old=(1,))
+    rows[0]["benefit"] *= 8
+    rows[2]["benefit"] /= 8
+    result = compare(plan, rows)
+    assert result["benefit_ratio"] == step
+    assert result["same_budget_direction"] == direction
+
+
+@pytest.mark.parametrize("arms,expected", [(["new", "old"], 0.8), (["old", "new"], 1.25)])
+def test_independent_middle_products_tie_at_both_protected_limits(arms, expected):
+    plan = design({"task_ref": "text", "repeats": 2, "protected_tolerance": 0.25},
+                  minimum_samples=2, tolerance=0.25)
+    rows = rounds(plan, new=(4, 12), old=(5, 15))
+    plan["arms"] = arms
+    result = compare(plan, rows)
+    task, = result["tasks"]
+    assert result["benefit_ratio"] == task["benefit_ratio"]["value"] == expected
+    assert result["same_budget_direction"] == task["same_budget_direction"] == 0
+    assert task["protection"]["regression"] is False
+    assert result["protected_regressions"] == []
