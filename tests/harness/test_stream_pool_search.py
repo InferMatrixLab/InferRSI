@@ -1017,13 +1017,48 @@ def test_comparison_domain_tracks_scoring_commands_and_ignores_condition_label()
         assert comparison.domain({"evaluation_settings": settings(), key: value}) != initial
 
 
-def test_control_measurements_inside_other_slots_downtime_are_not_parallel(observed):
+@pytest.mark.parametrize(("a", "b", "winner"), [
+    ((11, 12), (9, 10), "A"),   # B measures during A's downtime.
+    ((11, 12), (9, 12), "A"),   # Overlap starts after B stopped.
+    ((11, 12), (11, 12), "A"),
+    ((9, 10), (9, 10), "B"),
+])
+def test_parallel_measurements_must_overlap_within_service_lifetimes(observed, a, b, winner):
     freeze, inputs, _ = observed
     parallel = inputs["controls"]["parallel"]
     parallel["A"].update(started_at=5, ended_at=12, windows=[
-        {"started_at": 5, "ended_at": 6}, {"started_at": 11, "ended_at": 12},
+        {"started_at": 5, "ended_at": 6}, {"started_at": a[0], "ended_at": a[1]},
     ])
     parallel["B"].update(started_at=7, ended_at=10, windows=[
-        {"started_at": 7, "ended_at": 8}, {"started_at": 9, "ended_at": 10},
+        {"started_at": 7, "ended_at": 8}, {"started_at": b[0], "ended_at": b[1]},
     ])
-    assert freeze()["reason"] == "invalid_interference_control"
+    plan = freeze()
+    candidates = {s: [{"slot_id": s, "values": {"a": value, "b": 100}}]
+                  for s, value in (("A", 105), ("B", 135))}
+    best = comparison.choose(plan, candidates, None)
+    assert best["slot_id"] == winner
+    if winner == "A":
+        assert plan["status"] == "INCONCLUSIVE" and plan["reason"] == "invalid_interference_control"
+        assert "gains" not in best
+    else:
+        assert plan["status"] == "comparable" and best["gains"]["a"] == 35
+
+
+@pytest.mark.parametrize(("mode", "slot", "start", "end"), [
+    ("parallel", "A", 4, 6),
+    ("parallel", "B", 7, 9),
+    ("parallel", "B", 7, 7),
+    ("parallel", "B", 8, 7),
+    ("parallel", "B", 7, "8"),
+    ("serial", "A", True, 2),
+    ("serial", "B", 3, math.inf),
+    ("serial", "B", 4, 6),
+])
+def test_valid_overlap_does_not_hide_an_invalid_control_window(observed, mode, slot, start, end):
+    freeze, inputs, _ = observed
+    controls = inputs["controls"]
+    for row in controls["parallel"].values():
+        row["windows"] = [{"started_at": 6, "ended_at": 7}]
+    controls[mode][slot].setdefault("windows", []).append({"started_at": start, "ended_at": end})
+    plan = freeze()
+    assert plan["status"] == "INCONCLUSIVE" and plan["fallback"] == "A"

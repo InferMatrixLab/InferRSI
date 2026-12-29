@@ -192,6 +192,16 @@ def _calibrate(plan, pair, controls, calibration):
             and not any(_overlap(a, b) for a in [left, right, *serial] for b in parallel),
             "invalid_interference_control")
 
+    # Check every supplied window before the overlap search can short-circuit.
+    for row in serial + parallel:
+        if "windows" not in row:
+            continue
+        require(row["windows"], "invalid_interference_control")
+        for window in row["windows"]:
+            require(row["started_at"] <= _number(window["started_at"])
+                    < _number(window["ended_at"]) <= row["ended_at"],
+                    "invalid_interference_control")
+
     if any("windows" in row for row in parallel):
         require(any(_overlap(a, b) for a in parallel[0]["windows"]
                     for b in parallel[1]["windows"]), "invalid_interference_control")

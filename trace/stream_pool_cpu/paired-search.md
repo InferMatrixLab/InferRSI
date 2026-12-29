@@ -206,7 +206,11 @@ original calibration stays in `plan` for inspection.
 
 Device groups must be disjoint. Serial measurements cannot overlap work
 on the other slot. The parallel pair must overlap each other and run
-outside the serial measurements. Distinct run IDs can disambiguate
+outside the serial measurements. If a serial or parallel control supplies
+`windows`, each window must have finite timestamps and satisfy
+`service_start <= start < end <= service_end`. An empty list or invalid
+window forces fallback. If either parallel control supplies windows, both
+must supply them and at least one pair must overlap. Distinct run IDs can disambiguate
 concurrent observations with identical timestamps and values.
 
 Supply task-calibrated bias and interference limits per ranked metric.
