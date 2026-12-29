@@ -423,8 +423,11 @@ def _evaluate_arm(
             context_bytes=case["context_bytes"],
             ranking_policy=policy,
         )
-        # A missing hit can hide a forbidden result. Context budget cuts are scored below.
-        if packed.get("omissions"):
+        # An unreadable body can hide a forbidden hit even without a top-level omission.
+        # Only intentional context budget cuts are scoreable.
+        if packed.get("omissions") or any(
+            item["reason"] != "context_limit" for item in packed["context_omissions"]
+        ):
             raise ValueError(f"Indexer case {cid} lost a ranked hit during packing")
         relevant_ids = case["relevant_ids"]
         delivered_ids: list[str] = []
