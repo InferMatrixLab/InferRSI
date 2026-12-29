@@ -22,8 +22,9 @@ Use `--output <new-path>.tgz` to build again. The second compares both skills,
 the launcher, the three feedback helpers, registration (`index.js`) and the
 remote bridge (`remote-host.cjs` and `remote.cjs`) with the build checkout.
 It rejects missing or extra helpers and checks that the manifest lists exactly
-their SHA-256 digests. Keep the printed checksum with the
-archive when moving it to another machine. The archive includes `inferrsi`,
+their SHA-256 digests. It also checks `remote-runtime.zip` against the
+SHA-256 and entry protocol declared in `package.json`. Keep the printed checksum
+with the archive when moving it to another machine. The archive includes `inferrsi`,
 `inferrsi-feedback`, the launcher, Python runtime, knowledge resources,
 license and pure JavaScript SSH transport with its license notices.
 
@@ -151,14 +152,18 @@ The only new remote CLI operation for feedback is `export`. Its exit code
 indicates success or failure. The remote process discards both output streams
 before parsing export options, so neither run data nor diagnostics travel
 back over SSH. The bridge has no delete operation. Arrange an authorized
-cleanup method outside the bridge before exporting. If none is available,
-skip the export.
+cleanup method and a private file transfer outside the bridge before exporting.
+If either is unavailable, skip export and supply a separately authorized local
+delivery when available.
 
-The agent must ask separately for transfer permission before reading the four
-files. The bridge cannot enforce this check. With permission, verify the local
-copy after transfer. Otherwise, leave the files unread. In either case, use the
-agreed method to remove only the temporary remote copy. Preserve the session
-and report any files left behind if cleanup fails.
+The bridge's `read` operation displays the whole file in the conversation.
+Never use it to copy an unredacted delivery or paste the files into chat.
+The agent must ask separately for transfer permission before copying the four
+files. The bridge cannot enforce this check. With permission, use the agreed
+external method to copy the files directly to private local storage and verify
+the bytes without displaying or logging them. Otherwise, leave the files unread.
+In either case, use the agreed method to remove only the temporary remote copy.
+Preserve the session and report any files left behind if cleanup fails.
 
 The bridge cannot publish feedback. Separately confirm the exact staged files,
 PR text and destination (`InferMatrixLab/InferRSI`) before publication using

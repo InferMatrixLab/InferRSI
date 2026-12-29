@@ -395,6 +395,19 @@ def _check_feedback(read, names, host: str) -> None:
                 source = project / "plugins/inferrsi-dsh" / name
                 if read(f"package/{name}") != source.read_bytes():
                     raise ValueError(f"DSH {name} differs from the release source")
+            metadata = json.loads(read("package/package.json"))
+            remote = metadata.get("inferrsiRemoteRuntime") if isinstance(metadata, dict) else None
+            archive = read("package/remote-runtime.zip")
+            digest = hashlib.sha256(archive).hexdigest()
+            if not isinstance(remote, dict) or remote.get("sha256") != digest:
+                raise ValueError("DSH remote-runtime.zip checksum mismatch in package.json")
+            try:
+                with zipfile.ZipFile(io.BytesIO(archive)) as runtime:
+                    protocol = runtime.read("inferrsi/_entry_protocol.txt").decode("utf-8")
+            except (zipfile.BadZipFile, KeyError) as error:
+                raise ValueError("Invalid DSH remote-runtime.zip") from error
+            if not protocol or protocol != remote.get("entryProtocol"):
+                raise ValueError("DSH remote-runtime.zip protocol mismatch in package.json")
     except KeyError as error:
         raise ValueError(f"Missing feedback package member: {error}") from error
 

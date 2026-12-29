@@ -157,14 +157,26 @@ const dashboardServer = http.createServer((request, response) => {
 });
 
 async function checkFeedbackTransfer(options, sessionId) {
-  const [bundle, output, local, answer] = process.argv.slice(4);
-  assert.ok(['no', 'unanswered', 'yes'].includes(answer));
-  const { createRemoteManager } = require(path.join(bundle, 'remote.cjs'));
-  const manager = createRemoteManager({ runtimeDir: path.join(bundle, 'runtime'), Client });
+  const [bundle, output] = process.argv.slice(4);
+  const { installRemote } = require(path.join(bundle, 'remote-host.cjs'));
+  let route, tool, dispose;
+  installRemote({
+    effect: factory => { dispose = factory(); },
+    on() {},
+    connection: { fetch: { register: value => { route = value; } } },
+    tools: { register: value => { tool = value; } },
+  }, path.join(bundle, 'runtime'));
   try {
-    assert.deepEqual(await manager.test(options, { sessionId }), { status: 'verify_host', fingerprint });
-    const connection = await manager.test({ ...options, fingerprint }, { sessionId });
-    const run = request => manager.run(sessionId, connection.connectionId, request);
+    const connect = async options => {
+      const response = await route.fetch(new Request('http://localhost' + route.path, {
+        method: 'POST', body: JSON.stringify({ action: 'test', options, sessionId }),
+      }));
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    assert.deepEqual(await connect(options), { status: 'verify_host', fingerprint });
+    const { connectionId } = await connect({ ...options, fingerprint });
+    const context = { agent: { id: sessionId }, signal: new AbortController().signal };
     const args = ['export', '--input', 'campaign', '--output', output];
 
     const archive = readFileSync(path.join(bundle, 'remote-runtime.zip')).toString('base64');
@@ -175,33 +187,21 @@ async function checkFeedbackTransfer(options, sessionId) {
       const request = { mode: 'cli', repository: root, args: argv, archive,
         entry_protocol: metadata.entryProtocol };
       runFeedbackExport = payload => {
-        // Execute only the packaged bootstrap with the fixture's expected request.
         assert.deepEqual(payload, request);
         return spawnSync(process.env.INFERRSI_TEST_PYTHON, ['-I', '-S', '-u', '-c', bootstrap],
           { cwd: root, input: JSON.stringify(request), timeout: 45000 });
       };
-      const response = await run({ operation: 'cli', args: argv });
+      const input = { connectionId, operation: 'cli', args: argv };
+      const response = await tool.execute(input, context);
       assert.deepEqual(response, { status: 'ok', exitCode, stdout: '', stderr: '', truncated: false });
+      const blocks = tool.output.render(input, response);
+      assert.deepEqual(blocks.map(block => block.type), ['text']);
+      assert.doesNotMatch(blocks[0].text, /Synthetic score 12|synthetic-private-option|candidate\.py/);
+      assert.deepEqual(JSON.parse(blocks[0].text), response);
       assert.deepEqual(transfers, { lists: 0, opens: 0 });
     }
-
-    const names = ['artifacts.json', 'campaign-result.json', 'report.html', 'report.md'];
-    files.set(output, { directory: true });
-    for (const name of names) {
-      const file = path.join(output, name);
-      files.set(file, { content: readFileSync(file) });
-    }
-    if (answer === 'yes') {
-      const listing = await run({ operation: 'list', path: output });
-      assert.deepEqual(listing.entries.map(item => item.name).sort(), names);
-      for (const name of names) {
-        const file = await run({ operation: 'read', path: path.join(output, name) });
-        await writeFile(path.join(local, name), file.content, { flag: 'wx', mode: 0o600 });
-      }
-    }
-    assert.deepEqual(transfers, answer === 'yes' ? { lists: 1, opens: 4 } : { lists: 0, opens: 0 });
   } finally {
-    manager.dispose();
+    await dispose();
   }
 }
 

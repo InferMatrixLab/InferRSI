@@ -19,7 +19,6 @@ for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
 try:
     payload = json.load(sys.stdin)
     if payload['mode'] == 'cli' and payload['args'][:1] == ['export']:
-        # Keep delivery data and diagnostics on the remote host, including parser errors.
         with open(os.devnull, 'wb') as sink:
             os.dup2(sink.fileno(), 1)
             os.dup2(sink.fileno(), 2)

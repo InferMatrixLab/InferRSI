@@ -71,7 +71,7 @@ def test_installed_feedback_previews_then_reviews_one_record(tmp_path, dsh_archi
 @pytest.mark.parametrize("name", [
     "assets/inferrsi/SKILL.md", "assets/inferrsi-feedback/SKILL.md",
     "assets/inferrsi/scripts/inferrsi.py",
-    "index.js", "remote-host.cjs", "remote.cjs",
+    "index.js", "remote-host.cjs", "remote.cjs", "remote-runtime.zip", "package.json",
 ])
 @pytest.mark.parametrize("damage", ["missing", "stale"])
 def test_dsh_rejects_incomplete_feedback_package(tmp_path, dsh_archive, name, damage):
@@ -82,6 +82,11 @@ def test_dsh_rejects_incomplete_feedback_package(tmp_path, dsh_archive, name, da
                 if damage == "missing":
                     continue
                 stale = b"previous release"
+                if name == "package.json":
+                    with source.extractfile(member) as data:
+                        metadata = json.load(data)
+                    metadata["inferrsiRemoteRuntime"]["sha256"] = "0" * 64
+                    stale = json.dumps(metadata).encode()
                 member.size = len(stale)
                 dest.addfile(member, io.BytesIO(stale))
             else:
@@ -447,7 +452,7 @@ def test_packaged_feedback_transfer(tmp_path, dsh_archive, answer):
         subprocess.run(["git", "check-ignore", "-q", "--", delivery], cwd=remote, check=True)
         checked = subprocess.run(
             ["node", PROJECT / "tests/apps/check_dsh_remote.cjs", "--feedback",
-             remote, package, delivery, local, answer],
+             remote, package, delivery],
             cwd=tmp_path, capture_output=True, text=True, timeout=75,
             env={**os.environ, "INFERRSI_TEST_PYTHON": sys.executable},
         )
@@ -455,11 +460,12 @@ def test_packaged_feedback_transfer(tmp_path, dsh_archive, answer):
         assert {p.name for p in delivery.iterdir()} == {
             "campaign-result.json", "artifacts.json", "report.md", "report.html",
         }
+        assert not list(local.iterdir())
         if answer == "yes":
             for file in delivery.iterdir():
+                shutil.copyfile(file, local / file.name)
                 assert (local / file.name).read_bytes() == file.read_bytes()
-        else:
-            assert not list(local.iterdir())
+            assert b"Synthetic score 12" in (local / "campaign-result.json").read_bytes()
     assert not scratch.exists()
     assert {p: p.read_bytes() for p in session.rglob("*") if p.is_file()} == original
     if answer == "yes":
