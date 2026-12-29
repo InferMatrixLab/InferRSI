@@ -283,6 +283,8 @@ def test_invalid_measurements_are_not_a_verdict(tmp_path, evidence, fault, error
     [
         ("status", "failed"),
         ("returncode", 1),
+        ("returncode", False),
+        ("returncode", 0.0),
         ("cleanup_verified", False),
         ("metric_error", "bad"),
     ],

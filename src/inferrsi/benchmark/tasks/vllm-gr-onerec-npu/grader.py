@@ -247,6 +247,7 @@ def _load_trial(directory, slot, arm, plan, digest):
     execution = read(directory / "execution.json")
     require(
         execution["status"] == "completed"
+        and type(execution["returncode"]) is int
         and execution["returncode"] == 0
         and execution["cleanup_verified"] is True
         and execution["metric_error"] is None,
