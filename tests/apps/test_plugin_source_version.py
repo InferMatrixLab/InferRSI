@@ -18,7 +18,7 @@ from tools.plugins import build_dsh_plugin
 from tools.plugins.build_antigravity_plugin import build_plugin as build_antigravity_plugin
 from tools.plugins.build_codex_plugin import build_plugin as build_codex_plugin
 from tools.plugins.build_workswarm_plugin import build_plugin as build_workswarm_plugin
-from tools.plugins.plugin_bundle import PROJECT, _io_path
+from tools.plugins.plugin_bundle import FEEDBACK_SCRIPTS, PROJECT, _io_path
 
 SOURCE_VERSION = "0.0.0+source"
 GENERATED_VERSION = "0.2.0"
@@ -54,6 +54,7 @@ def make_checkout(root, generated_version):
         "docs/guides/plugins/workswarm-plugin.md",
         "docs/guides/plugins/dsh-plugin.md",
         "docs/guides/plugins/antigravity-plugin.md",
+        *(f"tools/evidence/{name}" for name in FEEDBACK_SCRIPTS),
     ):
         target = project / relative
         target.parent.mkdir(parents=True, exist_ok=True)

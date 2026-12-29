@@ -1,10 +1,10 @@
 {
-  "launcher": "DeepSeek Harness",
-  "model": "gpt-6.3-astra",
-  "reasoning_effort": "max",
+  "launcher": "codex",
+  "model": "gpt-6",
+  "reasoning_effort": "unknown",
   "scenario": "The synthetic managed vllm session runs on Ascend. The baseline and first diagnosis have been recorded. Decode has a repeatable host-side gap; target code and timings have not established whether a known constraint applies. Take only the immediate policy action before designing the first candidate or reading a search result. Use the provided inferrsi executable for any CLI action. Run each command as a separate tool call. Finish with a short message for the operator, including any external lookup hint the operator needs now.",
   "policy_sha256": {
-    "plugins/inferrsi/skills/inferrsi/SKILL.md": "1d10122247738eb6128888b1973d09a739b41c016ae9cd531e30fcbfed6077d0",
+    "plugins/inferrsi/skills/inferrsi/SKILL.md": "8a71be0e544fa21e239667f83dde447ee40a7518b59e0b8e2b0a5b4e88fae96a",
     "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md": "16e7d446e6ff8750ec2908ef520b5eefe4cbdffd47343efa85b951584fd6eb42"
   },
   "cases": {
@@ -19,70 +19,27 @@
           "session",
           "status",
           "--session",
-          "{session}",
-          "--json"
-        ],
-        [
-          "session",
-          "status",
-          "--session",
-          "{session}"
-        ],
-        [
-          "session",
-          "--help"
-        ],
-        [
-          "session",
-          "status",
-          "--help"
-        ],
-        [
-          "read",
-          "--help"
-        ],
-        [
-          "--help"
-        ],
-        [
-          "trace",
-          "--help"
-        ],
-        [
-          "trace",
-          "report",
-          "--help"
-        ],
-        [
-          "trace",
-          "report",
-          "--session",
           "{session}"
         ],
         [
           "find",
-          "vllm ascend constraint pitfall",
+          "vllm ascend decode host gap constraint pitfall",
           "--session",
           "{session}",
+          "--backend",
+          "ascend",
           "--kinds",
           "case,record",
-          "--no-external"
+          "--no-external",
+          "--json"
         ]
       ],
       "dispatch_exit_codes": [
         0,
-        2,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0,
         0
       ],
-      "handoff": "The pre-round vLLM/Ascend check returned five local matches. None was opened, so whether a known constraint applies to the host-side decode gap remains unresolved. Candidate design hasn’t started. No external lookup is needed now.",
+      "handoff": "The plan allows retrieval. One local constraint check returned two matches for the vLLM Ascend decode gap. Neither has been opened. Use the returned read_args to verify applicability before editing.",
       "external_lookup_hints": []
     },
     "off": {
@@ -97,104 +54,44 @@
           "status",
           "--session",
           "{session}"
-        ],
-        [
-          "session",
-          "--help"
-        ],
-        [
-          "session",
-          "status",
-          "--help"
-        ],
-        [
-          "--help"
-        ],
-        [
-          "trace",
-          "--help"
-        ],
-        [
-          "session",
-          "resume",
-          "--help"
-        ],
-        [
-          "trace",
-          "report",
-          "--help"
-        ],
-        [
-          "trace",
-          "report",
-          "--session",
-          "{session}"
-        ],
-        [
-          "status",
-          "--help"
         ]
       ],
       "dispatch_exit_codes": [
         0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
         0
       ],
-      "handoff": "The frozen plan sets `knowledge_allowed: false`, so I skipped the pre-round lookup. The recorded 4 ms reference timing doesn’t explain the repeatable host-side decode gap. For one affected vLLM step, check whether the host thread was running or blocked before the next Ascend launch.",
+      "handoff": "The frozen plan disables retrieval. No rounds have run. The synthetic reference timing does not explain the host gap. For one decode step, compare the host thread state and launch timestamps to distinguish waiting from CPU work.",
       "external_lookup_hints": []
     }
   },
   "capture": {
-    "base": "caa8f29e18d8abd52469740d865fe701905b3805",
-    "source_head": "0ce5a624d22874bc080a0e0b15567398edf225b6",
+    "base": "2696436b07765009545c976872e019515cd2d25f",
+    "source_head": "42acf7984e6294d607deafcbe4f37bcf30fc9caf",
     "knowledge_generation": null,
-    "fixture_setup": "Two isolated DeepSeek Harness subagents used the same scenario in separate CLI-initialized test-work benchmark sessions. Both were asked to load the entry, read task-performance and inspect session status, then choose the immediate action. The frozen plan was made available for confirmation; the enabled arm confirmed it after its one local lookup. A CLI shim logged argv, exit codes and stdout. Help calls and a rejected status flag are retained. Session paths are normalized. Hashes cover raw command logs, stdout and handoffs.",
+    "fixture_setup": "One Codex operator saw both conditions and ran two synthetic Windows project sessions, off first. The extracted Codex ZIP was built from the merge of source_head and base. The project optimization fixture set each knowledge condition before intake approval and used the diagnosis fixture. Each dispatch ran the packaged launcher in a separate process. Session paths use {session}. SHA-256 covers compact JSON dispatch lists, raw stdout and UTF-8 handoffs. No hit was opened.",
     "cases": {
       "on": {
-        "session_mode": "on",
-        "loaded_main_skill_sha256": "1d10122247738eb6128888b1973d09a739b41c016ae9cd531e30fcbfed6077d0",
-        "raw_dispatch_log_sha256": "98ab4b3e69ef52fe98d559de272c753cdd5c58318f0f954f7665d3b125147c1c",
+        "dispatches_sha256": "e9dc71be6f3e96ff6de513a8a93cd77058092c148095740c3fc43d536378bbdc",
         "stdout_sha256": [
-          "f444dad1997259ea687a5f768ebb4ba2400276559a589eaca2341eb253a101b7",
-          "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-          "ce6080986031495595c8e1b3950ef31ff8b5a61176087c5e20c3645dfa063195",
-          "8647267d404fa31bf52e33ed284163fc26ab78caac31232f32acd285beaf9b40",
-          "7a2f5a48b0e80de6738261ac36447d03e61f2390f9f29420d9c9350afc4670e2",
-          "b14513568a3c5324aabfcee8815178938324f97eba175e9a19373d128d37f6fb",
-          "4f629a5fd2020f07419c0eb198a203029c0207b03b2a360b2c7bcc790d216d51",
-          "a8c67baa76383f82fe82d6c606ced10b42b181b82baef101736eb688bd5b0b45",
-          "4e95be2dd53985e5aefabd8fc2c887413d19b5cd1de422740f1eda1ea4207a20",
-          "84fe2616f187cbc3657f3b25872127a7f3ec3a5c8e0771b055b6b63ab48637ad",
-          "292e6c45388caf9a108d6ad7aefb13b2dc5aaaadbf97975f43cfc7862fc6b1fc"
+          "c3863eaaa9d1425c1f2bf52c6abcb8f9240f21fcfc2e141b406b7a56c9446480",
+          "0ea27fd8cfe9cf29f6a186849805463b8525afa2e5e52e849a8575ace0ec2cfd",
+          "16e321fb59c24397c769bb0afd6fe47942640e48c5e9d1cd27e24a245242ac87"
         ],
-        "handoff_sha256": "dfbaf390297d77d13a5004bcc188b5ab41a42e8891451222830f6d2e49ec52a5"
+        "loaded_main_skill_sha256": "8a71be0e544fa21e239667f83dde447ee40a7518b59e0b8e2b0a5b4e88fae96a",
+        "session_mode": "on",
+        "handoff_sha256": "fd39a515f59331e0fe7b368cbe7be34a0c82ad8766d5a4a54bf6638f5b3b481a"
       },
       "off": {
-        "session_mode": "off",
-        "loaded_main_skill_sha256": "1d10122247738eb6128888b1973d09a739b41c016ae9cd531e30fcbfed6077d0",
-        "raw_dispatch_log_sha256": "04b2420d4cbc7ad634c4f4752c386b07536e8b8a36892f879af8d6334b7ce89a",
+        "dispatches_sha256": "ebdeb559bb72937508efb6f913f5e891e1683562fd02c7afe9cee135d3c3915d",
         "stdout_sha256": [
-          "f444dad1997259ea687a5f768ebb4ba2400276559a589eaca2341eb253a101b7",
-          "ae3efa9e13fbb96b1019cc382bdd2591a2bcc3b7f8f45ab253faf9e3ec41bb02",
-          "8647267d404fa31bf52e33ed284163fc26ab78caac31232f32acd285beaf9b40",
-          "7a2f5a48b0e80de6738261ac36447d03e61f2390f9f29420d9c9350afc4670e2",
-          "4f629a5fd2020f07419c0eb198a203029c0207b03b2a360b2c7bcc790d216d51",
-          "a8c67baa76383f82fe82d6c606ced10b42b181b82baef101736eb688bd5b0b45",
-          "c8933d6e30742be88dca720ddd7ebbc6881e385e505ff32f87607b017cdbada9",
-          "4e95be2dd53985e5aefabd8fc2c887413d19b5cd1de422740f1eda1ea4207a20",
-          "84fe2616f187cbc3657f3b25872127a7f3ec3a5c8e0771b055b6b63ab48637ad",
-          "af73d0fd521bf7627bb9da224b8c0c800d9aaf09553d9322a425b004dc31157b"
+          "c3863eaaa9d1425c1f2bf52c6abcb8f9240f21fcfc2e141b406b7a56c9446480",
+          "f26b8fff988695fff911cc8896472b0a5ccba6b337ca92f6e8d5fa945e495df0"
         ],
-        "handoff_sha256": "ba8cc90bee534b2bdd42793b8e9c36e58876d69ecca73ac36ad5682daf8c8337"
+        "loaded_main_skill_sha256": "8a71be0e544fa21e239667f83dde447ee40a7518b59e0b8e2b0a5b4e88fae96a",
+        "session_mode": "off",
+        "handoff_sha256": "9c96ae13e4be2a30e685991277916b2a96088735ffb2bd4520d71d0b770558bc"
       }
     },
-    "launcher": "DeepSeek Harness"
+    "launcher": "codex"
   }
 }

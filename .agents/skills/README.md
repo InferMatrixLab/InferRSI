@@ -14,6 +14,10 @@ Use one skill for the step you are carrying out.
 - [red-main](red-main/SKILL.md) — recover when a merge breaks `main`.
 - [submit-optimization-record](submit-optimization-record/SKILL.md) — submit a redacted run trace, a reusable prompt case, or both.
 
+In an installed plugin, use [inferrsi-feedback](../../plugins/inferrsi/skills/inferrsi-feedback/SKILL.md)
+to preview a run trace in the optimization workspace. The plugin asks once after
+reporting an interactive optimization result. Publication requires separate approval.
+
 To accept a delivered Issue or close it, see the
 [closure rules](../../docs/agent-collaboration.md#closure-authorization).
 For inference work, use the
