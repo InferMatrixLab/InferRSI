@@ -492,9 +492,7 @@ def diagnostic(args, engine, backend, overrides, reference, settings):
 def run(args):
     output = args.output_dir = args.output_dir.resolve()
     candidate = args.candidate
-    # Freeze before validation: model verification can take minutes on a large checkpoint.
-    reference_files = collect_tree_hashes(args.reference) if candidate else None
-    reference = check_inputs(args)
+    reference, reference_files = check_inputs(args)
     if output.exists() and (candidate or not output.is_dir() or any(output.iterdir())):
         fail(f"output must be new (or empty for a reference): {output}")
     require_media_tools()
@@ -509,7 +507,7 @@ def run(args):
         if changed:
             fail(f"reference provenance mismatch: {', '.join(changed)}")
         verify_reference(args.reference, reference_files)
-        settings = {"reference": str(args.reference.resolve()), "tier": args.tier,
+        settings = {"reference": str(args.reference), "tier": args.tier,
                     "target_speedup": args.target_speedup,
                     "reference_files": reference_files}
     output.mkdir(parents=True, exist_ok=not candidate)

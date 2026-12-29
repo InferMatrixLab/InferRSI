@@ -359,6 +359,9 @@ def parser(*, require_reference=True):
 
 
 def check_inputs(args):
+    # Keep the same root through provenance, video comparison and reporting.
+    if args.reference is not None:
+        args.reference = args.reference.resolve()
     if args.target_speedup is not None:
         if not math.isfinite(args.target_speedup) or args.target_speedup <= 1:
             raise ValueError("--target-speedup must be finite and greater than 1")
@@ -376,7 +379,9 @@ def check_inputs(args):
     if rev.returncode or rev.stdout.strip() != commit:
         raise ValueError(f"--repo does not contain the pinned baseline commit {commit}")
     if args.reference:
-        return reference_static(args.reference)
+        files = collect_tree_hashes(args.reference)
+        return reference_static(args.reference), files
+    return None, None
 
 
 def verify_reference(reference, files):
@@ -388,14 +393,13 @@ def verify_reference(reference, files):
 
 def validate_arguments(arguments):
     args = parser().parse_args(arguments)
-    files = collect_tree_hashes(args.reference)
-    check_inputs(args)
+    _, files = check_inputs(args)
     verify_reference(args.reference, files)
     for name in SPEC["model_sha256"]:
         if not (args.model / name).is_file():
             raise ValueError(f"--model lacks pinned asset {name}")
     return {"repo": str(args.repo.resolve()), "model": str(args.model.resolve()),
-            "reference": str(args.reference.resolve()), "tier": args.tier, "port": args.port,
+            "reference": str(args.reference), "tier": args.tier, "port": args.port,
             "health_timeout": args.health_timeout, "target_speedup": args.target_speedup,
             "reference_files": files}
 
@@ -426,19 +430,19 @@ def verify_snapshot(output, candidate, *, expected=None):
         raise ValueError("Evaluated source identity changed")
     if identity["candidate.py"] != sha_file(candidate):
         raise ValueError("Task result is bound to another candidate")
-    if collect_tree_hashes(output / "snapshot") != identity:
+    if (output / "snapshot").is_symlink() or collect_tree_hashes(output / "snapshot") != identity:
         raise ValueError("Evaluated source snapshot changed")
     verify_task(identity)
-    return identity["candidate.py"]
+    return identity
 
 
 def verified_patch(output, candidate, *, expected=None):
-    candidate_sha = verify_snapshot(output, candidate, expected=expected)
+    identity = verify_snapshot(output, candidate, expected=expected)
     patch = read_patch(output / "snapshot/candidate.py")
     patch_path = output / "engine.patch"
     if not patch_path.is_file() or patch_path.is_symlink() or patch_path.read_bytes() != patch:
         raise ValueError("Patch and candidate disagree")
-    return candidate_sha, patch
+    return identity["candidate.py"], patch
 
 
 PSNR_RE = re.compile(r"average:([0-9.]+|inf)")
@@ -892,6 +896,20 @@ def _reproduce_static_failure(candidate, settings):
     return None
 
 
+def _evidence_digest(path):
+    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
+        raise ValueError("Missing or linked replay evidence")
+    return sha_file(path)
+
+
+def _replay_documents(output):
+    # Pin small inputs before FFmpeg runs. Media and patch digests come from evaluate.
+    paths = [output / "identity.json", *sorted((output / "raw").glob("*.json"))]
+    if (output / "quality.json").is_file():
+        paths.append(output / "quality.json")
+    return {path.relative_to(output).as_posix(): _evidence_digest(path) for path in paths}
+
+
 def assess(directory, settings, execution):
     output = Path(directory) / "measurement"
     result_path = output / "result.json"
@@ -930,20 +948,22 @@ def assess(directory, settings, execution):
             or (execution.get("status"), execution.get("returncode")) != expected_exit):
         return inconclusive("incomplete_execution_or_task")
     try:
+        files = _replay_documents(output)
         data = evaluate(output, candidate, settings, replay=True)
+        if recorded != data:
+            return inconclusive("result_evidence_mismatch")
+
+        # Recheck the inputs after media replay, not just when the clips were first read.
+        verify_reference(Path(settings["reference"]), settings["reference_files"])
+        files.update({"mp4/" + name: digest for name, digest in data["media_sha256"].items()})
+        files["result.json"] = evidence["measurement/result.json"]
+        files["engine.patch"] = data["patch_sha256"]
+        if any(_evidence_digest(output / name) != digest for name, digest in files.items()):
+            return inconclusive("invalid_retained_evidence")
+        identity = verify_snapshot(output, candidate, expected=settings.get("snapshot"))
+        if identity["candidate.py"] != data["candidate_sha256"]:
+            return inconclusive("invalid_retained_evidence")
+        files.update({"snapshot/" + name: digest for name, digest in identity.items()})
     except (OSError, ValueError, KeyError, TypeError, OverflowError, InfrastructureError):
         return inconclusive("invalid_retained_evidence")
-    if recorded != data:
-        return inconclusive("result_evidence_mismatch")
-    for name, digest in data["media_sha256"].items():
-        evidence["measurement/mp4/" + name] = digest
-    evidence["measurement/identity.json"] = sha_file(output / "identity.json")
-    evidence["measurement/engine.patch"] = sha_file(output / "engine.patch")
-    for path in sorted((output / "snapshot").glob("*")):
-        if path.is_file():
-            evidence["measurement/snapshot/" + path.name] = sha_file(path)
-    for path in sorted((output / "raw").glob("*.json")):
-        evidence["measurement/raw/" + path.name] = sha_file(path)
-    if (output / "quality.json").is_file():
-        evidence["measurement/quality.json"] = sha_file(output / "quality.json")
-    return {**data, "evidence_files": evidence}
+    return {**data, "evidence_files": {"measurement/" + k: v for k, v in files.items()}}

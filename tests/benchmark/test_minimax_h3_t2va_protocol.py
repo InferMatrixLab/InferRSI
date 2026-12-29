@@ -673,6 +673,27 @@ def test_invalid_quality_evidence(measured, field, value):
         evaluate(candidate)
 
 
+@pytest.mark.parametrize("changed", [
+    "engine.patch", "snapshot/candidate.py", "raw/8step_measure.json",
+    "mp4/quality1_8step_run1.mp4",
+])
+def test_replay_rejects_late_evidence_drift(measured, monkeypatch, changed):
+    make, evaluate, assess, _ = measured
+    candidate = make()
+    result = evaluate(candidate)
+    stable = assess(result)
+    assert stable["verdict"] == "PASS"
+    assert stable["evidence_files"]["measurement/engine.patch"] == result["patch_sha256"]
+    metrics = PROTOCOL.quality_metrics
+
+    def replace_during_replay(*args):
+        (candidate.parent / "measurement" / changed).write_bytes(b"")
+        return metrics(*args)
+
+    monkeypatch.setattr(PROTOCOL, "quality_metrics", replace_during_replay)
+    assert_inconclusive(assess(result))
+
+
 def test_tampered_candidate_cannot_be_assessed(measured):
     make, evaluate, assess, _ = measured
     candidate = make(quality=quality_entry(psnr="inf"))
@@ -733,8 +754,9 @@ def test_static_checkout_allows_scoped_patch_and_serve_override(engine, bench):
     assert "--diffusion-offload-config" not in cuda_argv
 
 
-def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, monkeypatch):
-    tmp_path, repo, commit, task, model, _ = engine
+@pytest.fixture
+def cli_service(engine, bench, monkeypatch):
+    _, _, _, _, model, _ = engine
     first = next(iter(bench.SPEC["model_sha256"]))
     monkeypatch.setitem(bench.SPEC, "model_sha256", {
         first: sha(model / first)})
@@ -764,6 +786,13 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
                         lambda reference, candidate, filter_name, pattern: (
                             "inf" if filter_name == "psnr" and "quality2" in str(candidate)
                             else (0.995 if filter_name == "ssim" else 45.0)))
+    return start, times
+
+
+def test_reference_and_candidate_cli_run_with_stubbed_service(
+        engine, bench, monkeypatch, cli_service):
+    tmp_path, repo, commit, task, model, _ = engine
+    start, times = cli_service
     reference_dir = tmp_path / "frozen-reference"
     times.update({"8step": [100.0, 100.0, 100.0, 100.0],
                   "50step": [200.0, 200.0, 200.0, 200.0]})
@@ -825,6 +854,44 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
         "reference_sha256": sha(reference_dir / "reference.json"),
         "scenarios": SCENARIOS,
     }
+
+
+def test_quality_pins_reference_across_alias_switch(engine, bench, monkeypatch, cli_service):
+    root, repo, _, _, model, reference = engine
+    alias = root / "active-reference"
+    try:
+        alias.symlink_to(reference, target_is_directory=True)
+    except OSError:
+        pytest.skip("requires directory symlinks")
+    other = shutil.copytree(reference, root / "other-reference")
+    with (other / "reference.json").open("ab") as stream:
+        stream.write(b"\n")  # Distinguish receipts without changing the workload.
+    _, times = cli_service
+    for name in SCENARIOS:
+        times[name] = [1.] * 6
+        (other / "reference" / f"{name}_run1.mp4").write_bytes(name.encode())
+    quality = bench.quality_check
+
+    def switch(*args):
+        alias.unlink()
+        alias.symlink_to(other, target_is_directory=True)
+        return quality(*args)
+
+    def metrics(source, first, second):
+        same = source.read_bytes() == first.read_bytes()
+        return {"psnr_db": "inf" if same else 18., "ssim": 1., "determinism_psnr_db": "inf"}
+
+    candidate, output = root / "candidate.py", root / "measurement"
+    candidate.write_text("''")
+    monkeypatch.setattr(bench, "quality_check", switch)
+    monkeypatch.setattr(bench, "quality_metrics", metrics)
+    monkeypatch.setattr(sys, "argv", ["benchmark.py", "--candidate", str(candidate),
+                                     "--repo", str(repo), "--model", str(model),
+                                     "--reference", str(alias), "--output-dir", str(output)])
+    assert bench.main() == 2
+    result = json.loads((output / "result.json").read_bytes())
+    assert result["quality_passed"] is False and result["score"] is None
+    assert result["reference_sha256"] == sha(reference / "reference.json")
 
 
 @pytest.mark.parametrize("drift", ["malformed", "candidate", "snapshot/task.json", "engine.patch",
