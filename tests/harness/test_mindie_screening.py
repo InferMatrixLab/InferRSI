@@ -97,7 +97,10 @@ def test_parallel_s1_uses_the_frozen_deployment(task, tmp_path, tp, dp, expert):
     settings = plan["evaluation_settings"]
     config = settings["conditions"]["effective_config"]
     parallel = {"tp": tp, "dp": dp, "expert_parallel": expert}
-    config["hardware_profile"] = {"devices": tp * dp, "parallelism": parallel}
+    args = ["-tp", str(tp), f"--data-parallel-size={dp}"]
+    if expert:
+        args.append("--enable-expert-parallel")
+    config["hardware_profile"] = {"devices": tp * dp, "parallelism": parallel, "serve_args": args}
     case.update(tp=tp)
     policy = settings["mindie_screening"] = prepare.prepare(settings, case)
     _plan.validate_mindie(settings)
@@ -152,8 +155,12 @@ def test_parallel_cache_and_legacy_dp(task):
 
 
 @pytest.mark.parametrize("change", [
+    {"hardware_profile": "two-devices"},
+    {"hardware_profile": {"parallelism": []}},
     {"hardware_profile": {"devices": 3, "parallelism": {"tp": 2}}},
     {"hardware_profile": {"parallelism": {"pp": 2}}},
+    {"hardware_profile": {"parallelism": {"pp": True}}},
+    {"pipeline_parallel_size": 1.0},
     {"hardware_profile": {"prefill": {}, "decode": {}}},
     {"hardware_profile": {"parallelism": {"dp": 2}}, "data_parallel_size": 1},
     {"hardware_profile": {"parallelism": {"expert_parallel": True}},
@@ -169,6 +176,40 @@ def test_invalid_parallel_deployment_is_not_simulated(task, change):
         prepare.prepare(settings, case)
 
 
+@pytest.mark.parametrize("args", [
+    ["--data-parallel-size", "1"], [], ["-dp", "2", "-tp", "2"],
+    ["-dp", "2", "--enable-expert-parallel"], ["-dp", "2", "--pipeline-parallel-size=2"],
+    ["-dp", "invalid"], ["-dp", 2], None,
+])
+def test_unnamed_profile_rejects_conflicting_launch(task, tmp_path, args):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    conditions = settings["conditions"]
+    conditions.update(topology="single-service", id="task", workload="decode", timing_scope="e2e")
+    profile = conditions["effective_config"]["hardware_profile"] = {
+        "devices": 2, "parallelism": {"tp": 1, "dp": 2, "pp": 1, "expert_parallel": False},
+        "serve_args": ["--data-parallel-size", "2"],
+    }
+    settings["mindie_screening"] = prepare.prepare(settings, case)
+    profile["serve_args"] = args
+    _plan.validate_service_conditions(conditions)
+    for cached in (None, settings["mindie_screening"]):
+        with pytest.raises(ValueError, match="parallel"):
+            prepare.prepare(settings, case, cached=cached)
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"])
+    assert read(tmp_path, "s1")["s1"] == {"status": "skipped", "reason": "deployment_changed"}
+
+
+@pytest.mark.parametrize("field,value", [("tp", 1.0), ("dp", True), ("expert_parallel", 0)])
+def test_parallel_identity_requires_exact_types(task, field, value):
+    plan, _, policy, case = task
+    settings = plan["evaluation_settings"]
+    identity = {**policy["identity"], field: value}
+    assert not _mindie_sim.compatible(settings["conditions"], identity)
+    case.pop("history")
+    assert not prepare.prepare(settings, case, cached=dict(policy, identity=identity))["table"]
+
+
 @pytest.mark.parametrize("phase", ["prefill", "decode"])
 @pytest.mark.parametrize("lengths", [(128, 96, 64), (128,)])
 def test_dp_predicts_one_global_batch(monkeypatch, phase, lengths):
@@ -181,7 +222,8 @@ def test_dp_predicts_one_global_batch(monkeypatch, phase, lengths):
     distributed = SimpleNamespace(requests_by_replica=((0, lengths[::2]), (1, lengths[1::2])))
     implicit = SimpleNamespace(request_views=lengths,
                                requests_by_replica=((0, lengths), (1, lengths)))
-    sim.resolve_step.side_effect = [implicit, distributed, implicit, implicit]
+    duplicated = SimpleNamespace(request_views=lengths * 2)
+    sim.resolve_step.side_effect = [implicit, distributed, implicit, implicit, duplicated]
     sim.predict.return_value.span_ms = 7
     scenario = SimpleNamespace(parallel=SimpleNamespace(dp=2))
     monkeypatch.setitem(sys.modules, "mindie_agent", SimpleNamespace(sim=sim))
@@ -194,6 +236,8 @@ def test_dp_predicts_one_global_batch(monkeypatch, phase, lengths):
     sim.resolve_step.assert_called_with(scenario, Request(lengths))
     sim.predict.assert_called_once_with(distributed)
     with pytest.raises(ValueError, match="batch placement"):
+        list(_mindie_sim.predict(job))
+    with pytest.raises(ValueError, match="batch size"):
         list(_mindie_sim.predict(job))
     sim.predict.assert_called_once()
 

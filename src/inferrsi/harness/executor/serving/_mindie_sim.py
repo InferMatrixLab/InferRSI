@@ -7,6 +7,9 @@ from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 
+from inferrsi.harness.executor.serving.hardware import launch_parallelism
+from inferrsi.harness.records.service_io import same_json
+
 _FLOATS = {"bf16", "fp16", "fp32"}
 _A8_WEIGHTS = {
     "w4a8": "int4", "w4a8_dynamic": "int4",
@@ -23,31 +26,44 @@ def _dtype(value, default=None):
 
 
 def parallelism(config):
-    """Resolve one service. Expert parallelism shares the TP × DP ranks."""
     profile = config.get("hardware_profile", {})
-    parallel = profile.get("parallelism", {})
-    if ("prefill" in profile or "decode" in profile or parallel.get("pp", 1) != 1
-            or config.get("pipeline_parallel_size", 1) != 1):
+    if not isinstance(profile, dict) or "prefill" in profile or "decode" in profile:
         return None
+    parallel = profile.get("parallelism", {})
+    if not isinstance(parallel, dict):
+        return None
+    launch = None
+    if "serve_args" in profile:
+        args = profile["serve_args"]
+        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+            return None
+        try:
+            launch = launch_parallelism(args)
+        except ValueError:
+            return None
     result = {}
     for key, field, default in (
         ("tp", "tensor_parallel_size", 1), ("dp", "data_parallel_size", 1),
-        ("expert_parallel", "enable_expert_parallel", False),
+        ("pp", "pipeline_parallel_size", 1), ("expert_parallel", "enable_expert_parallel", False),
     ):
         value = parallel.get(key, config.get(field, default))
         if (type(value) is not type(default) or (key != "expert_parallel" and value < 1)
-                or type(config.get(field, value)) is not type(value)
-                or config.get(field, value) != value):
+                or not same_json(config.get(field, value), value)
+                or (launch is not None and launch.get(field, default) != value)):
             return None
         result[key] = value
     devices = profile.get("devices", result["tp"] * result["dp"])
-    if type(devices) is not int or devices != result["tp"] * result["dp"]:
+    if result.pop("pp") != 1 or not same_json(devices, result["tp"] * result["dp"]):
         return None
     return result
 
 
 def _deployment(conditions, identity):
     config = conditions["effective_config"]
+    expected = {"tp": identity["tp"], "dp": identity.get("dp", 1),
+                "expert_parallel": identity.get("expert_parallel", False)}
+    if not same_json(parallelism(config), expected):
+        return None
     profile = config.get("hardware_profile", {})
     runtime = conditions["runtime"].casefold()
     model = profile.get("model", conditions["model"]).rsplit("/", 1)[-1].casefold()
@@ -71,9 +87,7 @@ def _deployment(conditions, identity):
         return None
     if (runtime not in {"cann", "ascend", "npu", "mindie", "vllm-ascend", "vllm_ascend"}
             or identity["model"].casefold() != model or config.get("soc") != identity["sku"]
-            or type(config.get("engram_cpu_offload", False)) is not bool
-            or parallelism(config) != {"tp": identity["tp"], "dp": identity.get("dp", 1),
-                                       "expert_parallel": identity.get("expert_parallel", False)}):
+            or type(config.get("engram_cpu_offload", False)) is not bool):
         return None
     return method, precision, kv
 
@@ -143,7 +157,8 @@ def predict(case):
         resolved = sim.resolve_step(scenario, request)
         dp = scenario.parallel.dp
         if dp > 1:
-            # Implicit SDK views repeat the batch on every replica.
+            if len(resolved.request_views) != len(lengths):
+                raise ValueError("MindIE changed the global batch size")
             request = replace(request, request_views=resolved.request_views)
             resolved = sim.resolve_step(scenario, request)
             expected = tuple((rank, request.request_views[rank::dp]) for rank in range(dp))

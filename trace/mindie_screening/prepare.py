@@ -65,16 +65,14 @@ def _key(row):
 def prepare(settings, case, *, report=None, cached=None):
     """Return a small, data-only extension to the task's reviewed evaluation settings."""
     from inferrsi.harness.executor.serving import _mindie_sim
+    from inferrsi.harness.records.service_io import same_json
 
     started = time.monotonic()
     cpu = time.process_time()
     conditions = settings["conditions"]
     config = conditions["effective_config"]
     parallel = _mindie_sim.parallelism(config)
-    if not parallel or any(
-        key in case and (type(case[key]) is not type(value) or case[key] != value)
-        for key, value in parallel.items()
-    ):
+    if not parallel or any(not same_json(case.get(k, v), v) for k, v in parallel.items()):
         raise ValueError("Invalid or mismatched MindIE parallel deployment")
     target = dict(model=case["model"], sku=case["sku"], **parallel)
     if report is not None and (settings["protocol_id"] != "ascend-hotspot-cold-v2"
@@ -87,7 +85,7 @@ def prepare(settings, case, *, report=None, cached=None):
                     version=version("mindie-agent"), inferrsi_version=version("inferrsi"))
     shapes = {_key(shape): shape for shape in case["steps"]}
     rows = {}
-    if cached and {"dp": 1, "expert_parallel": False, **cached["identity"]} == identity:
+    if cached and same_json({"dp": 1, "expert_parallel": False, **cached["identity"]}, identity):
         rows = {_key(row): row for row in cached["table"] if _key(row) in shapes}
     history = case.get("history", {})
     times = [median(values) for values in history.values() if values]

@@ -70,6 +70,10 @@ same SDK identifier.
 }
 ```
 
+When a profile includes `serve_args`, its effective launch settings must
+match the declared parallelism, even for unnamed profiles. Omitted size
+flags default to 1 and omitted EP defaults to off.
+
 Without a named profile, use `tensor_parallel_size`, `data_parallel_size`
 and `enable_expert_parallel` in `conditions.effective_config`. The defaults
 are 1, 1 and false. Omit `tp`, `dp` and `expert_parallel` in `window.json`
@@ -81,8 +85,9 @@ are outside this S1 path. S3 remains limited to a single device with EP off.
 Each step's `lengths` describes the whole batch. For DP=2, the ordered
 lengths `[128, 96, 64]` give replica 0 requests of lengths 128 and 64 and
 replica 1 a request of length 96. The SDK predicts one elapsed time for
-the whole step. The scheduler window charges it once, including when a
-replica has no work. This assumes round-robin placement within each batch.
+the whole step. The scheduler replays the service as one virtual device
+and charges that time once, even when a replica has no work. This assumes
+round-robin placement within each batch.
 
 ### Precision and preparation
 
