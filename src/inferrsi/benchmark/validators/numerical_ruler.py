@@ -5,7 +5,7 @@ import pickle
 import zipfile
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from types import MappingProxyType
 
 from ..artifacts import sha256
@@ -272,10 +272,8 @@ def _check_step_rel_path(rel_name: object, owner: str) -> str:
         or "\x00" in rel_name
         or "\\" in rel_name
         or rel_name.startswith("/")
+        or any(part in ("", ".", "..") for part in rel_name.split("/"))
     ):
-        raise ValueError(f"Invalid step-relative evidence path in {owner}: {rel_name!r}")
-    parts = PurePosixPath(rel_name).parts
-    if not parts or any(part in ("", ".", "..") for part in parts):
         raise ValueError(f"Invalid step-relative evidence path in {owner}: {rel_name!r}")
     return rel_name
 
@@ -578,20 +576,23 @@ def _abs_mean(err64) -> float:
     contig = err64.contiguous()
     buf = (ctypes.c_double * n).from_address(contig.data_ptr())
     try:
-        return abs(math.fsum(buf)) / n
+        total = abs(math.fsum(buf))
+        if math.isfinite(total):
+            return total / n
     except OverflowError:
-        acc = 0
-        ldexp, frexp = math.ldexp, math.frexp
-        for val in buf:
-            if val != 0.0:
-                mant, exp = frexp(val)
-                acc += int(ldexp(mant, 53)) << (exp + 1074)
-        if acc == 0:
-            return 0.0
-        try:
-            return abs(acc) / (n << 1127)
-        except OverflowError:
-            return float("inf")
+        pass
+    acc = 0
+    ldexp, frexp = math.ldexp, math.frexp
+    for val in buf:
+        if val != 0.0:
+            mant, exp = frexp(val)
+            acc += int(ldexp(mant, 53)) << (exp + 1074)
+    if acc == 0:
+        return 0.0
+    try:
+        return abs(acc) / (n << 1127)
+    except OverflowError:
+        return float("inf")
 
 
 def _norm_ratio(torch, y64, ruler64) -> float:
@@ -667,6 +668,46 @@ def _check_controls_equal(
     return reasons
 
 
+def _scaled_propagate_failures(
+    torch,
+    cand_active64,
+    scaled_active64,
+    in_range,
+    contract: TensorContract,
+    rule_name: str,
+) -> list[str]:
+    scaled_fin = torch.isfinite(scaled_active64)
+    cand_fin = torch.isfinite(cand_active64)
+    cand_nan = torch.isnan(cand_active64)
+    scaled_nan = torch.isnan(scaled_active64)
+    failures = []
+    bad_fin = (in_range & ~scaled_fin) | (cand_fin & scaled_nan)
+    if bool(bad_fin.any()):
+        cnt = int(bad_fin.sum().item())
+        failures.append(
+            f"metamorphic_nonfinite[{rule_name}]: {cnt} scaled elements became non-finite"
+        )
+    swallowed = int((cand_nan & ~scaled_nan).sum().item())
+    if swallowed:
+        failures.append(
+            f"metamorphic_nan_swallowed[{rule_name}]: "
+            f"{swallowed} expected NaN active elements were swallowed"
+        )
+    if contract.dtype in _INF_CAPABLE_DTYPES:
+        cand_pos_inf = cand_active64 == float("inf")
+        cand_neg_inf = cand_active64 == float("-inf")
+        inf_mismatch = int(
+            ((cand_pos_inf & (scaled_active64 != float("inf")))
+             | (cand_neg_inf & (scaled_active64 != float("-inf")))).sum().item()
+        )
+        if inf_mismatch:
+            failures.append(
+                f"metamorphic_inf_mismatch[{rule_name}]: "
+                f"{inf_mismatch} signed infinity elements differed"
+            )
+    return failures
+
+
 def _check_metamorphic(
     torch,
     candidate: TensorArtifact,
@@ -706,6 +747,13 @@ def _check_metamorphic(
             msg = "; ".join(defects) if defects else "scaled shape differs from candidate"
             fail_reasons.append(f"metamorphic_contract[{rule.name}]: {msg}")
             continue
+        scaled_active64 = _active_flat64(torch, scaled)
+        if contract.nan_policy == "forbid" and not bool(torch.isfinite(scaled_active64).all()):
+            nonfin = int((~torch.isfinite(scaled_active64)).sum().item())
+            fail_reasons.append(
+                f"metamorphic_nonfinite[{rule.name}]: {nonfin} scaled elements became non-finite"
+            )
+            continue
         scaled_slice = (
             scaled.valid_tokens,
             scaled.padding_dim if scaled.valid_tokens is not None else 0,
@@ -720,20 +768,20 @@ def _check_metamorphic(
             inc_reasons.extend(ctrl_issues)
             continue
 
-        scaled_active64 = _active_flat64(torch, scaled)
         expected_unrounded = cand_active64 * rule.output_factor
         in_range = torch.isfinite(cand_active64) & (expected_unrounded.abs() <= dtype_max)
+        if contract.nan_policy == "propagate":
+            prop_fails = _scaled_propagate_failures(
+                torch, cand_active64, scaled_active64, in_range, contract, rule.name
+            )
+            if prop_fails:
+                fail_reasons.extend(prop_fails)
+                continue
         checked_count = int(in_range.sum().item())
         if checked_count == 0:
             inc_reasons.append(f"metamorphic_out_of_range: {rule.name}")
             continue
         actual_sub = scaled_active64[in_range]
-        if not bool(torch.isfinite(actual_sub).all()):
-            nonfin = int((~torch.isfinite(actual_sub)).sum().item())
-            fail_reasons.append(
-                f"metamorphic_nonfinite[{rule.name}]: {nonfin} scaled elements became non-finite"
-            )
-            continue
         expected_sub = _round_to_dtype(torch, expected_unrounded[in_range], contract.dtype)
         ulps = _ulp_distance(torch, actual_sub, expected_sub, contract.dtype)
         if rule.max_ulps == 0:
@@ -747,6 +795,7 @@ def _check_metamorphic(
             "violating_elements": bad_count,
             "worst_ulp": worst_ulp,
             "max_ulps": rule.max_ulps,
+            "output_factor": rule.output_factor,
         }
         if bad_count > 0:
             fail_reasons.append(
@@ -1111,6 +1160,78 @@ def _validate_retained_evidence(
     return checked
 
 
+def _audit_metamorphic_evidence(
+    record: Mapping,
+    contract: TensorContract,
+    gate: NumericalRulerGate,
+) -> tuple[list[str], list[str]]:
+    if not gate.metamorphic_rules:
+        return [], []
+    artifacts = record.get("artifacts")
+    meta_arts = artifacts.get("metamorphic") if isinstance(artifacts, Mapping) else None
+    cand_meta = artifacts.get("candidate") if isinstance(artifacts, Mapping) else None
+    cand_shape = cand_meta.get("shape") if isinstance(cand_meta, Mapping) else None
+    diags = record.get("diagnostics")
+    meta_diags = diags.get("metamorphic") if isinstance(diags, Mapping) else None
+    fail_reasons, inc_reasons = [], []
+    for rule in gate.metamorphic_rules:
+        if not isinstance(meta_arts, Mapping) or not isinstance(meta_arts.get(rule.name), Mapping):
+            inc_reasons.append(f"metamorphic_unverified: {rule.name}")
+            continue
+        item = meta_arts[rule.name]
+        defects = []
+        if item.get("dtype") != contract.dtype:
+            defects.append(f"dtype {item.get('dtype')} != {contract.dtype}")
+        raw_shape = item.get("shape")
+        if isinstance(raw_shape, (list, tuple)):
+            shape_tuple = tuple(raw_shape)
+            if contract.shape is not None and shape_tuple != contract.shape:
+                defects.append(f"shape {list(shape_tuple)} != {list(contract.shape)}")
+            elif contract.ndim is not None and len(shape_tuple) != contract.ndim:
+                defects.append(f"ndim {len(shape_tuple)} != {contract.ndim}")
+            elif isinstance(cand_shape, (list, tuple)) and shape_tuple != tuple(cand_shape):
+                defects.append("scaled shape differs from candidate")
+        if defects:
+            fail_reasons.append(f"metamorphic_contract[{rule.name}]: {'; '.join(defects)}")
+            continue
+        diag = meta_diags.get(rule.name) if isinstance(meta_diags, Mapping) else None
+        if not isinstance(diag, Mapping):
+            inc_reasons.append(f"metamorphic_unverified: {rule.name}")
+            continue
+        checked = diag.get("checked_elements")
+        violating = diag.get("violating_elements")
+        worst_ulp = diag.get("worst_ulp")
+        rec_ulps = diag.get("max_ulps")
+        rec_factor = diag.get("output_factor", 1.0 if "output_factor" not in diag else None)
+        if (
+            "output_factor" not in diag
+            or isinstance(checked, bool)
+            or not isinstance(checked, int)
+            or checked <= 0
+            or isinstance(violating, bool)
+            or not isinstance(violating, int)
+            or not 0 <= violating <= checked
+            or not _real(worst_ulp)
+            or float(worst_ulp) < 0.0
+            or isinstance(rec_ulps, bool)
+            or not isinstance(rec_ulps, int)
+            or rec_ulps < 0
+            or not _real(rec_factor)
+            or float(rec_factor) != rule.output_factor
+        ):
+            inc_reasons.append(f"metamorphic_unverified: {rule.name}")
+            continue
+        if violating > 0 or float(worst_ulp) > rule.max_ulps:
+            fail_reasons.append(
+                f"metamorphic_violation[{rule.name}]: "
+                f"worst_ulp {float(worst_ulp):.6g} > {rule.max_ulps}"
+            )
+            continue
+        if rec_ulps != rule.max_ulps:
+            inc_reasons.append(f"metamorphic_unverified: {rule.name}")
+    return fail_reasons, inc_reasons
+
+
 def summarize(
     records: list,
     contract: TensorContract,
@@ -1152,20 +1273,25 @@ def summarize(
                 )
         if status == "MEASURED":
             violations = _bar_violations(record["metrics"])
-            record = {
-                **record,
-                "status": "FAIL" if violations else "PASS",
-                "reasons": violations,
-            }
+            meta_fails, meta_incs = _audit_metamorphic_evidence(record, contract, gate)
+            all_fails = [*violations, *meta_fails]
+            if all_fails:
+                record = {**record, "status": "FAIL", "reasons": all_fails}
+            elif meta_incs:
+                record = {**record, "status": "INCONCLUSIVE", "reasons": meta_incs}
+            else:
+                record = {**record, "status": "PASS", "reasons": []}
         elif status not in ("FAIL", "INCONCLUSIVE") or not record.get("reasons"):
             raise ValueError("An unmeasured sample needs FAIL or INCONCLUSIVE with reasons")
         elif status == "INCONCLUSIVE" and "metrics" in record:
             violations = _bar_violations(record["metrics"])
-            if violations:
+            meta_fails, _ = _audit_metamorphic_evidence(record, contract, gate)
+            all_fails = [*violations, *meta_fails]
+            if all_fails:
                 record = {
                     **record,
                     "status": "FAIL",
-                    "reasons": violations,
+                    "reasons": all_fails,
                 }
         samples.append(dict(record))
 
@@ -1250,12 +1376,12 @@ def _check_tensor_entry(entry, role: str, *, require_sha256: bool) -> None:
         raise ValueError(f"{role} key must be None or a nonempty string")
     valid_tokens = entry.get("valid_tokens")
     if valid_tokens is not None and (
-        isinstance(valid_tokens, bool) or not isinstance(valid_tokens, int) or valid_tokens < 0
+        isinstance(valid_tokens, bool) or not isinstance(valid_tokens, int)
     ):
-        raise ValueError(f"{role} valid_tokens must be None or a nonnegative integer")
+        raise ValueError(f"{role} valid_tokens must be None or an integer")
     padding_dim = entry.get("padding_dim", 0)
-    if isinstance(padding_dim, bool) or not isinstance(padding_dim, int) or padding_dim < 0:
-        raise ValueError(f"{role} padding_dim must be a nonnegative integer")
+    if isinstance(padding_dim, bool) or not isinstance(padding_dim, int):
+        raise ValueError(f"{role} padding_dim must be an integer")
 
 
 def _step_relative_key(file_path: Path, step_resolved: Path) -> str:
@@ -1493,7 +1619,28 @@ def compare_tensors(
                 )
                 cand_fails.extend(meta_fails)
         elif not cand_fails:
-            cand_fails.extend(decoded_meta_fails.values())
+            for rule in gate.metamorphic_rules:
+                if rule.name in decoded_meta_fails:
+                    cand_fails.append(decoded_meta_fails[rule.name])
+                    continue
+                scaled = loaded_meta.get(rule.name)
+                if not isinstance(scaled, TensorArtifact):
+                    continue
+                meta_defects = _candidate_contract_errors(scaled, contract)
+                if meta_defects:
+                    cand_fails.append(
+                        f"metamorphic_contract[{rule.name}]: {'; '.join(meta_defects)}"
+                    )
+                elif contract.nan_policy == "forbid":
+                    import torch
+
+                    scaled64 = _active_flat64(torch, scaled)
+                    if not bool(torch.isfinite(scaled64).all()):
+                        nonfin = int((~torch.isfinite(scaled64)).sum().item())
+                        cand_fails.append(
+                            f"metamorphic_nonfinite[{rule.name}]: "
+                            f"{nonfin} scaled elements became non-finite"
+                        )
         if cand_fails:
             records.append({
                 **record,

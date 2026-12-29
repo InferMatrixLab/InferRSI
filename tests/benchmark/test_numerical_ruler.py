@@ -1662,3 +1662,452 @@ def test_frexp_norm_ratios_bigint_mean_and_decoded_candidate_contract(tmp_path):
     )
     assert bad_tokens["verdict"] == "INCONCLUSIVE" and bad_tokens["passed"] is None
     assert bad_tokens["samples"][0]["reasons"] == ["candidate_undecodable: ValueError"]
+
+
+def test_canonical_step_paths_and_summarize_metamorphic_evidence_binding(tmp_path):
+    step_dir = tmp_path / "execution" / "quality-candidate"
+    (step_dir / "tensors").mkdir(parents=True)
+    r_pt = step_dir / "r.pt"
+    p_pt = step_dir / "p.pt"
+    r_pt.write_bytes(b"ruler-bytes")
+    p_pt.write_bytes(b"ref-bytes")
+    r_sha, p_sha = sha256(r_pt), sha256(p_pt)
+
+    for bad_rel in ("./p.pt", "tensors//p.pt", "tensors/./p.pt", "tensors/p.pt/"):
+        bad_rec = {
+            **_measured_record("alias", 0.4),
+            "artifacts": {
+                "ruler": {
+                    "dtype": "float64",
+                    "shape": [4, 8],
+                    "sha256": r_sha,
+                    "retained_path": "r.pt",
+                },
+                "precision_ref": {
+                    "dtype": "bfloat16",
+                    "shape": [4, 8],
+                    "sha256": p_sha,
+                    "retained_path": "p.pt",
+                },
+                "candidate": {
+                    "dtype": "bfloat16",
+                    "shape": [4, 8],
+                    "sha256": p_sha,
+                    "retained_path": bad_rel,
+                },
+            },
+        }
+        with pytest.raises(ValueError, match="step-relative"):
+            summarize(
+                [bad_rec],
+                CONTRACT,
+                GATE,
+                dataset=DATASET,
+                retained_evidence={"r.pt": r_sha, "p.pt": p_sha, bad_rel: p_sha},
+            )
+        clean_rec = _measured_record("clean", 0.4)
+        with pytest.raises(ValueError, match="step-relative"):
+            summarize(
+                [clean_rec],
+                CONTRACT,
+                GATE,
+                dataset=DATASET,
+                retained_evidence={bad_rel: clean_rec["artifacts"]["candidate"]["sha256"]},
+            )
+
+    packed_pt = step_dir / "tensors" / "packed.pt"
+    packed_pt.write_bytes(b"packed-archive")
+    pk_sha = sha256(packed_pt)
+    packed_rec = {
+        **_measured_record("packed_ok", 0.4),
+        "artifacts": {
+            "ruler": {
+                "dtype": "float64",
+                "shape": [4, 8],
+                "sha256": r_sha,
+                "retained_path": "r.pt",
+            },
+            "precision_ref": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": pk_sha,
+                "retained_path": "tensors/packed.pt",
+                "key": "ref",
+            },
+            "candidate": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": pk_sha,
+                "retained_path": "tensors/packed.pt",
+                "key": "cand",
+            },
+        },
+    }
+    packed_rep = summarize(
+        [packed_rec],
+        CONTRACT,
+        GATE,
+        dataset=DATASET,
+        retained_evidence={"r.pt": r_sha, "tensors/packed.pt": pk_sha},
+    )
+    assert packed_rep["verdict"] == "PASS" and packed_rep["passed"] is True
+
+    id_rule = MetamorphicRule("id", output_factor=1.0, max_ulps=0)
+    meta_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers=MULTIPLIERS,
+        bias_sigma=4.0,
+        aggregate_budget_limit=0.8,
+        metamorphic_rules=(id_rule,),
+    )
+    c_pt = step_dir / "c.pt"
+    c_pt.write_bytes(b"cand-bytes")
+    c_sha = sha256(c_pt)
+    unverified_rec = {
+        **_measured_record("no_meta", 0.4),
+        "artifacts": {
+            "ruler": {
+                "dtype": "float64",
+                "shape": [4, 8],
+                "sha256": r_sha,
+                "retained_path": "r.pt",
+            },
+            "precision_ref": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": p_sha,
+                "retained_path": "p.pt",
+            },
+            "candidate": {
+                "dtype": "bfloat16",
+                "shape": [4, 8],
+                "sha256": c_sha,
+                "retained_path": "c.pt",
+            },
+        },
+    }
+    ret_three = {"r.pt": r_sha, "p.pt": p_sha, "c.pt": c_sha}
+    unverified_rep = summarize(
+        [unverified_rec],
+        CONTRACT,
+        meta_gate,
+        dataset=DATASET,
+        retained_evidence=ret_three,
+    )
+    assert unverified_rep["verdict"] == "INCONCLUSIVE" and unverified_rep["passed"] is None
+    assert unverified_rep["samples"][0]["reasons"] == ["metamorphic_unverified: id"]
+    atomic_write_json(step_dir / "result.json", unverified_rep)
+    harness_res = inspect_project_step(
+        tmp_path,
+        HARNESS_SETTINGS["frozen benchmark and bound"],
+        {"id": "quality-candidate", "phase": "quality", "side": "candidate"},
+        {"status": "completed"},
+    )
+    assert harness_res["status"] == "infrastructure_failure"
+
+    over_bar_unverified = {
+        **unverified_rec,
+        "metrics": {name: 1.5 for name in METRICS},
+    }
+    fail_bar_rep = summarize(
+        [over_bar_unverified],
+        CONTRACT,
+        meta_gate,
+        dataset=DATASET,
+        retained_evidence=ret_three,
+    )
+    assert fail_bar_rep["verdict"] == "FAIL" and fail_bar_rep["passed"] is False
+
+    over_agg_unverified = {
+        **unverified_rec,
+        "metrics": {name: 0.9 for name in METRICS},
+    }
+    fail_agg_rep = summarize(
+        [over_agg_unverified],
+        CONTRACT,
+        meta_gate,
+        dataset=DATASET,
+        retained_evidence=ret_three,
+    )
+    assert fail_agg_rep["verdict"] == "FAIL" and fail_agg_rep["passed"] is False
+
+
+def test_metamorphic_propagate_negative_valid_tokens_and_missing_candidate_meta(tmp_path):
+    torch = pytest.importorskip("torch")
+    step_dir = tmp_path / "step"
+    step_dir.mkdir()
+
+    def save_t(name, tensor):
+        p = step_dir / f"{name}.pt"
+        torch.save(tensor, p)
+        return p
+
+    def pinned_entry(name, values, dt):
+        p = save_t(name, torch.tensor(values, dtype=dt))
+        return {"path": p, "sha256": sha256(p), "control": CONTROL}
+
+    def cand_entry(name, tensor):
+        p = save_t(name, tensor)
+        return {"path": p, "control": CONTROL}
+
+    prop_fp32 = TensorContract(dtype="float32", shape=(3,), nan_policy="propagate")
+    id_rule = MetamorphicRule("id", output_factor=1.0, max_ulps=0)
+    prop_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 2.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=1.0,
+        metamorphic_rules=(id_rule,),
+    )
+    vec = [1.0, float("nan"), float("inf")]
+    r_prop = pinned_entry("pr_r", vec, torch.float64)
+    p_prop = pinned_entry("pr_p", vec, torch.float32)
+    c_prop = cand_entry("pr_c", torch.tensor(vec, dtype=torch.float32))
+
+    bad_prop = compare_tensors(
+        [
+            {
+                "id": "swallow_and_flip",
+                "ruler": r_prop,
+                "precision_ref": p_prop,
+                "candidate": c_prop,
+                "metamorphic": {
+                    "id": cand_entry(
+                        "pr_m_bad",
+                        torch.tensor([1.0, 0.0, float("-inf")], dtype=torch.float32),
+                    )
+                },
+            }
+        ],
+        prop_fp32,
+        prop_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert bad_prop["verdict"] == "FAIL" and bad_prop["passed"] is False
+    bad_reasons = bad_prop["samples"][0]["reasons"]
+    assert any(r.startswith("metamorphic_nan_swallowed[id]") for r in bad_reasons)
+    assert any(r.startswith("metamorphic_inf_mismatch[id]") for r in bad_reasons)
+
+    ok_prop = compare_tensors(
+        [
+            {
+                "id": "preserve_nan_inf",
+                "ruler": r_prop,
+                "precision_ref": p_prop,
+                "candidate": c_prop,
+                "metamorphic": {
+                    "id": cand_entry("pr_m_ok", torch.tensor(vec, dtype=torch.float32))
+                },
+            }
+        ],
+        prop_fp32,
+        prop_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert ok_prop["verdict"] == "PASS" and ok_prop["passed"] is True
+
+    prop_4 = TensorContract(dtype="float32", shape=(4,), nan_policy="propagate")
+    x4_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 2.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=1.0,
+        metamorphic_rules=(MetamorphicRule("x4", output_factor=4.0, max_ulps=0),),
+    )
+    ov_vec = [1e38, 1.0, float("nan"), float("inf")]
+    ov_rep = compare_tensors(
+        [
+            {
+                "id": "overflow_excluded",
+                "ruler": pinned_entry("ov_r", ov_vec, torch.float64),
+                "precision_ref": pinned_entry("ov_p", ov_vec, torch.float32),
+                "candidate": cand_entry("ov_c", torch.tensor(ov_vec, dtype=torch.float32)),
+                "metamorphic": {
+                    "x4": cand_entry(
+                        "ov_m",
+                        torch.tensor(
+                            [float("inf"), 4.0, float("nan"), float("inf")],
+                            dtype=torch.float32,
+                        ),
+                    )
+                },
+            }
+        ],
+        prop_4,
+        x4_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert ov_rep["verdict"] == "PASS" and ov_rep["passed"] is True
+
+    fp32_1 = TensorContract(dtype="float32", shape=(1,), nan_policy="forbid")
+    r_1 = pinned_entry("b_r1", [1.0], torch.float64)
+    p_1 = pinned_entry("b_p1", [1.0], torch.float32)
+    c_1 = cand_entry("b_c1", torch.tensor([1.0], dtype=torch.float32))
+    c_int = cand_entry("b_c_int", torch.tensor([1], dtype=torch.int32))
+
+    for bad_tok in (-1, 2):
+        solo = compare_tensors(
+            [
+                {
+                    "id": f"solo_{bad_tok}",
+                    "ruler": r_1,
+                    "precision_ref": p_1,
+                    "candidate": {**c_1, "valid_tokens": bad_tok},
+                }
+            ],
+            fp32_1,
+            GATE,
+            dataset=DATASET,
+            step_dir=step_dir,
+        )
+        assert solo["verdict"] == "INCONCLUSIVE" and solo["passed"] is None
+        batch = compare_tensors(
+            [
+                {
+                    "id": f"tok_{bad_tok}",
+                    "ruler": r_1,
+                    "precision_ref": p_1,
+                    "candidate": {**c_1, "valid_tokens": bad_tok},
+                },
+                {
+                    "id": f"fail_sib_{bad_tok}",
+                    "ruler": r_1,
+                    "precision_ref": p_1,
+                    "candidate": c_int,
+                },
+            ],
+            fp32_1,
+            GATE,
+            dataset=DATASET,
+            step_dir=step_dir,
+        )
+        assert batch["verdict"] == "FAIL" and batch["passed"] is False
+        assert [s["status"] for s in batch["samples"]] == ["INCONCLUSIVE", "FAIL"]
+
+    neg_pad = compare_tensors(
+        [
+            {
+                "id": "neg_pad",
+                "ruler": r_1,
+                "precision_ref": p_1,
+                "candidate": {**c_1, "padding_dim": -1},
+            }
+        ],
+        fp32_1,
+        GATE,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert neg_pad["verdict"] == "INCONCLUSIVE" and neg_pad["passed"] is None
+
+    for non_int_tok in (True, "1", 1.5):
+        with pytest.raises(ValueError, match="valid_tokens"):
+            compare_tensors(
+                [
+                    {
+                        "id": "bad_type",
+                        "ruler": r_1,
+                        "precision_ref": p_1,
+                        "candidate": {**c_1, "valid_tokens": non_int_tok},
+                    }
+                ],
+                fp32_1,
+                GATE,
+                dataset=DATASET,
+                step_dir=step_dir,
+            )
+
+    missing_cand_path = step_dir / "absent_cand.pt"
+    fp16_meta_rep = compare_tensors(
+        [
+            {
+                "id": "no_cand_fp16_meta",
+                "ruler": r_1,
+                "precision_ref": p_1,
+                "candidate": {"path": missing_cand_path, "control": CONTROL},
+                "metamorphic": {
+                    "id": cand_entry("m_fp16", torch.tensor([1.0], dtype=torch.float16))
+                },
+            }
+        ],
+        fp32_1,
+        prop_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert fp16_meta_rep["verdict"] == "FAIL" and fp16_meta_rep["passed"] is False
+    assert fp16_meta_rep["samples"][0]["reasons"] == [
+        "metamorphic_contract[id]: dtype float16 != float32"
+    ]
+
+    int32_meta_rep = compare_tensors(
+        [
+            {
+                "id": "no_cand_int32_meta",
+                "ruler": r_1,
+                "precision_ref": p_1,
+                "candidate": {"path": missing_cand_path, "control": CONTROL},
+                "metamorphic": {
+                    "id": cand_entry("m_int32", torch.tensor([1], dtype=torch.int32))
+                },
+            }
+        ],
+        fp32_1,
+        prop_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert int32_meta_rep["verdict"] == "FAIL" and int32_meta_rep["passed"] is False
+    assert int32_meta_rep["samples"][0]["reasons"] == [
+        "metamorphic_contract[id]: dtype int32 != float32"
+    ]
+
+    forbid_gate = NumericalRulerGate(
+        matched_controls=GATE.matched_controls,
+        multipliers={m: 2.0 for m in METRICS},
+        bias_sigma=1.0,
+        aggregate_budget_limit=1.0,
+        metamorphic_rules=(id_rule,),
+    )
+    nan_meta_rep = compare_tensors(
+        [
+            {
+                "id": "no_cand_nan_meta",
+                "ruler": r_1,
+                "precision_ref": p_1,
+                "candidate": {"path": missing_cand_path, "control": CONTROL},
+                "metamorphic": {
+                    "id": cand_entry("m_nan", torch.tensor([float("nan")], dtype=torch.float32))
+                },
+            }
+        ],
+        fp32_1,
+        forbid_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert nan_meta_rep["verdict"] == "FAIL" and nan_meta_rep["passed"] is False
+    assert nan_meta_rep["samples"][0]["reasons"][0].startswith("metamorphic_nonfinite[id]")
+
+    ok_meta_no_cand = compare_tensors(
+        [
+            {
+                "id": "no_cand_ok_meta",
+                "ruler": r_1,
+                "precision_ref": p_1,
+                "candidate": {"path": missing_cand_path, "control": CONTROL},
+                "metamorphic": {
+                    "id": cand_entry("m_fp32_ok", torch.tensor([1.0], dtype=torch.float32))
+                },
+            }
+        ],
+        fp32_1,
+        forbid_gate,
+        dataset=DATASET,
+        step_dir=step_dir,
+    )
+    assert ok_meta_no_cand["verdict"] == "INCONCLUSIVE" and ok_meta_no_cand["passed"] is None
+    assert ok_meta_no_cand["samples"][0]["reasons"] == ["candidate_missing"]
