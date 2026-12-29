@@ -154,7 +154,7 @@ def test_unknown_schema_and_invalid_contracts_fail_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     with pytest.raises(ValueError, match="atol"):
-        NumericalDivergencePolicy(atol=True, rtol=1e-4, l2_rel_tol=1e-4)  # type: ignore[arg-type]
+        NumericalDivergencePolicy(atol=True, rtol=1e-4, l2_rel_tol=1e-4)
     with pytest.raises(ValueError, match="rtol"):
         NumericalDivergencePolicy(atol=1e-5, rtol=-1e-4, l2_rel_tol=1e-4)
     with pytest.raises(ValueError, match="zero_ratio_tol"):
@@ -494,6 +494,146 @@ def test_manifest_binding_and_multi_rank_identity_rules_without_torch(tmp_path: 
     )
     assert rep_sym["status"] == "unavailable"
     assert "trace_path_outside_root" in rep_sym["reason"]
+
+    mixed_cand1 = make_rank_doc("att-c-other", "cap-c1-other", "rev-cand", 1, clean_fp)
+    mixed_bytes = json.dumps(mixed_cand1, indent=2, allow_nan=False).encode("utf-8")
+    (root / "cap-c1-other.json").write_bytes(mixed_bytes)
+    mixed_manifest = {
+        "cap-b0": manifest_obj["cap-b0"],
+        "cap-b1": manifest_obj["cap-b1"],
+        "cap-c0": manifest_obj["cap-c0"],
+        "cap-c1-other": {
+            "attempt_id": "att-c-other",
+            "revision": "rev-cand",
+            "workload": "tp-allreduce",
+            "rank": 1,
+            "world_size": 2,
+            "trace_path": "cap-c1-other.json",
+            "trace_sha256": hashlib.sha256(mixed_bytes).hexdigest(),
+        },
+    }
+    mm_bytes = json.dumps(mixed_manifest, allow_nan=False).encode("utf-8")
+    mm_path = tmp_path / "mixed_attempt_manifest.json"
+    mm_path.write_bytes(mm_bytes)
+    rep_mixed = compare_manifest_traces(
+        root,
+        manifest=mm_path,
+        manifest_sha256=hashlib.sha256(mm_bytes).hexdigest(),
+        workload="tp-allreduce",
+        baseline_revision="rev-base",
+        candidate_revision="rev-cand",
+        policy=_policy(),
+    )
+    assert rep_mixed["status"] == "unavailable"
+    assert rep_mixed["reason"] == "mixed_parent_attempt_id:candidate"
+
+    rep_mixed_mem = compare_multi_rank_traces(
+        {0: docs_by_cap["cap-b0"], 1: docs_by_cap["cap-b1"]},
+        {0: docs_by_cap["cap-c0"], 1: mixed_cand1},
+        _policy(),
+    )
+    assert rep_mixed_mem["status"] == "unavailable"
+    assert rep_mixed_mem["reason"] == "cross_rank_attempt_id_mismatch"
+
+
+def test_multi_rank_truncated_prefix_marks_global_order_uncertain_without_torch() -> None:
+    clean_fp = _synthetic_fp(mean=1.0, l2_norm=2.0)
+    drift_fp = _synthetic_fp(mean=2.0, l2_norm=4.0)
+
+    def make_seq_doc(
+        att: str,
+        cap: str,
+        rev: str,
+        rank: int,
+        ops_out: list[dict],
+        *,
+        truncated: bool = False,
+    ) -> dict:
+        recs = [
+            {
+                "seq": idx,
+                "stage": "s",
+                "op": "aten.add.Tensor",
+                "call_index": idx,
+                "inputs": {"in[0]": clean_fp},
+                "outputs": {"out": out_fp},
+            }
+            for idx, out_fp in enumerate(ops_out)
+        ]
+        return _synthetic_trace(
+            attempt_id=att,
+            capture_id=cap,
+            revision=rev,
+            workload="two-rank-three-adds",
+            rank=rank,
+            world_size=2,
+            records=recs,
+            truncated=truncated,
+        )
+
+    zero_pol = _policy(atol=0.0, rtol=0.0, l2_rel_tol=0.0)
+    base_full = {
+        0: make_seq_doc("att-b", "b0", "rev-b", 0, [clean_fp, clean_fp, clean_fp]),
+        1: make_seq_doc("att-b", "b1", "rev-b", 1, [clean_fp, clean_fp, clean_fp]),
+    }
+    cand_r1_only = {
+        0: make_seq_doc("att-c1", "c1-0", "rev-c1", 0, [clean_fp, clean_fp, clean_fp]),
+        1: make_seq_doc("att-c1", "c1-1", "rev-c1", 1, [clean_fp, clean_fp, drift_fp]),
+    }
+    full_r1 = compare_multi_rank_traces(base_full, cand_r1_only, zero_pol)
+    assert full_r1["status"] == "diverged"
+    assert full_r1["global_order_certain"] is True
+    assert full_r1["coverage_gaps"] == []
+    assert full_r1["earliest_divergent_rank"] == 1
+    assert full_r1["earliest_divergence"]["rank"] == 1
+    assert full_r1["earliest_divergence"]["seq"] == 2
+
+    cand_r0_earlier = {
+        0: make_seq_doc("att-c2", "c2-0", "rev-c2", 0, [clean_fp, drift_fp, clean_fp]),
+        1: make_seq_doc("att-c2", "c2-1", "rev-c2", 1, [clean_fp, clean_fp, drift_fp]),
+    }
+    full_r0 = compare_multi_rank_traces(base_full, cand_r0_earlier, zero_pol)
+    assert full_r0["status"] == "diverged"
+    assert full_r0["global_order_certain"] is True
+    assert full_r0["earliest_divergent_rank"] == 0
+    assert full_r0["earliest_divergence"]["rank"] == 0
+    assert full_r0["earliest_divergence"]["seq"] == 1
+
+    base_asym_cap = {
+        0: make_seq_doc("att-ba", "ba0", "rev-b", 0, [clean_fp], truncated=True),
+        1: make_seq_doc("att-ba", "ba1", "rev-b", 1, [clean_fp, clean_fp, clean_fp]),
+    }
+    cand_asym_cap = {
+        0: make_seq_doc("att-ca", "ca0", "rev-c", 0, [clean_fp], truncated=True),
+        1: make_seq_doc("att-ca", "ca1", "rev-c", 1, [clean_fp, clean_fp, drift_fp]),
+    }
+    asym_rep = compare_multi_rank_traces(base_asym_cap, cand_asym_cap, zero_pol)
+    assert asym_rep["status"] == "diverged"
+    assert asym_rep["global_order_certain"] is False
+    assert asym_rep["earliest_divergent_rank"] is None
+    assert asym_rep["observed_earliest_divergent_rank"] == 1
+    assert asym_rep["earliest_divergence"]["rank"] == 1
+    assert asym_rep["earliest_divergence"]["seq"] == 2
+    assert asym_rep["earliest_divergence"]["global_order_certain"] is False
+    assert asym_rep["coverage_gaps"] == [
+        "rank_0:trace_truncated_at_seq_1_before_observed_seq_2"
+    ]
+
+    base_uniform_cap2 = {
+        0: make_seq_doc("att-bu", "bu0", "rev-b", 0, [clean_fp, clean_fp], truncated=True),
+        1: make_seq_doc("att-bu", "bu1", "rev-b", 1, [clean_fp, clean_fp], truncated=True),
+    }
+    cand_uniform_cap2 = {
+        0: make_seq_doc("att-cu", "cu0", "rev-c", 0, [clean_fp, drift_fp], truncated=True),
+        1: make_seq_doc("att-cu", "cu1", "rev-c", 1, [clean_fp, clean_fp], truncated=True),
+    }
+    uniform_rep = compare_multi_rank_traces(base_uniform_cap2, cand_uniform_cap2, zero_pol)
+    assert uniform_rep["status"] == "diverged"
+    assert uniform_rep["global_order_certain"] is True
+    assert uniform_rep["coverage_gaps"] == []
+    assert uniform_rep["earliest_divergent_rank"] == 0
+    assert uniform_rep["earliest_divergence"]["rank"] == 0
+    assert uniform_rep["earliest_divergence"]["seq"] == 1
 
 
 def test_torch_dispatch_capture_skips_empty_and_roundtrips_json(tmp_path: Path) -> None:

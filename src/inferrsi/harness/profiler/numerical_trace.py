@@ -23,8 +23,6 @@ from pathlib import Path
 from ..records.atomic_json import atomic_write_json
 from .numerical_trace_schema import MAX_TRACE_BYTES, TRACE_SCHEMA, sample_digest
 
-# Uninitialized allocations and scalar/bookkeeping calls must be skipped so random
-# allocator bytes never trigger false non-finite diffs.
 _ALWAYS_SKIP_OPS = frozenset({
     "aten._local_scalar_dense",
     "aten.item",
@@ -697,7 +695,6 @@ class NumericalTraceCapture:
                 return None
             return valid_tokens
 
-        # Fingerprint inputs before executing func in case func mutates an input in-place.
         in_fps = {
             key: fingerprint_tensor(
                 tensor,

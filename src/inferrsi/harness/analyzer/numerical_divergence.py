@@ -221,7 +221,6 @@ def _padded_compatible(base_fp: Mapping, cand_fp: Mapping) -> bool:
         return True
     if not b_shape or not c_shape or len(b_shape) != len(c_shape) or b_shape[1:] != c_shape[1:]:
         return False
-    # Static graph buffers may pad axis 0 differently while valid_numel matches.
     return base_fp["valid_numel"] == cand_fp["valid_numel"] and (
         base_fp["numel"] != base_fp["valid_numel"] or cand_fp["numel"] != cand_fp["valid_numel"]
     )
@@ -486,8 +485,6 @@ def compare_numerical_traces(
             },
         }
 
-    # If one arm ended earlier without both hitting the truncation cap on identical prefixes,
-    # the operator call count itself diverged at paired_len.
     if len(base_recs) != len(cand_recs) and not (base_doc["truncated"] or cand_doc["truncated"]):
         extra_arm = "candidate" if len(cand_recs) > len(base_recs) else "baseline"
         extra_rec = cand_recs[paired_len] if extra_arm == "candidate" else base_recs[paired_len]
@@ -598,6 +595,8 @@ def compare_multi_rank_traces(
     workloads = set()
     base_revs = set()
     cand_revs = set()
+    base_attempts = set()
+    cand_attempts = set()
     seen_captures: set[tuple[str, str]] = set()
     duplicate_captures = []
     for r in ranks:
@@ -615,7 +614,7 @@ def compare_multi_rank_traces(
                     "schema_version": 1,
                     "source": "retained_numerical_trace_replay",
                     "formal_evidence": False,
-            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
+                    "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
                     "status": "unavailable",
                     "reason": f"rank_key_mismatch:{r}",
                     "coverage_gaps": [f"rank_key_mismatch:{r}"],
@@ -627,6 +626,8 @@ def compare_multi_rank_traces(
             workloads.add(cond["workload"])
             base_revs.add(cond["baseline_revision"])
             cand_revs.add(cond["candidate_revision"])
+            base_attempts.add(cond["baseline_attempt_id"])
+            cand_attempts.add(cond["candidate_attempt_id"])
             for pair in (
                 (cond["baseline_attempt_id"], cond["baseline_capture_id"]),
                 (cond["candidate_attempt_id"], cond["candidate_capture_id"]),
@@ -679,6 +680,29 @@ def compare_multi_rank_traces(
             "per_rank": per_rank,
         }
 
+    if (
+        len(base_attempts) != 1
+        or len(cand_attempts) != 1
+        or base_attempts == cand_attempts
+    ):
+        attempt_reason = (
+            "shared_baseline_and_candidate_attempt_id"
+            if len(base_attempts) == 1 and base_attempts == cand_attempts
+            else "cross_rank_attempt_id_mismatch"
+        )
+        return {
+            "schema_version": 1,
+            "source": "retained_numerical_trace_replay",
+            "formal_evidence": False,
+            "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
+            "status": "unavailable",
+            "reason": attempt_reason,
+            "coverage_gaps": [attempt_reason],
+            "earliest_divergent_rank": None,
+            "earliest_divergence": None,
+            "per_rank": per_rank,
+        }
+
     expected_world = next(iter(world_sizes))
     missing_world_ranks = [
         f"incomplete_world_ranks:missing_{r}"
@@ -706,19 +730,36 @@ def compare_multi_rank_traces(
     ]
     if diverged:
         diverged.sort(key=lambda item: (item[0], item[1]))
-        _, first_rank, first_div = diverged[0]
-        return {
+        first_seq, first_rank, first_div = diverged[0]
+        preceding_gaps = [
+            f"rank_{r}:trace_truncated_at_seq_{per_rank[r]['compared_ops']}"
+            f"_before_observed_seq_{first_seq}"
+            for r in ranks
+            if per_rank[r]["status"] == "inconclusive"
+            and per_rank[r]["compared_ops"] <= first_seq
+        ]
+        order_certain = not preceding_gaps
+        result = {
             "schema_version": 1,
             "source": "retained_numerical_trace_replay",
             "formal_evidence": False,
             "required_formal_evidence": list(_REQUIRED_FORMAL_EVIDENCE),
             "status": "diverged",
-            "coverage_gaps": [],
+            "global_order_certain": order_certain,
+            "coverage_gaps": preceding_gaps,
             "divergent_ranks": [item[1] for item in diverged],
-            "earliest_divergent_rank": first_rank,
-            "earliest_divergence": {"rank": first_rank, **first_div},
+            "earliest_divergent_rank": first_rank if order_certain else None,
+            "observed_earliest_divergent_rank": first_rank,
+            "earliest_divergence": {
+                "rank": first_rank,
+                "global_order_certain": order_certain,
+                **first_div,
+            },
             "per_rank": per_rank,
         }
+        if not order_certain:
+            result["reason"] = "global_order_uncertain_due_to_truncated_rank"
+        return result
 
     inconclusive = [r for r, rep in per_rank.items() if rep["status"] == "inconclusive"]
     if inconclusive:
@@ -799,6 +840,7 @@ def compare_manifest_traces(
         return _manifest_unavailable("empty_trace_manifest")
 
     arms: dict[str, dict[int, dict]] = {"baseline": {}, "candidate": {}}
+    side_attempts: dict[str, str] = {}
     references = []
     for capture_id, entry in table.items():
         if (
@@ -835,6 +877,9 @@ def compare_manifest_traces(
             return _manifest_unavailable(f"invalid_manifest_binding:{capture_id}")
         if rank in arms[side]:
             return _manifest_unavailable(f"duplicate_rank_binding:{side}:{rank}")
+        if side in side_attempts and side_attempts[side] != attempt_id:
+            return _manifest_unavailable(f"mixed_parent_attempt_id:{side}")
+        side_attempts[side] = attempt_id
 
         trace_file = root_path / rel_path
         try:
@@ -867,6 +912,8 @@ def compare_manifest_traces(
 
     if not arms["baseline"] or not arms["candidate"]:
         return _manifest_unavailable("missing_baseline_or_candidate_bindings")
+    if side_attempts.get("baseline") == side_attempts.get("candidate"):
+        return _manifest_unavailable("shared_baseline_and_candidate_attempt_id")
 
     references.sort(key=lambda item: (item["side"], item["rank"], item["capture_id"]))
     world_sizes = {doc["world_size"] for side_map in arms.values() for doc in side_map.values()}
