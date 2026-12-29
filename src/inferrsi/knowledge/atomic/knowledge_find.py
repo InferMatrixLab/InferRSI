@@ -694,6 +694,12 @@ def _record_documents(records: Iterable[dict], *, capture_sources: bool) -> list
     return documents
 
 
+def _skill_architectures(document: Document, backend: str | None) -> frozenset[str]:
+    if document.kind == "skill" and backend == "cuda":
+        return ranking_scope.declared_architectures(document.fields.get("applicability", ""))
+    return frozenset()
+
+
 class Corpus:
     """Documents plus their inverse document frequencies, read once."""
 
@@ -741,11 +747,7 @@ class Corpus:
 
     @cached_property
     def _architectures(self) -> list[frozenset[str]]:
-        return [
-            ranking_scope.declared_architectures(doc.fields.get("applicability", ""))
-            if doc.kind == "skill" and doc.backend == "cuda" else frozenset()
-            for doc in self.documents
-        ]
+        return [_skill_architectures(doc, doc.backend) for doc in self.documents]
 
     def idf(self, token: str) -> float:
         return self._idf.get(token, self._unseen)
@@ -1057,21 +1059,38 @@ def expand(query: str) -> tuple[list[str], dict[str, tuple[str, ...]]]:
     return [token for token in dict.fromkeys(found) if token not in _QUERY_STOP_WORDS], applied
 
 
-class _BackendCues(NamedTuple):
-    preference: str | None
-    allow_cuda_device: bool
+class _RankingCues(NamedTuple):
+    preference: str | None = None
+    scope: ranking_scope.Scope = ranking_scope.Scope()
+
+    def registration_changed(self, document: Document, backend: str | None) -> bool:
+        """Compare only the ranking signals derived from the Skill registration."""
+        if document.backend == backend:
+            return False
+
+        def conflicts(registered: str | None) -> tuple[bool, bool]:
+            device = self.scope.architecture
+            supported = _skill_architectures(document, registered) if device else None
+            return (
+                _backend_mismatch(registered, self.preference),
+                bool(supported and device not in supported),
+            )
+
+        return conflicts(document.backend) != conflicts(backend)
 
 
-def _backend_cues(query: str) -> _BackendCues:
+def _ranking_cues(query: str, policy: RankingPolicy) -> _RankingCues:
     # A topic alias can add backend terms for matching, as 图模式 adds cuda graph.
     explicit_terms = {_BACKEND_NAME_ALIASES.get(term, term) for term in tokens(query)}
     backends = named_backends(explicit_terms)
     preference = next(iter(backends)) if len(backends) == 1 else None
-    return _BackendCues(preference, backends <= {"cuda"})
-
-
-def _query_backend(query: str) -> str | None:
-    return _backend_cues(query).preference
+    if policy.version != 2:
+        return _RankingCues(preference)
+    scope = ranking_scope.cues(
+        query,
+        device=bool(policy.weights.get("architecture_mismatch_weight")) and backends <= {"cuda"},
+    )
+    return _RankingCues(preference, scope)
 
 
 def _backend_mismatch(backend: str | None, query_backend: str | None) -> bool:
@@ -1186,7 +1205,7 @@ def _ranked_source_mismatch(document: Document, preview: _ReadPreview) -> str | 
 
 def _decision_links(
     hit: dict, document: Document, preview: _ReadPreview | None, tokens: list[str],
-    query_backend: str | None, reader,
+    cues: _RankingCues, reader,
 ) -> str | None:
     """Attach verified links, or return a public reason for withholding them."""
     from .decision_cards import DecisionSource
@@ -1198,7 +1217,8 @@ def _decision_links(
     if not document.ranked_sources and document.stored_bundle is None:
         return "Source changed after ranking; repeat Find"
 
-    if query_backend and source.kind == "skill" and source.ref.startswith("checkout:"):
+    if ((cues.preference or cues.scope.architecture)
+            and source.kind == "skill" and source.ref.startswith("checkout:")):
         root = document.root
         if _is_installed_library(root, installed_skill_root()):
             root = _package_files(root)
@@ -1213,8 +1233,7 @@ def _decision_links(
                 backend = source.record["backend"]
             else:
                 _, backend = _skill_header(preview.bundle.content[source.body].decode("utf-8"))
-        ranked_conflict = _backend_mismatch(document.backend, query_backend)
-        if _backend_mismatch(backend, query_backend) != ranked_conflict:
+        if cues.registration_changed(document, backend):
             return "Skill registration changed after ranking; repeat Find"
 
     def link(selector: str | None = None) -> dict:
@@ -1253,22 +1272,15 @@ def rank(
     query: str, corpus: Corpus, ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
 ) -> RankedMatches:
     """Score matches without opening a Bundle or formatting a delivery."""
-    backend = _backend_cues(query)
-    query_scope = ranking_scope.Scope()
-    if ranking_policy.version == 2:
-        query_scope = ranking_scope.cues(
-            query,
-            device=bool(ranking_policy.weights.get("architecture_mismatch_weight"))
-            and backend.allow_cuda_device,
-        )
+    cues = _ranking_cues(query, ranking_policy)
     query_tokens, applied = expand(query)
     scored = []
     for index, document in enumerate(corpus.documents):
         value, detail = corpus.score(
             index,
             query_tokens,
-            query_backend=backend.preference,
-            query_scope=query_scope,
+            query_backend=cues.preference,
+            query_scope=cues.scope,
             ranking_policy=ranking_policy,
         )
         if value > 0:
@@ -1366,7 +1378,7 @@ def _complete_find(result, warnings):
 
 def _project_hits(
     corpus, scored, query_tokens, *, explain, pin_material, render,
-    decision_cards=False, query_backend=None, unreadable_hits=None, coordinates=None,
+    decision_cards=False, cues=_RankingCues(), unreadable_hits=None, coordinates=None,
     match_offsets=None,
 ):
     readers: dict = {}
@@ -1418,7 +1430,7 @@ def _project_hits(
             if decision_cards:
                 try:
                     reason = mismatch or _decision_links(
-                        view, document, preview, query_tokens, query_backend,
+                        view, document, preview, query_tokens, cues,
                         readers.get(document.root),
                     )
                 except (ValueError, KeyError, OSError, TypeError):
@@ -1540,7 +1552,7 @@ def find(
     """
     require_find_limit(limit)
     query_tokens, applied, scored = rank(query, corpus, ranking_policy)
-    query_backend = _query_backend(query) if decision_cards else None
+    cues = _ranking_cues(query, ranking_policy) if decision_cards else _RankingCues()
     index = None
     if searchspace_coordinate is not None:
         index = searchspace_coordinate.index
@@ -1568,7 +1580,7 @@ def find(
     items = []
     for view in _project_hits(
         corpus, eligible, query_tokens, explain=explain, pin_material=pin_material, render=render,
-        decision_cards=decision_cards, query_backend=query_backend, unreadable_hits=unreadable_hits,
+        decision_cards=decision_cards, cues=cues, unreadable_hits=unreadable_hits,
         coordinates=index if show_searchspace_coordinates else None,
     ):
         items.append(view)

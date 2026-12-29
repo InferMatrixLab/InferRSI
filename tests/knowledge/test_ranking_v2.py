@@ -9,7 +9,8 @@ from inferrsi.knowledge.atomic.knowledge_find import (
     _BACKEND_NAME_ALIASES,
     Corpus,
     Document,
-    _query_backend,
+    _ranking_cues,
+    find,
     load_corpus,
     rank,
 )
@@ -230,9 +231,57 @@ def test_vendor_names_reach_both_backend_preference_and_device_scoring(vendor, b
     # A second backend removes the preference and blocks CUDA device discounts.
     for suffix in ("H100 probe", "CUDA H100 probe"):
         query, control = f"{vendor} {suffix}", f"{backend} {suffix}"
-        assert _query_backend(query) == _query_backend(control)
         for policy in (DEFAULT_RANKING_POLICY, _explicit(applicability=0)):
+            assert _ranking_cues(query, policy) == _ranking_cues(control, policy)
             assert rank(query, corpus, policy)[2] == rank(control, corpus, policy)[2]
+
+
+@pytest.mark.parametrize(("query", "policy", "before", "after", "changes_score"), [
+    ("H100 quartz", _explicit(), "cuda", "common", True),
+    ("NVIDIA H100 quartz", _explicit(), "common", "cuda", True),
+    ("H100 quartz", _explicit(), "cuda", "rocm", True),
+    ("A100 quartz", _explicit(), "cuda", "common", False),
+    ("H100 A100 quartz", _explicit(), "cuda", "common", False),
+    ("H100 quartz", _explicit(architecture_mismatch_weight=0), "cuda", "common", False),
+    ("H100 quartz", _rule(), "cuda", "common", False),
+    ("H100 quartz", DEFAULT_RANKING_POLICY, "cuda", "common", False),
+])
+def test_skill_card_tracks_device_penalty(tmp_path, query, policy, before, after, changes_score):
+    skill = tmp_path / "pilot"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(
+        "---\nname: pilot\ndescription: quartz.\n---\nquartz.\n", encoding="utf-8",
+    )
+    (skill / "metadata.json").write_text(
+        '{"applicability":{"architectures":["sm80"]}}', encoding="utf-8",
+    )
+
+    def register(backend):
+        entry = {"path": "pilot", "backend": backend}
+        (tmp_path / "skill-index.json").write_text(
+            json.dumps({"schema_version": 1, "skills": {"pilot": entry}}), encoding="utf-8",
+        )
+
+    def search(corpus):
+        hit, = find(query, corpus, ranking_policy=policy, decision_cards=True)["items"]
+        return hit
+
+    register(before)
+    ranked = load_corpus(tmp_path, kinds=("skill",))
+    original = search(ranked)
+    register(after)
+    stale = search(ranked)
+    fresh = search(load_corpus(tmp_path, kinds=("skill",)))
+    assert stale["score"] == original["score"]
+    assert (fresh["score"] != original["score"]) == changes_score
+    assert original["decision_card"] == fresh["decision_card"]
+    assert "read_args" in fresh["decision_card"]
+    if changes_score:
+        card = stale["decision_card"]
+        assert card["status"] == "unavailable" and "repeat Find" in card["reason"]
+        assert "read_args" not in card
+    else:
+        assert stale == original
 
 
 def test_v2_conflict_only_leaves_neutral_scores_and_evidence_identical_to_v1():
