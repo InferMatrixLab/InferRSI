@@ -363,6 +363,31 @@ includes them in the draft PR. Review the launch digest when the intent changes.
 
 ## HunyuanImage 3.0 Distil on four Ascend 910B2 devices
 
+### Temporary standalone profiler comparison
+
+Start a new Buildkite build on the diagnostic PR with `NIGHTLY=1` and
+`HUNYUAN_NATIVE_PROFILE=smoke` for one trial per mode. Set the latter to
+`1` for 25 fresh server starts in five blocks of off, native, sync, sync,
+native. Leave it unset or set it to `0` for the normal pipeline. The
+diagnostic replaces the normal jobs with the shared image build and a single
+four-device job. The model must already be in the node's Hugging Face cache.
+To repeat a previous build's upstream version, set the existing
+`INFERRSI_E2E_OMNI_COMMIT` to its full vLLM-Omni commit SHA.
+
+Each trial sends a warmup and two sequential image requests with the same
+prompt and seed. Off skips torch profiling. Native calls the upstream HTTP
+profiler. Sync adds NPU synchronization around profiler transitions in a
+temporary source copy. Only sync changes the worker. If the first off
+trial fails, the job stops early. Otherwise, failed trials count toward
+the final nonzero exit status and the next server starts independently.
+
+Inspect `buildkite-artifacts/hunyuan-native-summary.json`. Compare
+`shmem_crashes` separately from all failures and check each trial's
+`phase`. A profile requires raw output from four workers. The job does
+not parse kernel timings, assess image quality, optimize or publish.
+
+### Normal HunyuanImage job
+
 On a Buildkite run with `NIGHTLY=1`, `hunyuan-image-3-agent-a2` runs the
 [HunyuanImage task](hunyuan-image-3-agent.json) on `910B2_4` using the shared
 Omni image. The queue must reserve four devices on one host. The task reuses
