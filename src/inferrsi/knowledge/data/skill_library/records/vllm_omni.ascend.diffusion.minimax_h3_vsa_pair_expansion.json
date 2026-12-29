@@ -25,7 +25,7 @@
   "status": "imported",
   "verification": {
     "locally_verified": false,
-    "evidence_level": "source_inspected"
+    "evidence_level": "guidance"
   },
   "when": {
     "model": [
