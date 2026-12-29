@@ -315,27 +315,27 @@
       },
       "nodes": {
         "navigation": {
-          "ref": "checkout:performance-ceiling-analysis.17939c60.original.navigation",
-          "revision": "sha256:ba6c2b9990db7f7c0c9431e2027264f47255b0c9009dcbf5ff99bef06a36a472"
+          "ref": "checkout:performance-ceiling-analysis.original.navigation",
+          "revision": "sha256:9e4a14cff2b3667dfabf8b982a791ed679fa621f46af01d182023f8e4eb25d08"
         },
         "decision": {
-          "ref": "checkout:performance-ceiling-analysis.17939c60.original.decision",
-          "revision": "sha256:06e14505f6dce6de73509d5c015a8897f3bb884dfe2c7e795d8df1f20b1ed0ed"
+          "ref": "checkout:performance-ceiling-analysis.original.decision",
+          "revision": "sha256:76ff46c6b9504c983aacbceae09e7926c8186f21e88c06d45b4530b1e3f16297"
         },
         "procedure": {
-          "ref": "checkout:performance-ceiling-analysis.17939c60.original.procedure",
-          "revision": "sha256:f622b851a42565f223f56c092a806889462398d01337060e9b68ff2651526954",
+          "ref": "checkout:performance-ceiling-analysis.original.procedure",
+          "revision": "sha256:5dabf11f5cd0767eded2e250e35fecf770c5e20170332920a205b05186727c93",
           "requires": [
             "decision"
           ]
         },
         "original": {
-          "ref": "checkout:performance-ceiling-analysis.17939c60.original",
-          "revision": "sha256:09c30fb2106cfef92b161c23f7f4d9e34eea4b0c1725a28bbeba6c253d7a3f30"
+          "ref": "checkout:performance-ceiling-analysis.original",
+          "revision": "sha256:ed8fa70c149f61238f06f74f70aebf8e42e07ced56109aba1893df1f3c83c958"
         },
         "acceptance-criteria": {
-          "ref": "checkout:performance-ceiling-analysis.17939c60.acceptance-criteria",
-          "revision": "sha256:3c2a066efed539f87a3777c038fcdcd22e67f1761e7442b81914296e00c94f91"
+          "ref": "checkout:performance-ceiling-analysis.acceptance-criteria",
+          "revision": "sha256:a638e4b2e47d378f85c5390b4aa205b952fe0092b0e433d658307365698b0345"
         },
         "flexgen-offload-feasibility": {
           "ref": "checkout:performance-ceiling-analysis.flexgen-offload-feasibility",
