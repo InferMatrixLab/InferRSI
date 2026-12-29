@@ -3,6 +3,7 @@
 import time
 
 from ..evaluator import _l1_timing as timing
+from ..evaluator import _screening
 from ..records import service_io
 from ..records.artifact_primitives import digest
 from ..records.atomic_json import durable_write_json
@@ -41,7 +42,8 @@ def _derive(root, plan, pending, at):
     handoff = sr.read_l0_handoff(root, pending, exact=True)
     admitted, record = timing.admission(
         handoff, attempt_id=attempt_id, snapshot_id=snapshot, baseline_id=baseline,
-        workload_id=workload, config=config, started_at=started, outer=outer, at=at,
+        workload_id=workload, config={**config, **_screening.device_policy(plan)},
+        started_at=started, outer=outer, at=at,
     )
     return admitted, record, handoff
 

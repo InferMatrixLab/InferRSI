@@ -182,6 +182,8 @@ def allocated(root, relative, attempt_id):
         evidence["queue_seconds"] = max(0, entered - submitted)
         if "preparation_seconds" in ticket_data:
             evidence["preparation_seconds"] = ticket_data["preparation_seconds"]
+            if committed and "host_files" in committed:
+                evidence["host"] = "passed"
         _publish(work, {
             "attempt_id": attempt_id, "snapshot_id": pc["snapshot_id"],
             "finished_at": time.time(), "evidence": evidence,

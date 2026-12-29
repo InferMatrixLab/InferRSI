@@ -69,6 +69,9 @@ def pair(tmp_path, capsys, monkeypatch, request):
             "def write(path, data):\n"
             "    if phase == 'quality': data['screening_checks'] = {'L0_offline_sim': True}",
         ))
+    config = json.loads(first["config"].read_bytes())
+    config["conditions"]["model"] = "qwen2"
+    first["config"].write_text(json.dumps(config))
     manifest = _make_manifest(tmp_path)
     manifest.with_name("inputs.json").write_text(json.dumps({
         "model": "qwen2", "schema_version": 1, "graph_required": False,
@@ -136,7 +139,7 @@ def pair(tmp_path, capsys, monkeypatch, request):
     begin(first)
     begin(second)
     _install_device_probe_dispatch(monkeypatch, {
-        "stage": "S2", "status": "completed", "device_executed": True,
+        "stage": "S2", "status": "completed", "device_executed": True, "host": "passed",
         "executed_probes": ["L1_B"], "probe_results": {"L1_B": {"status": "passed"}},
     })
     pool = tmp_path / "pool"
@@ -899,6 +902,7 @@ def test_rejected_s0_and_s2_attempts_cannot_displace_incumbent(pair, monkeypatch
     assert search.settle()["operations"]["s0"]["verdict"] == "FAIL"
     _install_device_probe_dispatch(monkeypatch, {
         "stage": "S2", "status": "failed", "device_executed": True, "precision_ok": False,
+        "host": "passed",
     })
     submit(search, "B", 2, 50)
     closed = search.settle(end_search=True)

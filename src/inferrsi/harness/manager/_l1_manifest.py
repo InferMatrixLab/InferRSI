@@ -126,6 +126,12 @@ def freeze(root: Path, plan: dict, manifest: dict, *, source_root: Path, initial
                                                     service_io.JSON_SIZE_LIMIT))
             except (OSError, ValueError, RecursionError):
                 adapter = None
+            if "s2_device_skips" in plan["candidate_static_check"]:
+                from ..evaluator import _screening
+
+                plan["candidate_static_check"]["s2_device_skips"] = _screening.adapter_skips(
+                    adapter, frozen["probes"],
+                )
             if isinstance(adapter, dict):
                 profile = adapter.get("token_check")
                 if isinstance(profile, dict):

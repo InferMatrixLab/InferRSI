@@ -1900,13 +1900,17 @@ def _advance_pre_check(
         return _settle_pre_check_rejection(root, plan, state, pending, assess, pc["feedback"])
     if not pc["allow_downstream"]:
         return _stop_static_round(root, plan, state, pending)
-    if (owns_scan_lock and frozen and pc.get("candidate_pre_check") == _screening.LEVEL
-            and "mindie_screening" in plan.get("evaluation_settings", {})
-            and not plan.get("box_round") and pc.get("s2") != "device"):
+    if owns_scan_lock and frozen and _predict_after_scan(plan, pc):
         return None
     return _dispatch_downstream_after_precheck(
         root, plan, state, pending, assess, outer_deadline
     )
+
+
+def _predict_after_scan(plan, pc):
+    return (pc.get("candidate_pre_check") == _screening.LEVEL
+            and "mindie_screening" in plan.get("evaluation_settings", {})
+            and not plan.get("box_round") and pc.get("s2") != "device")
 
 
 def _wait_for_l1_static_deadline(root, relative, deadline, lock_deadline, assess):
@@ -1995,7 +1999,7 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                         pc["l1_deadline"],
                         min(pc["evaluation_deadline"], pc["search_deadline"]),
                     )
-            if pc["phase"] == "settled":
+            if pc["phase"] in ("settled", "l1_running") and _predict_after_scan(plan, pc):
                 from ..executor.serving import _mindie
 
                 _mindie.predict(root, plan, pending)

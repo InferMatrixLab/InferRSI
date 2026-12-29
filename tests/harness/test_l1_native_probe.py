@@ -124,3 +124,35 @@ def test_single_native_file_reports_build_without_python_replay(
                                        candidate_root=candidate)["verdict"] == "FAIL"
     else:
         assert result["coverage_gaps"] == ["native_runtime_replay_unavailable"]
+
+
+@pytest.mark.parametrize("source, expected", [(INVALID, "FAIL"), (VALID, "PASS")])
+def test_multistage_runs_registered_native_check_without_device_entry(
+    tmp_path, real_compiler, source, expected,
+):
+    from inferrsi.harness.evaluator import _screening
+    from inferrsi.harness.executor import candidates
+    from inferrsi.harness.manager import _l1_manifest, _s2_host
+
+    baseline, candidate = tmp_path / "baseline", tmp_path / "attempt/candidate"
+    candidate.parent.mkdir()
+    baseline.write_bytes(VALID)
+    candidate.write_bytes(source)
+    adapter = {"schema_version": 1, "model": "qwen2", "graph_required": False,
+               "cxx17_syntax_entry": ENTRY}
+    asset = tmp_path / "adapter.json"
+    asset.write_text(json.dumps(adapter))
+    config = {"probe_thresholds": {}, "s2_device_skips": {}}
+    plan = {"candidate_kind": "file", "candidate_target_path": ENTRY,
+            "baseline_path": baseline.name, "candidate_name": candidate.name,
+            "candidate_pre_check": "multistage", "candidate_static_check": config}
+    manifest = {"probes": ["L1_A"], "assets": {"adapter": asset}}
+    _l1_manifest.freeze(tmp_path, plan, manifest, source_root=tmp_path, initialize=lambda *_: None)
+    pending = {"path": "attempt", "pre_check": {"baseline_id": candidates.identity(baseline),
+                                                "snapshot_id": candidates.identity(candidate)}}
+    checks = {"stage": "S2", "base_probes": [], "required_probes": [], "host_files": [ENTRY],
+              "device_skips": {"L1_A": config["s2_device_skips"]["L1_A"]}}
+    evidence = _s2_host._prepare(tmp_path, plan, pending, manifest, checks, time.time() + 10)
+    verdict = _screening.evaluate(checks, dict(evidence, device_executed=False),
+                                  candidate_files={ENTRY}, candidate_root=candidate)
+    assert verdict["verdict"] == expected and not verdict["device_executed"]

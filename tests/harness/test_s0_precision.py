@@ -550,7 +550,11 @@ def test_authorization_is_frozen_before_round_and_replayed(tmp_path, value, verd
     assert attempt["pre_check"]["verdict"] == verdict
     assert (attempt["execution"] is not None) == (verdict != "FAIL")
     assert attempt["assessment"]["verdict"] == verdict
-    assert not list((c.root / ".private").glob("l1-device-*"))
+    assert not list((c.root / ".private").glob("l1-device-*/started.json"))
+    receipts = list((c.root / ".private").glob("l1-device-*/result.json"))
+    assert len(receipts) == int(verdict == "PASS")
+    if receipts:
+        assert json.loads(receipts[0].read_bytes())["evidence"]["host"] == "passed"
     result = replay(c.root, attempt["path"])
     assert result["status"] == "verified", result
     assert result["verdict"] == verdict

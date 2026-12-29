@@ -884,6 +884,7 @@ def _replay_l1(
 ) -> dict:
     if "static_check" in record:
         raise ValueError("L1 session attempt unexpectedly carries L0 static_check data")
+    config = {**config, **_screening.device_policy(plan)}
     pc = record.get("pre_check")
     if not isinstance(pc, dict):
         raise ValueError("L1 attempt is missing pre_check record")

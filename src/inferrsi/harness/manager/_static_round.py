@@ -140,7 +140,7 @@ def write_private_audit(root: Path, attempt_id: str, updates: dict) -> dict:
 def admit_handoff(pending, handoff, *, now):
     check = pending[PRE_CHECK]
     return _screening.admit(
-        {"level": check.get("candidate_pre_check"), "s2": check.get("s2")}, handoff,
+        {**check, "level": check.get("candidate_pre_check")}, handoff,
         attempt_id=pending["attempt_id"], baseline_id=check["baseline_id"],
         snapshot_id=check["snapshot_id"], workload_id=check["workload_id"],
         rules_version=check["rules_version"], deadline=check["deadline"],
@@ -191,6 +191,8 @@ def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None, multista
         "timeout_seconds": timeout or checker.DEFAULT_TIMEOUT,
         "rules_version": checker.rules_version(),
     }
+    if level == _screening.LEVEL:
+        config["s2_device_skips"] = dict.fromkeys(("L1_A", "L1_B"), "no_adapter")
     if level in ("l1", _screening.LEVEL):
         config.update({
             "l1_timeout_seconds": l1_timeout or l1_gate.DEFAULT_L1_TIMEOUT,
@@ -278,6 +280,7 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
     pending[PRE_CHECK] = {
         "candidate_pre_check": level,
         **({"s2": config["s2"]} if level == _screening.LEVEL else {}),
+        **_screening.device_policy(plan),
         "phase": "l0_waiting",
         "verdict": "waiting",
         "feedback": checker.FEEDBACK["waiting"],

@@ -27,12 +27,12 @@ for module in ("screening_replay", "_token_check", "_device_probes"):
 """], check=True)
 
 
-def admit(tmp_path, paths, *, mode="device"):
+def admit(tmp_path, paths, *, mode="device", **policy):
     handoff, baseline, candidate, version = _inspect_handoff(
         tmp_path, {p: "x = 1\n" for p in paths}, {p: "x = 2\n" for p in paths},
     )
     return _screening.admit(
-        {"level": "multistage", "s2": mode}, handoff, attempt_id="att-1",
+        {"level": "multistage", "s2": mode, **policy}, handoff, attempt_id="att-1",
         baseline_id=baseline, snapshot_id=candidate, workload_id="wl-1", rules_version=version,
         now=10.0, deadline=9999999999.0,
     )
@@ -47,6 +47,41 @@ def test_multistage_mixed_route(tmp_path, path, probes):
     assert result["l1_plan"]["required_probes"] == probes
     assert result["l1_plan"]["task_files"] == ["scheduler/policy.py"]
     assert "L0_offline_sim" in result["l1_plan"]["downstream_todos"]
+
+
+def test_s2_mixed_route_keeps_supported_checks(tmp_path):
+    op, layer = "kernels/op.py", "vllm/v1/worker/runner.py"
+    plan = admit(tmp_path, [op, layer], s2_device_skips={"L1_A": "no_adapter"})["l1_plan"]
+    assert plan["host_files"] == [op, layer] and plan["task_files"] == [op]
+    assert plan["base_probes"] == plan["required_probes"] == ["L1_B"]
+    proof = {"host": "passed", "device_executed": True, "status": "completed",
+             "executed_probes": ["L1_B"], "probe_results": {"L1_B": {"status": "passed"}}}
+
+    def verdict(**changes):
+        result = _screening.evaluate(plan, {**proof, **changes}, candidate_files={op, layer})
+        return result["verdict"]
+
+    assert verdict() == "PASS"
+    assert verdict(host=None) == "INCONCLUSIVE"
+    assert verdict(device_executed=False) == "INCONCLUSIVE"
+    assert verdict(status="timeout") == "timeout"
+    assert verdict(precision_ok=False) == "FAIL"
+
+
+@pytest.mark.parametrize("conditions, reason", [
+    ({"effective_config": {"model_type": "qwen3"}}, "unsupported_model"),
+    ({"model": "Qwen/Qwen3-8B"}, "unsupported_model"),
+    ({"precision": "W4A8"}, "unsupported_quantization"),
+    ({"effective_config": {"quantization": "w8a8"}}, "unsupported_quantization"),
+    ({"topology": {"parallelism": {"tp": 2}}}, "unsupported_topology"),
+    ({"effective_config": {"data_parallel_size": 2}}, "unsupported_topology"),
+    ({"effective_config": {"hardware_profile": {"devices": 2}}}, "unsupported_topology"),
+    ({"effective_config": {"enable_expert_parallel": True}}, "unsupported_topology"),
+])
+def test_s2_uses_frozen_deployment_for_device_coverage(conditions, reason):
+    plan = {"candidate_static_check": {"s2_device_skips": {}},
+            "evaluation_settings": {"conditions": conditions}}
+    assert _screening.device_policy(plan)["s2_device_skips"] == {"L1_A": reason, "L1_B": reason}
 
 
 def test_sequential_multistage_rejects_async_before_admission(tmp_path):
@@ -68,10 +103,10 @@ def test_cold_operator_uses_only_native_check(tmp_path):
     assert not result["device_executed"]
 
 
-@pytest.mark.parametrize("path, verdict", [
-    ("kernels/op.py", "INCONCLUSIVE"), ("scheduler/policy.py", "PASS"),
+@pytest.mark.parametrize("path, skipped", [
+    ("kernels/op.py", {"L1_A": "no_adapter"}), ("scheduler/policy.py", {}),
 ])
-def test_sequential_screen_once_replay_and_settle(tmp_path, path, verdict):
+def test_sequential_screen_once_replay_and_settle(tmp_path, path, skipped):
     c = _make_harness(tmp_path, sequential=True)
     c.start(multistage=True)
     c.run(manager.BaselineSession)
@@ -80,28 +115,47 @@ def test_sequential_screen_once_replay_and_settle(tmp_path, path, verdict):
     c.submit("Try changing a single operation")
     record = c.latest_attempt()
     state = json.loads((c.root / "state.json").read_bytes())
-    assert record["execution"] and record["pre_check"]["verdict"] == verdict
-    assert record["assessment"]["verdict"] == verdict
+    assert record["execution"] and record["pre_check"]["verdict"] == "PASS"
+    assert record["assessment"]["verdict"] == "PASS"
     assert record["pre_check"]["candidate_pre_check"] == "multistage"
     assert not list(c.root.rglob("pre_check_report.json"))
-    assert not list(c.root.rglob("l1-accepted.json"))
-    if verdict == "INCONCLUSIVE":
-        assert not state["accepted_attempt_ids"]
-        assert state["state"] == "blocked"
+    assert state["accepted_attempt_ids"] == [record["attempt_id"]]
+    proof, = (c.root / ".private").glob("l1-device-*/result.json")
+    evidence = json.loads(proof.read_bytes())["evidence"]
+    assert evidence["host"] == "passed" and not evidence["device_executed"]
+    assert not (proof.parent / "started.json").exists()
     recovered = replay(c.root, record["path"])
     assert recovered["status"] == "verified", recovered
-    assert recovered["public_report"] is None and recovered["verdict"] == verdict
+    assert recovered["public_report"] is None and recovered["verdict"] == "PASS"
+    assert recovered["l1_plan"]["device_skips"] == skipped
     assert replay_project(c.root, record["path"])["status"] == "verified"
     assert replay_project_attempt_evidence(c.root, record["path"])["status"] == "refused"
+    original = proof.read_bytes()
+    measurement = json.loads(original)
+    del measurement["evidence"]["host"]
+    proof.write_text(json.dumps(measurement))
+    assert replay(c.root, record["path"])["status"] == "refused"
+    proof.write_bytes(original)
     (c.root / record["path"] / "pre_check_report.json").write_text('{"passed":true}')
     assert replay(c.root, record["path"])["status"] == "refused"
     assert replay_project(c.root, record["path"])["status"] == "refused"
 
 
-def test_service_missing_device_coverage_preserves_parent_and_round(tmp_path, capsys):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_service_missing_adapter_follows_frozen_policy(tmp_path, capsys, monkeypatch, legacy):
+    from inferrsi.harness.manager import _session
     from tests.fixtures.service_reuse import begin, call
     from tests.harness.test_screening_replay import _make_service_campaign
 
+    if legacy:
+        configure = _session.configuration
+
+        def old_configuration(*args, **kwargs):
+            config = configure(*args, **kwargs)
+            config.pop("s2_device_skips", None)
+            return config
+
+        monkeypatch.setattr(_session, "configuration", old_configuration)
     campaign = _make_service_campaign(tmp_path, capsys, "svc", multistage=True)
     begin(campaign)
     root = campaign["root"]
@@ -110,9 +164,18 @@ def test_service_missing_device_coverage_preserves_parent_and_round(tmp_path, ca
         "CONFIG = {'version': 'candidate', 'a': 60, 'b': 60, 'quality': 1}\n"
     )
     result = call(campaign, "round", "--candidate", campaign["repo"], "--hypothesis",
-                  "Try changing one layer", expected=2)
-    assert result["completed_rounds"] == 0 and result["allocated_rounds"] == 1
+                  "Try changing one layer", expected=2 if legacy else 0)
     after = json.loads((root / "state.json").read_bytes())
+    if not legacy:
+        assert result["completed_rounds"] == result["allocated_rounds"] == 1
+        attempt = after["attempts"][-1]
+        assert attempt["selected"] and attempt["assessment"]["verdict"] == "PASS"
+        assert [s["id"] for s in attempt["execution"]["steps"]].count("precheck") == 1
+        checked = replay(root, attempt["path"])
+        assert checked["status"] == "verified" and not checked["device_executed"]
+        assert checked["l1_plan"]["device_skips"] == {"L1_B": "no_adapter"}
+        return
+    assert result["completed_rounds"] == 0 and result["allocated_rounds"] == 1
     assert after["comparison_parent"] == before["comparison_parent"]
     assert after["best"] == before["best"]
     attempt = after["attempts"][-1]
@@ -175,6 +238,49 @@ def test_service_mixed_checks_require_bound_quality_receipt(tmp_path, capsys, co
         assert replay(root, record["path"])["status"] == "refused"
 
 
+@pytest.mark.parametrize("deployment, reason", [
+    ({"tensor_parallel_size": 2}, "unsupported_topology"),
+    ({"quantization": "w4a8"}, "unsupported_quantization"),
+    ({"model_type": "qwen3"}, "unsupported_model"),
+    ({}, None),
+])
+def test_s2_requests_device_only_for_matching_deployment(tmp_path, capsys, deployment, reason):
+    from tests.fixtures.service_reuse import begin, call
+    from tests.harness.test_screening_replay import _make_manifest, _make_service_campaign
+
+    campaign = _make_service_campaign(tmp_path, capsys, "svc", multistage=True)
+    config = json.loads(campaign["config"].read_bytes())
+    config["conditions"]["model"] = "Qwen/Qwen2-7B"
+    config["conditions"]["effective_config"].update(deployment)
+    campaign["config"].write_text(json.dumps(config))
+    manifest = _make_manifest(tmp_path)
+    manifest.with_name("inputs.json").write_text(json.dumps({
+        "model": "qwen2", "schema_version": 1, "graph_required": False,
+        "entries": {"L1_B": "models/layer.py"},
+    }))
+    marker = tmp_path / "scheduled"
+    spec = json.loads(manifest.read_bytes())
+    spec["scheduler_prefix"] = [
+        sys.executable, "-c", "import pathlib,sys; pathlib.Path(sys.argv[1]).touch(); sys.exit(1)",
+        str(marker),
+    ]
+    manifest.write_text(json.dumps(spec))
+    campaign["start"].extend(["--l1-probe-manifest", str(manifest)])
+    begin(campaign)
+    (campaign["repo"] / "models/layer.py").write_text(
+        "CONFIG = {'version': 'candidate', 'a': 60, 'b': 60, 'quality': 1}\n"
+    )
+    result = call(campaign, "round", "--candidate", campaign["repo"], "--hypothesis",
+                  "Verify the registered device scope", expected=0 if reason else 2)
+    attempt = result["latest_observation"]
+    assert marker.exists() is (reason is None)
+    assert attempt["assessment"]["verdict"] == ("PASS" if reason else "INCONCLUSIVE")
+    assert attempt["selected"] is bool(reason)
+    checked = replay(campaign["root"], attempt["path"])
+    assert checked["status"] == "verified"
+    assert checked["l1_plan"]["device_skips"] == ({"L1_B": reason} if reason else {})
+
+
 def test_service_s2_manifest_and_frozen_precheck_both_required(tmp_path, capsys, monkeypatch):
     from tests.fixtures.service_reuse import begin, call
     from tests.harness.test_screening_replay import (
@@ -184,6 +290,9 @@ def test_service_s2_manifest_and_frozen_precheck_both_required(tmp_path, capsys,
     )
 
     campaign = _make_service_campaign(tmp_path, capsys, "svc", multistage=True)
+    config = json.loads(campaign["config"].read_bytes())
+    config["conditions"]["model"] = "qwen2"
+    campaign["config"].write_text(json.dumps(config))
     manifest = _make_manifest(tmp_path)
     manifest.with_name("inputs.json").write_text(json.dumps({
         "model": "qwen2", "schema_version": 1, "graph_required": False,
@@ -192,7 +301,7 @@ def test_service_s2_manifest_and_frozen_precheck_both_required(tmp_path, capsys,
     campaign["start"].extend(["--l1-probe-manifest", str(manifest)])
     begin(campaign)
     _install_device_probe_dispatch(monkeypatch, {
-        "stage": "S2", "status": "completed", "device_executed": True,
+        "stage": "S2", "status": "completed", "device_executed": True, "host": "passed",
         "executed_probes": ["L1_B"], "probe_results": {"L1_B": {"status": "passed"}},
     })
     for rejected in (False, True):
@@ -222,6 +331,8 @@ def test_s2_checks_frozen_assets_online_and_in_replay(tmp_path, monkeypatch, fau
     manifest = _make_manifest(c.base)
     profile = dict(PROFILE, centers=[30]) if fault == "center" else PROFILE
     adapter = {"config": {"hidden_size": 64}, "token_check": profile,
+               "model": "qwen2", "schema_version": 1, "graph_required": False,
+               "entries": {"L1_A": "kernels/op.py"},
                "expected_kernels": {"L1_A": ["norm"]}}
     data = corpus()
     if fault == "domain":
@@ -245,7 +356,7 @@ def test_s2_checks_frozen_assets_online_and_in_replay(tmp_path, monkeypatch, fau
         source += "quantization = choose()\n"
     c.write("kernels/op.py", source)
     _, proof = run(PROFILE, {38: 10, 39: 10, 40: 10})
-    proof.update(stage="S2", trace_attribution_ok=True)
+    proof.update(stage="S2", trace_attribution_ok=True, host="passed")
     if fault.startswith("mixed_"):
         c.write("scheduler/policy.py", "def choose(n):\n    return n + 1\n")
     if fault not in ("trace", "mixed_gap"):
@@ -274,17 +385,29 @@ def test_s2_checks_frozen_assets_online_and_in_replay(tmp_path, monkeypatch, fau
         assert replay_project(c.root, record["path"])["status"] == "refused"
 
 
-@pytest.mark.parametrize("invalid", ["adapter", "corpus"])
-def test_unsupported_bundle_never_requests_a_device(tmp_path, invalid):
+@pytest.mark.parametrize("bundle, reason", [
+    ("model", "unsupported_model"), ("quantized", "unsupported_quantization"),
+    ("partial", "no_adapter"), ("absent", "no_adapter"), ("corpus", None), ("malformed", None),
+])
+def test_unsupported_bundle_never_requests_a_device(tmp_path, bundle, reason):
     from tests.harness.test_screening_replay import _make_manifest
 
     c = _make_harness(tmp_path, sequential=True)
     manifest = _make_manifest(c.base)
-    if invalid == "corpus":
-        manifest.with_name("inputs.json").write_text(json.dumps({
-            "schema_version": 1, "model": "qwen2", "graph_required": False,
-            "config": {"hidden_size": 64}, "entries": {"L1_A": "kernels/op.py"},
-        }))
+    adapter = {"schema_version": 1, "model": "qwen2", "graph_required": False,
+               "config": {"hidden_size": 64}, "entries": {"L1_A": "kernels/op.py"}}
+    if bundle == "quantized":
+        adapter["config"]["quantization_config"] = {"quant_method": "w8a8"}
+    elif bundle == "partial":
+        adapter["entries"] = {"L1_B": "models/layer.py"}
+    elif bundle == "absent":
+        spec = json.loads(manifest.read_bytes())
+        del spec["assets"]["adapter"]
+        manifest.write_text(json.dumps(spec))
+    elif bundle == "malformed":
+        adapter = {}
+    if bundle != "model":
+        manifest.with_name("inputs.json").write_text(json.dumps(adapter))
     c.start(multistage=True, l1_probe_manifest=manifest)
     c.run(manager.BaselineSession)
     c.diagnose()
@@ -295,8 +418,25 @@ def test_unsupported_bundle_never_requests_a_device(tmp_path, invalid):
     evidence = json.loads(measurement.read_bytes())["evidence"]
     assert not evidence["device_executed"] and evidence["queue_seconds"] == 0
     assert not (measurement.parent / "started.json").exists()
-    assert attempt["assessment"]["verdict"] == "INCONCLUSIVE"
+    if reason:
+        assert evidence["host"] == "passed" and evidence["device_skips"] == {"L1_A": reason}
+        assert attempt["assessment"]["verdict"] == "PASS"
+    else:
+        assert attempt["assessment"]["verdict"] == "INCONCLUSIVE"
     assert replay(c.root, attempt["path"])["status"] == "verified"
+
+
+def test_s2_rejects_invalid_python_scope_without_device_adapter(tmp_path):
+    c = _make_harness(tmp_path, sequential=True)
+    c.start(multistage=True)
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.write("kernels/op.py", "return 42\n")
+    c.submit("Try an invalid module-level return")
+    record = c.latest_attempt()
+    assert record["execution"] is None and record["assessment"]["verdict"] == "FAIL"
+    checked = replay(c.root, record["path"])
+    assert checked["status"] == "verified" and checked["basis"] == "s2_host"
 
 
 def test_static_block_still_rejects_before_execution(tmp_path):

@@ -33,9 +33,9 @@ Only multistage service baselines can trigger deferred
 [MindIE preparation](../../trace/mindie_screening/README.md).
 S1 estimates and S3 short measurements are advisory. They share a budget of
 10% of a comparable full S4 run, including startup. S3 also requires explicit
-device authorization. Hot Box switches skip S1 and S3 and retain
-`commands.precheck` and all required S2 evidence. Operator and graph changes
-still require their device proofs.
+device authorization. Hot Box switches skip S1 and S3. Hot, warm and cold
+rounds all retain the S2 host check, applicable device checks and the task's
+`commands.precheck`.
 
 The retained candidate goes through the host scanner once. S0 validates the
 attempt, snapshot, baseline, workload, rules and cutoff. A timely confirmed
@@ -151,30 +151,38 @@ Actual inference accuracy still requires the task's runtime quality check.
 
 ### S2 routing
 
+Every candidate admitted to S2 in a new multistage session runs the CPU
+check on the retained snapshot. The worker checks changed source paths,
+compiles changed Python files without running them and runs any registered
+standalone C++17 syntax check. A confirmed compilation error rejects the
+candidate before measurement.
+
+The harness determines device coverage from the frozen deployment, probe
+manifest and S0 route. The built-in adapter supports unquantized Qwen2 on
+one device. If an affected workload has no adapter, or the model, quantization
+or parallel configuration is unsupported, the private S2 plan records the
+workload and reason in `device_skips`. The worker requests a device only for
+the remaining supported workloads. A skip leaves scoring and selection
+unchanged. S4 and the task's own quality requirements decide final accuracy.
+Existing sessions retain their frozen rules.
+
 | Verified impact | Checks on the same attempt |
 | --- | --- |
-| R1 kernel | RMSNorm correctness, address and content controls, stream consumption and candidate length controls |
+| R1 kernel | With a matching adapter, RMSNorm correctness, address and content controls, stream consumption and candidate length controls |
 | R2 scheduler | Native task replay, including the enrolled host KV checks where applicable |
-| R3 model graph | Independent decoder slices, FP32 reference and applicable graph checks |
+| R3 model graph | With a matching adapter, independent decoder slices, FP32 reference and applicable graph checks |
 | R4 loader | Task-owned cold loading and acceptance |
-| Mixed | Union of the affected workloads and specialized checks. Changes outside the replayed entries require independent evidence. |
+| Mixed | Run all supported workloads and their specialized checks. Keep the task checks for R2 and R4. |
 
-For benchmark, one-shot project and ordinary service device checks, supply
-the private manifest described below. The existing probe timeout bounds S2.
-CPU preparation checks the adapter and available entries before requesting
-a device. Corpus layouts are validated at freeze time. A missing token
-profile or a review budget gap keeps the numerical sweep and other runnable
-workloads active. An unusable bundle needs no allocation. Receipts distinguish
-host preparation time from scheduler wait time. Standalone C++17 syntax
-diagnostics run on the host.
-Successful compilation alone leaves runtime coverage open.
-
-For ordinary services, R1/R3 changes need the corresponding S2 evidence
-from the frozen `--l1-probe-manifest`. After S2, the service still runs its
-own frozen `commands.precheck` once when dispatch is allowed. Its functional
-result alone cannot qualify a candidate missing device evidence. If the
-session lacks the required manifest, start a new one with the manifest.
-Retrying the same plan cannot supply it.
+To enable device checks, supply the private `--l1-probe-manifest` described
+below. The existing probe timeout bounds S2. Receipts distinguish host
+preparation time from scheduler wait time. A broken registered input, a
+timeout or an execution error leaves the corresponding check unresolved.
+Changed inputs and unverified isolation or cleanup still block dispatch.
+Confirmed device violations reject the candidate. A missing token profile
+or a review budget gap keeps the numerical sweep and other runnable workloads
+active. Ordinary services still run their own frozen `commands.precheck` once
+when dispatch is allowed.
 
 Cold operator services use the task's own precheck and reject an additional
 device manifest. The frozen `ascend-hotspot-cold-v2` protocol identifies the
@@ -218,8 +226,8 @@ can report `screening_checks` in its existing JSON result. The required keys are
 `cold_load_allocation_recovery` when both apply. Each must be the boolean
 `true` from a successful quality check on this attempt. These results can
 close only their own task obligations. Service replay also checks the retained
-quality result against the step and its attempt binding. Missing device
-evidence remains open.
+quality result against the step and its attempt binding. Skipping a device
+check leaves these task obligations intact.
 
 In a multistage service campaign the admitted candidate proceeds directly
 to [S4](service-reuse-campaigns.md#s4-request-matrix) within the same attempt.
@@ -261,11 +269,16 @@ reports below apply to the original plans.
 
 ## Freezing device probe inputs
 
-To enable device replay for a benchmark, AB/BA project, sequential project or
-service-reuse session, add `--candidate-pre-check=l1 --l1-probe-manifest /path/to/manifest.json`
-to its start command. Python callers pass `candidate_pre_check="l1"` and
-`l1_probe_manifest=Path("/path/to/manifest.json")` to the corresponding start request.
-With no manifest, the static gate and missing-asset behavior remain available.
+For multistage device replay, start with
+`--multistage --l1-probe-manifest /path/to/manifest.json`. Python callers pass
+`multistage=True` and `l1_probe_manifest=Path("/path/to/manifest.json")`.
+For a service with a custom model alias, set `conditions.effective_config.model_type`
+to the actual architecture. Otherwise the harness checks the last component
+of the service model name for the Qwen2 family.
+
+Legacy L1 uses `--candidate-pre-check=l1` or `candidate_pre_check="l1"`
+with the same manifest option. Missing required device evidence still leaves
+legacy L1 inconclusive.
 
 The version 1 JSON manifest names the scheduler backend (`cuda` or `npu`), the
 expected device model, the probes this bundle supports, and operator-owned files.
@@ -322,8 +335,8 @@ with a literal `keepdim`, `clone`, `contiguous`, `torch.rsqrt`, `torch.sigmoid`
 and the functional `silu` and `rms_norm`. L1-A also provides RMSNorm's
 `op.weight` and `op.variance_epsilon`. An entry may create a backend stream,
 enter its context, wait on another stream and return a tensor with its recorded
-event. Unsupported expressions, additional changed files outside the registered
-workload entries, and other model families leave device replay inconclusive.
+event. Unsupported expressions and additional changes outside a registered
+workload can leave that replay inconclusive.
 This device implementation is a controlled Qwen2 replay for unquantized
 floating-point inputs on one device. Changes to Triton or native kernels,
 unregistered helper files, or other model families require a separate runtime
@@ -350,8 +363,9 @@ Project headers, macros and custom source locations require a task toolchain.
 A diagnostic can reach public feedback after the baseline compiles and the
 evaluator verifies the reported location against the candidate source. A
 matching single-file C++ candidate needs only the adapter asset for this check.
-After a successful compile its runtime verdict remains inconclusive. An
-unavailable sandbox or compiler also leaves the check inconclusive.
+In legacy L1, successful compilation alone leaves runtime coverage open.
+New multistage sessions can skip an absent device adapter after compilation.
+An unavailable sandbox or compiler leaves the registered check inconclusive.
 
 The optional `thresholds` object overrides the frozen probe defaults. The
 shape sample count ranges from 30 to 50, the steady-state check takes at least
