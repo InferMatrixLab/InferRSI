@@ -39,6 +39,22 @@ steps:
         mirror_hardwares: 910B2_2
         env:
           INFERRSI_TEST_AGENT_TASK: &minicpm_task tests/e2e/task/minicpmo-4-5-agent.json
+      - label: "Build HunyuanImage E2E image with verified IT2I inputs"
+        key: build-hunyuan-image-3-agent-a2
+        depends_on: build-qwen-image-agent-a2
+        mirror_hardwares: cpu
+        timeout_in_minutes: 30
+        env:
+          INFERRSI_E2E_IMAGE_SUFFIX: &hunyuan_suffix "-hunyuan"
+        command: bash .buildkite/build_image.sh --hunyuan
+      - <<: *omni_agent
+        label: "HunyuanImage 3.0 Distil · DiT SP4 C1 · Ascend 910B2 × 4"
+        key: &hunyuan_step hunyuan-image-3-agent-a2
+        depends_on: build-hunyuan-image-3-agent-a2
+        mirror_hardwares: 910B2_4
+        env:
+          INFERRSI_E2E_IMAGE_SUFFIX: *hunyuan_suffix
+          INFERRSI_TEST_AGENT_TASK: &hunyuan_task tests/e2e/task/hunyuan-image-3-agent.json
       - &omni_publish
         label: "Qwen-Image 2.1 Turbo · Publish PR"
         key: qwen-image-agent-a2-publish
@@ -74,6 +90,13 @@ steps:
         env:
           INFERRSI_TEST_AGENT_TASK: *minicpm_task
           EXPERIMENT_STEP: *minicpm_step
+      - <<: *omni_publish
+        label: "HunyuanImage 3.0 Distil · DiT SP4 C1 · Publish PR"
+        key: hunyuan-image-3-agent-a2-publish
+        depends_on: *hunyuan_step
+        env:
+          INFERRSI_TEST_AGENT_TASK: *hunyuan_task
+          EXPERIMENT_STEP: *hunyuan_step
   - group: "RSI Test"
     if: build.env("NIGHTLY") == "1"
     benchmark_tasks:
