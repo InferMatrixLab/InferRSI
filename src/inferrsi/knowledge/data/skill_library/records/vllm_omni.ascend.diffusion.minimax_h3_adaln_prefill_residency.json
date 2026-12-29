@@ -88,7 +88,7 @@
       "id": "diagnose",
       "kind": "diagnostic_method",
       "use": "procedure",
-      "description": "Measure stage loads, projection calls, hits and remaining bytes separately for empty, repeated and changed schedules. Group only missing compatible keys while weights are materialized. Recheck weight signatures before storing and stop widening a window if it evicts useful entries or increases cancellation waste.",
+      "description": "First verify that prefill_projection runs: it requires TP1, a nonzero cache budget, gradients disabled, no compilation in progress, no module forward hooks and a readable module signature. For cold, warm and changed schedules, count weight loads separately from projection calls and cache hits. Group only misses that fit the remaining budget after crediting replaced entries. Recheck the signature before storing.",
       "when": {},
       "evidence_refs": [
         "prefill",
@@ -100,7 +100,7 @@
       "review": {
         "state": "active",
         "evidence": "source",
-        "checked_through": "2026-12-29T05:24:19Z",
+        "checked_through": "2026-12-29T08:23:24Z",
         "reason": "Prefill selects missing keys against remaining capacity and guards the store by signature. The step path alone does not establish a prefill call.",
         "revisit_when": [
           "Recheck when the schedule, embedding identity, offload mode, hook placement or compiler changes."

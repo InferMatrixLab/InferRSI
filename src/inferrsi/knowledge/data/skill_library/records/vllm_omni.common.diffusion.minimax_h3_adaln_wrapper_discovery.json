@@ -13,12 +13,9 @@
     "batch_vote",
     "wrapper",
     "quality",
-    "高质量",
-    "缓存跳层",
-    "模型层",
-    "包装器",
-    "属性不存在",
-    "投影模块"
+    "layer_skipping",
+    "physical_blocks",
+    "projection_lookup"
   ],
   "summary": "In the pinned proposal, collecting adaln_proj from every execution-list item can fail before the vote helper runs if a Cache-DiT wrapper hides that attribute. Physical-layer discovery and execution through the wrapper are separate operations.",
   "status": "imported",
@@ -110,7 +107,7 @@
       "id": "diagnose",
       "kind": "diagnostic_method",
       "use": "procedure",
-      "description": "For TP>1 with an active ordinary AdaLN cache, either retain rank-consistent per-layer voting on wrapped layouts or enumerate physical layers only for discovery. Keep execution wrapped. Verify skipped layers do not consume stale votes, then exercise lossless → high → lossless on the same full-request service.",
+      "description": "In the pinned proposal, check for an AdaLN cache, TP > 1, max_bytes > 0 and not online_checkpoint before diagnosing batch voting. Otherwise the batch vote is intentionally skipped. If a wrapper hides adaln_proj, retain rank-consistent per-layer voting or enumerate physical layers for discovery only. Keep execution wrapped. Check skipped layers for stale votes across lossless → high → lossless on one full-request service.",
       "when": {},
       "evidence_refs": [
         "caller",
@@ -124,7 +121,7 @@
       "review": {
         "state": "active",
         "evidence": "source",
-        "checked_through": "2026-12-29T05:24:19Z",
+        "checked_through": "2026-12-29T08:23:24Z",
         "reason": "The lookup runs during argument evaluation in the proposal. The physical iterator is an inspection alternative, not a replacement execution loop.",
         "revisit_when": [
           "Recheck when the wrapper, quality policy, projection iterator or voting lifetime changes."
@@ -135,7 +132,7 @@
   "recommendations": [
     {
       "id": "check",
-      "text": "First confirm the pinned lookup is present, TP exceeds one and an active cache wrapper hides physical projections. If so, inspect physical layers for discovery only or retain rank-consistent per-layer voting. Do not bypass wrapped execution.",
+      "text": "Confirm the proposal's lookup runs with TP > 1, an AdaLN cache with max_bytes > 0 and not online_checkpoint. If the wrapper hides the projection, inspect physical layers for discovery only or retain rank-consistent per-layer voting. Do not bypass wrapped execution.",
       "requires": [
         {
           "ref": "package:vllm_omni.common.diffusion.minimax_h3_adaln_wrapper_discovery",
@@ -149,7 +146,7 @@
       "review": {
         "state": "active",
         "evidence": "source",
-        "checked_through": "2026-12-29T05:24:19Z",
+        "checked_through": "2026-12-29T08:23:24Z",
         "reason": "The lookup runs during argument evaluation in the proposal. The physical iterator is an inspection alternative, not a replacement execution loop.",
         "revisit_when": [
           "Recheck when the wrapper, quality policy, projection iterator or voting lifetime changes."

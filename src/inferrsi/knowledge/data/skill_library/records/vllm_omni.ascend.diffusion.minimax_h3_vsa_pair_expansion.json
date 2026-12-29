@@ -14,12 +14,10 @@
     "kv128",
     "sparse_attention",
     "gate_compress",
-    "稀疏注意力",
-    "填充",
-    "有效键",
-    "相邻键块",
-    "可见范围",
-    "选区扩张"
+    "padding",
+    "valid_keys",
+    "adjacent_tiles",
+    "mask_expansion"
   ],
   "summary": "OR-folding adjacent KV64 tiles to KV128 can include valid keys on the unselected partner. For valid lengths (64, 17) and selection (1, 0), the original mask admits 64 keys. Removing 47 padded positions from the paired tile still admits 81 keys. The 17 additional valid keys are a mask change, not a padding error.",
   "status": "imported",

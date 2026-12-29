@@ -13,12 +13,9 @@
     "all_gather",
     "all_to_all",
     "traffic_model",
-    "投影前交换",
-    "隐藏状态",
-    "序列并行",
-    "激活传输",
-    "通信量",
-    "带宽",
+    "hidden_states",
+    "sequence_parallelism",
+    "activation_traffic",
     "bandwidth"
   ],
   "summary": "For P ranks with R rows per rank, hidden width H, combined QKV width W and b bytes per element, non-self forward payload per rank is R·W·b·(P−1)/P for QKV All-to-All versus R·H·b·(P−1) for hidden AllGather. Under TP1 and strict sequence sharding the equal-width ratio is P·H/W. This is neither latency nor measured wire traffic.",
@@ -104,7 +101,7 @@
       "id": "diagnose",
       "kind": "diagnostic_method",
       "use": "procedure",
-      "description": "Compute P·H/W from actual weight and head shapes. At H=5376 and W=21504 this is 0.5, 1 and 2 for P=2,4,8. Below one, test gathering inputs while projecting local tokens, wait before remote reads, preserve Q/K/V head order and inverse exchange. At or above one require an independently measured overlap mechanism before prioritizing.",
+      "description": "Use P·H/W only for TP1, strict Ulysses with uniform sequence sharding and equal bytes per element on both paths. P is the group size, H the hidden width and W the total Q+K+V width for the same rows. Otherwise recompute each rank's non-self forward payload from the actual shards, dtypes and scales. For H=5376 and W=21504 the ratios are 0.5, 1 and 2 at P=2, 4 and 8. Below one, test overlapping the gather with local projection; wait before reading remote rows. At or above one, require separate evidence of overlap before prioritizing.",
       "when": {},
       "evidence_refs": [
         "baseline",
@@ -117,7 +114,7 @@
       "review": {
         "state": "active",
         "evidence": "source",
-        "checked_through": "2026-12-29T05:24:19Z",
+        "checked_through": "2026-12-29T08:23:24Z",
         "reason": "The ordinary path exchanges projected rows; the quantized implementation gathers inputs and scales. The formula compares equal-width alternatives only.",
         "revisit_when": [
           "Re-evaluate after changing sharding, QKV width, transport dtype or the baseline collective."
@@ -128,7 +125,7 @@
   "recommendations": [
     {
       "id": "check",
-      "text": "Check TP1, strict sequence sharding and matching element widths before using P·H/W to prioritize an experiment. Recompute from actual shapes and dtypes otherwise. Validate overlap and rank-local head order independently of bytes.",
+      "text": "Compare hidden AllGather to QKV All-to-All using P·H/W (group size × hidden width / total Q+K+V width) only for TP1, strict uniform sequence sharding and equal element widths. Otherwise recompute the payload from actual shard shapes, dtypes and scales. Verify overlap, head order and the inverse exchange separately.",
       "requires": [
         {
           "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_pre_qkv_traffic",
@@ -142,7 +139,7 @@
       "review": {
         "state": "active",
         "evidence": "source",
-        "checked_through": "2026-12-29T05:24:19Z",
+        "checked_through": "2026-12-29T08:23:24Z",
         "reason": "The ordinary path exchanges projected rows; the quantized implementation gathers inputs and scales. The formula compares equal-width alternatives only.",
         "revisit_when": [
           "Re-evaluate after changing sharding, QKV width, transport dtype or the baseline collective."
