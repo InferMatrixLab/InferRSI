@@ -2787,10 +2787,12 @@ def test_runtime_identity_parses_only_changed_sources(tmp_path, monkeypatch):
     monkeypatch.setattr(_runtime, "files", lambda _: tmp_path)
     first = session_runtime_identity()
     parsed = _runtime._module_imports.cache_info().misses
-    spellings = _runtime._candidate_parts.cache_info().misses
+    spellings = _runtime._candidate_parts.cache_info()
     assert session_runtime_identity() == first
     assert _runtime._module_imports.cache_info().misses == parsed
-    assert _runtime._candidate_parts.cache_info().misses == spellings
+    repeated = _runtime._candidate_parts.cache_info()
+    assert repeated.hits > spellings.hits
+    assert repeated.misses == spellings.misses
     path = tmp_path / "harness/records/evidence.py"
     path.write_bytes(path.read_bytes() + b"\n# Changed after the first identity.\n")
     changed = session_runtime_identity()
