@@ -32,6 +32,11 @@ from .final_evidence import check_final_receipt, require
 from .settlement import collect_settlement, multistage_candidates
 
 
+def _available(status):
+    return (status["state"] == "active" and not status["pending"]
+            and status["remaining_search_seconds"] > 0)
+
+
 class PairedSearch:
     """The host supplies the same typed Manager runner as the single-slot rehearsal."""
 
@@ -58,9 +63,13 @@ class PairedSearch:
                 require(root_id(self.sessions[slot]) == record["slots"][slot], "wrong_session")
             yield record, save
 
-    def start(self, *, devices, calibration=None, measure=None):
+    def start(self, *, devices, calibration=None, measure=None, lease_dir=None):
         """Bind both native histories before dispatch. Reopening cannot change the plan."""
         with self._operation(start=True) as (record, save):
+            if lease_dir is not None and "lease_dir" not in record:
+                record["lease_dir"] = str(lease_dir.resolve())
+                if "plan" in record:
+                    save(record)
             if "plan" not in record:
                 domains = {}
                 exact = {}
@@ -80,7 +89,8 @@ class PairedSearch:
                         exact[slot] = plan["round_limit"]
                 plan = freeze(self.sessions, domains, devices, calibration, measure=measure)
                 record.update(plan=plan, comparison=fields(plan, "status", "fallback", "reason"),
-                              exact=exact, devices=devices)
+                              exact=exact, devices=devices,
+                              sessions={s: str(root) for s, root in self.sessions.items()})
                 save(record)
             if record["phase"] == "binding":
                 for slot, session in self.sessions.items():
@@ -134,6 +144,19 @@ class PairedSearch:
         require(status["session"] == str(root), "wrong_session")
         return status
 
+    def round_slots(self, record):
+        """Order new rounds by native usage, breaking ties in the frozen slot order."""
+        order = record["plan"]["order"]
+        if record["comparison"]["status"] == "INCONCLUSIVE":
+            yield from order
+            return
+        rounds = {}
+        for slot in order:
+            status = self._status(slot)
+            if _available(status) and status["completed_rounds"] < status["round_limit"]:
+                rounds[slot] = status["allocated_rounds"]
+        yield from sorted(rounds, key=rounds.__getitem__)
+
     def _bind(self, record, job, status):
         row = status["pending"] or status["latest_observation"]
         require(row and row["kind"] == "round" and row["hypothesis"] == job["hypothesis"]
@@ -172,8 +195,7 @@ class PairedSearch:
                 status = self._status(slot)
             except (OSError, ValueError):
                 continue
-            if (status["state"] == "active" and not status["pending"]
-                    and status["remaining_search_seconds"] > 0):
+            if _available(status):
                 yield slot
 
     def _fallback_slot(self, record, acquire=None):
@@ -192,6 +214,7 @@ class PairedSearch:
         """Reserve before calling the session. Lost replies are resolved from its history."""
         with self._operation() as (record, save):
             jobs = record["operations"]
+            require(record["phase"] == "open" or operation_id in jobs, "search_closed")
             single = record["comparison"]["status"] == "INCONCLUSIVE"
             if single and acquire:
                 slot = (jobs[operation_id]["slot_id"] if operation_id in jobs
@@ -205,7 +228,6 @@ class PairedSearch:
                 job = jobs[operation_id]
                 require(fields(job, *identity) == identity, "conflicting_operation")
                 return self._bound(record, save, job)
-            require(record["phase"] == "open", "search_closed")
             if single:
                 require(acquire or self._fallback_slot(record) == slot, "single_slot_fallback")
                 record["comparison"]["fallback"] = slot
@@ -263,6 +285,7 @@ class PairedSearch:
             if "verdict" not in job:
                 self._wait(job)
                 save(record)
+            return record
 
     def _wait(self, job):
         slot = job["slot_id"]
@@ -276,8 +299,10 @@ class PairedSearch:
         if job["revision"] is None:
             job["revision"] = result["observation"]["revision"]
         job["verdict"] = result["verdict"]
-        if (job["verdict"] == "FAIL"
-                and not result["observation"]["execution"].get("measurements")):
+        measurements = result["observation"]["execution"].get("measurements")
+        if measurements:
+            job["values"] = measurements["values"]
+        elif job["verdict"] == "FAIL":
             job.pop("snapshot_id", None)
 
     def _select(self, record):

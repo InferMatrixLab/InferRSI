@@ -95,7 +95,9 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Contribute a verified project optimization to GitHub | CLI `upstream review --session` / `upstream publish --session` | Local preview / explicitly approved GitHub write | Reuses a saved review to open a draft PR from the host account's fork. See [result delivery](result-delivery.md#contribute-a-verified-project-optimization-upstream) |
 | Run an evaluation with a per-attempt service instance | CLI `session start project --evaluation-config <json>`, then `baseline/round/profile/status/recover/final` | Experiment-executing / local records | The evaluation config contains the explicit reference guard and service commands. `refresh-references --drift` resets stale references after verified cleanup. See the [service instance protocol](service-reuse-campaigns.md) |
 | Screen an ordered batch of committed service candidates | CLI `session screen-candidates` or Python `ScreenServiceCandidates` | Experiment-executing / diagnostic records | Run independent attempts or use one Executor-owned parent service with an enrolled Box profile. See [managed candidate search](service-reuse-campaigns.md#managed-candidate-search) |
-| Replay a two-slot CPU fixture | CLI [`stream-pool`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
+| Evaluate candidates across two local sessions | CLI [`stream-pool search`](#search-across-two-local-sessions) | Experiment-executing / local records | Binds the sessions, runs multistage rounds and maintains one winner. Use `--finish` to close the search and request Final |
+| Inspect a paired search | CLI [`stream-pool status`](#search-across-two-local-sessions) | JSON on stdout | Reads the latest pool record without acquiring devices or advancing the search |
+| Replay a two-slot CPU fixture | CLI [`stream-pool --fixture`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
 | Inspect settled service attempts | CLI [`stream-pool collect`](#collect-settled-service-records) | JSON on stdout | Quiescent single-stage service roots only. No locks, recovery, execution or promotion |
 | Inspect an offline archive | CLI [`stream-pool archive`](#replay-an-offline-archive) | JSON on stdout | Historical index or synthetic MAP-Elites replay. No session access or dispatch |
 | Check a scheduler change on CPU | [Host replay example](../../trace/stream_pool_cpu/README.md) | Temporary isolated package trees and JSON on stdout | Explicit Linux CPU task with synthetic feedback. No device, service submission or promotion |
@@ -792,6 +794,53 @@ for the retired Apps imports and their canonical storage paths.
 `handoff.candidate_provider` implement execution/evidence binding, context
 delivery and generation handoff. The API still exports the one canonical
 `CandidateProvider`; `EvaluationPort` remains defined in `apps.api`.
+
+### Search across two local sessions
+
+Prepare two independent [service sessions](service-reuse-campaigns.md) on the same
+host with `session start project --multistage`, `session baseline` and
+`session diagnose`. Before either session spends a round, bind them to a
+dedicated pool. Use separate device groups (comma-separated IDs per slot),
+the host's shared lease directory and the task's calibration limits for each
+ranking metric. The [CPU walkthrough](../../trace/stream_pool_cpu/paired-search.md)
+includes runnable tests with synthetic inputs.
+
+```sh
+export INFERRSI_POOL_ROOT="$pool"
+inferrsi stream-pool search \
+  --slot A "$session_a" "$devices_a" --slot B "$session_b" "$devices_b" \
+  --lease-dir "$leases" --calibration-limit "$metric" "$bias" "$interference"
+
+inferrsi stream-pool search \
+  --candidate "$first" --hypothesis "Reduce copies" \
+  --candidate "$second" --hypothesis "Fuse adjacent operations"
+inferrsi stream-pool status
+inferrsi stream-pool search --candidate "$third" --hypothesis "Reuse buffers"
+inferrsi stream-pool search --finish
+```
+
+The first call can include candidates. Later calls reuse the bound sessions,
+device groups, lease directory and frozen calibration. An explicit `--pool-root`
+overrides the environment for one call. Without `--lease-dir`, initialization
+uses `INFERRSI_BOX_LEASE_DIR`. Pool-managed devices use that same directory
+when it is set. Native cold and Box services retain their own lease rules.
+Repeated resource declarations must match the existing bindings.
+
+Each `--candidate` starts a group. Follow it with `--hypothesis` and applicable
+`session round` options such as `--strategy` or `--knowledge-ref`. Paths are
+relative to the caller's working directory. A single candidate starts immediately.
+The pool assigns new rounds to the less-used active session with budget left,
+breaking ties in the declared order. It waits for each batch to settle
+before dispatching the next. If calibration cannot establish a common
+comparison, the pool reports the reason and continues serially on one usable slot.
+
+Use `status` to inspect `operations`, keyed by operation ID, and the latest
+settled `best`. After a lost reply, repeat the candidate group with its
+`--operation-id` to recover the original attempt. Use `--retry-of ATTEMPT_ID`
+for an explicit native retry. Ordinary submissions leave the search open and
+release resources after cleanup. Pass `--finish` separately or with the last
+submission. After draining, the winning session runs one independent Final.
+With no eligible candidate, `final.status` is `skipped`.
 
 ### Replay a two-slot CPU fixture
 

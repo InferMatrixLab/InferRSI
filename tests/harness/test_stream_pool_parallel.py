@@ -105,8 +105,12 @@ def test_parallel_lost_admission_and_final_recover_original_attempts(pair):
     with pytest.raises(TimeoutError, match="Lost final"):
         run_search(search, [batch], devices=DEVICES, lease=lease, calibration=calibration(sessions))
     reopened = PairedSearch(pool, sessions, run=lose)
+
+    def remaining():
+        yield pytest.fail("A closed search must not request another batch")
+
     with lease.acquire("cpu-a"):
-        closed = run_search(reopened, [batch], devices=DEVICES, lease=lease)
+        closed = run_search(reopened, remaining(), devices=DEVICES, lease=lease)
     assert calls == ["round", "final"]
     assert closed["final"]["status"] == "settled"
     assert closed["final"]["source_attempt_id"] == closed["operations"]["A-1"]["attempt_id"]
@@ -210,6 +214,41 @@ def driver(pair):
 
 def journal(search):
     return json.loads((search.pool / "control/operation.json").read_text())
+
+
+def test_finish_closes_the_last_candidate_batch_in_one_settlement(driver, monkeypatch):
+    search, options = driver
+    settle = search.settle
+    calls = []
+
+    def observe(*, end_search):
+        calls.append(end_search)
+        return settle(end_search=end_search)
+
+    monkeypatch.setattr(search, "settle", observe)
+    closed = run_search(search, candidates=[request_for(search, "A", 1, 75)],
+                        calibration=calibration(search.sessions), **options)
+    assert calls == [True]
+    assert closed["final"]["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("pair", ["retry"], indirect=True)
+def test_new_round_uses_other_slot_while_retry_stays_bound(driver):
+    search, options = driver
+    first = request_for(search, "A", 1, 72)
+    opened = run_search(search, candidates=[first, request_for(search, "B", 2, 80)],
+                        calibration=calibration(search.sessions), end_search=False, **options)
+    failed = opened["operations"]["A-1"]
+    assert failed["verdict"] == "INCONCLUSIVE"
+    current = run_search(search, candidates=[request_for(search, "B", 3, 70)],
+                         end_search=False, **options)
+    assert current["operations"]["B-3"]["slot_id"] == "B"
+    retry = dict(first, operation_id="retry", retry_of=failed["attempt_id"],
+                 repair_reason="Recovered missing metric")
+    closed = run_search(search, candidates=[retry], **options)
+    job = closed["operations"]["retry"]
+    assert job["slot_id"] == "A" and job["round_number"] == 1 and job["verdict"] == "PASS"
+    assert closed["final"]["source_attempt_id"] == current["operations"]["B-3"]["attempt_id"]
 
 
 @pytest.mark.parametrize("failure", ["busy", "interrupted"])

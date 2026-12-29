@@ -5,6 +5,7 @@ import math
 import os
 import shutil
 import statistics
+import subprocess
 import time
 
 import pytest
@@ -47,6 +48,27 @@ def pair(tmp_path, capsys, monkeypatch, request):
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
     first = _make_service_campaign(tmp_path, capsys, "A", multistage=True)
+    mode = getattr(request, "param", None)
+    asymmetric = mode in ("policy_exact", "policy_up_to")
+    if asymmetric:
+        first["start"].extend(["--round-mode", mode.removeprefix("policy_")])
+        mode = "policy"
+    if mode == "policy":
+        repo = first["repo"]
+        (repo / "scheduler").mkdir()
+        shutil.copyfile(repo / "models/layer.py", repo / "scheduler/policy.py")
+        (repo / "engine.py").write_text("from scheduler.policy import CONFIG\n")
+        subprocess.run(["git", "add", "engine.py", "scheduler"], cwd=repo, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "commit.gpgsign=false",
+                        "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Add policy"],
+                       cwd=repo, check=True)
+        first["start"].extend(["--include", "scheduler"])
+        script = repo.parent / "protocol/protocol.py"
+        script.write_text(script.read_text().replace(
+            "def write(path, data):",
+            "def write(path, data):\n"
+            "    if phase == 'quality': data['screening_checks'] = {'L0_offline_sim': True}",
+        ))
     manifest = _make_manifest(tmp_path)
     manifest.with_name("inputs.json").write_text(json.dumps({
         "model": "qwen2", "schema_version": 1, "graph_required": False,
@@ -61,8 +83,11 @@ def pair(tmp_path, capsys, monkeypatch, request):
 
     second = {**first, "root": tmp_path / "B/campaign", "repo": tmp_path / "B/repo",
               "config": tmp_path / "B/evaluation.json", "start": list(map(other, first["start"]))}
-    mode = getattr(request, "param", None)
-    if mode == "parallel":
+    if asymmetric:
+        for campaign, limit in ((first, "1"), (second, "3")):
+            start = campaign["start"]
+            start[start.index("--rounds") + 1] = limit
+    if mode in ("parallel", "policy"):
         monkeypatch.setenv("INFERRSI_TEST_PAIR", str(tmp_path))
     if mode == "cold":
         monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))

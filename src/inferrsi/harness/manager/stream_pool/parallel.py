@@ -1,5 +1,7 @@
 """Run one fixed pair of service sessions through calibration, rounds and Final."""
 
+import uuid
+from collections import deque
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
@@ -74,9 +76,28 @@ def _allocation(session, group, lease, owner):
             locks.close()
 
 
-def run_search(search: PairedSearch, batches, *, devices, lease: DeviceLease,
-               limits=None, calibration=None):
-    """Run ordered batches of slot -> submit arguments; only exhaustion requests Final."""
+def schedule(candidates: deque, slots, operations):
+    """Take one batch, keeping replays and retries on their original slot."""
+    batch = {}
+    while candidates:
+        options = candidates[0]
+        key = options.get("operation_id")
+        slot = operations.get(key, {}).get("slot_id")
+        if slot is None and options.get("retry_of"):
+            slot = next((job["slot_id"] for job in operations.values()
+                         if job.get("attempt_id") == options["retry_of"]), None)
+        if slot is None:
+            slot = next((s for s in slots if s not in batch), None)
+        if slot is None or slot in batch or any(r["operation_id"] == key for r in batch.values()):
+            break
+        batch[slot] = {**candidates.popleft(), "operation_id": key or uuid.uuid4().hex}
+    require(batch, "Round budget exhausted or no active session")
+    return batch
+
+
+def run_search(search: PairedSearch, batches=(), *, devices, lease: DeviceLease,
+               limits=None, calibration=None, end_search=True, candidates=()):
+    """Run explicit batches or pair submitted candidates after recovering native attempts."""
     for root in search.sessions.values():
         recover_service_control(root, lease)
     groups = {slot: device_group(value) for slot, value in devices.items()}
@@ -84,7 +105,8 @@ def run_search(search: PairedSearch, batches, *, devices, lease: DeviceLease,
     if calibration is None and limits is not None:
         calibration = {"devices": devices, "baselines": search.sessions, "limits": limits}
         measure = partial(_measure, search.sessions, groups, lease)
-    record = search.start(devices=devices, calibration=calibration, measure=measure)
+    record = search.start(devices=devices, calibration=calibration, measure=measure,
+                          lease_dir=lease.directory)
     original = record.get("devices", record["plan"].get("devices", devices))
     for slot in {job["slot_id"] for job in record["operations"].values()}:
         groups[slot] = device_group(original.get(slot))
@@ -109,10 +131,11 @@ def run_search(search: PairedSearch, batches, *, devices, lease: DeviceLease,
         return options["operation_id"], job
 
     def complete(key, slot, future):
+        nonlocal record
         future.result()
         if slot in boxes:
             _release(search.sessions[slot])
-        search.record_result(key)
+        record = search.record_result(key)
 
     def batch(jobs):
         with ExitStack() as pending:
@@ -122,27 +145,46 @@ def run_search(search: PairedSearch, batches, *, devices, lease: DeviceLease,
                     future = workers.submit(search.resume_round, job, acquire(slot))
                     pending.callback(complete, key, slot, future)
 
+    def submissions():
+        if record["phase"] == "open":
+            for index, requests in enumerate(batches, 1):
+                last = isinstance(batches, Sequence) and index == len(batches)
+                yield requests, last and not candidates
+        if not candidates:
+            return
+        # Validate old receipts without letting them split an unfinished batch.
+        pending = deque()
+        settled = set(record.get("settled_operations", ()))
+        for options in candidates:
+            key = options.get("operation_id")
+            if key in settled or record["phase"] != "open":
+                require(key in record["operations"], "search_closed")
+                search.submit(record["operations"][key]["slot_id"], **options)
+            else:
+                pending.append(options)
+        while pending:
+            requests = schedule(pending, search.round_slots(record), record["operations"])
+            yield requests, not pending
+
     with ExitStack() as resources, ThreadPoolExecutor(max_workers=2) as workers:
         for slot, owner in owners.items():
             if any(lease.protected_by(device, owner) for device in groups.get(slot, ())):
                 acquire(slot)
         batch(search.outstanding(record))
-        if record["phase"] == "open":
-            for index, requests in enumerate(batches, 1):
-                jobs = (submit(slot, options) for slot, options in requests.items())
-                if record["comparison"]["status"] == "INCONCLUSIVE":
-                    for job in jobs:
-                        batch([job])
-                else:
-                    batch(jobs)
-                if all(r["operation_id"] in record.get("settled_operations", ())
-                       for r in requests.values()):
-                    continue
-                last = isinstance(batches, Sequence) and index == len(batches)
-                record = search.settle(end_search=last)
-        if record["phase"] != "closed":
-            record = search.settle(end_search=True)
-        if record["best"]:
+        for requests, last in submissions():
+            jobs = (submit(slot, options) for slot, options in requests.items())
+            if record["comparison"]["status"] == "INCONCLUSIVE":
+                for job in jobs:
+                    batch([job])
+            else:
+                batch(jobs)
+            if all(r["operation_id"] in record.get("settled_operations", ())
+                   for r in requests.values()):
+                continue
+            record = search.settle(end_search=end_search and last)
+        if record["phase"] == "draining" or (end_search and record["phase"] == "open"):
+            record = search.settle(end_search=end_search)
+        if record["phase"] == "closed" and record["best"]:
             winner = record["best"]["slot_id"]
             for slot, stack in held.items():
                 if slot != winner:
