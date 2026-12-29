@@ -413,6 +413,8 @@ def _evaluate_arm(
             ranking_policy=policy,
             backend=backend,
         )
+        if unreadable:
+            raise ValueError(f"Indexer case {cid} lost a ranked hit during preview")
         hits = [item for item in found["items"] if "revision" in item]
         packed = reader.pack_find_hits(
             hits,
@@ -421,6 +423,9 @@ def _evaluate_arm(
             context_bytes=case["context_bytes"],
             ranking_policy=policy,
         )
+        # A missing hit can hide a forbidden result. Context budget cuts are scored below.
+        if packed.get("omissions"):
+            raise ValueError(f"Indexer case {cid} lost a ranked hit during packing")
         relevant_ids = case["relevant_ids"]
         delivered_ids: list[str] = []
         complete_relevant_ids: list[str] = []
