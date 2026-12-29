@@ -352,6 +352,43 @@ def _check_comparison_reads(invoke, generation: str | None) -> None:
         raise ValueError("Plugin did not deliver the comparison playbook and criteria")
 
 
+def _check_dsh_runtime(project: Path, read, manifest: dict) -> None:
+    metadata = json.loads(read("package/package.json"))
+    remote = metadata.get("inferrsiRemoteRuntime") if isinstance(metadata, dict) else None
+    archive = read("package/remote-runtime.zip")
+    digest = hashlib.sha256(archive).hexdigest()
+    if not isinstance(remote, dict) or remote.get("sha256") != digest:
+        raise ValueError("DSH remote-runtime.zip checksum mismatch in package.json")
+    source = project / "src"
+    files = manifest.get("files")
+    if not isinstance(files, dict) or not files:
+        raise ValueError("Missing DSH runtime file checksums")
+    marker = "inferrsi/_entry_protocol.txt"
+    package = json.loads((project / "plugins/inferrsi-dsh/package.json").read_bytes())
+    protocol = package["inferrsiRemoteRuntime"]["entryProtocol"]
+    with zipfile.ZipFile(io.BytesIO(archive)) as runtime:
+        if sorted(runtime.namelist()) != sorted([*files, marker, "manifest.json"]):
+            raise ValueError("Unexpected or missing DSH remote-runtime.zip members")
+        if remote.get("entryProtocol") != protocol or runtime.read(marker) != protocol.encode():
+            raise ValueError("DSH remote-runtime.zip entry protocol differs from the checkout")
+        if json.loads(runtime.read("manifest.json")) != manifest:
+            raise ValueError("DSH remote-runtime.zip manifest differs from the local runtime")
+        checked = set()
+        for path in (source / "inferrsi").rglob("*"):
+            name = path.relative_to(source).as_posix()
+            if name not in files and path.suffix != ".py":
+                continue
+            if path.is_symlink() or not path.is_file() or name not in files:
+                raise ValueError("DSH remote-runtime.zip differs from the build checkout")
+            data = path.read_bytes()
+            if (hashlib.sha256(data).hexdigest() != files[name]
+                    or runtime.read(name) != data):
+                raise ValueError(f"DSH remote-runtime.zip differs from the checkout: {name}")
+            checked.add(name)
+        if checked != set(files):
+            raise ValueError("DSH remote-runtime.zip contains files absent from the checkout")
+
+
 def _check_feedback(read, names, host: str) -> None:
     """Verify the feedback entry points and the exact helper set used by the launcher."""
     project = Path(__file__).resolve().parents[2]
@@ -395,19 +432,10 @@ def _check_feedback(read, names, host: str) -> None:
                 source = project / "plugins/inferrsi-dsh" / name
                 if read(f"package/{name}") != source.read_bytes():
                     raise ValueError(f"DSH {name} differs from the release source")
-            metadata = json.loads(read("package/package.json"))
-            remote = metadata.get("inferrsiRemoteRuntime") if isinstance(metadata, dict) else None
-            archive = read("package/remote-runtime.zip")
-            digest = hashlib.sha256(archive).hexdigest()
-            if not isinstance(remote, dict) or remote.get("sha256") != digest:
-                raise ValueError("DSH remote-runtime.zip checksum mismatch in package.json")
             try:
-                with zipfile.ZipFile(io.BytesIO(archive)) as runtime:
-                    protocol = runtime.read("inferrsi/_entry_protocol.txt").decode("utf-8")
-            except (zipfile.BadZipFile, KeyError) as error:
+                _check_dsh_runtime(project, read, manifest)
+            except zipfile.BadZipFile as error:
                 raise ValueError("Invalid DSH remote-runtime.zip") from error
-            if not protocol or protocol != remote.get("entryProtocol"):
-                raise ValueError("DSH remote-runtime.zip protocol mismatch in package.json")
     except KeyError as error:
         raise ValueError(f"Missing feedback package member: {error}") from error
 

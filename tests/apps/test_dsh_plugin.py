@@ -74,41 +74,31 @@ def test_installed_feedback_previews_then_reviews_one_record(tmp_path, dsh_archi
     "index.js", "remote-host.cjs", "remote.cjs", "remote-runtime.zip", "package.json",
 ])
 @pytest.mark.parametrize("damage", ["missing", "stale"])
-def test_dsh_rejects_incomplete_feedback_package(tmp_path, dsh_archive, name, damage):
-    broken = tmp_path / "broken.tgz"
-    with tarfile.open(dsh_archive) as source, tarfile.open(broken, "w:gz") as dest:
-        for member in source:
-            if member.name == f"package/{name}":
-                if damage == "missing":
-                    continue
-                stale = b"previous release"
-                if name == "package.json":
-                    with source.extractfile(member) as data:
-                        metadata = json.load(data)
-                    metadata["inferrsiRemoteRuntime"]["sha256"] = "0" * 64
-                    stale = json.dumps(metadata).encode()
-                member.size = len(stale)
-                dest.addfile(member, io.BytesIO(stale))
-            else:
-                with source.extractfile(member) as data:
-                    dest.addfile(member, data)
-    with pytest.raises(ValueError) as error:
-        check_manual_feedback(broken, "dsh")
-    assert name.removeprefix("assets/") in str(error.value)
+def test_dsh_rejects_incomplete_feedback_package(tmp_path, dsh_files, name, damage):
+    path = f"package/{name}"
+    if damage == "missing":
+        del dsh_files[path]
+    elif name == "package.json":
+        metadata = json.loads(dsh_files[path])
+        metadata["inferrsiRemoteRuntime"]["sha256"] = "0" * 64
+        dsh_files[path] = json.dumps(metadata).encode()
+    else:
+        dsh_files[path] = b"previous release"
+    assert name.removeprefix("assets/") in _rejection(tmp_path, dsh_files)
 
 
-@pytest.mark.parametrize(("damage", "name"), HELPER_CASES)
-def test_dsh_rejects_damaged_feedback_helper(tmp_path, dsh_archive, damage, name):
-    broken = tmp_path / "broken-helper.tgz"
+@pytest.fixture
+def dsh_files(dsh_archive):
     files = {}
     with tarfile.open(dsh_archive) as source:
         for member in source:
             with source.extractfile(member) as data:
                 files[member.name] = data.read()
-    message = damage_feedback_helper(
-        files, "package/assets/inferrsi-feedback/scripts", "package/runtime/manifest.json",
-        damage, name,
-    )
+    return files
+
+
+def _rejection(tmp_path, files):
+    broken = tmp_path / "broken.tgz"
     with tarfile.open(broken, "w:gz", compresslevel=1) as dest:
         for path, data in files.items():
             member = tarfile.TarInfo(path)
@@ -116,7 +106,33 @@ def test_dsh_rejects_damaged_feedback_helper(tmp_path, dsh_archive, damage, name
             dest.addfile(member, io.BytesIO(data))
     with pytest.raises(ValueError) as error:
         check_manual_feedback(broken, "dsh")
-    assert str(error.value) == message
+    return str(error.value)
+
+
+def test_dsh_rejects_stale_remote_code_even_with_updated_digest(tmp_path, dsh_files):
+    runtime = "package/remote-runtime.zip"
+    metadata = "package/package.json"
+    changed = "inferrsi/apps/cli/arguments.py"
+    payload = io.BytesIO()
+    with (zipfile.ZipFile(io.BytesIO(dsh_files[runtime])) as original,
+          zipfile.ZipFile(payload, "w", zipfile.ZIP_DEFLATED) as replacement):
+        for name in original.namelist():
+            data = b"previous release" if name == changed else original.read(name)
+            replacement.writestr(name, data)
+    dsh_files[runtime] = payload.getvalue()
+    package = json.loads(dsh_files[metadata])
+    package["inferrsiRemoteRuntime"]["sha256"] = hashlib.sha256(dsh_files[runtime]).hexdigest()
+    dsh_files[metadata] = json.dumps(package).encode()
+    assert changed in _rejection(tmp_path, dsh_files)
+
+
+@pytest.mark.parametrize(("damage", "name"), HELPER_CASES)
+def test_dsh_rejects_damaged_feedback_helper(tmp_path, dsh_files, damage, name):
+    message = damage_feedback_helper(
+        dsh_files, "package/assets/inferrsi-feedback/scripts", "package/runtime/manifest.json",
+        damage, name,
+    )
+    assert _rejection(tmp_path, dsh_files) == message
 
 
 def test_manual_bundle_runs_from_an_external_workspace(tmp_path, project, dsh_archive):  # noqa: F811
