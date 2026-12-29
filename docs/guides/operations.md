@@ -367,8 +367,11 @@ It never fetches, checks out, modifies the index/worktree, launches a candidate 
 It disables replacement objects, lazy fetching, optional locks, global/system Git configuration,
 external diffs, text conversion and filesystem-monitor hooks. Missing local objects fail closed.
 Diff stats use each commit's pinned attributes, Myers diff and no indent heuristic, not dirty
-worktree attributes. Local `info/attributes` overrides are rejected rather than silently
-changing historical stats; no attributes file is edited or removed by this operation.
+worktree attributes. Local `info/attributes` overrides and `diff.<driver>.binary` or
+`core.bigFileThreshold` settings are rejected rather than silently changing historical stats.
+The configuration check reads only key names and follows includes and worktree configuration;
+these settings are rejected even if unused or equal to a default. No attributes or configuration
+file is edited or removed by this operation.
 
 ```sh
 inferrsi research history --repo <repo-dir> --revision HEAD \

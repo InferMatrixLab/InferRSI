@@ -268,6 +268,11 @@ def research_history(repo: str | Path, *, revision: str = "HEAD", query: str | N
                                      "info/attributes")).strip())
     if attributes.exists() or attributes.is_symlink():
         raise ValueError("Local info/attributes overrides prevent deterministic history stats")
+    settings = git("config", "--includes", "--null", "--name-only", "--list").lower().split(b"\0")
+    if any(name == b"core.bigfilethreshold"
+           or (name.startswith(b"diff.") and name.endswith(b".binary")) for name in settings):
+        raise ValueError("Local diff configuration prevents deterministic history stats "
+                         "(diff.<driver>.binary or core.bigFileThreshold)")
     destination = None
     if output is not None:
         if not isinstance(output, (str, Path)) or not str(output).strip():

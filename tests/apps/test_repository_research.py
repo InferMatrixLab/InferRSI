@@ -421,6 +421,52 @@ def test_worktree_attributes_do_not_change_pinned_stats(repo):
         research_history(repo, query="cache")
 
 
+@pytest.mark.parametrize("binary", ["false", "true"])
+@pytest.mark.parametrize("source", ["local", "include", "worktree"])
+def test_local_diff_driver_config_is_rejected(repo, tmp_path, capsys, binary, source):
+    commit(repo, ".gitattributes", "*.txt diff=custom\n", "Define custom diff attributes")
+    sha = commit(repo, "a.txt", "cache\n", "cache driver example")
+    baseline = research_history(repo, revision=sha, query="cache", max_commits=1)
+    assert baseline["items"][0]["stats"]["insertions"] == 1
+    assert baseline["items"][0]["stats"]["binary_files"] == 0
+    included = tmp_path / "driver.gitconfig"
+    if source == "include":
+        included.write_text(f'[diff "custom"]\n    binary = {binary}\n')
+        git(repo, "config", "--local", "include.path", included.as_posix())
+    else:
+        if source == "worktree":
+            git(repo, "config", "--local", "extensions.worktreeConfig", "true")
+        git(repo, "config", "--" + source, "diff.custom.binary", binary)
+    configs = [repo / ".git/config", repo / ".git/config.worktree", included]
+    before = {path: path.read_bytes() for path in configs if path.is_file()}
+    output = tmp_path / "not-created.json"
+    with pytest.raises(ValueError, match="Local diff configuration"):
+        research_history(repo, revision=sha, query="cache", max_commits=1, output=output)
+    with pytest.raises(SystemExit) as error:
+        main(["research", "history", "--repo", str(repo), "--revision", sha,
+              "--query", "cache", "--output", str(output)])
+    assert error.value.code == 2
+    capture = capsys.readouterr()
+    assert not capture.out
+    assert "Local diff configuration" in capture.err
+    assert not output.exists()
+    assert git(repo, "rev-parse", "HEAD") == sha
+    assert all(path.read_bytes() == raw for path, raw in before.items())
+
+
+@pytest.mark.parametrize("threshold", ["0", "1g"])
+def test_local_big_file_threshold_is_rejected(repo, tmp_path, threshold):
+    baseline = research_history(repo, query="cache")
+    assert baseline["items"][0]["stats"]["binary_files"] == 0
+    git(repo, "config", "--local", "core.bigFileThreshold", threshold)
+    config = (repo / ".git/config").read_bytes()
+    output = tmp_path / "not-created.json"
+    with pytest.raises(ValueError, match="Local diff configuration"):
+        research_history(repo, query="cache", output=output)
+    assert not output.exists()
+    assert (repo / ".git/config").read_bytes() == config
+
+
 def test_rank_ties_at_equal_timestamps_break_by_sha(repo):
     sha1 = commit(repo, "one.txt", "cache", "cache identical")
     sha2 = commit(repo, "two.txt", "cache", "cache identical")
