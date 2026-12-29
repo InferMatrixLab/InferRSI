@@ -18,9 +18,9 @@ from types import ModuleType
 from typing import Protocol
 from uuid import uuid4, uuid5
 
-from ..patch import PatchSpec, install_summary
+from ..patch import PatchSpec, SourceDelta, install_summary, rebuild_sources
 from ..protocol import BoxError, encode, source_hash
-from . import context_managers, jit, syntax
+from . import context_managers, frozen, jit, syntax
 from .buffer_repair import BufferRepair
 from .dataclass_repair import DataclassRepair
 from .field_annotations import publish_annotations
@@ -263,6 +263,16 @@ class Change:
     creates: bool = False
     structural: bool = True
     imports: frozenset[str] = frozenset()
+    delta_parent: str | None = None
+    frozen: tuple = field(init=False)
+    helper_edges: tuple = field(init=False, default=())
+
+    def __post_init__(self):
+        self.frozen = self.plan.frozen
+        if self.module.allow_frozen_captures and (
+            self.plan.enumerated_helpers or self.plan.additions
+        ):
+            self.helper_edges = tuple(frozen.plan_edges(self.plan))
 
 
 @dataclass
@@ -482,6 +492,12 @@ class TransactionLog:
         modules = {
             name: created[name] if name in created else self.inspect_module(name) for name in edits
         }
+        parents = {
+            name: module.source for name, module in modules.items()
+            if module.allow_source_deltas and isinstance(edits[name].source, SourceDelta)
+        }
+        if any(isinstance(edit.source, SourceDelta) for edit in edits.values()):
+            edits = {e.module: e for e in rebuild_sources(edits.values(), parents, worker=True)}
         enrolled = (*self.modules.values(), *modules.values())
         changes = self._order_changes(
             {
@@ -496,6 +512,7 @@ class TransactionLog:
                     ),
                     creates=name in created,
                     structural=not edits[name].targets,
+                    delta_parent=parents.get(name),
                 )
                 for name, module in modules.items()
             },
@@ -588,6 +605,7 @@ class TransactionLog:
         if guards := _class_branches(changes):
             details = {**details, "class_branches": guards}
         stack = [*self.stack, Installed(patch_id, tuple(changes))]
+        frozen.verify(changes, self.stack)
         return changes, stack, details
 
     def uninstall(self, patch_id: str | None) -> tuple[list[Change], list[Installed], dict]:
@@ -654,11 +672,19 @@ class TransactionLog:
                     raise BoxError("binding_mismatch", "prepared class guard changed")
                 witness.verify(change.module.module, target)
 
-    def verify_plan(self, changes, stack):
+    @staticmethod
+    def _verify_captures(changes, proved, *, undo):
+        captures = tuple(
+            capture for change in changes for name, capture in change.plan.captures.items()
+            if not proved or id(change.plan.codes[name].live) not in proved
+        )
+        verify_captures(captures, undo=undo, changes=changes)
+
+    def verify_plan(self, changes, stack, *, snapshots=()):
+        undo = len(stack) < len(self.stack)
         try:
             self._verify_transaction(changes)
             self._verify_branches(changes)
-            undo = len(stack) < len(self.stack)
             if undo:
                 context_managers.verify_generators(
                     code for change in changes for code in change.plan.contextmanager_codes
@@ -676,17 +702,15 @@ class TransactionLog:
                     repair.verify_attached()
                 else:
                     repair.verify_install()
-            verify_captures(
-                tuple(
-                    capture
-                    for change in changes
-                    for capture in change.plan.captures.values()
-                ),
-                undo=undo,
-                changes=changes,
-            )
+            proved = frozen.verify(changes, self.stack, undo=undo, snapshots=snapshots)
+            self._verify_captures(changes, proved, undo=undo)
             if not undo:
                 for change in changes:
+                    if (
+                        change.delta_parent is not None
+                        and change.module.source != change.delta_parent
+                    ):
+                        raise BoxError("base_mismatch", "delta parent changed after prepare")
                     if change.plan.retained_imports:
                         change.module.verify_retained_imports(change.plan.retained_imports)
                     for target, expected in change.plan.guarded.items():
@@ -695,12 +719,16 @@ class TransactionLog:
                             raise BoxError(
                                 "binding_mismatch", "prepared guarded definition changed"
                             )
+            return proved
         except BoxError as exc:
+            if exc.code == "unsafe_point" and any(map(frozen.active, changes)):
+                raise BoxError("in_doubt" if undo else "restart_required", str(exc)) from exc
             if (
                 exc.code == "binding_mismatch"
-                and len(stack) < len(self.stack)
+                and undo
                 and any(
                     change.structural or change.plan.guarded or change.plan.captures
+                    or frozen.active(change)
                     or change.plan.field_annotations or change.plan.buffer_repairs
                     or any(change.plan.contextmanager_codes)
                     for change in changes
@@ -778,15 +806,22 @@ class TransactionLog:
             if owners.escaped(id(function), sys.getrefcount(function) - internal):
                 raise BoxError("in_doubt", "added constructor escaped")
 
-    def _restore_closures(self, closures, checkpoint, journal, *, changes=None):
+    def _restore_closures(self, closures, checkpoint, journal, changes, proved):
+        if proved:
+            closures = tuple(item for item in closures if id(item.code) not in proved)
         owners = cache(lambda: self._owned_references(checkpoint))
         restore_closures(closures, journal, owners, changes=changes)
 
     def _restore(self, checkpoint):
         mutated = bool(checkpoint.journal.mark())
         checkpoint.retired_buffers = ()
+        proved = ()
         try:
             if mutated:
+                proved = frozen.verify(
+                    checkpoint.changes, checkpoint.stack, undo=True,
+                    journal=checkpoint.journal, snapshots=checkpoint.instances,
+                )
                 context_managers.verify_generators(
                     code for change in checkpoint.changes
                     for code in change.plan.contextmanager_codes
@@ -797,17 +832,9 @@ class TransactionLog:
             for repair in checkpoint.installed_repairs:
                 repair.revert(Journal(), existing=False)
             if mutated and checkpoint.closures:
-                verify_captures(
-                    tuple(
-                        capture
-                        for change in checkpoint.changes
-                        for capture in change.plan.captures.values()
-                    ),
-                    undo=True,
-                    changes=checkpoint.changes,
-                )
+                self._verify_captures(checkpoint.changes, proved, undo=True)
             self._restore_closures(
-                checkpoint.closures, checkpoint, Journal(), changes=checkpoint.changes
+                checkpoint.closures, checkpoint, Journal(), checkpoint.changes, proved
             )
         finally:
             checkpoint.journal.undo_to(0)
@@ -951,7 +978,7 @@ class TransactionLog:
         owns_checkpoint = checkpoint is None
         checkpoint = checkpoint or self.checkpoint(changes)
         journal = checkpoint.journal
-        self.verify_plan(changes, stack)
+        proved = self.verify_plan(changes, stack, snapshots=checkpoint.instances)
         if monotonic() >= deadline:
             raise BoxError("deadline_exceeded", "command expired before mutation")
         if len(stack) > len(self.stack) and self.allowed_import is None:
@@ -1054,7 +1081,7 @@ class TransactionLog:
                                 and isinstance(value, (list, dict, set, frozenset))
                             )
                     self._restore_closures(
-                        entry.closures, checkpoint, journal, changes=entry.changes
+                        entry.closures, checkpoint, journal, entry.changes, proved
                     )
                     for change in reversed(entry.changes):
                         for update in change.plan.field_annotations.values():

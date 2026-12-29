@@ -97,6 +97,26 @@ class _Engine:
         self.closed = True
 
 
+def test_delta_startup_requests_only_parent_digest():
+    identity = Identity("instance", "lease", "npu-0", 0, "start")
+    digest = source_hash("#" * 300000)
+
+    async def handle(data):
+        command = Command.parse(data)
+        assert command.payload == {"module": RUNNER_MODULE, "delta": True}
+        return encode(receipt(command, identity, "ok", phase="observed", details={
+            "module": RUNNER_MODULE, "registered": True, "source_hash": digest,
+            "patch_stack": [], "bindings": {},
+        }))
+
+    frontend = SimpleNamespace(
+        config=VllmAscendConfig("fixture", allow_source_deltas=True), handle=handle
+    )
+    asyncio.run(serving._verify_parent(
+        frontend, identity, {RUNNER_MODULE: digest}, monotonic() + 5
+    ))
+
+
 def test_ascend_bridge_routes_control_and_drains_final_application_output(tmp_path, monkeypatch):
     module = tmp_path / RUNNER_SOURCE
     module.parent.mkdir(parents=True)

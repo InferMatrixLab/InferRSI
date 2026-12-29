@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 SCHEMA_VERSION = 1
@@ -384,6 +384,8 @@ def validate_receipt(
     patches: Mapping[str, PatchHistory | tuple[str, ...]],
     known_modules: Mapping[str, tuple[str, dict]],
     expected_reset: tuple[str, ...],
+    *,
+    local_sources: Mapping[str, str] | None = None,
 ) -> tuple[dict, Identity]:
     value, current = validate_receipt_header(command, data)
     if value["code"] in {"ok", "rolled_back"}:
@@ -395,6 +397,7 @@ def validate_receipt(
                 patches,
                 known_modules,
                 expected_reset,
+                local_sources or {},
             )
         except BoxError as error:
             error.failure_diagnostics = value["details"].get("failure_diagnostics")
@@ -448,6 +451,7 @@ def valid_bindings(value: object) -> bool:
 class PatchHistory:
     previous: dict
     targets: dict
+    sources: dict[str, str] = field(default_factory=dict)
 
 
 def _validate_proof(
@@ -457,6 +461,7 @@ def _validate_proof(
     patches: Mapping[str, PatchHistory | tuple[str, ...]],
     known_modules: Mapping[str, tuple[str, dict]],
     expected_reset: tuple[str, ...],
+    local_sources: Mapping[str, str],
 ) -> None:
     operation, payload = command.operation, command.payload
     elapsed = details.get("elapsed_seconds")
@@ -464,6 +469,9 @@ def _validate_proof(
     stack = list(patches)
     if operation == "source":
         source = details.get("source")
+        if payload.get("delta"):
+            _require("source" not in details)
+            source = local_sources.get(payload["module"])
         _require(
             details.get("module") == payload["module"]
             and isinstance(source, str)
@@ -499,6 +507,13 @@ def _validate_proof(
                 for observation in witnesses.values()
             )
         )
+        if local_sources:
+            sources = details.get("source_hashes", {})
+            _require(isinstance(sources, dict))
+            observed = {target.rpartition(":")[0] for target in witnesses}
+            for module in observed | sources.keys():
+                if module in local_sources:
+                    _require(sources.get(module) == source_hash(local_sources[module]))
         return
     bindings = details.get("bindings")
     sources = details.get("source_hashes")
@@ -520,20 +535,24 @@ def _validate_proof(
     required_targets = {}
     changed = set()
     if operation == "install":
-        from .patch import install_specs, install_summary, module_key
+        from .patch import SourceDelta, install_specs, install_summary, module_key
 
         patch_id, edits = install_specs(payload)
         _require(patch_id not in patches)
         if any(not edit.targets for edit in edits):
             _require(fingerprints is not None)
         for edit in edits:
-            expected_source = edit.base_hash if code == "rolled_back" else source_hash(edit.source)
-            roles = ("worker", "core") if edit.role == "all" else (edit.role,)
-            for role in roles:
-                module = module_key(
-                    role, edit.module, stage_id=edit.stage_id, model_role=edit.model_role
-                )
+            for module in edit.module_keys():
+                if isinstance(edit.source, SourceDelta):
+                    source = local_sources.get(module)
+                    _require(isinstance(source, str))
+                    candidate = source_hash(source)
+                    _require(candidate == edit.candidate_hash)
+                else:
+                    candidate = edit.candidate_hash
+                expected_source = edit.base_hash if code == "rolled_back" else candidate
                 _require(sources.get(module) == expected_source)
+                changed.add(module)
                 if code == "ok":
                     _require(module in bindings)
                     old = known_modules.get(module)
@@ -543,7 +562,6 @@ def _validate_proof(
                         _require(old[1].keys() == bindings[module].keys())
                     allowed = bindings[module].keys() | (old[1].keys() if old else set())
                     _require(set(edit.targets) <= allowed)
-                    changed.add(module)
                     expected.pop(module, None)
         if code == "ok":
             _require(
@@ -597,6 +615,10 @@ def _validate_proof(
                         expected.pop(module, None)
             stack = stack[:index]
 
+    if local_sources:
+        for module in sources.keys() - expected.keys() - changed:
+            if module in local_sources:
+                _require(sources[module] == source_hash(local_sources[module]))
     for module, (previous_source, previous_bindings) in expected.items():
         _require(sources.get(module) == previous_source)
         if previous_bindings is not None:

@@ -24,7 +24,7 @@ The five operations are available through `inferrsi.box.control.Box`.
 | Operation | Behavior |
 | --- | --- |
 | `source(module)` | Returns effective source, its hash, observed bindings, and active patch IDs. |
-| `install(patch)` | Installs a full-module `PatchSpec` against its worker and effective base. |
+| `install(patch)` | Installs a `PatchSpec` containing module text or an opted-in source delta against its effective base. |
 | `check(workload, payload)` | Runs an admitted workload and records output and per-target hits for that request. |
 | `uninstall(patch_id=None)` | Reverses the top patch or the selected patch and its successors. |
 | `reset(kind="state")` | Clears declared state and preserves installed code. Use `"respawn"` to verify process cleanup and start the fixed parent. |
@@ -46,7 +46,8 @@ An unverifiable reversal isolates the participant until verified respawn.
   unchanged signatures, defaults, decorators, captured free variables and module bindings.
   An existing Python body can add or remove a local captured by its nested code
   when the worker can enumerate live closures and suspended frames at the safe point.
-  A frozen heap requires a restart for these edits.
+  Frozen heaps require a restart for these edits unless the worker enables
+  [direct local calls](#local-edits-on-restricted-workers).
   Omit `targets` on the wire or pass `targets=()` for structural discovery.
   Box applies the enrolled target policy to the discovered definitions.
   Existing class-field annotation edits require structural discovery, even when
@@ -111,6 +112,53 @@ An unverifiable reversal isolates the participant until verified respawn.
   opt in through an `Endpoint` `create_module_policy` callback returning the
   approved virtual source path. Native adapters derive that approval from
   their module allowlist or prefixes and source roots.
+
+### Local edits on restricted workers
+
+`ManagedModule` and `VllmConfig` accept two independent, disabled-by-default
+options. Both use the existing target policy, safe point and patch stack.
+CPU conformance covers these paths. Device qualification is separate.
+
+- `allow_frozen_captures=True` permits direct, synchronous local helpers on
+  frozen CPython 3.10–3.14 heaps. Keep workload admission closed through
+  prepare and commit, as for other Box edits. Box checks the parent and
+  candidate layouts, live frames and exact code references, including the
+  instrumented variants and journal. An escaping helper or an unaccounted
+  reference requires restart before installation. An unprovable reversal
+  isolates the worker with `in_doubt`.
+- `allow_source_deltas=True` enables bounded reconstruction. Pass the same
+  flag to `discover_targets` when using it directly. Give the controller
+  the sealed parent text for each participating module via `source_bases`.
+  For these modules `source()` returns the digest, bindings and patch stack
+  without the text. The controller and each worker independently verify the
+  parent, apply the ranges and verify the candidate. Later edits use the
+  active source until the corresponding patch is removed.
+
+For example, with an opted-in Lab and a trusted parent containing
+`return x + 1` in `f`, the following sends one replacement.
+
+```python
+from inferrsi.box.control import Box
+from inferrsi.box.patch import PatchSpec, SourceDelta
+from inferrsi.box.protocol import source_hash
+
+box = Box(lab, source_bases={module: parent})
+identity = box.identity
+start = parent.encode("utf-8").index(b"return x + 1")
+candidate = parent.replace("return x + 1", "return x + 2", 1)
+stop = start + len(b"return x + 1")
+delta = SourceDelta(((start, stop, "return x + 2"),), source_hash(candidate))
+result = box.install(PatchSpec(
+    "increment", module, identity.instance_id, identity.generation,
+    source_hash(parent), ("f",), delta,
+))
+```
+
+Ranges are ordered, non-overlapping half-open byte intervals in the parent's
+UTF-8 encoding. Replacement text totals at most 256 KiB per edit. Each parent
+and rebuilt candidate may occupy up to 1 MiB, with at most 8 MiB of rebuilt
+candidates per transaction. Full-text edits retain their 256 KiB limit and
+encoded control frames retain their 2 MiB limit.
 
 ### Live instance fields
 
@@ -243,7 +291,8 @@ include a deterministic `structure_hash`, and mutation receipts include
 across worker ranks. Box controls registered Python bindings and the reset
 items declared by the Lab.
 
-The protocol limits a module's UTF-8 source to 256 KiB and a frame to 2 MiB.
+The protocol limits full-text edits to 256 KiB and frames to 2 MiB.
+See [source deltas](#local-edits-on-restricted-workers) for larger managed modules.
 If the participant is lost or a receipt is incomplete, late, or inconsistent,
 the controller returns `in_doubt` and closes admission until verified respawn.
 

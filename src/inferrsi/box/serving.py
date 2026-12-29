@@ -28,7 +28,6 @@ from .protocol import (
     identifier,
     is_sha256,
     runtime_manifest_digest,
-    source_hash,
     validate_receipt_header,
 )
 
@@ -274,7 +273,7 @@ class ServingAdmission:
                 self._fail_in_doubt("Box install did not prove the requested edits")
             modules = self._candidate["modules"].copy()
             for item in edits:
-                modules[item.module] = source_hash(item.source)
+                modules[item.module] = item.candidate_hash
             if sources != modules:
                 self._fail_in_doubt("Box install did not prove the complete runtime manifest")
             structures = details.get("structure_hashes")
@@ -288,7 +287,7 @@ class ServingAdmission:
                 "artifact_id": "sha256:" + runtime_manifest_digest(modules),
                 "modules": dict(sorted(modules.items())),
             }
-        expected_sha = source_hash(edit.source)
+        expected_sha = edit.candidate_hash
         if (
             details.get("candidate_revision") != edit.candidate_revision
             or details.get("module") != edit.module

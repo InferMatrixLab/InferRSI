@@ -262,6 +262,7 @@ class WorkerService:
         targets = discover_targets(
             source_root,
             module,
+            allow_source_deltas=self.config.allow_source_deltas,
             allow_target=allowed,
             branch=self.branch,
             read_class_guard=self.read_class_guard,
@@ -279,6 +280,8 @@ class WorkerService:
             source_root,
             module,
             targets,
+            allow_source_deltas=self.config.allow_source_deltas,
+            allow_frozen_captures=self.config.allow_frozen_captures,
             instrument=instrument,
             allow_target=lambda name: self._target_allowed(module_name, name),
             branch=self.branch,
@@ -352,7 +355,7 @@ class WorkerService:
                 command.transaction_id,
                 command.deadline,
                 command.expected,
-                {"module": module_role(raw_module)[1]},
+                {**command.payload, "module": module_role(raw_module)[1]},
             )
         return self.endpoint.handle(command.wire())
 

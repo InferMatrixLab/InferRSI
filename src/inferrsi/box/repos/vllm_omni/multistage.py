@@ -1466,7 +1466,7 @@ class MultiStageCoordinator:
                     candidate_manifest = dict(self._active_manifest)
                     for edit in all_edits:
                         mkey = self._manifest_key_for(edit)
-                        candidate_manifest[mkey] = source_hash(edit.source)
+                        candidate_manifest[mkey] = edit.candidate_hash
                     self._validate_manifest_sources(
                         candidate_manifest, sources, context="post-commit install verification"
                     )
