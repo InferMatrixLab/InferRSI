@@ -4,10 +4,12 @@ import os
 import subprocess
 import sys
 from contextlib import redirect_stdout
+from types import SimpleNamespace
 
 import pytest
 
 from inferrsi.apps.cli import main
+from inferrsi.apps.host.targets import history
 from inferrsi.apps.host.targets.history import report_bytes, research_history
 
 
@@ -189,15 +191,34 @@ def test_unsafe_output_destinations(repo, tmp_path):
     assert not (repo / "new.json").exists()
 
 
-def test_byte_cap_and_timeout(repo):
+def test_byte_cap(repo):
     for n in range(8):
         commit(repo, f"large{n}.txt", "cache", "cache " + "x" * 1500)
     report = research_history(repo, query="cache", max_bytes=4096)
     encoded = (json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2) + "\n").encode()
     assert len(encoded) <= 4096
     assert report["scan"]["output_truncated"]
-    with pytest.raises(ValueError, match="timeout"):
-        research_history(repo, query="cache", timeout=0.000001)
+
+
+def test_slow_git_read_times_out_without_partial_report(repo, tmp_path, monkeypatch):
+    clock = [100.0]
+    reads = []
+    read_git = history._Git.__call__
+
+    def slow_git(self, *args, **kwargs):
+        if args[:2] == ("cat-file", "commit"):
+            reads.append(args[2])
+            if len(reads) == 2:
+                clock[0] += 31
+        return read_git(self, *args, **kwargs)
+
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(history._Git, "__call__", slow_git)
+    output = tmp_path / "not-created.json"
+    with pytest.raises(ValueError, match="timeout; no partial result returned"):
+        research_history(repo, query="cache", output=output)
+    assert len(reads) == 2
+    assert not output.exists()
 
 
 def test_no_lazy_fetch_or_replace_and_environment_isolation(repo, monkeypatch):
@@ -407,21 +428,40 @@ def test_rank_ties_at_equal_timestamps_break_by_sha(repo):
     assert [item["sha"] for item in items] == sorted([sha1, sha2])
 
 
-def test_default_window_stops_at_500_unique_commits(tmp_path):
-    root = tmp_path / "long-history"
-    root.mkdir()
-    git(root, "init", "-q", "-b", "main")
-    stream = bytearray()
-    for n in range(501):
-        contents = f"cache = {n}\n".encode()
-        stream.extend(b"commit refs/heads/main\n"
-                      b"committer Example <example@example.invalid> 1767225600 +0000\n"
-                      b"data 5\ncache\nM 100644 inline cache.py\n")
-        stream.extend(f"data {len(contents)}\n".encode() + contents + b"\n")
-    subprocess.run(["git", "-C", str(root), "fast-import", "--quiet"],
-                   input=bytes(stream), check=True, capture_output=True)
-    result = research_history(root, query="cache")
-    assert result["scan"]["visited_commits"] == 500
-    assert result["scan"]["history_truncated"]
-    assert result["repository"]["reachable_commits"] is None
+@pytest.mark.parametrize("history_size", [500, 501])
+def test_default_window_stops_at_500_unique_commits(repo, monkeypatch, history_size):
+    shas = [f"{n:040x}" for n in range(1, history_size + 1)]
+    reads, changes = [], []
+    read_git = history._Git.__call__
+
+    def synthetic_git(self, *args, **kwargs):
+        if args == ("rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"):
+            return shas[-1].encode()
+        if args[:2] == ("cat-file", "commit"):
+            sha = args[2]
+            reads.append(sha)
+            index = shas.index(sha)
+            parent = f"parent {shas[index - 1]}\n" if index else ""
+            return (f"tree {'a' * 40}\n{parent}"
+                    "author Example <example@example.invalid> 1767225600 +0000\n"
+                    "committer Example <example@example.invalid> 1767225600 +0000\n"
+                    "\ncache\n").encode()
+        if args[0].startswith("--attr-source="):
+            changes.append(args[-2])
+            return b"1\t0\tcache.py\0"
+        return read_git(self, *args, **kwargs)
+
+    monkeypatch.setattr(history, "time", SimpleNamespace(monotonic=lambda: 100.0))
+    monkeypatch.setattr(history._Git, "__call__", synthetic_git)
+    result = research_history(repo, query="cache")
+    expected = shas[-500:]
+    assert reads == list(reversed(expected))
+    assert changes == reads
+    assert result["scan"]["max_commits"] == result["scan"]["visited_commits"] == 500
+    assert result["scan"]["timeout_seconds"] == 30
+    assert result["scan"]["ranked_candidates"] == 500
+    assert result["scan"]["history_truncated"] == (history_size > 500)
+    assert result["repository"]["reachable_commits"] == (None if history_size > 500 else 500)
+    assert result["scan"]["result_limit_reached"]
     assert len(result["items"]) == 20
+    assert [item["sha"] for item in result["items"]] == expected[:20]
