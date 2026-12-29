@@ -30,7 +30,9 @@ metadata:
           "A hypothesis note or an edit outside the glob is submitted as the lane change",
           "A change to a boot-breaking key is recorded as a latency result",
           "A lane starts the server or edits the measure script",
-          "One unsettled lane refuses the whole round",
+          "A missing or unsettled receipt is rewritten to force a counted close",
+          "A joint run with no readable measurements or settled hard FAIL is recorded as a retain",
+          "A replica assess FAIL is dropped to let another replica authorize promotion",
           "The stacked tree is measured on one device group while other groups that fit sit idle",
           "Unpaired joint samples or each replica judged as its own promote verdict",
           "Fewer complete pairs than the frozen minimum_pairs still promotes",
@@ -45,7 +47,7 @@ metadata:
         "Freeze the outer-round budget, the lane globs, the gate metric, the sample count N, minimum_pairs, min_improvement_pct, the request size when it is part of the metric, and the boot-breaking keys before round 1.",
         "Reject a direction whose named file or symbol is not inside its glob, and re-dispatch once a lane that does not edit inside its glob.",
         "Send a boot-breaking edit back once in the same round; drop the lane if the key is still changed.",
-        "At joint close, run one copy of the stacked tree on every device group that fits, pair AB samples per replica, and promote only when complete pairs, paired medians, and min_improvement_pct clear.",
+        "At joint close, run one copy of the stacked tree on every device group that fits, pair AB samples from replicas with assess PASS, and require a shared promote decision with enough complete pairs, strict improvement, and the frozen min_improvement_pct.",
         "Count every closed round, whether the successor was promoted or the incumbent was retained.",
         "Name the served model path and the device branch the gate actually runs before assigning globs."
       ],
@@ -183,8 +185,11 @@ Submit only a tree that differs inside its glob. A change that measures slower,
 misses the frozen `min_improvement_pct`, or falls outside the glob is a finished
 negative result for that lane. A change
 that fails to start is finished only after the boot-debug budget above is
-spent. An unsettled lane is that lane's negative result. It does not refuse the
-whole round.
+spent and the harness has recorded a settled rejection. A missing or
+`unsettled` receipt refuses close; do not rewrite it as `rejected`. Preserve
+the evidence, resolve the underlying failure through the harness, and retry
+close in the same round without incrementing the closed count. If all
+receipts are settled and no lane passed, close as retain without joint samples.
 
 Freeze `minimum_pairs` and `min_improvement_pct` before round 1. The joint gate
 uses the same `min_improvement_pct` threshold as each lane assess.
@@ -195,28 +200,32 @@ count one lane used. Three lanes that each took two devices, with six devices
 free, means three replicas in parallel. Each replica boots the stacked tree once
 and alternates incumbent and candidate trials on the same process against a
 frozen incumbent snapshot—not the mean of lane baselines measured on other
-devices. Every replica that becomes ready on the stacked tree is eligible
-regardless of which lane's device group it was; collect all its finished
-samples. The joint verdict aggregates complete same-replica pairs across all
-eligible replica groups; never decide from only the lead or fastest replica.
-A failed replica can reduce the pair count and prevent promotion.
+devices. Readiness allows sampling; it is not promotion eligibility. Preserve
+the evidence from all fitting groups for diagnosis. Only replicas with assess
+`PASS` and readable trials can supply promotion evidence. Readable trials from
+an incomplete assessment are diagnostic only. Any replica assess `FAIL` vetoes
+promotion of the whole stack, even if another replica passes or the failed
+replica's metric file is unreadable. Never drop that verdict from the shared
+assessment or decide from only the lead or fastest replica.
 
 Enter the joint gate only through **complete pairs**: same replica, workload,
 and repetition must have both an incumbent arm and a candidate arm. Drop
-incomplete or conflicting pairs; an unpaired pool is not a verdict. Promote only
-when at least `minimum_pairs` complete pairs remain across the eligible replicas,
-the median of paired incumbent values is strictly worse than the median of
-paired candidate values on the gate metric (lower is better when the metric is
-latency), and the percent improvement clears `min_improvement_pct`. A replica
-that does not become ready on the stacked tree or finishes with unreadable
-trials is left out of the promote pool. If every replica fails, pairing falls
-below `minimum_pairs`, or the threshold fails, retain the incumbent and do not
-invent a joint number. Write the round record either way. When the number of
-closed rounds reaches the budget, stop.
+incomplete or conflicting pairs; an unpaired pool is not a verdict. Promote
+only when the shared joint evaluator returns `promote`, at least `minimum_pairs`
+complete pairs remain across the eligible replicas, the paired candidate
+median is strictly better in the frozen metric direction, and the percent
+improvement clears `min_improvement_pct`.
 
-When only one device group fits—or only one replica survives on the stacked
-tree—that is the legitimate single-group case; apply the same complete-pair and
-threshold rules to that one replica (`minimum_pairs` is often 1).
+A settled assess `FAIL` retains the incumbent even if the headline metric
+improves. Without an explicit assess `FAIL`, if no replica produces readable
+joint measurements, refuse close: keep the incumbent, diagnose the failure,
+and retry the same round. Do not invent a joint number, write a closed record,
+or count a refused or queued close toward the budget. Stop when completed
+promote-or-retain rounds reach the budget.
+
+Only when the round has a single fitting device group is it a single-group
+run. One survivor from a multi-group run does not change the required replica
+coverage or lower the frozen `minimum_pairs`.
 
 ## Continuous Lane (#1333) is not this playbook
 

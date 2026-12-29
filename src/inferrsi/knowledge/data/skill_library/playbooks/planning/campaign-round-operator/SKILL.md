@@ -22,17 +22,19 @@ metadata:
       "applicability": {
         "scope": "Operating one Test directory with a fixed Round budget, disjoint Lanes, a frozen gate metric, and promote-or-retain joint closes.",
         "input_contract": "Test name and directory, Round budget, Lane ids, gate metric and sample count N, fixed gate request, start tree, device and serve mapping, boot-breaking keys, and the frozen minimum_pairs and min_improvement_pct.",
-        "produced_artifact": "Per-Round records with Lane medians, joint paired medians, promote-or-retain decisions, history lines, and a successor only when the joint gate clears minimum_pairs, strict improvement, and min_improvement_pct.",
+        "produced_artifact": "Per-Round records with Lane medians, joint paired medians, promote-or-retain decisions, history lines, and a successor only when the joint assessment passes and clears minimum_pairs, strict improvement, and min_improvement_pct.",
         "failure_modes": [
           "A second Test starts on Lanes or devices a live Test still holds",
           "A Round edits without booting, sampling, and closing",
           "A Lane starts the server or edits the measure script",
           "The joint substitutes Lane baseline means instead of pairing AB samples per replica",
+          "A replica assess FAIL is dropped to let another replica authorize promotion",
+          "An unsettled Lane or joint run without readable evidence or a settled hard FAIL is recorded as a closed Round",
           "Joint close promotes with unpaired samples or fewer than minimum_pairs complete pairs",
           "Joint close ignores the frozen min_improvement_pct",
           "A smaller-canvas win is treated as a larger-canvas contest result"
         ],
-        "refusal_point": "Refuse edit-only Rounds as campaign progress. Refuse to open an extra Round to replace one that retained the incumbent. Refuse to continue from a prior successor unless the user names it."
+        "refusal_point": "Refuse edit-only Rounds as campaign progress. Do not count refused or queued closes. Refuse to open an extra Round to replace one that retained the incumbent. Refuse to continue from a prior successor unless the user names it."
       },
       "recommendations": [
         "Agree the Test name, Round budget, Lane ids, gate metric, N, request size, start tree, and devices before Round 1.",
@@ -60,7 +62,7 @@ keys in the campaign record. Do not copy product-specific keys into a new campai
 - **Round**: one outer cycle. Plan, edit, measure each Lane, then one joint close.
 - **Lane**: one editor with a glob that does not overlap the other Lanes.
 - **Incumbent**: the tree a Round diffs and measures against. Round 1's incumbent is the Test start tree.
-- **Successor**: the tree written when the joint gate promotes: enough complete pairs, paired medians strictly better on the gate metric, and improvement at least the frozen `min_improvement_pct`. The next Round uses it. Any other close keeps the incumbent.
+- **Successor**: the tree written when the shared joint evaluator returns `promote` with enough complete pairs, paired medians strictly better on the gate metric, and improvement at least the frozen `min_improvement_pct`. The next Round uses it. A completed retain keeps the incumbent; a refused or queued close leaves the Round open.
 
 A Test that asks for five Rounds closes five Rounds. Promoting and retaining both count. Do not open a sixth Round to replace a Round that kept the incumbent.
 
@@ -111,9 +113,9 @@ Each image comparison is the median of N end-to-end requests on the same process
 3. Refuse a boot-breaking edit before submit. Send that Lane back once and tell it to restore the key and edit the named bottleneck. A second failure stays rejected.
 4. Boot the candidate once. Readiness is that same boot. When the server is ready, take the candidate samples on that process. Do not stop it and boot it again for a clean measure. If the candidate does not become ready, hand the error message (ready-probe reason and serve log tail) back to that Lane's editing agent, let it debug inside the same Round, then boot and measure again. Repeat up to 30 times. After 30 failures, reject the Lane with no candidate samples.
 5. Compare that Lane's candidate samples with the incumbent samples taken on the same devices. The Lane passes only when that comparison clears the frozen `min_improvement_pct`; a strictly faster median below that floor does not pass and is not stacked.
-6. Close stacks only the Lanes that passed, in Lane order. Boot the stacked tree on every device group the Round can use in parallel (each group is one replica). On each replica, alternate incumbent and candidate trials on the same process against a frozen incumbent snapshot—do not reuse the mean of Lane incumbent samples as the joint incumbent. Pair samples by replica, workload, and repetition; drop incomplete pairs. The joint verdict comes from the shared joint-close evidence across all eligible replicas, never from the lead or fastest replica alone; a failed replica can reduce the pair count and block promotion. If the stack is not ready, or no Lane passed, keep the incumbent and do not spend joint samples.
-7. An unsettled Lane is that Lane's negative result. Rewrite it to rejected and still close the Round. One unsettled Lane does not refuse the Round.
-8. Promote only when at least `minimum_pairs` complete pairs remain, the paired medians are strictly better on the gate metric, and the percent improvement clears `min_improvement_pct`. Any other joint result keeps the incumbent. Write the Round record either way. Stop when the closed count reaches the budget.
+6. Before joint close, require each submitted Lane to have a settled receipt. A missing or `unsettled` receipt refuses close. Keep the receipt and resolve the measurement or settlement problem before retrying the same Round through the harness. Never rewrite an unsettled receipt to `rejected` to force a close.
+7. Close stacks only the Lanes that passed, in Lane order. If all receipts are settled and no Lane passed, close as retain without joint samples. Otherwise boot the stacked tree on every fitting device group in parallel (one replica per group). Alternate incumbent and candidate trials on each replica against the frozen incumbent snapshot; do not substitute Lane incumbent means. Pair by replica, workload, and repetition. Readiness allows sampling only. Only replicas with assess `PASS` and readable trials can supply promotion evidence; readable trials from an incomplete assessment are diagnostic only.
+8. Any replica assess `FAIL` vetoes promotion of the entire stack: keep the incumbent even if another replica passes or the failed replica's metric file is unreadable. Without such a verdict, if no replica produces readable joint measurements, refuse close and retry the same Round after fixing the failure. Otherwise use the shared joint evaluator's result, never the lead or fastest replica alone. Promote only on `promote` with at least `minimum_pairs` complete pairs, strictly better paired medians, and improvement clearing `min_improvement_pct`. Count only a completed promote or retain toward the budget.
 
 ## Measurement schedule
 
@@ -124,7 +126,7 @@ The incumbent tree is frozen when the Round opens. Lane edits do not change it, 
 - After Lane serves release devices, run joint close on every device group that fits, in parallel. Each replica boots the stacked tree once and measures incumbent and candidate together on that process.
 - Pair joint samples by replica, workload, and repetition. An unpaired arm does not count toward `minimum_pairs`. The joint gate is the median of paired incumbent values versus the median of paired candidate values, with the same `min_improvement_pct` frozen before Round 1.
 - Record how many complete pairs entered the gate, how many replicas contributed, and the paired medians. Lane incumbent samples on other devices are not substituted for joint incumbent arms.
-- The shared joint-close verdict aggregates complete same-replica pairs from all eligible replica groups; do not decide from only the lead server. A fast lead replica cannot authorize promotion on its own, and a failed replica can prevent promotion. One surviving replica is the legitimate single-group case only when it is the sole eligible group.
+- The shared joint-close verdict aggregates complete same-replica pairs from all eligible replica groups; do not decide from only the lead server. A fast lead replica cannot authorize promotion on its own, and a failed replica can prevent promotion. One survivor from a multi-group run does not turn it into a single-group run or lower the frozen pair requirement.
 - A Lane that never becomes ready has still spent its incumbent samples. That cost sits under the editing, and it is accepted. Do not measure the incumbent a second time after the failure.
 
 One sample is one full request that runs until the service finishes the reply. The gate metric may cover only the first tokens of each reply inside that request. Fix the input before Round 1 and use it for every incumbent sample, every Lane candidate, and the joint candidate. Do not repeat a long input just to enlarge the sample count.
@@ -149,11 +151,11 @@ Also keep the planner and Lane traces, the hypothesis, the ticket id, and the re
 - Do not wait until editing finishes to start the incumbent samples. Do not boot a tree, confirm that it is ready, stop it, and boot it again for the samples.
 - Do not measure the incumbent a second time for a Lane that never became ready. The samples started at Round open are the only incumbent measurement for that device pair.
 - Do not promote from unpaired joint samples or from fewer than `minimum_pairs` complete pairs.
-- Do not decide joint promotion from only the lead or fastest replica. The shared joint-close verdict aggregates complete same-replica pairs across all eligible replica groups; a failed replica can block promotion even when the lead replica is fast, and one surviving group is legitimate only when it is the sole eligible replica.
+- Do not decide joint promotion from only the lead or fastest replica, or let a better median override a failed shared assessment.
 - Do not treat a thin joint win as promote when improvement is below the frozen `min_improvement_pct`.
 - Do not substitute the mean of Lane incumbent samples for joint incumbent arms; the harness pairs AB trials per replica.
 - Do not change startup concurrency, batch shape, or device placement and assume the configured memory budget is the only thing that matters. Concurrent startup can exhaust memory even when the steady-state budget is unchanged. Leave the known-safe startup mode unless the user asks.
-- Do not refuse a whole Round because one Lane is unsettled.
+- Do not turn a missing or `unsettled` receipt, or missing joint measurement evidence without an explicit assess `FAIL`, into a counted retain. Recover the failed step and retry close in the same Round.
 - Do not repeat the joint measurement N times because the Test has N Rounds. Each Round closes once.
 - Do not continue a later Test from a previous successor unless the user names that successor. A new Test starts from the agreed clean tree.
 - Do not commit or push unless the user asks.
@@ -174,4 +176,4 @@ Also keep the planner and Lane traces, the hypothesis, the ticket id, and the re
 
 ## Watch
 
-When asked to watch, check on the agreed interval. If a Lane is rejected for a known boot-breaking edit, an unchanged tree was submitted, or close refuses a whole Round over one unsettled Lane, fix the caller and rerun that step. Leave a measurement that is still taking samples. Report the Test, the Round, which Lanes are measuring, and the closed count.
+When asked to watch, check on the agreed interval. If a Lane is rejected for a known boot-breaking edit or an unchanged tree was submitted, fix the caller and rerun that step. If close is refused for unsettled receipts or no readable joint measurements, diagnose and recover that step in the same Round; the closed count stays unchanged. Leave a measurement that is still taking samples. Report the Test, the Round, which Lanes are measuring, and the closed count.
