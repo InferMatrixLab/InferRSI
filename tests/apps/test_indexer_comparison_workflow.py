@@ -154,8 +154,12 @@ def test_context_bytes_override_changes_delivery_and_is_recorded(tmp_path):
 
 
 @pytest.mark.parametrize("fault_at", [1, 2], ids=["baseline", "candidate"])
-@pytest.mark.parametrize("stage", ["preview", "packing"])
-def test_compare_rejects_unreadable_hit(tmp_path, monkeypatch, fault_at, stage):
+@pytest.mark.parametrize(
+    "stage,bad_body",
+    [("preview", False), ("packing", False), ("packing", True)],
+    ids=["preview", "packing", "non-utf8-body"],
+)
+def test_compare_rejects_unreadable_hit(tmp_path, monkeypatch, fault_at, stage, bad_body):
     # Both arms rank the forbidden hit first. Losing it can look like a gain.
     case = {
         "id": "read-failure",
@@ -184,6 +188,11 @@ def test_compare_rejects_unreadable_hit(tmp_path, monkeypatch, fault_at, stage):
         if qualified == "checkout:case.qxrankprobe" and phase == stage:
             reads += 1
             if reads == fault_at:
+                if bad_body:
+                    # Inject after the pinned read so the packer sees an undecodable body.
+                    bundle = read(reader, qualified, revision)
+                    bundle.content[bundle.metadata["entrypoint"]] = b"\xff"
+                    return bundle
                 raise PermissionError("transient read failure")
         return read(reader, qualified, revision)
 
@@ -625,16 +634,10 @@ def test_registered_policy_identity_enforced_for_objects_and_files(tmp_path):
     assert base_meta["receipt"] == DEFAULT_RANKING_POLICY.receipt()
 
 
-def test_isolated_atomic_install_compares_shared_generation_and_replays(tmp_path):
-    """Formal atomic installs without skill_library compare both arms on one sealed generation."""
-    import os
-    import shutil
-    import subprocess
-    import sys
-
+@pytest.fixture
+def atomic_comparison(tmp_path):
+    """Build the same sealed generation for in-process and isolated CLI comparisons."""
     from inferrsi.knowledge.atomic_build import build_generation
-    from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN
-    from inferrsi.knowledge.catalog import packaged_skill_id
     from tests.knowledge.pinned_library_fixtures import stage_v034_skill_registry
     from tests.knowledge.test_atomic_reader import allow
     from tests.knowledge.test_atomic_workflows import RELEASE, workflow_sources
@@ -649,7 +652,67 @@ def test_isolated_atomic_install_compares_shared_generation_and_replays(tmp_path
         permits=allow,
         source_roots={RELEASE["source_commit"]: pinned},
     )
+    return staged_atomic, generation, subset_skills
 
+
+@pytest.mark.parametrize("fault_at", [1, 2], ids=["baseline", "candidate"])
+def test_installed_comparison_rejects_undecodable_body(
+    tmp_path, monkeypatch, atomic_comparison, fault_at,
+):
+    from inferrsi.apps.workflows.indexer_comparison import _InstalledGenerationReader
+    from inferrsi.knowledge.atomic.library import InstalledKnowledge
+    from inferrsi.knowledge.atomic_generation import InstalledGeneration
+
+    staged, generation, _ = atomic_comparison
+    installed = InstalledGeneration(staged, expected=generation)
+    case = {
+        "id": "atomic-read-failure",
+        "split": "development",
+        "query": "cite check downstream pr claim contract",
+        "limit": 5,
+        "context_bytes": 262144,
+        "relevant_ids": ["checkout:cite-check-downstream-pr"],
+        "forbidden_ids": ["checkout:claim-contract"],
+    }
+    output = tmp_path / "report.json"
+    read = _InstalledGenerationReader.read
+    reads = 0
+
+    def corrupt_once(reader, reference, *, revision=None):
+        nonlocal reads
+        bundle = read(reader, reference, revision=revision)
+        if reference == "checkout:claim-contract" and revision is not None:
+            reads += 1
+            if reads == fault_at:
+                bundle.content[bundle.metadata["entrypoint"]] = b"\xff"
+        return bundle
+
+    monkeypatch.setattr(_InstalledGenerationReader, "read", corrupt_once)
+    with pytest.raises(ValueError, match="atomic-read-failure.*packing"):
+        compare_indexer_policies(
+            query_suite={"schema_version": 1, "cases": [case]},
+            baseline_name="default",
+            candidate_name="default",
+            sealed_source=InstalledKnowledge(installed, installed_library=True),
+            output_path=output,
+        )
+    assert reads == fault_at
+    assert not output.exists()
+
+
+def test_isolated_atomic_install_compares_shared_generation_and_replays(
+    tmp_path, atomic_comparison,
+):
+    """Formal atomic installs without skill_library compare both arms on one sealed generation."""
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    from inferrsi.knowledge.atomic_generation import RELEASE_INTAKE_PIN
+    from inferrsi.knowledge.catalog import packaged_skill_id
+
+    staged_atomic, generation, subset_skills = atomic_comparison
     site = tmp_path / "site"
     pkg_dst = site / "inferrsi"
     src_pkg = REPO_ROOT / "src/inferrsi"
