@@ -141,10 +141,8 @@ def _validate_override(key, value):
             raise ServeOverrideError(
                 f"serve override '{key}' must be one of {sorted(SERVE_OVERRIDE_CHOICES[key])}")
         return str(value)
-    if isinstance(value, bool):
-        return "1" if value else "0"
-    if type(value) is int and value in (0, 1):
-        return str(value)
+    if type(value) in (bool, int) and value in (0, 1):
+        return str(int(value))
     if isinstance(value, str) and value.lower() in ("0", "1", "true", "false", "yes", "no"):
         return value
     raise ServeOverrideError(f"serve override '{key}' must be a boolean or 0/1 value")
@@ -603,9 +601,8 @@ def audio_digest(mp4):
             or not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest)
             or not isinstance(audio, dict)
             or audio.get("complete") is not True
-            or type(audio.get("channels")) is not int or audio["channels"] <= 0
-            or type(audio.get("sample_rate")) is not int or audio["sample_rate"] <= 0
-            or type(audio.get("samples")) is not int or audio["samples"] <= 0
+            or any(type(audio.get(key)) is not int or audio[key] <= 0
+                   for key in ("channels", "sample_rate", "samples"))
             or not isinstance(audio.get("layout"), str) or not audio["layout"]):
         return None
     layout = mp4.get("layout")
@@ -908,10 +905,7 @@ def _evaluate(output, candidate, settings, clips):
 def _reproduce_static_failure(candidate, settings):
     try:
         patch = read_patch(candidate)
-    except ValueError:
-        return "invalid_patch_encoding"
-    reference_doc = reference_static(Path(settings["reference"]))
-    try:
+        reference_doc = reference_static(Path(settings["reference"]))
         with tempfile.TemporaryDirectory(prefix="minimax-h3-patch-") as temporary:
             engine = Path(temporary) / "engine"
             checkout_engine(Path(settings["repo"]), reference_doc["build"]["commit"],
@@ -943,21 +937,20 @@ def assess(directory, settings, execution):
     if not isinstance(recorded, dict) or not isinstance(recorded.get("reason"), str):
         return inconclusive("invalid_task_result")
     candidate = Path(directory) / "candidate.py"
-    if (recorded.get("status") == "candidate_failure"
-            and recorded.get("reason") in STATIC_FAILURE_REASONS):
-        reason = recorded["reason"]
-        if (recorded != static_patch_result(candidate, reason)
-                or execution.get("status") != "failed" or execution.get("returncode") != 2):
+    rejected = recorded.get("status") == "candidate_failure"
+    expected_exit = ("failed", 2) if rejected else ("completed", 0)
+    returncode = execution.get("returncode")
+    matches_exit = (execution.get("status"), returncode) == expected_exit
+    reason = recorded["reason"]
+    if rejected and reason in STATIC_FAILURE_REASONS:
+        if recorded != static_patch_result(candidate, reason) or not matches_exit:
             raise ValueError("Invalid candidate rejection record or process status mismatch")
         reproduced = _reproduce_static_failure(candidate, settings)
         if reproduced != reason:
             raise ValueError(
                 f"Recorded failure {reason!r} disagrees with reproduced {reproduced!r}")
         return {**recorded, "quality_passed": None, "evidence_files": evidence}
-    rejected = recorded.get("status") == "candidate_failure"
-    expected_exit = ("failed", 2) if rejected else ("completed", 0)
-    if (type(execution.get("returncode")) is not int
-            or (execution.get("status"), execution.get("returncode")) != expected_exit):
+    if type(returncode) is not int or not matches_exit:
         return inconclusive("incomplete_execution_or_task")
     try:
         clips = _CandidateEvidence(output, replay=True)

@@ -21,6 +21,7 @@ from test_agent_optimization import _turn_summary
 from test_benchmark_optimization import _settle, _validated_reply, ask
 
 from inferrsi.apps.cli.arguments import parser
+from inferrsi.benchmark.comparison import TOKEN_COVERAGE_RULE
 from inferrsi.harness import manager
 from inferrsi.harness.analyzer import diagnosis_draft
 from inferrsi.harness.executor import candidates
@@ -760,6 +761,78 @@ def test_packaged_round_measurements_survive_failure_without_duplicates(tmp_path
     assert second["round"] == 2 and second["measurements"] == []
     assert second["reason"] == "infrastructure_failure"
     assert "private-path" not in path.read_text()
+
+
+def test_h3_turn_usage_is_never_a_complete_session(tmp_path):
+    log = tmp_path / "agent.jsonl"
+
+    def usage():
+        return optimization_artifacts.h3_usage(agent_measurement.codex_usage(log))
+
+    assert usage()["coverage"] == "unknown" and usage()["observed_tokens"] is None
+    start = '{"type":"turn.started"}\n'
+    counts = {"input_tokens": 10, "cached_input_tokens": 7, "output_tokens": 3}
+    log.write_text(start + json.dumps({"type": "turn.completed", "usage": counts}) + "\n")
+    measured = usage()
+    assert measured["token_coverage_rule"] == TOKEN_COVERAGE_RULE
+    assert measured["source"] == "codex_exec_turn_completed"
+    assert measured["turn_coverage"] == "complete" and measured["coverage"] == "partial"
+    assert measured["observed_tokens"] == 13 and measured["total_tokens"] is None
+    with log.open("a") as stream:
+        stream.write(start)
+    assert usage()["turn_coverage"] == "partial" and usage()["observed_tokens"] == 13
+
+
+def test_packaged_h3_rejected_media_keeps_only_diagnostic_timings_and_safe_reasons():
+    rejected = {
+        "failure": "candidate_failure", "raw_samples_s": [6, 5, 7], "raw_median_s": 6,
+        "request_failures": [
+            {"stage": "warmup", "index": 1, "http_code": 200, "reasons": ["audio_mismatch"]},
+            {"stage": "run", "index": 2, "http_code": 200, "reasons": ["layout_mismatch"]},
+        ],
+    }
+    assessment = {
+        "status": "candidate_failure", "verdict": "FAIL", "reason": "invalid_output_50step,8step",
+        "candidate_sha256": "a" * 64, "quality_passed": None, "gate_ratio": None,
+        "score": None, "speedup": None, "violations": [], "diagnostic": "/private/log",
+        "scenarios": {"8step": {**rejected, "ratio": .1, "median_s": 6},
+                      "50step": {"failure": "candidate_failure"}, "/private/input": {}},
+    }
+    record = {"assessment": assessment, "candidate_sha256": "a" * 64}
+    attempt = optimization_artifacts.packaged_attempt(record, 2, None)
+    for candidate in (None, "c" * 64):
+        unbound = {**record, "candidate_sha256": candidate}
+        with pytest.raises(ValueError, match="different candidate"):
+            optimization_artifacts.packaged_attempt(unbound, 2, None)
+    assert attempt["reason"] == assessment["reason"] and attempt["candidate_sha256"] == "a" * 64
+    sample, = attempt["measurements"]
+    metrics = sample["benchmark_metrics"]
+    assert metrics["score"] is metrics["speedup"] is metrics["gate_ratio"] is None
+    assert metrics["quality_passed"] is None and "target_met" not in metrics
+    assert metrics["scenarios"]["8step"] == rejected
+    assert metrics["scenarios"]["50step"] == {"failure": "candidate_failure"}
+    assert "private" not in json.dumps(attempt, allow_nan=False)
+    assessment["reason"] = "invalid_output_8step,private_log"
+    assert optimization_artifacts.packaged_reason(assessment) == "candidate_failure"
+
+
+def test_packaged_h3_final_retains_quality_failures_without_paths_or_logs():
+    failure = {"stage": "quality", "index": 2, "http_code": 200, "reasons": ["invalid_audio"]}
+    decision = {"determinism_psnr_db": "inf", "psnr_db": 35., "ssim": .995, "passed": False,
+                "reasons": ["audio_mismatch", "psnr_below_threshold"]}
+    assessment = {
+        "scenarios": {"50step": {"median_s": 5, "ratio": .5, "prompt": "/private/request"}},
+        "quality_passed": False, "verdict": "FAIL", "score": None, "speedup": 2,
+        "quality": {"passed": False, "tier": "strict", "scenarios": {"50step": {
+            **decision, "reference_video": "/private/clip",
+            "request_failures": [{**failure, "log": "/private/log", "reasons": [
+                "invalid_audio", "/private/audio"]}],
+        }}},
+    }
+    metrics = optimization_artifacts.packaged_metrics(assessment)
+    assert metrics["score"] is None and metrics["speedup"] == 2
+    assert metrics["quality"]["scenarios"]["50step"] == {**decision, "request_failures": [failure]}
+    assert "private" not in json.dumps(metrics, allow_nan=False)
 
 
 @pytest.mark.parametrize(("interrupted", "rejected", "final_failure"), [

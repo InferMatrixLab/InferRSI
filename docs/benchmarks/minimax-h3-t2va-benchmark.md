@@ -1,154 +1,129 @@
-# MiniMax-H3 T2VA 端到端优化（vLLM-Omni）
+# MiniMax-H3 T2VA：测基线、优化与复测
 
-和 Qwen-Image HTTP 一样，先生成一次干净基线，再用累计补丁进行 `round`，最后独立复测。
-[任务规则](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/TASK.md)和
-[请求配置](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/task.json)随会话冻结。
-v2 固定 vLLM-Omni v0.34.0，保留 `minimax-h3-t2va` 入口。8 步和 50 步的 HTTP 中位数都不得
-超过各自的初始参考，`gate_ratio` 仅用于检查最差场景是否退化。音画校验通过后，非空补丁
-得分为 `sqrt((ref8 / time8) * (ref50 / time50))`。空补丁最多计作基线，不利用测量波动晋级。
-在候选评测参数中可另设 `--target-speedup`（有限且大于 1）。低于该目标的有效提升仍可晋级；
-`target_met=false` 与候选无效不同。最终是否达标只看独立终测。未配置目标时不推断达标率。
+`minimax-h3-t2va` 测量客户端发起 HTTP 请求到收完带音频 MP4 的耗时。
+8 步（209 帧）和 50 步（124 帧）都不能慢于初始参考。音画合格后，按两个加速比的几何平均排名。
+详见[评分与质量规则](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/TASK.md)和[固定配置](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/task.json)。
 
-**迁移：** 两种后端都需要按新引擎和配置重建参考。v1 仍使用原会话冻结的题包、原始参考和
-最小加速比回放，不以 v2 给旧候选重新计分。
+| 你要做什么 | 从哪里开始 | 四卡如何分配 |
+| --- | --- | --- |
+| 先测基线，或手动改引擎 | [Ascend A2 容器](#快速开始) / [原生环境](#原生环境) | 每次评测由调度器申请 |
+| 比较 Direct 与 InferRSI | [自动对照](#自动对照) | 自备连续四卡窗口，驱动只生成一次共享参考 |
+| 已有补丁，想确认结果 | [独立复测](#独立复测) | 复用原宿主、运行环境和物理卡序 |
 
-在 Ascend 上，题包在基线、候选计时、质量验证和独立复测的服务进程中
-统一设置 `HCCL_DETERMINISTIC=true`，无需在宿主导出。即使种子相同，跨卡求和顺序也可能
-改变音画输出。新参考将该设置写入 `serve_env` 并计入工作负载指纹；该设置不适用于 CUDA。
+## 快速开始
 
-## 最短路径：Ascend A2 容器
-
-需要 ARM64 Linux、四张同机可调度的 Ascend 卡、驱动、Docker、canhazgpu 及宿主 socket、
-Bash、Git、Python 3、`flock` 和 `sha256sum`。从 InferRSI 仓库根目录运行，不需要在宿主安装
-InferRSI、PyTorch、CANN 工具包或 FFmpeg。将模型路径替换为**包含 `FL2VA/` 的目录**。
+在 InferRSI 仓库根目录用 Bash 运行。Ascend A2 宿主需要 ARM64 Linux、驱动、Docker、canhazgpu 及其 socket、Git、Python 3、`flock` 和 `sha256sum`。`H3_MODEL` 指向**包含 `FL2VA/` 的目录**。
 
 ```bash
 export H3_MODEL=/path/to/MiniMax-H3
 runner=tools/experiments/minimax_h3_container.sh
 work=$(mktemp -d)
-bash "$runner" "$work/base"                                 # 生成初始参考
-bash "$runner" "$work/run" --session "$work/base/result"   # 进入已初始化的两轮会话
+bash "$runner" "$work/base"
 ```
 
-第一条 `bash` 命令自动获取固定引擎、构建本地镜像、检查依赖、申请四卡并运行两组基线。
-已有模型且只需测量时，到这里即可。检查 `$work/base/exit-code`、`$work/base/runner.log` 和
-`$work/base/result/reference.json`。第二条把参考只读挂载，克隆可编辑的引擎并启动标准会话，
-**不自动执行候选**。进入容器后直接跳到[诊断与提交](#诊断与提交)。退出 shell 会导出结果并移除容器。
+脚本获取固定引擎并构建镜像。可用 `H3_GPU_IDS` 指定物理卡序。只测基线时，查看 `$work/base/result/reference.json` 中的 `e2e` 即可。
+要优化，运行 `bash "$runner" "$work/run" --session "$work/base/result"`，在容器内转到[诊断与提交](#诊断与提交)。这会初始化两轮会话，不自动提交候选。
 
-**权限：**默认非特权、使用宿主 UID。某些 A2 宿主在普通容器内会报 ACL 507899 或设备数不符。
-请先检查驱动和设备映射。仅在管理员允许且镜像与代码均可信时，对获准的命令显式设置
-`H3_PRIVILEGED=1`。它授予容器广泛宿主访问权限，不会自动开启。不要用它运行未经审查的补丁。
+<details>
+<summary>下载权重、离线准备与自定义预算</summary>
 
-### 准备、缓存和离线复用
+- 阅读[模型许可](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/NOTICE.md)后，按需下载约 144 GB 权重：`hf download MiniMaxAI/MiniMax-H3 --revision 12253298adb81e36757eabebb81d2ba1c0cc70cc --include 'FL2VA/**' --local-dir "$H3_MODEL"`。
+- `bash "$runner" --prepare` 无需卡和权重。离线运行可指定固定提交的干净仓库 `H3_REPO` 和带摘要的 `H3_IMAGE`；用 `bash "$runner" --check-image "$H3_IMAGE"` 校验依赖。
+- 需要自定义轮数或超时时，改用 `bash "$runner" "$work/run" --shell "$work/base/result"`。容器内设 `eval_prefix="$H3_EVAL_PREFIX"`，跳至[初始化会话](#初始化会话)。修改 `H3_WAIT`、`H3_TIMEOUT` 时同步调整总预算和终测预留。
+- 默认非特权。遇到 ACL 错误先查驱动和设备映射；`H3_PRIVILEGED=1` 会授予广泛宿主权限，仅限管理员批准的可信代码，不能用于自动对照。
 
-- 未准备模型时，请先阅读[许可](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/NOTICE.md)，
-  在有网络的机器用 `hf` 下载约 144 GB 的 FL2VA 分区。权重不打进镜像；每次测量前按
-  [清单](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/model-assets.json) 校验 81 个文件。
+</details>
 
-  ```bash
-  hf download MiniMaxAI/MiniMax-H3 --revision 12253298adb81e36757eabebb81d2ba1c0cc70cc \
-    --include 'FL2VA/**' --local-dir "$H3_MODEL"
-  ```
+## 自动对照
 
-- 可选 `bash "$runner" --prepare` 无需模型或卡，只准备并检查引擎和镜像。首次需访问 GitHub
-  和 Quay，之后使用 `${XDG_CACHE_HOME:-$HOME/.cache}/inferrsi/minimax-h3/<revision>` 和
-  Docker 构建缓存。[Dockerfile](../../tests/e2e/minimax_h3/Dockerfile) 固定官方 Ascend 镜像摘要，
-  构建本地 `inferrsi-minimax-h3:local`，不向镜像仓库发布。运行阶段断网，使用实际镜像 ID。
-- 离线宿主可设 `H3_REPO` 指向固定提交的独立干净 Git 仓库，`H3_IMAGE` 设为准备阶段输出的
-  `sha256:…` 或带摘要的镜像名，跳过下载和构建。跨机转移时用 `docker save` / `docker load`
-  和包含 `.git` 的完整引擎目录；不要复制凭据。用 `bash "$runner" --check-image "$H3_IMAGE"` 检查依赖。
-- 保持同一宿主、镜像和物理卡序。默认宿主标识来自 Docker daemon；可用 `H3_HOST_ID` 覆盖为
-  唯一非敏感代号。可选 `H3_GPU_IDS` 只供调度器申请物理卡，不要手改可见卡号。会话按参考卡序复测。
+设置模型 `STRONG_MODEL` 和已校准的 `TARGET_SPEEDUP`（有限且大于 1）。以下命令只打印计划和预算，不申请设备或调用模型。要比较两档模型，在数组里加 `--weak-model "$WEAK_MODEL"`。
 
-## 原生 Ascend 或 CUDA（可选）
+```bash
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+compare=(python3 -B tests/e2e/h3_matrix.py --strong-model "$STRONG_MODEL" --effort high --target-speedup "$TARGET_SPEEDUP" --rounds 2)
+"${compare[@]}"
+```
 
-环境需能导入 InferRSI 和引擎依赖，并有 Git、curl、ffprobe 及支持 `psnr`、`ssim`、`pcm_f64le` 的 FFmpeg。
-以下是 canhazgpu 示例。CUDA 将 `npu` 换为 `gpu` 或等价调度器，并自行验证与 v0.34.0 匹配的环境。
+每档模型先跑 `direct` 再跑 `rsi`。两组都用原生会话、同一参考和相同格式的反馈；只有 `rsi` 可检索托管知识。结果描述这次固定顺序的对照，不证明完全盲测、实际模型路由或因果关系。
+
+**执行前**，按 `max_execution_s` 预留连续窗口，另留准备和清理时间。需要已分配四卡的 Linux Ascend 环境、匹配 v0.34.0 的引擎依赖、Git、curl、FFmpeg、ffprobe、pytest、ruff、Codex 沙箱和支持 `--type=db` 的 `msprof`。
+使用隔离账户，安全注入 `INFERRSI_CODEX_BASE_URL` 和 `INFERRSI_CODEX_API_KEY` 或 `YIBU_API_KEY`。在独立进程运行，需支持 Linux 子进程托管及读取 `/proc/thread-self/children`。
+
+```bash
+export H3_REPO=/path/to/clean-vllm-omni H3_MODEL=/path/to/MiniMax-H3
+"${compare[@]}" --output "${OUT:?指定新目录}" --deadline "${CUTOFF:?扣除清理余量后的 Unix 截止秒数}" --run
+```
+
+先看 `$OUT/matrix.md`，逐轮证据见 `$OUT/matrix.json`。`python3 -B tests/e2e/h3_matrix.py --report-only "$OUT"` 只复核留存记录，不运行候选或重发请求。请保留私有工作区和原始媒体，不要公开整个运行目录。
+
+## 原生环境
+
+仅手动运行且不用容器时需要。确保能导入 InferRSI 和引擎依赖，并有 Git、curl、ffprobe 及支持 `psnr`、`ssim`、`pcm_f64le` 的 FFmpeg。下例使用 canhazgpu；CUDA 换用 `gpu` 和匹配的运行环境。
 
 ```bash
 work=$(mktemp -d)
-export H3_MODEL=/path/to/MiniMax-H3 H3_REPO="$work/source"
-git clone https://github.com/vllm-project/vllm-omni.git "$H3_REPO"
-git -C "$H3_REPO" switch --detach 06a28821a7f72bdb436c3df656b10f67fded0846
-source="$H3_REPO" model="$H3_MODEL" reference="$work/base-native" engine="$work/engine"
-gpu_ids=0,1,2,3  # 替换为调度器允许申请的物理卡号
-lease=(npu run --gpus 4 --gpu-ids "$gpu_ids" --timeout 90m --wait 60m --)
+source="$work/source" model="${H3_MODEL:?请先设置模型根目录}" reference="$work/base" engine="$work/engine"
+git clone https://github.com/vllm-project/vllm-omni.git "$source"
+git -C "$source" switch --detach 06a28821a7f72bdb436c3df656b10f67fded0846
+lease=(npu run --gpus 4 --gpu-ids "${H3_GPU_IDS:?填写四张获准申请的物理卡号，逗号分隔}" --timeout 90m --wait 60m --)
 eval_prefix="${lease[*]}"
 "${lease[@]}" python3 -B -m inferrsi benchmarks run minimax-h3-t2va \
   --repo "$source" --model "$model" --output-dir "$reference"
 ```
 
-## 手动初始化会话（原生或自定义预算）
+### 初始化会话
 
-用过 `--session` 时跳过。需要自定义轮数或超时时，在宿主改用
-`bash "$runner" "$work/run" --shell "$work/base/result"`，进入容器后设 `eval_prefix="$H3_EVAL_PREFIX"`。
-
-每次评估单独申请四卡。以下两轮加 final 的预算按每次 60 分钟等待、90 分钟运行、5 分钟回收计算。
-修改 `H3_WAIT`、`H3_TIMEOUT` 或轮数时相应调整总预算，最多六轮。
+仅用于原生环境或容器 `--shell`。每次评估留出排队、运行和清理时间。若有交付目标，在生成 `eval_args` 时追加 `--target-speedup "$TARGET_SPEEDUP"`，独立复测也使用同一目标。
 
 ```bash
-ir=(python3 -B -m inferrsi)
 session="$work/session"
-eval_args=$(python3 -c 'import shlex, sys; print(shlex.join(sys.argv[1:]))' \
+eval_args=$(python3 -c 'import shlex,sys; print(shlex.join(sys.argv[1:]))' \
   --repo "$source" --model "$model" --reference "$reference")
-"${ir[@]}" session start benchmark minimax-h3-t2va \
+python3 -B -m inferrsi session start benchmark minimax-h3-t2va \
   --session "$session" --rounds 2 --condition current-agent-with-rsi \
   --max-minutes 540 --evaluation-timeout-seconds 9300 --final-reserve-seconds 9300 \
   --evaluation-prefix "$eval_prefix" --evaluation-args "$eval_args"
 git clone --quiet --no-local "$source" "$engine"
-git -C "$engine" switch --detach 06a28821a7f72bdb436c3df656b10f67fded0846
 ```
 
 ## 诊断与提交
 
-`--session` 已设好 `$work`、`$engine`、`$reference`、`$session`；先在容器执行 `ir=(python3 -B -m inferrsi)`。
-阅读 `$session/frozen/TASK.md` 和只读参考中的 `reference.json`、`raw/*_measure.json`、
-`logs/measure_server.log`。按[诊断流程](optimization-benchmarks.md#diagnose-the-bottleneck-and-propose-a-change)
-把实测摘要写到 `$work/diagnosis.txt`，设置 `bottleneck` 后记录一次诊断：
+用参考计时或本轮实测写出 `$work/diagnosis.txt`，设定 `bottleneck`。按[诊断流程](optimization-benchmarks.md#diagnose-the-bottleneck-and-propose-a-change)记录后，在 `$engine` 内修改代码，设定 `hypothesis` 和 `strategy`。每轮打包相对初始提交的**累计**改动；若使用了检索结果，提交时附上 `--knowledge-ref` 回执。
 
 ```bash
-"${ir[@]}" session diagnose --session "$session" \
-  --bottleneck "$bottleneck" --evidence "$work/diagnosis.txt"
-```
-
-在 `$engine` 中修改。每轮设置 `hypothesis` 和 `strategy`，重新打包相对初始提交的累计改动，
-包括上一轮新增后本轮删除的配置文件。若用到检索结果，附上 `--knowledge-ref` 回执。
-
-```bash
+ir=(python3 -B -m inferrsi session)
+"${ir[@]}" diagnose --session "$session" --bottleneck "$bottleneck" --evidence "$work/diagnosis.txt"
 git -C "$engine" add -A -- vllm_omni
-if [ -e "$engine/.h3-serve.json" ] || \
-   git -C "$engine" ls-files --error-unmatch -- .h3-serve.json >/dev/null 2>&1; then
-    git -C "$engine" add -A -- .h3-serve.json
+if [[ -e "$engine/.h3-serve.json" ]] || git -C "$engine" ls-files --error-unmatch -- .h3-serve.json &>/dev/null; then
+  git -C "$engine" add -A -- .h3-serve.json
 fi
 git -C "$engine" diff --cached --no-renames HEAD -- vllm_omni .h3-serve.json > "$work/engine.patch"
-python3 -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' \
-    < "$work/engine.patch" > "$session/work/candidate.py"
-"${ir[@]}" session round --session "$session" --candidate "$session/work/candidate.py" \
+python3 -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' < "$work/engine.patch" > "$session/work/candidate.py"
+"${ir[@]}" round --session "$session" --candidate "$session/work/candidate.py" \
   --hypothesis "$hypothesis" --strategy "$strategy"
 ```
 
-读本轮结果后再改下一轮。最后执行 `"${ir[@]}" session final --session "$session"`，检查
-`$session/summary.json`、`rounds/` 和 `final/`。容器内执行 `exit` 后，结果在宿主的
-`$work/run/result/session/`；拷贝失败会保留容器和 ID 供恢复。
+读完上轮结果再做下一轮。完成后运行 `"${ir[@]}" final --session "$session"`，查看 `$session/summary.json` 和 `final/`。容器内执行 `exit` 后，宿主结果在 `$work/run/result/session/`。
 
-## 独立重测已有候选
+## 独立复测
 
-容器在宿主执行 `bash "$runner" "$work/retest" "$work/run/result/session/work/candidate.py" "$work/base/result"`。
-原生模式执行：
+`session final` 复测选中的版本。另测指定补丁时，把 `CANDIDATE` 设为该 `candidate.py` 的路径。
+容器方式在宿主运行 `bash "$runner" "$work/retest" "$CANDIDATE" "$work/base/result"`。原生方式如下；只诊断时追加 `--diagnostic-only` 并换新目录，不计分。
 
 ```bash
-"${lease[@]}" "${ir[@]}" benchmarks run minimax-h3-t2va \
-  --repo "$source" --model "$model" --reference "$reference" \
-  --candidate "$session/work/candidate.py" --output-dir "$work/retest-native"
+"${lease[@]}" python3 -B -m inferrsi benchmarks run minimax-h3-t2va \
+  --repo "$source" --model "$model" --reference "$reference" --candidate "$CANDIDATE" --output-dir "$work/retest-native"
 ```
 
-要冻结达标目标，将 `--target-speedup <倍数>` 加到会话的 `eval_args` 中；独立重测时使用同一目标。
-只做分析时，在上述独立重测命令中加 `--diagnostic-only`，指定新的输出目录。每场景只发一次
-请求，检查音频、布局和解码，并将候选与参考摘要写入 `diagnostic.json`。它不生成评测结果，
-不能替代正式计时或质量复测。
+## 如何读结果
 
-正式评测查看输出的 `result.json` 和 `raw/`。只有进入质量阶段才会生成 `quality.json`。
-完整候选需保留 `mp4/` 中两组预热、计时和质量复测共 12 份输出。离线评估也需要 FFmpeg 和
-ffprobe：它校验每份摘要，重新解码音画并复算 PSNR、SSIM 和重复一致性。媒体缺失、指标不符，
-或无明确失败响应且计时样本不全时，返回 `INCONCLUSIVE`，不给分，也不计为候选失败。
-评测进程退出码：0 完成（含有效但未达目标的结果）、2 候选被拒、1 基础设施或参考失败。
+| 自动对照结果 | 含义与下一步 |
+| --- | --- |
+| `improved` / `target_not_reached` | 独立终测有提升，前者达标，后者未达标。搜索时未达标的有效提升仍可晋级。 |
+| `baseline_retained` / `final_rejected` | 留用基线或终测明确拒绝；保留记录并继续下一组，不算组间收益。 |
+| `INCONCLUSIVE` | 证据不足，该轮占一次尝试，自动对照停止。先核对调度器、进程和 `session status`，不要盲目重投。 |
+
+- **诊断**：每轮单独采集当前保留版本，含启动和每场景一次请求。四卡数据不全时算子耗时未知，不影响已验证成绩；超时或清理不明则停止。
+- **成本**：单组总耗时已含诊断和终测。`--rate-card` 按模型提供 `source`、`currency`、`input_per_million`、`cache_read_per_million`、`output_per_million`。只估算完整上报的 Codex 调用，缓存不重复计费；缺证或记录变化的部分记为未知，不等同账单。
+- **升级**：v2 固定 vLLM-Omni v0.34.0，Ascend 与 CUDA 均需重建参考。v1 继续用原冻结题包回放。
+- **排障**：容器失败先看 `exit-code` 和 `runner.log`；拷贝失败时保留容器。独立评测看 `result.json`，退出码 0 表示评测完成，不代表达到目标；2 表示候选被拒，1 表示运行或参考异常。

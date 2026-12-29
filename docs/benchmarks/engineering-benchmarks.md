@@ -356,18 +356,8 @@ A valid speedup below the 50% median latency reduction goal remains measurable.
 
 ## MiniMax-H3 T2VA HTTP
 
-Use the [four-device walkthrough](minimax-h3-t2va-benchmark.md) for the native CUDA or
-Ascend commands and the optional [Ascend A2 container runner](../../tools/experiments/minimax_h3_container.sh).
-Like the Qwen-Image HTTP task, this package takes a clean engine checkout, a local
-model and a cumulative patch. It generates the reference once, then requires the
-same host, runtime and ordered physical devices for every evaluation.
-
-The [task manifest](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/task.json)
-pins the upstream engine, model and two text-to-video-with-audio workloads.
-Each runs one warmup and three timed requests to `POST /v1/videos/sync`.
-Neither median may exceed its initial reference. Only candidates that pass the
-[video and audio checks](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/TASK.md#quality)
-receive a score: the geometric mean of both speedups in v2. The final
-independently retests the selected patch. `--target-speedup` sets a separate
-delivery goal; missing it does not erase a valid improvement.
-Never compare a frozen v1 score directly with a v2 score.
+`minimax-h3-t2va` measures complete video and audio delivery on four Ascend or
+CUDA devices. Neither the 8-step nor the 50-step request may regress against
+its initial reference. See the [task rules](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/TASK.md)
+for scoring and quality checks. [Measure a baseline or retest a patch](minimax-h3-t2va-benchmark.md),
+or [compare Direct and InferRSI](minimax-h3-t2va-benchmark.md#自动对照) on an allocated Ascend host.

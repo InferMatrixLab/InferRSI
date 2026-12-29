@@ -27,6 +27,7 @@ from optimization import (
     TASK_BYTES,
     InfrastructureError,
     PatchError,
+    _request_failures,
     audio_digest,
     check_inputs,
     check_reference_video,
@@ -474,10 +475,8 @@ def diagnostic(args, engine, backend, overrides, reference, settings):
         for name, spec in SCENARIOS.items():
             clip = output / "mp4" / f"diagnostic_{name}.mp4"
             row = run_request(port, clip, spec)
-            media = row["mp4"]
-            if (row["http_code"] != 200 or not media["valid_decode"]
-                    or media.get("layout") != reference["layouts"][name]
-                    or audio_digest(media) != reference["audio_sha256"][name]):
+            if _request_failures([row], "diagnostic", reference["audio_sha256"][name],
+                                 reference["layouts"][name]):
                 raise InfrastructureError(f"Unusable diagnostic response for {name}")
     candidate_sha, _ = verified_patch(output, args.candidate, expected=settings["snapshot"])
     reference_files = settings["reference_files"]
