@@ -63,6 +63,21 @@ def test_url_uses_experiment_prefix(monkeypatch):
             filename(TASK, {"metrics_prefix": invalid})
 
 
+def test_qwen3_omni_manual_validation_gate():
+    pipeline = runpy.run_path(str(PUBLISHER.with_name("upload_pipeline.py")))["pipeline_for"]
+    group = pipeline({"NIGHTLY": "1", "BENCHMARK_TASKS": ""})["steps"][0]
+    assert group["if"] == 'build.env("NIGHTLY") == "1"'
+    steps = {step["key"]: step for step in group["steps"]}
+    gate = 'build.env("QWEN3_OMNI_CI") == "1"'
+    experiment = "qwen3-omni-agent-a2"
+    assert steps[experiment]["if"] == gate
+    shared = steps["minicpmo-4-5-agent-a2-publish"]["if"]
+    assert steps[experiment + "-publish"]["if"] == f"{gate} && {shared}"
+    assert {key for key, step in steps.items() if gate in step.get("if", "")} == {
+        experiment, experiment + "-publish",
+    }
+
+
 @pytest.mark.parametrize(("experiment", "count", "load"), [
     ("minicpmo-4-5-agent-a2", 2, 64),
     ("qwen3-omni-agent-a2", 4, 32),
