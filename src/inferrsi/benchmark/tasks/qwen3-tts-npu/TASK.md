@@ -85,3 +85,36 @@ both arms' audio, independent scoring, raw samples, execution receipts and model
 usage. Preserve failed/slower candidates. Select a historically valid candidate
 and perform independent final evaluation. Report all concurrencies and whole-run
 cost, including cumulative tokens, loading and preparation.
+
+## Iterative sessions
+
+Qualify the reference, freeze the prepared policy and supply absolute paths.
+The same one-NPU allocation must cover all four service launches and independent
+scoring. Set the evaluation deadline to cover both orders and cleanup.
+
+```bash
+inferrsi session start benchmark qwen3-tts-npu \
+  --session <session-dir> --condition current-agent-with-rsi \
+  --rounds <N> --max-minutes <M> --evaluation-timeout-seconds <T> \
+  --evaluation-args '--prepared <prepared-dir> --model-path <model-dir> --quality-scorer <scorer.py> --timeout-seconds <stage-timeout>'
+```
+
+Leave `work/candidate.py` unchanged for reference observations. For each edit,
+replace it with `repr(patch_text)` where the cumulative Git diff changes only
+`inference.py` and `service.py` relative to the original prepared directory.
+The evaluator treats this literal as data and materializes the edited files
+in a fresh directory. The reference launcher and asset verification stay fixed.
+
+The pinned Python scorer runs with `-I -B`, `--prepared`, `--baseline`,
+`--candidate` and `--output`. The two arm paths contain `result.json` and WAVs.
+Write the quality JSON expected by `assess`, with `scorer_id`, `baseline` and
+`candidate`. Each side needs one row per warmup and request containing `id`,
+`pcm_sha256`, `error_rate` and `speaker_similarity`. Retain transcripts and
+scorer provenance alongside those rows. Bind model revisions and normalization
+to the frozen scorer ID. The scorer program digest is checked again before use.
+
+The harness retains both AB and BA, checks service identities, and replays the
+original offline assessment for each pair. A candidate needs both orders to
+pass. The score uses the geometric mean of all paired per-concurrency speedups.
+A neutral reference score or a failed gate cannot select a candidate. Every
+Final repeats the original launches and independent scoring.
