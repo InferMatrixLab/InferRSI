@@ -282,6 +282,58 @@ def test_transitive_scheduler_keeps_checks_without_replay(task, tmp_path, monkey
     assert account.costs(tmp_path)[0]["s1_changed_files"] == 1
 
 
+@pytest.mark.parametrize("assignment, expected", [
+    ("rows = x.shape[0]", ["excluded", "possible"]),
+    ("rows = x.shape[0] * 2", ["unknown", "unknown"]),
+    ("rows: int = get_rows(x)", ["unknown", "unknown"]),
+    ("rows = x.shape[0]; rows //= 2", ["unknown", "unknown"]),
+    ("if shard: rows = 256", ["unknown", "unknown"]),
+])
+def test_local_assignment_shadows_the_step_shape(task, tmp_path, assignment, expected):
+    plan, pending, policy, _ = task
+    policy["table"] = [dict(phase="prefill", lengths=[n], prefix=0, ms=8) for n in (1536, 3072)]
+    _admit(tmp_path, pending, {"model.py": ["R3_model_graph"]})
+    (tmp_path / "attempt/candidate/model.py").write_text(
+        f"def f(x, shard):\n    {assignment}\n    if rows >= 2048: return fast(x)"
+    )
+    screening.predict(tmp_path, plan, pending)
+    row, = read(tmp_path, "s1")["s1"]["source_diff"]
+    call = row["symbols"][-1]["candidate"][-1]
+    assert call["call"] == "fast" and call["step_guards"] == expected
+
+
+@pytest.mark.parametrize("mode, expected", [
+    ("inherited", "impl"), ("rebound", "other"), ("unused", None),
+    ("conditional", None), ("duplicate", None), ("overload", "impl"),
+])
+def test_custom_op_resolves_only_direct_module_bindings(task, tmp_path, mode, expected):
+    plan, pending, _, _ = task
+    _admit(tmp_path, pending, {"model.py": ["R3_model_graph"]})
+    register = 'direct_register_custom_op("fast", impl)\n'
+    call = "def f(x): return torch.ops.vllm.fast(x)"
+    before = register if mode in ("inherited", "rebound") else ""
+    after = register
+    if mode == "rebound":
+        before += call
+        after = register.replace("impl", "other")
+    elif mode == "unused":
+        after = "def unused(): " + register
+    elif mode == "conditional":
+        after = "if enabled: " + register
+    elif mode == "duplicate":
+        after += register
+    elif mode == "overload":
+        call = call.replace("fast(x)", "fast.default(x)")
+    (tmp_path / "baseline/candidate/model.py").write_text(before)
+    (tmp_path / "attempt/candidate/model.py").write_text(after + call + "\n" * 4096)
+    screening.predict(tmp_path, plan, pending)
+    row, = read(tmp_path, "s1")["s1"]["source_diff"]
+    symbol = next(s for s in row["symbols"] if s["symbol"] == "f")
+    assert symbol["candidate"][0].get("implementation") == expected
+    if mode == "rebound":
+        assert symbol["parent"][0]["implementation"] == "impl"
+
+
 @pytest.mark.parametrize("mode", ["fresh", "frozen", "legacy", "other_epoch"])
 def test_promoted_scheduler_replay_and_frozen_windows(task, tmp_path, monkeypatch, mode):
     plan, pending, policy, _ = task

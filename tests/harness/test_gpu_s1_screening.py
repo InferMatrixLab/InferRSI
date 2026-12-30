@@ -290,6 +290,29 @@ def test_partial_graph_never_credits_an_unmodeled_call(gpu_task, tmp_path):
 
 
 @requires_genz
+@pytest.mark.parametrize("changed", [True, False])
+def test_unmodeled_arguments_gate_round_feedback(gpu_task, tmp_path, changed):
+    plan, _, pending, _, _ = gpu_task
+    old = ('def forward(x):\n    y = F.interpolate(x, scale_factor=2, mode="nearest")\n'
+           '    return y.clone()')
+    new = old.replace("y.clone()", "y")
+    if changed:
+        new = new.replace("nearest", "bicubic")
+    (tmp_path / pending["parent"]["path"] / "model.py").write_text(old)
+    (tmp_path / pending["path"] / "candidate/model.py").write_text(new)
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
+    result = _read_private(tmp_path, "r01", "s1")["s1"]
+    assert ("relative_change" in result) != changed
+    if changed:
+        assert result["scope"] == "recognized_ops" and "phys_relative_change" not in result
+        assert "bicubic" not in json.dumps(result)
+    record = _settled(pending, selected=True, measurements={"values": {"tpot_ms": 8.5}})
+    screening.record_settlement(tmp_path, plan, record)
+    updates = _read_private(tmp_path, "r01", "feedback")["updates"]
+    assert len(updates) == (0 if changed else 1)
+
+
+@requires_genz
 def test_conditional_graph_hazard_is_advisory_and_unpriced(gpu_task, tmp_path):
     plan, _, pending, policy, _ = gpu_task
     policy["graph"]["fake_tensor"] = {"site_packages": str(tmp_path / "missing")}

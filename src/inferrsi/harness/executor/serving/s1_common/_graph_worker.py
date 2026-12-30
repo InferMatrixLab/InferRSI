@@ -39,7 +39,8 @@ def _value(node, bindings, depth=0):
         return _value(item, bindings, depth + 1)
 
     if isinstance(node, ast.Name):
-        return bindings.get(node.id, node.id[:96])
+        value = bindings.get(node.id, node.id[:96])
+        return "?" if isinstance(value, tuple) else value
     if isinstance(node, ast.Constant):
         if isinstance(node.value, int) and node.value.bit_length() <= 63:
             return node.value
@@ -65,7 +66,36 @@ def _value(node, bindings, depth=0):
     return "?"
 
 
-def _bindings(body):
+def _assignment(node, bindings, conditional=False):
+    if node is None:
+        return ("unbound",)
+    if not conditional and isinstance(node, ast.Name) and node.id in bindings:
+        return bindings[node.id]
+    value = _value(node, bindings)
+    if conditional or value == "?" or isinstance(value, list):
+        return (ast.dump(node),)
+    return value
+
+
+def _register(call, bindings, registration):
+    registrar, name_arg, func_arg, namespace = registration
+    target = _value(call.func, bindings)
+    if not isinstance(target, str) or target.rsplit(".", 1)[-1] != registrar:
+        return
+    kw = {item.arg: item.value for item in call.keywords}
+    args = [*call.args[:2], None, None]
+    key = kw.get(name_arg, args[0])
+    if not (isinstance(key, ast.Constant) and isinstance(key.value, str)
+            and key.value.isidentifier() and len(key.value) <= 96):
+        return
+    name = namespace + key.value
+    impl = _value(kw.get(func_arg, args[1]), bindings)
+    if name in bindings or not isinstance(impl, str) or not impl.isidentifier():
+        impl = None
+    bindings[name] = impl
+
+
+def _bindings(body, registration):
     bindings = {}
     for stmt in body:
         if isinstance(stmt, (ast.Import, ast.ImportFrom)):
@@ -79,13 +109,21 @@ def _bindings(body):
             targets = stmt.targets if isinstance(stmt, ast.Assign) else (stmt.target,)
             for target in targets:
                 if isinstance(target, ast.Name):
-                    value = _value(stmt.value, bindings)
-                    bindings[target.id] = value if not isinstance(value, list) else "?"
+                    bindings[target.id] = _assignment(stmt.value, bindings)
+        elif registration and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
+            _register(stmt.value, bindings, registration)
     return bindings
 
 
 def _event(node, path, bindings, **fields):
     record = dict(line=node.lineno, **fields)
+    nodes = [node, *(test for test, _ in path)]
+    record["_syntax"] = (
+        tuple(map(ast.dump, nodes)),
+        tuple(side for _, side in path),
+        tuple((n.id, bindings[n.id]) for expr in nodes for n in ast.walk(expr)
+              if isinstance(n, ast.Name) and n.id in bindings),
+    )
     if path:
         guards = []
         for guard, branch in path[:6]:
@@ -100,6 +138,9 @@ def _event(node, path, bindings, **fields):
 def _call(node, path, bindings):
     name = _value(node.func, bindings)
     record = _event(node, path, bindings, call=name if isinstance(name, str) else "?")
+    target = record["call"].removesuffix(".default")
+    if "." in target and (impl := bindings.get(target)):
+        record["implementation"] = impl
 
     def argument(item):
         if (isinstance(item, ast.Constant) and isinstance(item.value, str)
@@ -119,7 +160,7 @@ def _call(node, path, bindings):
 
 def _distinct(rows, other):
     def key(row):
-        return tuple((k, repr(v)) for k, v in row.items() if k != "line")
+        return tuple((k, v if k == "_syntax" else repr(v)) for k, v in row.items() if k != "line")
 
     left = Counter(map(key, other))
     for row in rows:
@@ -127,7 +168,7 @@ def _distinct(rows, other):
         if left[token]:
             left[token] -= 1
         else:
-            yield row
+            yield {k: v for k, v in row.items() if k != "_syntax"}
 
 
 def hazard(call):
@@ -407,13 +448,20 @@ class _Operations(ast.NodeVisitor):
             if isinstance(node.value, ast.BinOp):
                 node.value.tensor_result = True
         self.visit(node.value)
-        value = _value(node.value, self.bindings)
+        value = _assignment(node.value, self.bindings, bool(self.path))
         for target in node.targets:
             if isinstance(target, ast.Name):
-                if self.path or not isinstance(value, (int, str)) or value == "?":
-                    self.bindings.pop(target.id, None)
-                else:
-                    self.bindings[target.id] = value
+                self.bindings[target.id] = value
+
+    def visit_AnnAssign(self, node):
+        self.generic_visit(node)
+        if isinstance(node.target, ast.Name):
+            self.bindings[node.target.id] = _assignment(node.value, self.bindings, bool(self.path))
+
+    def visit_AugAssign(self, node):
+        self.generic_visit(node)
+        if isinstance(node.target, ast.Name):
+            self.bindings[node.target.id] = (ast.dump(node),)
 
     def visit_BinOp(self, node):
         if getattr(node, "tensor_result", False) or any(
@@ -448,7 +496,7 @@ class _Operations(ast.NodeVisitor):
             self.required[name].append({site(node)})
 
 
-def _index(source, entrypoint):
+def _index(source, entrypoint, registration):
     tree = ast.parse(source)
     functions = _functions(tree, entrypoint)
     module = [s for s in tree.body if not isinstance(
@@ -456,24 +504,28 @@ def _index(source, entrypoint):
     )]
     if entrypoint is None:
         functions["<module>"] = ast.Module(body=module, type_ignores=[])
-    return functions, _bindings(module)
+    return functions, _bindings(module, registration)
 
 
-def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop, traces=None):
+def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop, traces=None,
+                registration=None):
     try:
         label = "parent"
-        old, left = _index(parent_source, entrypoint)
+        old, left = _index(parent_source, entrypoint, registration)
         label = "candidate"
-        new, right = _index(candidate_source, entrypoint)
+        new, right = _index(candidate_source, entrypoint, registration)
     except (SyntaxError, ValueError, RecursionError):
         return {"error": label + "_syntax_error"}
     delta, risks, targets = Counter(), set(), set()
     rebound = {k for k in left.keys() | right.keys() if left.get(k) != right.get(k)}
+    attributes = {key.rsplit(".", 1)[-1] for key in rebound if "." in key}
     facts, truncated, remaining = [], False, 32768
     for name in sorted(old.keys() | new.keys()):
         same = name in old and name in new and ast.dump(old[name]) == ast.dump(new[name])
         if same and not (rebound and any(
-            isinstance(n, ast.Name) and n.id in rebound for n in ast.walk(old[name])
+            (isinstance(n, ast.Name) and n.id in rebound)
+            or (isinstance(n, ast.Attribute) and n.attr in attributes)
+            for n in ast.walk(old[name])
         )):
             continue
         conditional = Counter()

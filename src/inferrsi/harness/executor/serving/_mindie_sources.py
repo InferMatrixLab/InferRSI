@@ -3,6 +3,7 @@ from time import monotonic
 
 from .s1_common import analysis, sources
 
+_REGISTRATION = ("direct_register_custom_op", "op_name", "op_func", "torch.ops.vllm.")
 _TESTS = {
     "Eq": operator.eq, "NotEq": operator.ne, "Gt": operator.gt,
     "GtE": operator.ge, "Lt": operator.lt, "LtE": operator.le,
@@ -49,28 +50,13 @@ def _inputs(identity, step):
 
 
 def _annotate(symbols, inputs):
-    for side in ("parent", "candidate"):
-        calls = [call for row in symbols for call in row[side]]
-        bindings = {}
-        for call in calls:
-            if call.get("call", "").split(".")[-1] != "direct_register_custom_op":
-                continue
-            kw = dict(call.get("kwargs", ()))
-            args = call.get("args", []) + [None, None]
-            name, target = kw.get("op_name", args[0]), kw.get("op_func", args[1])
-            if (isinstance(name, dict) and isinstance(target, str) and target.isidentifier()
-                    and not call.get("when")):
-                key = name["literal"]
-                bindings[key] = target if key not in bindings else None
-        for call in calls:
-            name = call.get("call", "")
-            if name.startswith("torch.ops.vllm.") and (impl := bindings.get(name.split(".")[3])):
-                call["implementation"] = impl
+    states = {False: "excluded", True: "possible", None: "unknown"}
+    for row in symbols:
+        for call in row["parent"] + row["candidate"]:
             guards = list(call.get("when", ()))
             if "predicate" in call:
                 guards.append(call["predicate"])
             if guards:
-                states = {False: "excluded", True: "possible", None: "unknown"}
                 call["step_guards"] = [
                     states[_condition(["And", *guards], values)] for values in inputs
                 ]
@@ -93,7 +79,8 @@ def describe(pair, policy, result, deadline):
                                               exclude=(entry,)):
         if len(files) == 16:
             raise sources.Mismatch("source_limit")
-        changes = analysis.diff(before or "", after or "", deadline=deadline)
+        changes = analysis.diff(before or "", after or "", deadline=deadline,
+                                registration=_REGISTRATION)
         kind = "added" if before is None else "deleted" if after is None else "modified"
         row = {"file": rel, "change": kind}
         files.append(row)

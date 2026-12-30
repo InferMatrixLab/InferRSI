@@ -62,6 +62,20 @@ def test_keyword_names_are_values_in_private_receipts(tmp_path):
     assert call["kwargs"] == [["digest", "x"], ["tag", "?"], ["**", "options"]]
 
 
+@pytest.mark.parametrize("text", [
+    "def f(x):\n    if mode == 'first': return opaque(x)",
+    "def f(x):\n    mode = 'first'\n    return opaque(x, mode)",
+    "def f(x):\n    mode = 'first'\n    alias = mode\n    return opaque(x, alias)",
+    "MODE = 'first'\ndef f(x): return opaque(x, MODE)",
+    "def f(x): return opaque(x, mode='first')",
+])
+def test_matching_keeps_private_syntax_out_of_the_receipt(text):
+    change = analysis.diff(text, text.replace("first", "second"), deadline=time.monotonic() + 2)
+    assert change["symbols"][-1]["symbol"] == "f"
+    assert change["symbols"][-1]["candidate"][0]["call"] == "opaque"
+    assert all(value not in json.dumps(change) for value in ("first", "second"))
+
+
 def test_early_exit_alias_decorator_and_bounded_worker():
     before = ("from ops import f as op\n@first\ndef forward(x, ok):\n"
               "    if not ok: return x\n    return op(x)")
