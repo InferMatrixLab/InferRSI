@@ -1,5 +1,3 @@
-"""CPU control: self replay and the scalar score cannot detect an output permutation."""
-
 import sys
 import time
 from dataclasses import asdict
@@ -31,7 +29,6 @@ values = compute(inputs)
 ok = values == compute(inputs) and sum(values) == 20
 doc = {"verdict": "PASS" if ok else "FAIL", "independent_numeric": True}
 if check == "objective":
-    # Fixed synthetic scores, independent of execution speed.
     doc["objective"] = 1 if "x + x" in (Path(source) / "op.py").read_text() else 2
 if check == "vector":
     doc["observed"] = values
@@ -46,7 +43,7 @@ def deploy(tmp_path, *, reverse=False, require=True, emit=True):
     inputs, reference = validator / "inputs.json", validator / "expected.json"
     grader.write_text(GRADER)
     inputs.write_text("[-3, 0, 2, 5]")
-    reference.write_text("[-3, 3, 7, 13]")  # y[i] = 2*x[i] + 3, fixed outside the candidate.
+    reference.write_text("[-3, 3, 7, 13]")
     checks = {"quality": 6000, "objective": 6000, "vector": 6000}
     numeric = IndependentNumeric("vector", reference) if require else None
     commands = {
@@ -118,7 +115,7 @@ def test_final_requires_frozen_numeric_evidence(tmp_path, missing):
     if missing == "reference":
         reference.unlink()
     elif missing == "changed":
-        reference.write_text("[-3,3,7,13]")  # Same numbers, different frozen bytes.
+        reference.write_text("[-3,3,7,13]")
     result = finalize(control, "case", adapter, selected, holdout_scope="cpu",
                       acceptance=FinalAcceptance(2))
     assert result["verdict"] == "INCONCLUSIVE" and not result["promoted"]
@@ -133,7 +130,6 @@ def test_recovery_cannot_promote_a_plain_pass_for_a_numeric_claim(tmp_path, monk
         raise RuntimeError("Stopped before final publication")
 
     with monkeypatch.context() as patch:
-        # Simulate a replay-only evaluator returning PASS before the final writer exits.
         patch.setattr(adapter.evaluator, "independent_numeric", None)
         patch.setattr(control, "finish_final", interrupt)
         with pytest.raises(RuntimeError, match="Stopped before final publication"):

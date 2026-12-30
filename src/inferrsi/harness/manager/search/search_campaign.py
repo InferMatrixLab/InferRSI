@@ -566,7 +566,6 @@ def _finalize(
         raise ValueError("Unknown final usage or cleanup; recover its receipt without rerun")
     complete = bool(checks) and results.keys() == checks.keys()
     if numeric is not None:
-        # A plain PASS (including a recovered receipt) cannot attest to a comparison.
         proof = results[numeric.check].get("independent_numeric")
         if results[numeric.check]["verdict"] == "PASS" and proof != binding["independent_numeric"]:
             complete = False

@@ -280,8 +280,6 @@ class ArtifactAdapter:
 
 @dataclass(frozen=True)
 class IndependentNumeric:
-    """Exact ordered CPU values from a trusted grader against a pinned external vector."""
-
     check: str
     reference: Path
     reference_sha256: str = field(init=False)
@@ -348,7 +346,7 @@ class CommandEvaluator:
             verdict = Verdict(document["verdict"])
         except (OSError, ValueError, TypeError, KeyError):
             if compare:
-                return {}  # Keep the inconclusive receipt and the executor's cleanup facts.
+                return {}
             raise
         result = {"objective": document.get("objective"),
                   "result_sha256": hashlib.sha256(data).hexdigest()}
