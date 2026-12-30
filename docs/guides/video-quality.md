@@ -323,6 +323,10 @@ accelerator generator is rejected. The adapter must honor the declared device
 and return `inference_device` in **each** generation result, including the shared
 `generation_main` path. This is the adapter's runtime device report, checked
 against the frozen device during generation and offline evidence inspection.
+Sequential scoring checks every generation result before scoring its batch,
+including batches that can trigger an early decision. Offline replay requires
+each generated `result.json` in the evidence manifest and checks its device
+again. A missing or mismatched report makes the evidence inconclusive.
 
 The scoring interpreter must have the matching PyTorch backend and scoring
 dependencies. NPU workers import `torch_npu` before importing VBench, select the

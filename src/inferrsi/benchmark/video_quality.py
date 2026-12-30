@@ -65,24 +65,27 @@ def generate_request(plan, protocol, source, directory, binding, request, *, lau
     """One frozen request; completed receipts resume without redispatch."""
     directory.mkdir(parents=True, exist_ok=True)
     identity_path = directory / "identity.json"
-    if identity_path.exists() and vbench.read(identity_path) != binding:
+    if not identity_path.exists():
+        atomic_write_json(identity_path, binding)
+    elif vbench.read(identity_path) != binding:
         raise ValueError("Cannot reuse another quality execution identity")
-    write_json(identity_path, binding)
-    path = directory / ("generate-" + request["id"] + ".json")
+    stage = "generate-" + request["id"]
+    path = directory / (stage + ".json")
     payload = {**request, "generation": plan["generation"], "identity": binding,
                "output": str((directory / request["media"]).resolve())}
-    if path.exists() and vbench.read(path) != payload:
+    if not path.exists():
+        atomic_write_json(path, payload)
+    elif vbench.read(path) != payload:
         raise ValueError("Frozen generation request changed")
-    write_json(path, payload)
     (directory / request["media"]).parent.mkdir(parents=True, exist_ok=True)
-    run_stage(source, binding, directory, "generate-" + request["id"],
+    run_stage(source, binding, directory, stage,
               [python or sys.executable, str(protocol / "adapter/generate.py"), "--candidate",
                str(source), "--request", str(path), "--result", "{result}"],
               protocol=protocol, launch=launch, deadline=deadline,
               environment={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
 
     vbench_device.validate_generation(
-        plan, vbench.read(directory / "steps" / ("generate-" + request["id"]) / "result.json"))
+        plan, vbench.read_object(directory / "steps" / stage / "result.json"))
 
 
 def execute(plan, protocol, source, directory, binding, *, launch, deadline, python=None,
@@ -143,7 +146,7 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
                                if stage == "score" else environment))
         if stage.startswith("generate-"):
             vbench_device.validate_generation(
-                plan, vbench.read(directory / "steps" / stage / "result.json"))
+                plan, vbench.read_object(directory / "steps" / stage / "result.json"))
     write_json(directory / "observations.json",
                vbench.canonical_observations(plan, directory, binding))
     evidence = vbench.files_identity(directory)

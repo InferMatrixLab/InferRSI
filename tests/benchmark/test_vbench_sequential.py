@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.benchmark.artifacts import sha256, write_json
-from inferrsi.benchmark.validators import vbench, vbench_worker
+from inferrsi.benchmark.validators import vbench, vbench_device, vbench_worker
 from inferrsi.benchmark.validators import vbench_sequential as seq
 from inferrsi.benchmark.video_quality import evaluate, identity
 from inferrsi.harness.evaluator.quality_risk import allocate
@@ -41,6 +41,9 @@ class SyntheticWorkers:
             write_json(request["output"], config)
             self.generated.append((source.name, request["id"]))
             result = {"identity": request["identity"]}
+            device = config.get("inference_device", self.plan["generation"].get("device"))
+            if device is not None:
+                result["inference_device"] = device
         else:
             run = Path(argv[argv.index("--run") + 1])
             if "--scope" in argv:
@@ -122,6 +125,83 @@ def incremental(tmp_path, monkeypatch):
                             read=vbench.read, digest=vbench.digest))
 
     return plan, protocol, baseline, candidate, workers, ledger, run
+
+
+@pytest.fixture
+def device_incremental(incremental):
+    plan, protocol, _, candidate, workers, _, run = incremental
+    plan["generation"]["device"] = "cpu"
+    plan["scoring_device_policy"] = vbench_device.POLICY
+    write_json(protocol / "quality.json", plan)
+    resources = vbench.executable_files_identity(protocol)
+    resources.pop("resources.json")
+    write_json(protocol / "resources.json", resources)
+    return plan, candidate, workers, run
+
+
+@pytest.mark.parametrize("phase", ["search", "final"])
+@pytest.mark.parametrize("device,detail", [(None, "Inference device"), ("cuda:1", "frozen device")])
+def test_sequential_device_must_match_before_scoring(device_incremental, tmp_path,
+                                                    phase, device, detail):
+    _, candidate, workers, run = device_incremental
+    write_json(candidate / "config.json", {"quality": 1, "scene_quality": 1,
+                                           "inference_device": device})
+    for _ in range(2):
+        with pytest.raises(ValueError, match=detail):
+            run(phase=phase)
+    assert sum(source == "candidate" for source, _ in workers.generated) == 1
+    assert not any(stage.startswith("score-batch-") for stage in workers.scored)
+    assert not (tmp_path / "r1/candidate-quality/completed.json").exists()
+
+
+@pytest.mark.parametrize("phase", ["search", "final"])
+def test_sequential_device_must_match_in_retained_evidence(device_incremental, tmp_path, phase):
+    plan, _, _, run = device_incremental
+    result = run(phase=phase)
+    assert result["verdict"] == "PASS" and result["generation_requests_saved"] > 0
+    baseline = tmp_path / "r1/baseline-evidence"
+    candidate = shutil.copytree(tmp_path / "r1/candidate-evidence", tmp_path / "copy")
+    completed = candidate / "completed.json"
+    manifest = vbench.read(completed)
+    assert manifest["mode"] == "sequential"
+    relative = next(path for path in manifest["evidence"]
+                    if path.startswith("steps/generate-") and path.endswith("/result.json"))
+    receipt = candidate / relative
+    original = vbench.read(receipt)
+    assert original["inference_device"] == "cpu"
+
+    def reject(value, detail, *, listed=True):
+        write_json(receipt, value)
+        if listed:
+            manifest["evidence"][relative] = sha256(receipt)
+        else:
+            manifest["evidence"].pop(relative)
+        write_json(completed, manifest)
+        replay = vbench.assess(plan, baseline, candidate,
+                               result["baseline_identity"], result["candidate_identity"])
+        assert replay["verdict"] == "INCONCLUSIVE" and replay["quality_passed"] is None
+        assert detail in replay["detail"]
+
+    reject({"identity": original["identity"]}, "Inference device")
+    reject({**original, "inference_device": "cuda:1"}, "frozen device")
+    reject([], "Expected a JSON object")
+    reject(original, "complete stopping evidence", listed=False)
+
+
+def test_sequential_replay_requires_generation_results_in_baseline_manifest(
+        device_incremental, tmp_path):
+    plan, _, _, run = device_incremental
+    result = run()
+    assert result["verdict"] == "PASS"
+    baseline = shutil.copytree(tmp_path / "r1/baseline-evidence", tmp_path / "base")
+    completed = baseline / "completed.json"
+    manifest = vbench.read(completed)
+    manifest["evidence"].pop("steps/generate-" + plan["requests"][0]["id"] + "/result.json")
+    write_json(completed, manifest)
+    replay = vbench.assess(plan, baseline, tmp_path / "r1/candidate-evidence",
+                           result["baseline_identity"], result["candidate_identity"])
+    assert replay["verdict"] == "INCONCLUSIVE" and replay["quality_passed"] is None
+    assert "Missing retained generation result" in replay["detail"]
 
 
 @pytest.mark.parametrize("scene_quality,verdict", [(1, "PASS"), (0, "FAIL")])

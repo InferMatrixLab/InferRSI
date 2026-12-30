@@ -329,8 +329,10 @@ def inspect_run(plan, directory, identity):
     from .vbench_device import validate_generation
 
     for request in plan["requests"]:
-        result_path = directory / "steps" / ("generate-" + request["id"]) / "result.json"
-        validate_generation(plan, read_object(result_path))
+        result_path = "steps/generate-" + request["id"] + "/result.json"
+        if result_path not in expected_files:
+            raise ValueError("Missing retained generation result")
+        validate_generation(plan, read_object(directory / result_path))
         media = request["media"]
         if (media not in expected_files
                 or "generate-" + request["id"] + ".json" not in expected_files):
@@ -339,8 +341,6 @@ def inspect_run(plan, directory, identity):
         from ..video_quality_generation import inspect
 
         required_generation = {"generation-session.json", "steps/generation/result.json"}
-        required_generation.update("steps/generate-" + r["id"] + "/result.json"
-                                   for r in plan["requests"])
         if not required_generation <= expected_files.keys():
             raise ValueError("Missing shared-generation evidence")
         inspect(plan, directory, identity, [r["id"] for r in plan["requests"]])
