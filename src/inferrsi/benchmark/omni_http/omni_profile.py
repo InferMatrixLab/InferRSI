@@ -16,6 +16,7 @@ import pytest
 
 def pytest_addoption(parser):
     parser.addoption("--inferrsi-offline-profile", action="store_true")
+    parser.addoption("--inferrsi-npu-level0", action="store_true")
     parser.addoption("--inferrsi-warmup-before-profile", action="store_true")
     parser.addoption("--inferrsi-profile-stage", action="append", type=int, default=[])
 
@@ -44,6 +45,10 @@ def pytest_runtest_call(item):
                 # Inline analysis blocks the first worker's stop RPC while
                 # the other replicas are still recording on the same stage.
                 options["profiler_kwargs"] = {"on_trace_ready": None}
+                if stage is None and item.config.getoption("--inferrsi-npu-level0"):
+                    # Avoid Level1 kernel metadata collection on the 910 SHMEM barrier.
+                    options["profiler_kwargs"]["experimental_config"] = None
+                    print("[omni-profile] Requesting NPU Level0 for SHMEM", flush=True)
             body = json.dumps(options).encode()
             request = Request(f"http://{host}:{port}/{action}_profile", data=body, method="POST",
                               headers={"Content-Type": "application/json"})

@@ -782,6 +782,7 @@ def test_hunyuan_profile_retry_disables_only_shape_recording(tmp_path, monkeypat
         assert (Path(kwargs["cwd"]) / "npu_profile_sync.py").is_file()
         assert "--inferrsi-warmup-before-profile" in command
         assert "--inferrsi-offline-profile" in command
+        assert "--inferrsi-npu-level0" in command
         assert replay["benchmark_params"][0]["num_prompts"] == [2]
         raise subprocess.CalledProcessError(1, command)
 
@@ -873,7 +874,8 @@ def test_hunyuan_warms_up_before_profile(tmp_path, monkeypatch, completed):
     def control(request, *, timeout):
         events.append(request.full_url.rsplit("/", 1)[-1])
         start = events[-1] == "start_profile"
-        expected = {"profiler_kwargs": {"on_trace_ready": None}} if start else {}
+        kwargs = {"on_trace_ready": None, "experimental_config": None}
+        expected = {"profiler_kwargs": kwargs} if start else {}
         assert json.loads(request.data) == expected
         return nullcontext(SimpleNamespace(status=200))
 
@@ -883,6 +885,7 @@ def test_hunyuan_warms_up_before_profile(tmp_path, monkeypatch, completed):
         return {"completed": completed if num_prompt == 1 else num_prompt}
 
     options = {"--inferrsi-profile-stage": [], "--inferrsi-offline-profile": True,
+               "--inferrsi-npu-level0": task["profiling"]["npu_level0"],
                "--inferrsi-warmup-before-profile": task["profiling"]["warmup_before_profile"]}
     monkeypatch.setattr(omni_profile, "urlopen", control)
     module = SimpleNamespace(run_benchmark=measure)
