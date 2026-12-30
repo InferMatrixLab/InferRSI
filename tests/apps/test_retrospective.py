@@ -347,10 +347,29 @@ def test_escaping_reference_is_rejected_before_publication(campaign, tmp_path):
     assert not (tmp_path / "private").exists()
 
 
+def replace_result(bundle, result):
+    path = bundle / "campaign-result.json"
+    path.write_bytes(encode(result))
+    catalog = bundle / "artifacts.json"
+    index = json.loads(catalog.read_bytes())
+    entry = next(e for e in index["artifacts"] if e["location"] == path.name)
+    entry.update(sha256=sha256(path), size_bytes=path.stat().st_size)
+    catalog.write_bytes(encode(index))
+    assert read_bundle(bundle) == result
+
+
+def test_duplicate_search_attempt_ids_cannot_be_resolved_by_row_or_value(campaign, tmp_path):
+    _, bundle, citations = campaign
+    result = read_bundle(bundle)
+    result["rounds"][0]["attempt_id"] = citations[0]["attempt_id"] = citations[1]["attempt_id"]
+    replace_result(bundle, result)
+    checks = save(campaign, tmp_path / "private")["checks"]
+    assert [c["status"] for c in checks] == ["unverified", "unverified", "supported"]
+
+
 @pytest.mark.parametrize("damage", ["value", "reference", "attempt", "row"])
 def test_self_consistent_bundle_cannot_replace_original_measurement(campaign, tmp_path, damage):
     _, bundle, citations = campaign
-    path = bundle / "campaign-result.json"
     result = read_bundle(bundle)
     if damage == "value":
         result["metrics"][1]["candidate"] = citations[1]["value"] = 7
@@ -360,13 +379,7 @@ def test_self_consistent_bundle_cannot_replace_original_measurement(campaign, tm
         result["rounds"][1]["attempt_id"] = citations[1]["attempt_id"] = "wrong-attempt"
     else:
         result["rounds"][1]["metric_refs"] = [0]
-    path.write_bytes(encode(result))
-    catalog = bundle / "artifacts.json"
-    index = json.loads(catalog.read_bytes())
-    entry = next(e for e in index["artifacts"] if e["location"] == path.name)
-    entry.update(sha256=sha256(path), size_bytes=path.stat().st_size)
-    catalog.write_bytes(encode(index))
-    assert read_bundle(bundle) == result
+    replace_result(bundle, result)
     checks = save(campaign, tmp_path / "private")["checks"]
     assert [c["status"] for c in checks] == ["supported", "conflict", "supported"]
 

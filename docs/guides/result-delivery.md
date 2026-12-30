@@ -83,6 +83,12 @@ export-time assessment provenance separately from current observation and protoc
 checks. Each read checks the fixed documents under the supplied campaign root,
 without a session lock, live state lookup, remote fetch or rerun.
 
+Replay requires a unique attempt ID within the phase. A matching value or row
+cannot disambiguate duplicate attempts. Each search uses its own `metric_refs`.
+The final occupies the last metric rows, so a broken search reference cannot
+shift the final's workload cases. Citations share parsed source documents only
+within one request. The next read checks the bytes again.
+
 | Citation status | Meaning |
 | --- | --- |
 | `supported` | The recorded row agrees with the original assessment and plan, including the cited value and unit. |

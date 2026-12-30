@@ -55,7 +55,6 @@ def _attempts(result):
         if not isinstance(record.get("attempt_id"), str):
             continue
         key = ("search", record.get("attempt_id"))
-        # Ambiguous identities cannot be resolved by a metric's value or position.
         attempts[key] = None if key in attempts else (index, record)
     final = result["final"]
     if final and isinstance(final.get("attempt_id"), str):
@@ -93,7 +92,6 @@ def _reader(campaign, observed_at):
 
     @cache
     def read(ref, digest, size):
-        # Cache the parsed document per request without retaining a second copy of its bytes.
         snapshot = Snapshot(root, observed_at)
         name = ref.removeprefix("source:")
         try:
@@ -140,8 +138,6 @@ def _matches(item, result, observation, plan):
         or number(row.get(citation["side"])) != citation["value"]
     ):
         return False
-    # iterative() assigns each search its own metric_refs and appends final metrics last.
-    # A broken reference in another attempt must not shift this attempt's workload cases.
     try:
         projected = _metrics(observation["assessment"], plan, phase, ref)
         if phase == "search":
