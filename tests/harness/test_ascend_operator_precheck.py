@@ -804,6 +804,29 @@ def test_mindie_cannot_delay_admission_under_session_lock_contention(cold, monke
 
 
 @pytest.mark.parametrize("cold", ["cpu_only"], indirect=True)
+def test_completed_mindie_prediction_cannot_bypass_failed_s2(cold, monkeypatch):
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+    from inferrsi.harness.manager import _l1_worker, _s2_host, _state
+
+    def run_host(root, pending, *_):
+        private = root / ".private/mindie" / pending["attempt_id"]
+        assert json.loads((private / "s1.json").read_bytes())["s1"]["status"] == "completed"
+        _l1_worker.accept(root, root / pending["path"], pending["path"])
+
+    commit(cold["repo"], "candidate")
+    monkeypatch.setattr(_l1_worker, "dispatch", run_host)
+    monkeypatch.setattr(_s2_host, "_check_sources", Mock(side_effect=SyntaxError))
+    with patch.object(_state, "_dispatch_downstream_after_precheck") as dispatch:
+        result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "S2 rejection")
+        dispatch.assert_not_called()
+    row = result["latest_observation"]
+    assert row["execution"]["status"] == "not_started"
+    checked = replay_screening_attempt_evidence(cold["root"], row["path"])
+    assert checked["status"] == "verified" and checked["verdict"] == "FAIL"
+    assert checked["basis"] == "s2_host"
+
+
+@pytest.mark.parametrize("cold", ["cpu_only"], indirect=True)
 def test_recover_interrupted_mindie_keeps_original_scan(cold, monkeypatch, capsys):
     from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
     from inferrsi.harness.executor.serving import _mindie
