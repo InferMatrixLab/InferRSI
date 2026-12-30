@@ -37,6 +37,7 @@ class Mismatch(ValueError):
 
 @dataclass
 class Comparison:
+    parent_root: Path
     parent: Path
     candidate: Path
     files: dict | list
@@ -86,7 +87,7 @@ def compare(root, plan, pending, admission, *, roots=None, paths=None):
     after = io.safe_path(io.safe_path(right, pending["path"]), plan["candidate_name"])
     binding = {"parent_id": parent["attempt_id"], "attempt_id": pending["attempt_id"]}
     if admission is None:
-        return Comparison(before, after, paths or {}, binding)
+        return Comparison(left, before, after, paths or {}, binding)
     handoff = _handoff(root, pending, admission)
     if not handoff:
         raise Mismatch("missing_handoff")
@@ -99,7 +100,7 @@ def compare(root, plan, pending, admission, *, roots=None, paths=None):
     else:
         old = _handoff(root, parent)
         if old is None:
-            return Comparison(before, after, files, binding, scan=True)
+            return Comparison(left, before, after, files, binding, scan=True)
         if old["baseline_id"] != handoff["baseline_id"]:
             raise Mismatch("parent_baseline_changed")
         if old.get("workload_id") != handoff.get("workload_id"):
@@ -107,10 +108,10 @@ def compare(root, plan, pending, admission, *, roots=None, paths=None):
         binding["parent_snapshot_id"] = old["snapshot_id"]
         inherited = old.get("route", {}).get("file_buckets")
         if not isinstance(inherited, dict):
-            return Comparison(before, after, files, binding, scan=True)
+            return Comparison(left, before, after, files, binding, scan=True)
         files = {**{p: b for p, b in inherited.items()
                     if p.endswith((".py", ".ptxas")) or "R1_kernel" in b}, **files}
-    return Comparison(before, after, files, binding)
+    return Comparison(left, before, after, files, binding)
 
 
 def read(directory, rel, limit=MAX_BYTES):

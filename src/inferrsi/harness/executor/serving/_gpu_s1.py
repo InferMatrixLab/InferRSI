@@ -543,13 +543,11 @@ def _prediction(
     comparison,
     deadline,
     *,
-    input_roots,
     prepared,
     history,
     prewarm,
 ):
     parent = pending["parent"]
-    reference_root = input_roots[0]
     parent_dir, candidate = comparison.parent, comparison.candidate
     result["comparison"] = comparison.binding
     file_buckets = comparison.files
@@ -581,7 +579,7 @@ def _prediction(
         kernel = policy.get("kernel", {})
         mapped = change.artifact == kernel.get("entry") and not change.mixed
         family = kernel.get("hotspot_family") if mapped else None
-        shares = _parent_shares(root, reference_root, engine, parent) if family else None
+        shares = _parent_shares(root, comparison.parent_root, engine, parent) if family else None
         result.update(
             compare_artifacts(
                 change.before.decode(), change.after.decode(), family=family, hotspot_shares=shares
@@ -863,27 +861,13 @@ def predict(
         if admission.get("snapshot_id") and not pending.get("pre_check"):
             pending = dict(pending, pre_check={"snapshot_id": admission["snapshot_id"]})
         buckets = admission.get("l1_plan", {}).get("matched_buckets", [])
-        roots = (source, source) if source else (root, root)
-        comparison = problem = None
-        if admission:
-            try:
-                comparison = sources.compare(root, plan, pending, admission, roots=roots)
-            except sources.Mismatch as exc:
-                problem = str(exc)
-            except INPUT_ERRORS:
-                problem = "unavailable_input"
-        files = comparison.files if comparison else {}
-        if "R2_scheduler" not in buckets and any("R2_scheduler" in b for b in files.values()):
-            buckets = [*buckets, "R2_scheduler"]
         begin(
             root,
             plan,
             pending,
             buckets,
-            file_buckets=files,
-            input_roots=roots,
-            comparison=comparison,
-            problem=problem,
+            admission=admission or None,
+            input_roots=(source, source) if source else None,
             deadline=deadline,
             box=box,
             hot=hot,
@@ -905,8 +889,7 @@ def begin(
     *,
     file_buckets=None,
     input_roots=None,
-    comparison=None,
-    problem=None,
+    admission=None,
     deadline=None,
     box=False,
     hot=False,
@@ -959,21 +942,30 @@ def begin(
                 available = min(available, limit - time.time())
         stop = start + available - min(0.05, available * 0.1)
     conditions = pending["conditions"]
+    skip = None
     if hot:
-        result = _skip("hot_switch")
+        skip = "hot_switch"
     elif not backend_available():
-        result = _skip("missing_gpu_s1_extra")
+        skip = "missing_gpu_s1_extra"
     elif (
         conditions != settings["conditions"]
         or conditions != parent["conditions"]
         or conditions != policy["identity"]["conditions"]
     ):
-        result = _skip("deployment_changed")
+        skip = "deployment_changed"
     elif time.monotonic() >= stop:
-        result = _skip("insufficient_budget")
-    else:
-        result = dict(buckets=list(buckets))
-        try:
+        skip = "insufficient_budget"
+    result = dict(buckets=list(buckets))
+    try:
+        comparison = sources.compare(
+            root, plan, pending, admission, roots=input_roots, paths=file_buckets
+        )
+        file_buckets = comparison.files
+        if not skip:
+            if admission and "R2_scheduler" not in buckets and any(
+                "R2_scheduler" in labels for labels in file_buckets.values()
+            ):
+                result["buckets"].append("R2_scheduler")
             with ExitStack() as stack:
                 prepared = prepared or _sched_sandbox.Prepared(stack)
                 prepared.begin(start)
@@ -981,11 +973,6 @@ def begin(
                 engine = _load_or_create_engine(checkpoint, pending, policy)
                 if _fit_anchors(root, pending, policy, engine, stop, cache_only=False):
                     _publish_anchors(root, checkpoint, pending, engine, stop)
-                if problem:
-                    raise sources.Mismatch(problem)
-                comparison = comparison or sources.compare(
-                    root, plan, pending, None, roots=input_roots, paths=file_buckets
-                )
                 result = _prediction(
                     root,
                     plan,
@@ -995,25 +982,26 @@ def begin(
                     result,
                     comparison,
                     stop,
-                    input_roots=input_roots or (root, root),
                     prepared=prepared,
                     history=group,
                     prewarm=prewarm or policy.get("prewarm_scheduler"),
                 )
             if time.monotonic() >= stop and result.get("status") == "completed":
                 raise TimeoutError
-        except BACKEND_ERRORS:
-            result.update(_skip("unavailable_gpu_s1_backend"))
-        except ColdPhysics:
-            result = _inconclusive(result, "unavailable_input")
-        except artifact_sandbox.SandboxUnavailable:
-            result = _inconclusive(result, "cpu_isolation_unavailable")
-        except TimeoutError:
-            result = _inconclusive(result, "deadline")
-        except sources.Mismatch as exc:
-            result = _inconclusive(result, str(exc))
-        except INPUT_ERRORS as exc:
-            result = _inconclusive(result, "unavailable_input", error=type(exc).__name__)
+    except BACKEND_ERRORS:
+        result.update(_skip("unavailable_gpu_s1_backend"))
+    except ColdPhysics:
+        result = _inconclusive(result, "unavailable_input")
+    except artifact_sandbox.SandboxUnavailable:
+        result = _inconclusive(result, "cpu_isolation_unavailable")
+    except TimeoutError:
+        result = _inconclusive(result, "deadline")
+    except sources.Mismatch as exc:
+        result = _inconclusive(result, str(exc))
+    except INPUT_ERRORS as exc:
+        result = _inconclusive(result, "unavailable_input", error=type(exc).__name__)
+    if skip:
+        result = _skip(skip)
     if result["status"] == "skipped" and (
         "R1_kernel" in buckets or any(p.endswith(".ptxas") for p in file_buckets or ())
     ):

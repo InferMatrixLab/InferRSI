@@ -160,6 +160,21 @@ def _measured(row, **extra):
 
 
 @requires_genz
+def test_mismatched_admission_prevents_calibration(tmp_path, kernel_task, monkeypatch):
+    plan, _, pending, _ = kernel_task
+    pending["pre_check"]["snapshot_id"] = "another-snapshot"
+
+    def unexpected_fit(*args, **kwargs):
+        pytest.fail("Mismatched source evidence reached calibration")
+
+    monkeypatch.setattr(screening, "_fit_anchors", unexpected_fit)
+    screening.predict(tmp_path, plan, pending)
+    result = _read_private(tmp_path, "r01", "s1")["s1"]
+    assert result["status"] == "inconclusive" and result["reason"] == "handoff_mismatch"
+    assert "relative_change" not in result
+
+
+@requires_genz
 @pytest.mark.parametrize("mode", ["normal", "hot_switch", "insufficient_budget"])
 def test_kernel_promotion_excludes_bound_buckets_even_when_skipped(tmp_path, kernel_task, mode):
     plan, base, pending, policy = kernel_task

@@ -521,8 +521,11 @@ def test_unloadable_genz_does_not_block_baseline_hot_switch_or_retry(
 
     plan = json.loads((root / "plan.json").read_bytes())
     pending = dict(base, attempt_id="retry", kind="round", parent=state["best"])
+    keys = dict(attempt_id="retry", snapshot_id="snap")
+    handoff = dict(keys, baseline_id="initial", route={"file_buckets": {}})
+    _l1_timing.evidence_path(root, "retry", "l0").write_text(json.dumps({"handoff": handoff}))
     _l1_timing.evidence_path(root, "retry", "admission").write_text(
-        json.dumps({"snapshot_id": "snap", "l1_plan": {"matched_buckets": ["R3_model_graph"]}})
+        json.dumps(dict(keys, l1_plan={"matched_buckets": ["R3_model_graph"]}))
     )
     monkeypatch.setattr(
         stages.executor, "execute_service_attempt", lambda *args, **kwargs: "executed"
@@ -1812,14 +1815,16 @@ def test_promoted_scheduler_remains_routed_on_rollback(
     _l1_timing.evidence_path(tmp_path, "r01", "admission").write_text(json.dumps(admission))
     observed = {}
 
-    def capture(root, plan, pending, buckets, **kwargs):
-        observed.update(buckets=buckets, files=kwargs["file_buckets"])
+    def capture(window, entry, routed, files, programs, driver, deadline):
+        assert routed
+        observed.update(files)
+        raise sandbox.DriverError
 
-    monkeypatch.setattr(screening, "begin", capture)
+    monkeypatch.setattr(sandbox, "route", capture)
     screening.predict(tmp_path, plan, pending)
-    assert observed == dict(
-        buckets=[*labels, "R2_scheduler"], files={path: ["R2_scheduler"], **files}
-    )
+    result = _read_private(tmp_path, "r01", "s1")["s1"]
+    assert result["track"] == "scheduler" and result["buckets"] == [*labels, "R2_scheduler"]
+    assert observed == {path: ["R2_scheduler"], **files}
 
 
 @requires_genz
