@@ -238,7 +238,9 @@ inferrsi session start project --intake <approved-record.json> --directory <camp
 
 #### Performance target review
 
-新建的 `service_reuse` 多级会话按[双冷启动规则](service-reuse-campaigns.md#paired-multistage-baseline)评审目标。启动时冻结目标、方法、依据和 `attainable_value`，可省略 `baseline_samples`。计划中的判断为 `pending_baseline`。`session baseline` 用 A1 和 A2 各自的实测汇总值计算跨启动噪声，按合并参考评估收益。至少一个目标须可达且严格高于噪声，否则本次基线记为 `INCONCLUSIVE`。结果保存在 `baseline/attempt-<id>/baseline.json`，启动计划保持原样。
+新建的 `service_reuse` 多级会话按[双冷启动规则](service-reuse-campaigns.md#paired-multistage-baseline) `paired-service/v4` 评审目标。启动时冻结目标、方法、依据和 `attainable_value`，可省略 `baseline_samples`。计划中的判断为 `pending_baseline`。`session baseline` 用 A1 和 A2 各自的实测汇总值计算跨启动噪声，按合并参考评估收益。
+
+查看 `baseline/attempt-<id>/baseline.json` 的 `target_review`。各目标的 `attainable_gain` 是预估收益，`decision` 为 `outside_attainable_range` 时提示目标风险。v4 独立记录 `exceeds_noise`，表示收益门槛是否严格高于该目标的实测噪声。其余基线检查通过且至少一项为真，即可进入首轮，否则本次基线记为 `INCONCLUSIVE`。可达性提示不调整选优和终验目标。已冻结的 v1 至 v3 会话在执行与回放时仍要求至少一个目标为 `supported`。
 
 其他新项目在冻结前检查目标是否合理，包括用户明确给出的数值和准备实验时推导的数值。先按同一硬件、模型、请求、计时边界与质量约束运行基线多次，再根据同条件实测或经实测校准的关键路径估算，给出保守可达的端到端指标值。只测了单算子提速时，还要量出它在端到端关键路径上的占比。原始测量、假设和目标选择依据应可在引用的记录中复核。
 

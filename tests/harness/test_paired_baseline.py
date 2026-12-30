@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+from math import nextafter
 from pathlib import Path
 
 import pytest
@@ -103,7 +104,7 @@ def test_task_uses_formal_window_for_top5_and_kl(campaign, monkeypatch, waves, p
     result = start(campaign, config)
     root = campaign["root"]
     plan = read(root / "plan.json")
-    assert plan["baseline_rule"] == "paired-service/v3"
+    assert plan["baseline_rule"] == "paired-service/v4"
     assert "mixed_review" not in plan["evaluation_settings"]["sampling"]
     baseline = result["latest_observation"]
     assert evaluation_reason(root, plan, baseline) is None
@@ -248,14 +249,22 @@ def test_latency_matrix_preserves_bucket_reference_without_startup_samples(campa
     assert evaluation_reason(root, read(root / "plan.json"), view["latest_observation"]) is None
 
 
-def task_start(campaign, script, *, adaptive=False):
-    config = settings()
+def task_start(campaign, script, *, adaptive=False, estimate=None, config=None):
+    if config is None:
+        config = settings()
     config["sampling"].update(s4_mode="task", adaptive=adaptive)
     repetitions(config, 12 if adaptive else 3)
     campaign["config"].write_text(json.dumps(config))
     campaign["start"].append("--multistage")
     with (campaign["repo"].parent / "protocol/protocol.py").open("a") as stream:
         stream.write("\n" + script)
+    if estimate is not None:
+        campaign["start"] = calibrated_start(campaign["start"])
+        path = campaign["root"].with_suffix(".review.calibration.json")
+        calibration = read(path)
+        for objective in calibration["objectives"].values():
+            objective["attainable_value"] = estimate
+        path.write_text(json.dumps(calibration))
     return call(campaign, "start")
 
 
@@ -302,26 +311,149 @@ if phase == "measure":
     assert not call(campaign, "status")["can_finalize"]
 
 
-def test_no_supported_target_blocks_candidates_and_retry_restarts_both(campaign):
-    task_start(campaign, """
-if phase == "measure" and attempt.name == "a2":
+def assert_estimate_independent_replay(root, row):
+    directory = root / row["path"]
+    first = read(directory / "execution/a1.json")
+    second = read(directory / "a2/execution/execution.json")
+    stored = read(directory / "baseline.json")
+    plan = read(root / "plan.json")
+    for goal in plan["target_review"]["objectives"].values():
+        goal["attainable_value"] = 110 if goal["attainable_value"] == 90 else 90
+    replay = _paired_baseline.result(plan, first, second)["baseline"]
+    assert replay["assessment"] == stored["assessment"]
+    for name, before in stored["target_review"].items():
+        after = replay["target_review"][name]
+        assert after["decision"] != before["decision"]
+        assert after["exceeds_noise"] == before["exceeds_noise"]
+
+
+@pytest.mark.parametrize("rule,estimate", [
+    ("paired-service/v1", 100), ("paired-service/v2", 100), ("paired-service/v3", 100),
+    ("paired-service/v4", 100), ("paired-service/v4", 90),
+])
+def test_frozen_rule_controls_attainability_and_replay(campaign, monkeypatch, rule, estimate):
+    root = campaign["root"]
+    with monkeypatch.context() as patch:
+        patch.setattr(s4, "BASELINE_RULE", rule)
+        task_start(campaign, "", estimate=estimate)
+    plan = read(root / "plan.json")
+    advisory = rule == "paired-service/v4"
+    view = call(campaign, "baseline", expected=0 if advisory else 2)
+    row = view["latest_observation"]
+    target = row["execution"]["baseline"]["target_review"]["a"]
+    assert target["baseline_samples"] == [100, 100]
+    assert target["decision"] == ("supported" if estimate == 90 else "outside_attainable_range")
+    if advisory:
+        assert target["exceeds_noise"] and view["best"]["attempt_id"] == row["attempt_id"]
+        assert view["next_action"] == "record_bottleneck_diagnosis"
+        assert_estimate_independent_replay(root, row)
+    else:
+        assert view["best"] is None and row["assessment"]["reason"] == "unsupported_target"
+        assert "exceeds_noise" not in target
+    assert evaluation_reason(root, plan, row) is None
+
+
+@pytest.mark.parametrize("latency,verdict", [(80, "PASS"), (81, "FAIL")])
+def test_advisory_target_allows_first_round_and_replays_noise_gate(campaign, latency, verdict):
+    root = campaign["root"]
+    args = campaign["start"]
+    mode = args.index("--evaluation-mode")
+    del args[mode:mode + 2]
+    config = settings()
+    config["reference_guard"] = {"max_rounds_without_refresh": 7}
+    config["sampling"]["s4_mode"] = "task"
+    config["objectives"][0].update(gain_threshold=12, final_min_improvement_pct=20)
+    config["objectives"][1]["gain_threshold"] = 0
+    view = start(campaign, config)
+    plan = read(root / "plan.json")
+    row = view["latest_observation"]
+    assert row["path"] == f"baseline/attempt-{row['attempt_id']}"
+    summary = root / row["path"] / "baseline.json"
+    original = summary.read_text()
+    baseline = json.loads(original)
+    assert baseline["rule"] == "paired-service/v4"
+    a, b = baseline["target_review"]["a"], baseline["target_review"]["b"]
+    assert a["attainable_gain"] == 10 and a["decision"] == "outside_attainable_range"
+    assert b["decision"] == "indistinguishable_from_baseline"
+    assert evaluation_reason(root, plan, row) is None
+    assert a["exceeds_noise"] is True and b["exceeds_noise"] is False
+    short = submit(campaign, a=89)["latest_observation"]
+    assert not short["selected"] and short["assessment"]["reason"] == "performance_gate_not_met"
+    candidate = submit(campaign, a=latency)["latest_observation"]
+    assert candidate["selected"]
+    final = call(campaign, "final", "--reason", "Check the frozen final target")["final"]
+    assert final["assessment"]["verdict"] == verdict
+    target = final["assessment"]["performance"]["final_targets"]["a"]
+    assert target == {"min_improvement_pct": 20, "passed": verdict == "PASS"}
+    assert evaluation_reason(root, plan, final) is None
+    a["exceeds_noise"] = False
+    summary.write_text(json.dumps(baseline))
+    assert evaluation_reason(root, plan, row) == "unverifiable_paired_baseline"
+    summary.write_text(original)
+    assert evaluation_reason(root, plan, row) is None
+
+
+@pytest.mark.parametrize("a1,a2", [(98, 102), (100, 110)], ids=["equal", "below"])
+def test_noise_blocks_candidates_and_retry_restarts_both(campaign, a1, a2):
+    task_start(campaign, f"""
+if phase == "measure":
     doc = json.loads(result_path.read_text())
     for case in doc["scenarios"].values():
-        case["latency"] = 110
+        case["latency"] = {a2} if attempt.name == "a2" else {a1}
     write(result_path, doc)
 """)
     root = campaign["root"]
     view = call(campaign, "baseline", expected=2)
     row = view["latest_observation"]
-    assert view["best"] is None and row["assessment"]["reason"] == "unsupported_target"
+    assert view["best"] is None and row["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert row["assessment"]["reason"] == "unsupported_target"
     assert evaluation_reason(root, read(root / "plan.json"), row) is None
-    assert row["execution"]["baseline"]["target_review"]["a"]["decision"] == (
-        "indistinguishable_from_baseline"
-    )
+    target = row["execution"]["baseline"]["target_review"]["a"]
+    assert target["baseline_samples"] == [a1, a2]
+    assert not target["exceeds_noise"]
+    assert target["decision"] == "indistinguishable_from_baseline"
+    assert_estimate_independent_replay(root, row)
     retry = call(campaign, "baseline", "--retry-of", row["attempt_id"],
                  "--repair-reason", "Check repeatability", expected=2)
     assert retry["best"] is None and retry["latest_observation"]["retry_of"] == row["attempt_id"]
     assert len(list((root / "baseline").rglob("service/owner.json"))) == 4
+
+
+@pytest.mark.parametrize("rule,target,admitted", [
+    ("paired-service/v1", 0.2, True),
+    ("paired-service/v2", 0.2, True),
+    ("paired-service/v3", 0.2, True),
+    ("paired-service/v4", nextafter(0.2, 0), False),
+    ("paired-service/v4", 0.2, False),
+    ("paired-service/v4", nextafter(0.2, 1), True),
+])
+def test_decimal_noise_boundary_and_replay(campaign, monkeypatch, rule, target, admitted):
+    config = settings()
+    a, b = config["objectives"]
+    a.update(direction="maximize", threshold_type="absolute", gain_threshold=target)
+    b.update(direction="maximize", threshold_type="percentage_point", unit="%",
+             gain_threshold=target)
+    with monkeypatch.context() as patch:
+        patch.setattr(s4, "BASELINE_RULE", rule)
+        task_start(campaign, """
+if phase in ("warmup", "measure"):
+    doc = json.loads(result_path.read_text())
+    for case in doc["scenarios"].values():
+        case["latency"] = 0.3 if attempt.name == "a2" else 0.1
+    doc["scenarios"]["b"]["units"]["b"] = "%"
+    write(result_path, doc)
+""", config=config)
+    root = campaign["root"]
+    row = call(campaign, "baseline", expected=0 if admitted else 2)["latest_observation"]
+    assert row["assessment"]["verdict"] == ("PASS" if admitted else "INCONCLUSIVE")
+    for review in row["execution"]["baseline"]["target_review"].values():
+        assert review["baseline_samples"] == [0.1, 0.3]
+        if rule == "paired-service/v4":
+            assert review["observed_noise"] == 0.2 and review["exceeds_noise"] is admitted
+        else:
+            assert review["observed_noise"] == 0.19999999999999998
+            assert "exceeds_noise" not in review
+    assert evaluation_reason(root, read(root / "plan.json"), row) is None
 
 
 def test_clean_pair_requires_both_service_and_client_receipts(campaign):

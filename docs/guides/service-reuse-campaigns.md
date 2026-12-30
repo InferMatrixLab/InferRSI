@@ -220,9 +220,10 @@ topology support.
 
 ### Paired multistage baseline
 
-New `service_reuse` sessions started with `--multistage` freeze
-`baseline_rule="paired-service/v3"`. These sessions do not measure, record or
-gate on stable output prefixes. Existing v1 and v2 plans keep their prefix
+New service sessions started with `--evaluation-config` and `--multistage`
+freeze `baseline_rule="paired-service/v4"`. The legacy `--evaluation-mode
+service_reuse` entry point uses the same rule. Like v3, these sessions do not measure,
+record or gate on stable output prefixes. Existing v1 and v2 plans keep their prefix
 checks for both execution and replay. Only v1 uses 95% for all roles.
 Ordinary managed and one-shot sessions keep
 their original lifecycle. The rule supersedes the previous automatic choice of
@@ -301,7 +302,20 @@ The merged matrix reference retains `values`, `s4_e2e_ms` and `s4_groups`
 for scoring, bucket comparisons and online observation.
 The absolute difference of the two aggregates gives noise in the objective's
 gain units, including for media. A relative gain uses the merged reference
-as denominator. At least one attainable target must strictly exceed its noise.
+as denominator. In v4, at least one gain threshold must strictly exceed its
+own measured noise. The comparison uses the recorded decimal values for
+relative, absolute and percentage-point gains. Equality fails the check.
+All other baseline checks still apply.
+
+For each gain objective, `target_review` records `attainable_gain` and the
+calibration `decision`. If the estimated gain exceeds the finite float range,
+v4 preserves it as an exact integer or fraction in a string.
+A nonpositive estimate or a threshold above the estimate
+produces `outside_attainable_range`. In v4 this warns about the proposed goal.
+The independent `exceeds_noise` flag controls admission even when that warning
+is present. Candidate selection and final evaluation keep the frozen targets.
+Frozen v1–v3 sessions still require at least one `supported` decision and
+retain their original record format during execution and replay.
 
 Read the committed result at
 `baseline/attempt-<id>/baseline.json` relative to the session root. It records
@@ -314,8 +328,8 @@ request and process receipts. Only a passing pair establishes the initial
 reference and first comparison parent. A retained business reference keeps its
 original source. Otherwise A1 supplies the measured quality reference.
 
-A missing or invalid launch, failed A2 check, unusable calibration or lack of
-a supported target makes the baseline `INCONCLUSIVE`. Inspect the attempt
+A missing or invalid launch, failed A2 check, unusable calibration or failure
+of the frozen target rule makes the baseline `INCONCLUSIVE`. Inspect the attempt
 receipts. After confirming cleanup, explicitly retry with `session baseline
 --retry-of <id> --repair-reason <reason>` under the original protocol and
 remaining campaign budget. The retry starts from A1. No candidate can use
@@ -1116,12 +1130,11 @@ its scenario, aggregate, metric key, unit, direction and threshold type in calib
 The target declaration carries its exact gain threshold.
 For a [paired multistage baseline](#paired-multistage-baseline), freeze the proposal
 and attainable value at start and supply samples through the two launches.
-Other campaigns and reviews for new reference conditions retain the existing
-requirement for repeated calibration samples.
+Other campaigns and reviews for new reference conditions still require
+repeated calibration samples and at least one supported gain objective.
 Baseline samples and the attainable value use the metric's units and domain. The review
 uses the configured mean or median and the same relative-percent, absolute or percentage-point
-change as the evaluator. It records every decision. At least one gain objective must be
-supported, matching the service's any-gain rule. All runtime regression guards still apply.
+change as the evaluator. It records every decision. All runtime regression guards still apply.
 
 If conditions change, supply a new review with
 `refresh-references --conditions <json> --target-review <review.json> --reason <text>`.
