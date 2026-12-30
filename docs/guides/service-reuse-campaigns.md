@@ -1015,8 +1015,13 @@ that directory changes, or physical devices cannot be identified, both
 
 Explicit `box_adapter` and `--box-profile` configurations retain their existing
 qualification checks and device names. Cold launches lock the declared device
-or PD devices together with any assigned group keys. A missing frozen lease
-directory also blocks these launches.
+or PD devices together with any assigned group keys. For single-service vLLM
+deployments, local residents and cold launches also lock the launcher indices
+alongside the physical devices. For example, container index `0` mapped to
+NPU 2 uses both `0` and `npu-2`. A numeric legacy name alone cannot establish
+the mapping. Without an assigned group, a legacy numeric cold launch needs
+visibility matching the frozen device count. Missing ownership information
+or a missing frozen lease directory blocks the launch.
 
 The round checks the complete Git diff against the approved source scope and
 verifies each changed callable on every participating rank. A hot transaction

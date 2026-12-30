@@ -190,7 +190,12 @@ def _spec_lease_devices(spec) -> tuple[str, ...]:
 
         return pd_lease_devices(native["pd"])
     if spec.enrollment_mode == service_io.LOCAL_BOX_ROUND:
-        return tuple(spec.device.split(","))
+        from ._box_devices import native_device_assignment
+
+        physical, indices = native_device_assignment(native)
+        if spec.device != ",".join(physical):
+            raise ValueError("Resident device assignment changed")
+        return physical + indices
     return (spec.device,)
 
 
@@ -2255,8 +2260,14 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         raise ValueError("Recorded resident lease_devices is invalid")
     if "lease_devices" in record and proof.get("lease_devices") != list(lease_devices):
         raise ValueError("Resident cleanup receipt mismatch for lease_devices")
-    local_group = (record.get("enrollment_mode") == service_io.LOCAL_BOX_ROUND
-                   and record["device"] == ",".join(lease_devices))
+    # The receipt must cover the original physical group and any launcher keys.
+    physical = tuple(record["device"].split(","))
+    indices = lease_devices[len(physical):]
+    local_group = (
+        record.get("enrollment_mode") == service_io.LOCAL_BOX_ROUND
+        and lease_devices[:len(physical)] == physical
+        and (not indices or len(indices) == len(physical) and all(i.isdecimal() for i in indices))
+    )
     if "pd_devices" in record or (len(lease_devices) > 1 and not local_group):
         pd_devices = _record_pd_devices(record, lease_devices)
         if pd_devices is None:

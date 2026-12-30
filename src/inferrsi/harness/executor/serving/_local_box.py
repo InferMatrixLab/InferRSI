@@ -7,7 +7,7 @@ from inferrsi.box.repos.vllm_common.config import VllmConfig
 from inferrsi.box.repos.vllm_common.http_lab import _MANAGED_OPTIONS
 
 from ...records import service_io
-from ._box_devices import launch_environment, native_lease_devices
+from ._box_devices import launch_environment, native_device_assignment
 from .hardware import ENGINE_OPTIONS, launch_options, validate_hardware
 
 
@@ -103,7 +103,8 @@ def derive_round_adapter(root, plan):
     else:
         if "prefill" in deployment or "decode" in deployment:
             raise ValueError("Missing native PD deployment")
-        device, participant = ",".join(native_lease_devices(native)), "worker"
+        physical, _ = native_device_assignment(native)
+        device, participant = ",".join(physical), "worker"
         reset = list(VllmConfig(native["model"], engine_args=engine).reset_items)
     validate_hardware(conditions, {"native_serve": native})
     return {

@@ -8,6 +8,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import venv
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -29,7 +30,7 @@ from inferrsi.harness.records.service_io import ROUND_PROFILE_PATH
 from tests.fixtures.campaign_intake import approved_start, write_start_record
 from tests.fixtures.service_reuse import settings
 from tests.fixtures.target_review import service_review
-from tests.harness.test_managed_box_search import campaign
+from tests.harness.test_managed_box_search import campaign, commit, git
 
 REPO = Path(__file__).resolve().parents[2]
 POSIX = os.name == "posix" and hasattr(socket, "AF_UNIX")
@@ -478,20 +479,25 @@ def test_explicit_profile_preserves_resident_lease_keys(
         resident.confirm_cleanup()
 
 
-@pytest.mark.parametrize("group", [None, ["2"]])
-def test_qualified_adapter_final_contends_with_resident(local_round, tmp_path, monkeypatch, group):
-    from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
-    from inferrsi.harness.executor.serving import _attempt, box_resident, box_search
-    from inferrsi.harness.manager import _state
-
+def _single_card(local_round, monkeypatch, visible):
     plan, config, freeze = local_round
-    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "2")
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", visible)
     deployment = config["hardware_profile"]
     deployment["devices"] = deployment["parallelism"]["tp"] = 1
     deployment["serve_args"] = ["--enforce-eager", "-tp", "1"]
     settings = plan["evaluation_settings"]
     topology = settings["conditions"]["topology"]
     topology["devices"] = topology["parallelism"]["tp"] = 1
+    return plan, settings, freeze
+
+
+@pytest.mark.parametrize("group", [None, ["2"]])
+def test_qualified_adapter_final_contends_with_resident(local_round, tmp_path, monkeypatch, group):
+    from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+    from inferrsi.harness.executor.serving import _attempt, box_resident, box_search
+    from inferrsi.harness.manager import _state
+
+    plan, settings, freeze = _single_card(local_round, monkeypatch, "2")
     raw = dict(freeze()["adapter"], qualification="fixture", round_qualification="fixture")
     settings["box_adapter"] = raw
     pending = _local_job(plan, "final", group)
@@ -506,6 +512,134 @@ def test_qualified_adapter_final_contends_with_resident(local_round, tmp_path, m
                         lambda *a, **kw: pytest.fail("resident device already leased"))
     with lease.acquire("npu-2"), pytest.raises(LeaseError, match="busy"):
         _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
+
+
+@pytest.mark.parametrize("kind", ["round", "final"])
+@pytest.mark.parametrize("grouped", [True, False])
+@pytest.mark.parametrize("mode", ["local", "adapter", "legacy"])
+@pytest.mark.parametrize(("visible", "physical"), [("2", "npu-2"), ("0", "npu-2"), ("2", "gpu-2")])
+def test_mixed_box_leases_block_only_the_assigned_card(
+    local_round, tmp_path, monkeypatch, kind, grouped, mode, visible, physical,
+):
+    from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+    from inferrsi.harness.executor.serving import _attempt, box_resident, box_search
+    from inferrsi.harness.manager import _state
+
+    if visible == "0":
+        monkeypatch.setattr(
+            "inferrsi.box.repos.vllm_ascend.zygote_campaign.discover_ascend_container_devices",
+            lambda: (2,),
+        )
+    plan, settings, freeze = _single_card(local_round, monkeypatch, visible)
+    if physical == "gpu-2":
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
+        settings["conditions"]["runtime"] = "vllm"
+        deployment = settings["conditions"]["effective_config"]["hardware_profile"]
+        deployment["serve_args"].extend(["--worker-extension-cls", "fixture.Worker"])
+    pending = _local_job(plan, kind, [visible] if grouped else None)
+    parent = pending["parent"]
+    frozen = freeze()
+    lease = DeviceLease(Path(frozen["lease_dir"]))
+    raw = frozen["adapter"]
+    assert raw["device"] == physical
+    local = box_search.qualified_runtime_box_adapter(tmp_path, plan, parent, raw)
+    assert local.supports(tmp_path, plan, parent, (pending,), formal=True)
+    plan["comparison"]["reference_guard"] = {"short_check": {}}
+    if mode == "local":
+        assert freeze()["reason"] == "incompatible_local_box_protocol"
+    elif mode == "adapter":
+        settings["box_adapter"] = dict(
+            raw, device=visible, qualification="fixture", round_qualification="fixture",
+        )
+        assert freeze()["reason"] == "unqualified_box_adapter"
+    else:
+        profile = BoxSearchProfile(**_base_payload(
+            device=visible, round_qualification="fixture", native_serve=raw["native_serve"],
+            conditions_digest=local.conditions_digest, protocol_digest=local.protocol_digest,
+        ))
+        atomic_write_json(tmp_path / ROUND_PROFILE_PATH, asdict(profile))
+        plan["box_round"] = {
+            "registration": profile.registration, "lease_dir": str(lease.directory),
+        }
+
+    launches = []
+
+    def launch(*args, **kwargs):
+        launches.append(kwargs["managed_search"])
+        return {"cleanup_verified": True, "evaluation_path": "cold"}
+
+    monkeypatch.setattr(_attempt, "_execute_stages", launch)
+    held = visible if mode == "local" else local.device
+    with lease.acquire(held), pytest.raises(LeaseError, match="busy"):
+        _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
+    assert launches == []
+    with lease.acquire("npu-0"), lease.acquire("3"), lease.acquire("npu-3"), lease.acquire("gpu-3"):
+        _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
+    assert launches == [None]
+    assert not list(lease.directory.glob("*.quarantined"))
+    with lease.guard_many(box_resident._spec_lease_devices(local)) as resident:
+        for key in (visible, local.device):
+            with pytest.raises(LeaseError, match="busy"):
+                lease.acquire(key)
+        resident.confirm_cleanup()
+
+
+def test_local_hot_round_respects_legacy_busy_and_quarantined_device(
+    local_round, tmp_path, monkeypatch,
+):
+    from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+    from inferrsi.harness.executor.serving import _attempt, box_resident
+    from inferrsi.harness.manager import _state
+
+    plan, _, freeze = _single_card(local_round, monkeypatch, "2")
+    repo = tmp_path / plan["baseline_path"]
+    git(repo, "init", "-q")
+    parent = commit(repo, "value + 1")
+    pending = _local_job(plan, "round", ["2"])
+    pending["parent"].update(source_repo=str(repo), revision=parent, reference_epoch=0)
+    pending.update(source_repo=str(repo), revision=commit(repo, "value + 2"))
+    plan["candidate_includes"] = ["engine.py"]
+    frozen = freeze()
+    assert "reason" not in frozen
+    lease = DeviceLease(Path(frozen["lease_dir"]))
+    monkeypatch.setattr(_attempt, "_execute_stages", lambda *a, **kw: pytest.fail("busy card"))
+
+    def blocked(reason):
+        with pytest.raises(LeaseError, match=f"device {reason}: 2"):
+            _state._service_execute(
+                tmp_path, tmp_path, plan, {"pending": pending}, time.time() + 30,
+            )
+        assert not box_resident.read_owner_record(tmp_path)
+        with lease.acquire("npu-2"):
+            pass
+
+    with lease.guard("2"):
+        blocked("busy")
+    blocked("quarantined")
+    with pytest.raises(LeaseError, match="quarantined"):
+        lease.acquire("2")
+    assert len(list(tmp_path.glob("search/*/supervisor-startup-error.json"))) == 2
+
+
+@pytest.mark.parametrize("mask", [None, "2,3"])
+def test_ambiguous_numeric_box_device_cannot_authorize_a_cold_launch(
+    local_round, tmp_path, monkeypatch, mask,
+):
+    from inferrsi.harness.executor.serving import _attempt
+    from inferrsi.harness.manager import _state
+
+    plan, settings, freeze = _single_card(local_round, monkeypatch, "2")
+    settings["box_adapter"] = {"device": "2"}
+    assert freeze()["reason"] == "invalid_box_adapter"
+    if mask is None:
+        monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES")
+    else:
+        monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", mask)
+    monkeypatch.setattr(_attempt, "_execute_stages", lambda *a, **kw: pytest.fail("unbound card"))
+    pending = _local_job(plan, "final")
+    result = _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
+    assert result["assessment"]["reason"] == "box_lease_unavailable"
+    assert result["steps"] == []
 
 
 @pytest.mark.parametrize("kind", ["round", "final"])

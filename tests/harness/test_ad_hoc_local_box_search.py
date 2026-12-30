@@ -2170,8 +2170,15 @@ def test_formal_round_binds_previously_unregistered_modules(
             plan = service_io.read(root / "plan.json")
             assert evaluation_reason(root, plan, record) is None
             if local:
+                from inferrsi.harness.executor.device_lease import LeaseError
+
                 assert initial["enrollment_mode"] == "local_runtime"
-                assert read_owner_record(root)["lease_devices"] == ["npu-0", "npu-1"]
+                owner = read_owner_record(root)
+                assert owner["device"] == "npu-0,npu-1"
+                assert owner["lease_devices"] == ["npu-0", "npu-1", "0", "1"]
+                for key in owner["lease_devices"]:
+                    with pytest.raises(LeaseError, match="busy"):
+                        DeviceLease(lease_dir).acquire(key)
                 with monkeypatch.context() as patch:
                     patch.setitem(initial, "enrollment_mode", ENROLLMENT_AD_HOC_LOCAL)
                     assert evaluation_reason(root, plan, record) == "unverifiable_box_activation"
@@ -2245,8 +2252,42 @@ def test_formal_round_binds_previously_unregistered_modules(
             execution = service_io.read(final / "execution/execution.json")
             assert execution["assessment"]["verdict"] == "PASS" and "box" not in execution
             assert not read_owner_record(root)
+            for key in owner["lease_devices"]:
+                with DeviceLease(lease_dir).acquire(key):
+                    pass
     finally:
         retire_resident_box(root)
+
+
+@pytest.mark.parametrize("keys", [["npu-2", "npu-3"], ["npu-2", "npu-3", "0", "1"]])
+def test_local_resident_recovery_requires_every_recorded_key(tmp_path, keys):
+    from inferrsi.harness.executor.device_lease import LeaseError
+    from inferrsi.harness.executor.serving import box_resident
+
+    lease = DeviceLease(tmp_path / "leases")
+    identity = {
+        "lease_id": "lease", "instance_id": "instance", "service_id": "service",
+        "device": "npu-2,npu-3", "lease_devices": keys, "lease_dir": str(lease.directory),
+    }
+    box_resident.write_owner_record(tmp_path, {
+        **identity, "mode": "resident", "state": "unverified_terminal", "path": "search/resident",
+        "enrollment_mode": service_io.LOCAL_BOX_ROUND,
+    })
+    with lease.guard_many(keys):
+        pass  # Interrupted without cleanup confirmation.
+    proof = {**identity, "schema_version": 1, "status": "completed", "domain_empty": True}
+    receipt = tmp_path / "cleanup.json"
+    atomic_write_json(receipt, {**proof, "lease_devices": keys[:-1]})
+    with pytest.raises(ValueError, match="lease_devices"):
+        box_resident.reconcile_resident_cleanup(tmp_path, receipt)
+    for key in keys:
+        with pytest.raises(LeaseError, match="quarantined"):
+            lease.acquire(key)
+    atomic_write_json(receipt, proof)
+    assert box_resident.reconcile_resident_cleanup(tmp_path, receipt)["lease_devices"] == keys
+    for key in keys:
+        with lease.acquire(key):
+            pass
 
 
 def _pd_campaign(
