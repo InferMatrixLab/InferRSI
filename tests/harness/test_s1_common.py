@@ -222,6 +222,29 @@ def test_sandbox_unavailable_never_executes_on_host(tmp_path, workload, monkeypa
     start.assert_called_once()
 
 
+@pytest.mark.parametrize("when", ["before", "probe", "parent"])
+def test_window_deadline_identifies_the_expired_side(tmp_path, workload, monkeypatch, when):
+    clock = Mock(return_value=0 if when != "before" else 10)
+    monkeypatch.setattr(replay, "monotonic", clock)
+    monkeypatch.setattr(artifact_sandbox, "time", Mock(monotonic=clock))
+
+    def invoke(work, arguments=None, *, probe=False, **kwargs):
+        assert when != "before" and clock() < 10
+        if probe:
+            if when == "probe":
+                clock.return_value = 10
+                return None
+            return {"ready": True}
+        clock.return_value = 10
+        return [[0, 1]]
+
+    monkeypatch.setattr(artifact_sandbox, "_invoke", invoke)
+    with pytest.raises(replay.WindowError) as exc:
+        replay.window(*workload, tmp_path, parent=tmp_path, deadline=10)
+    assert exc.value.reason == "deadline"
+    assert exc.value.side == ("parent" if when == "parent" else "candidate")
+
+
 @pytest.mark.parametrize("body, reason", [
     ("raise ValueError", "execution_failed"),
     ("return 'x' * 70000", "response_too_large"),

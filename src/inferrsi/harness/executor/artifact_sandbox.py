@@ -199,6 +199,8 @@ def replay(source: bytes, calls: list, *, deadline=None, diagnose=False) -> list
         (work / "parser.py").write_bytes(source)
         limits = {} if deadline is None else {"deadline": deadline}
         if _invoke(work, probe=True, **limits) != {"ready": True}:
+            if diagnose and deadline is not None and time.monotonic() >= deadline:
+                raise ReplayFailure("deadline")
             raise SandboxUnavailable("Artifact sandbox preflight failed; no host fallback")
         if diagnose:
             limits["diagnose"] = True

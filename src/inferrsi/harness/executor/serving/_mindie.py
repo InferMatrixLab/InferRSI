@@ -154,6 +154,15 @@ def _budget(group, policy, mode):
     return max(0.0, median(costs) / 10 - share)
 
 
+def _frozen_window(root, parent, candidate, window, table, deadline):
+    current, _, _ = replay.measure(window, table, candidate, side="candidate", deadline=deadline)
+    if parent["kind"] == "baseline":
+        return replay.window_ms(window, table, window["parent_batches"]), current
+    previous = _path(root, parent, "s1")
+    cached = io.read(previous)["s1"].get("window_ms") if previous.is_file() else None
+    return cached, current
+
+
 def _prediction(root, plan, pending, policy, buckets, deadline, admission=None):
     table = policy["table"]
     current_schema = policy["identity"].get("schema") == _mindie_sim.SCHEMA
@@ -169,6 +178,7 @@ def _prediction(root, plan, pending, policy, buckets, deadline, admission=None):
         result["gaps"] = [missing[b] for b in buckets if b in missing]
     scheduler = "R2_scheduler" in buckets
     compare_sources = current_schema and plan.get("mindie_source_comparison")
+    comparison = None
     if compare_sources and admission is not None:
         try:
             comparison = sources.compare(root, plan, pending, admission)
@@ -189,28 +199,30 @@ def _prediction(root, plan, pending, policy, buckets, deadline, admission=None):
         result.update(hotspot=policy["hotspot"], reason="kernel_implementation_unmodeled")
         if not current_schema:
             result["step"] = table[0]
-    elif scheduler and (window := policy.get("window")):
-        directory = io.safe_path(root, pending["path"])
-        candidate = io.safe_path(directory, plan["candidate_name"])
+        if comparison is None or not scheduler or not policy.get("window"):
+            return result
+    if scheduler and (window := policy.get("window")):
         parent = pending["parent"]
-        parent_dir = cached = None
-        if parent["kind"] != "baseline":
-            if compare_sources:
-                if not parent.get("path"):
-                    return dict(result, status="inconclusive", reason="missing_parent")
-                parent_dir = io.safe_path(root, parent["path"])
-            else:
-                previous = _path(root, parent, "s1")
-                cached = io.read(previous)["s1"].get("window_ms") if previous.is_file() else None
-                cached = cached or 0
+        candidate = (comparison.candidate if comparison else
+                     io.safe_path(io.safe_path(root, pending["path"]), plan["candidate_name"]))
         try:
-            pair = replay.window(window, table, candidate, parent=parent_dir,
-                                 parent_ms=cached, deadline=deadline)
+            if not compare_sources:
+                baseline, current = _frozen_window(root, parent, candidate, window, table, deadline)
+                if not io.positive_number(baseline):
+                    return dict(result, reason="uncovered_window", window_ms=current)
+            else:
+                parent_dir = None
+                if parent["kind"] != "baseline":
+                    if not parent.get("path"):
+                        return dict(result, status="inconclusive", reason="missing_parent")
+                    parent_dir = (comparison.parent if comparison else
+                                  io.safe_path(root, parent["path"]))
+                pair = replay.window(window, table, candidate, parent=parent_dir, deadline=deadline)
+                baseline, current = pair.parent_ms, pair.candidate_ms
         except replay.WindowError as exc:
             reason = "unavailable_input" if exc.reason == "invalid_decisions" else exc.reason
             return dict(result, status="inconclusive", reason=reason,
                         failure_side=exc.side, replay_error=exc.reason)
-        baseline, current = pair.parent_ms, pair.candidate_ms
         delta = current / baseline - 1
         result.update(window_ms=current, parent_ms=baseline, relative_change=delta,
                       advice=_advice(delta, policy["noise"]))

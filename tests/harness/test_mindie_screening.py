@@ -313,6 +313,45 @@ def test_promoted_scheduler_replay_and_frozen_windows(task, tmp_path, monkeypatc
         assert result["parent_ms"] == 99
 
 
+@pytest.mark.parametrize("legacy_schema", [True, False])
+def test_frozen_window_recovers_after_a_missing_parent(task, tmp_path, monkeypatch, legacy_schema):
+    plan, pending, policy, _ = task
+    del plan["mindie_source_comparison"]
+    if legacy_schema:
+        policy["identity"]["schema"] = 2
+        policy["identity"].pop("launch")
+    pending["parent"].update(kind="round", attempt_id="no_window")
+    batches = Mock(side_effect=[[[[0], [1]]], [[[0, 1]]]])
+    monkeypatch.setattr(artifact_sandbox, "replay", batches)
+    screening.begin(tmp_path, plan, pending, ["R2_scheduler"])
+    first = read(tmp_path, "s1")["s1"]
+    assert first["reason"] == "uncovered_window" and "relative_change" not in first
+    assert first["window_ms"] == 10 and first["advice"] == "unknown"
+    promoted = dict(pending, kind="round")
+    second = dict(pending, attempt_id="second", parent=promoted)
+    screening.begin(tmp_path, plan, second, ["R2_scheduler"])
+    result = json.loads(screening._path(tmp_path, second, "s1").read_text())["s1"]
+    assert result["parent_ms"] == 10 and result["window_ms"] == 7
+    assert result["relative_change"] == pytest.approx(-0.3) and batches.call_count == 2
+
+
+def test_changed_window_is_replayed_alongside_a_hotspot(task, tmp_path, monkeypatch):
+    plan, pending, policy, _ = task
+    policy["hotspot"] = {"operator": "rmsnorm"}
+    pending["parent"].update(kind="candidate", path="kept", attempt_id="promoted")
+    _admit(tmp_path, pending, {"kernel.py": ["R1_kernel"], "scheduler.py": ["R2_scheduler"]})
+    for folder in ("kept", "attempt/candidate"):
+        (tmp_path / folder / "kernel.py").write_text("def kernel(x): return x")
+    (tmp_path / "kept/scheduler.py").write_text("prior_policy")
+    batches = Mock(side_effect=[[[[0, 1]]], [[[0], [1]]]])
+    monkeypatch.setattr(artifact_sandbox, "replay", batches)
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    assert batches.call_count == 2 and result["hotspot"] == policy["hotspot"]
+    assert result["window_advice"] == "improvement" and result["advice"] == "unknown"
+    assert result["buckets"] == ["R1_kernel", "R2_scheduler"]
+
+
 def test_mixed_change_only_prices_the_scheduler_window(task, tmp_path, monkeypatch):
     plan, pending, _, _ = task
     monkeypatch.setattr(artifact_sandbox, "replay", lambda *a, **kw: [[[0, 1]]])
@@ -960,7 +999,7 @@ def test_s1_expired_budget_starts_no_sandbox(monkeypatch, tmp_path):
 ])
 def test_s1_preflight_failure_reason(task, tmp_path, monkeypatch, expired, reason):
     plan, pending, _, _ = task
-    clock = Mock(return_value=100.0)
+    clock = Mock(return_value=time.monotonic())
     monkeypatch.setattr(screening, "time", SimpleNamespace(monotonic=clock, time=time.time))
 
     def fail_preflight(work, *, probe, deadline):
