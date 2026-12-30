@@ -137,11 +137,11 @@
       "id": "budget-placement-order",
       "kind": "source_inspected",
       "use": "mechanism",
-      "description": "--auto-allocate fits components in priority order (diffusion transformer, text encoders, VAE) against min(--max-vram, live free VRAM). A component stays resident only when its post-quantization weight bytes plus a compute-headroom reserve fit the remaining budget; otherwise it is offloaded. After all components are decided, the leftover budget minus a staging slack becomes the graph VRAM budget for the offloaded ones, with a 1 GiB floor.",
+      "description": "--auto-allocate fits components in priority order (diffusion transformer, text encoders, VAE) against min(--max-vram, live free VRAM). A component stays resident only when its post-quantization weight bytes plus a compute-headroom reserve fit the remaining budget; otherwise it is offloaded. After all components are decided, the leftover budget minus a 2 GiB staging slack (plus any additional slack the caller passes) becomes the graph VRAM budget for the offloaded ones, with a 1 GiB floor.",
       "when": {},
       "evidence_refs": ["runtime-planner", "memory-doc"],
       "limitations": [
-        "The headroom is a measured DiT compute buffer plus 10 percent plus a fixed 1.5 GiB allowance when a target resolution is known, and a fixed constant otherwise. These are implementation details of this revision.",
+        "The headroom is a measured DiT compute buffer plus 10 percent plus a fixed 1.5 GiB allowance when a target resolution is known, and a fixed 4 GiB constant otherwise. These are implementation details of this revision.",
         "The budget bounds the planned residency and the graph segments. It does not cap process memory: backend-owned workspaces can exceed --max-vram.",
         "On a CPU runtime backend the placement path returns the legacy global offload flag, so there is nothing to fit."
       ],
@@ -159,7 +159,7 @@
       "id": "segment-safety-guard",
       "kind": "source_inspected",
       "use": "mechanism",
-      "description": "Two guards keep a resident decision from overshooting the budget. If the remaining budget cannot hold even a minimum component plus headroom, every component is offloaded. Once any component is offloaded, a later component that would otherwise fit is still offloaded when its residency would leave the offloaded segments less than headroom plus twice headroom. The source comment attributes a Kontext 8 GB overshoot to a text encoder that flipped to resident and squeezed the DiT segment budget to about 1 GB.",
+      "description": "Two guards keep a resident decision from overshooting the budget. If the remaining budget cannot hold even a 512 MiB minimum component plus the headroom, every component is offloaded. Once any component is offloaded, a later component that would otherwise fit is still offloaded when the budget left after its weights, before subtracting the headroom, would be less than the headroom plus a safe segment budget of twice the headroom, that is, less than three times the headroom. The source comment attributes a Kontext 8 GB overshoot to a text encoder that flipped to resident and squeezed the DiT segment budget to about 1 GB.",
       "when": {},
       "evidence_refs": ["runtime-planner"],
       "limitations": [
@@ -230,7 +230,7 @@
       },
       "evidence_refs": ["perf-4090"],
       "limitations": [
-        "Author-reported on one RTX 4090 with batch 1, seed 0, one untimed warm-up and a three-prompt mean. No variance, no per-prompt detail in the cited table and no independent reproduction.",
+        "Author-reported on one RTX 4090 with batch 1, seed 0, one untimed warm-up and a three-prompt mean. No variance, no per-prompt detail in the cited table and no independent reproduction. The original trial identity behind these rows is not published, so they cannot be replayed or grouped as trials.",
         "The table gives one editing task family. It does not establish which other models or tasks lose adherence under auto-fit.",
         "The comparison is within one system. The auto-fit row also offloads the text encoder and VAE, so it differs from the resident rows in more than quantization.",
         "The author's note summarizes the reference as about 0.13-0.14 for bf16 and q4_K resident. In the table the lightning q4_K resident row is 0.063."
@@ -256,7 +256,7 @@
       },
       "evidence_refs": ["perf-4090"],
       "limitations": [
-        "This is the author's reading rule for the author's own tables. It does not measure how much of a gap comes from the budget difference.",
+        "This is the upstream document's comparison principle for its own tables, not a measured conclusion. It does not measure how much of a gap comes from the budget difference.",
         "The page's end-to-end boundary excludes model load and output encoding, and differs from the load-inclusive H200 page."
       ],
       "review": {
