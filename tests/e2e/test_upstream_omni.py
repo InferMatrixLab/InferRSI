@@ -932,6 +932,63 @@ def test_hunyuan_offline_worker_timings(tmp_path, monkeypatch, count):
     assert durations == {"MatMul": 12} and calls == {"MatMul": 4}
 
 
+@pytest.mark.parametrize("missing_coverage", [False, True])
+def test_minicpm_freezes_upstream_seed_tts_c64(tmp_path, monkeypatch, missing_coverage):
+    task = json.loads((Path(__file__).parent / "task/minicpmo-4-5-agent.json").read_bytes())
+    bench = task["omni_bench"]
+    source = tmp_path / "source"
+    config = source / upstream_omni.CONFIGS / "test_minicpmo_4_5_a3_2card.json"
+    config.parent.mkdir(parents=True)
+    # C64 from vllm-project/vllm-omni at d98d58285c93, independent of local expected_params.
+    params = {
+        "dataset_name": "seed-tts", "dataset_path": "zhaochenyang20/seed-tts-eval",
+        "backend": "openai-chat-omni", "endpoint": "/v1/chat/completions",
+        "num_prompts": [1088], "max_concurrency": [64],
+        "metadata": ["session_mode=turn", "ttft_event=first_streamed_text_delta"],
+        "no_oversample": True, "disable_shuffle": True, "trust_remote_code": True,
+        "seed_tts_locale": "en",
+        "extra_body": {"modalities": ["text", "audio"], "chat_template_kwargs": {
+            "enable_thinking": False, "use_tts_template": True,
+        }},
+        "percentile-metrics": "ttft,e2el,audio_ttfp,audio_rtf,audio_duration,audio_icl",
+        "require_speculative_stage": 0, "seed_tts_wer_eval": True,
+        "require_seed_tts_sim_coverage": True,
+        "benchmark_env": {
+            "SEED_TTS_WER_EVAL": "1", "SEED_TTS_SIM_EVAL": "1", "SEED_TTS_UTMOS_EVAL": "0",
+            "SEED_TTS_EVAL_DEVICE": "npu:0", "SEED_TTS_SIM_DEVICE": "npu:0",
+        },
+        "baseline": {"A3": {
+            "request_throughput": 15.898, "mean_audio_ttfp_ms": 2182.9001, "mean_audio_rtf": 0.9549,
+        }},
+    }
+    if missing_coverage:
+        del params["require_seed_tts_sim_coverage"]
+    config.write_text(json.dumps([{
+        "test_name": "test_minicpmo_4_5_a3_2card",
+        "server_params": {"model": "openbmb/MiniCPM-o-4_5"},
+        "benchmark_params": [{"max_concurrency": [1, 16, 32]}, params],
+    }]))
+    tracked = os.fsencode(config.relative_to(source))
+    monkeypatch.setattr(
+        subprocess, "check_output", lambda args, **kw: tracked if "ls-files" in args else b"",
+    )
+    frozen = tmp_path / "protocol"
+
+    def freeze():
+        upstream_omni.freeze_runner(
+            source, frozen, bench["upstream_cases"], task["model"]["repo_id"],
+            concurrency=bench["concurrency"], expected_params=bench["expected_params"],
+        )
+
+    if missing_coverage:
+        with pytest.raises(ValueError, match="Unexpected require_seed_tts_sim_coverage"):
+            freeze()
+        return
+    freeze()
+    case, = json.loads((frozen / "cases.json").read_bytes())
+    assert case["benchmark_params"] == [params]
+
+
 def test_qwen3_omni_freezes_scored_c32_and_profiles_only_generation(tmp_path, monkeypatch):
     task = json.loads((Path(__file__).parent / "task/qwen3-omni-agent.json").read_bytes())
     bench = task["omni_bench"]
