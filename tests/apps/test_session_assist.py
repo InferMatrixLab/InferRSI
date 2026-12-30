@@ -20,7 +20,7 @@ from tests.apps.test_project_optimization import start
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.service_reuse import call
 from tests.fixtures.service_reuse import campaign as campaign
-from tests.knowledge.test_atomic_casebooks import installed_cases as installed_cases
+from tests.knowledge.test_atomic_casebooks import install_cases
 from tests.knowledge.test_atomic_casebooks import originals as originals
 
 
@@ -479,11 +479,13 @@ def test_ripgrep_validates_literal_before_any_search(monkeypatch, session, capsy
     assert "--advice" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("roots", [(), ("origin-state", "sources")], ids=["single", "shared"])
 def test_advice_delivers_the_selected_case_finding_with_limits(
-        session, assist, installed_cases, monkeypatch):
+        session, assist, originals, tmp_path, monkeypatch, roots):
     from inferrsi.knowledge.atomic_generation import InstalledGeneration
 
-    monkeypatch.setattr(InstalledGeneration, "from_package", lambda **kw: installed_cases)
+    installed = install_cases(tmp_path, originals, extra_roots=roots)
+    monkeypatch.setattr(InstalledGeneration, "from_package", lambda **kw: installed)
     quote = "No cross-device or HTTP-serving qualification"
 
     def provider(stage, payload):
@@ -494,6 +496,7 @@ def test_advice_delivers_the_selected_case_finding_with_limits(
                         if hit["title"] == "qwen-ascend-rejected-directions")
         excerpts = payload["excerpts"]
         assert len(excerpts) == 3
+        assert all(len(body.encode()) <= 4096 for body in excerpts)
         assert any("910B1" in body and "1280x704" in body for body in excerpts)
         assert any("Qualify fusion attention" in body and "no_gain" in body for body in excerpts)
         index = next(i for i, body in enumerate(excerpts) if quote in body)
@@ -501,6 +504,9 @@ def test_advice_delivers_the_selected_case_finding_with_limits(
 
     cite = assist(session, "Which observation applies?", provider=provider)["citation"]
     capture = read_retained(session, cite["receipt"])
+    delivered = capture["selection"]["delivered"]
+    assert len(delivered) == 5
+    assert sum(len(atom["paths"]) > 1 for atom in delivered) == len(roots)
     resource, = [r for ctx in capture["contexts"] for r in ctx["resources"]
                  if ctx["ref"] == cite["ref"] and ctx["revision"] == cite["revision"]
                  and r["path"] == cite["resource"]]

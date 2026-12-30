@@ -172,8 +172,17 @@ def case_sources(root, originals):
 
 @pytest.fixture(scope="module")
 def installed_cases(tmp_path_factory, originals):
-    root = tmp_path_factory.mktemp("cases")
+    return install_cases(tmp_path_factory.mktemp("cases"), originals)
+
+
+def install_cases(root, originals, *, extra_roots=()):
     author, release = case_sources(root, originals)
+    if extra_roots:
+        path = author / "compositions/case.qwen-ascend-rejected-directions.json"
+        spec = json.loads(path.read_bytes())
+        route = spec["metadata"]["composition"]["routes"]["finding-2"]
+        route["required"][:0] = extra_roots
+        write_json(path, spec)
     target = root / "installed"
     generation = build_generation(author, target, permits=allow,
                                   source_roots={RELEASE_COMMIT: release})
