@@ -882,8 +882,9 @@ def test_explicit_adapter_freezes_ownership_independently_of_qualification(
 
 
 @pytest.mark.parametrize("kind", ["round", "final"])
-def test_unsupported_local_deployment_can_only_run_on_verified_group(
-    local_round, tmp_path, monkeypatch, kind,
+@pytest.mark.parametrize("prefix", [False, True])
+def test_graph_mode_cold_fallback_locks_verified_devices(
+    local_round, tmp_path, monkeypatch, kind, prefix,
 ):
     from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
     from inferrsi.harness.executor.serving import _attempt
@@ -891,16 +892,18 @@ def test_unsupported_local_deployment_can_only_run_on_verified_group(
 
     plan, config, freeze = local_round
     config["hardware_profile"]["serve_args"].remove("--enforce-eager")
-    plan["evaluation_prefix"] = ["env", "ASCEND_RT_VISIBLE_DEVICES=2,3"]
-    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
+    if prefix:
+        plan["evaluation_prefix"] = ["env", "ASCEND_RT_VISIBLE_DEVICES=2,3"]
+        monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
     frozen = freeze()
     assert frozen["reason"] == "unsupported_local_box_deployment"
     lease = DeviceLease(Path(frozen["lease_dir"]))
     launches = []
 
     def check_locks(root, directory, plan, pending, *args, **kwargs):
-        launches.append(pending["service_devices"])
-        for key in ("npu-2", "npu-3"):
+        launches.append(pending.get("service_devices"))
+        assert kwargs["environment"]["ASCEND_RT_VISIBLE_DEVICES"] == "2,3"
+        for key in ("npu-2", "npu-3", "2", "3"):
             with pytest.raises(LeaseError, match="busy"):
                 lease.acquire(key)
         return {"cleanup_verified": True, "evaluation_path": "cold"}
@@ -908,14 +911,32 @@ def test_unsupported_local_deployment_can_only_run_on_verified_group(
     monkeypatch.setattr(_attempt, "_execute_stages", check_locks)
     for group in (None, ["0", "1"], ["2"], ["2", "3"]):
         pending = _local_job(plan, kind, group)
+        if group is None:
+            del pending["service_devices"]
         result = _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
         if kind == "round":
             assert result["box_fallback"]["reason"] == frozen["reason"]
-        if group == ["2", "3"]:
-            assert result["evaluation_path"] == "cold"
+        if group is None or group == ["2", "3"]:
+            assert result.get("evaluation_path") == "cold", result.get("assessment")
         else:
             assert result["assessment"]["verdict"] == "INCONCLUSIVE"
-    assert launches == [["2", "3"]]
+            assert result["assessment"]["reason"] == "box_lease_unavailable"
+    assert launches == [None, ["2", "3"]]
+
+
+@pytest.mark.parametrize("kind", ["round", "final"])
+@pytest.mark.parametrize("mask", [None, "2", "0,1,2,3"])
+def test_graph_mode_cold_fallback_requires_exact_visibility_without_group(
+    local_round, tmp_path, monkeypatch, kind, mask,
+):
+    plan, config, freeze = local_round
+    config["hardware_profile"]["serve_args"].remove("--enforce-eager")
+    assert freeze()["reason"] == "unsupported_local_box_deployment"
+    if mask is None:
+        monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES")
+    else:
+        monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", mask)
+    _assert_cold_refused(tmp_path, monkeypatch, plan, _local_job(plan, kind))
 
 
 @pytest.mark.parametrize(("kind", "group"), [

@@ -160,7 +160,7 @@ def service_launch(root, plan, devices, conditions):
     adapter = box.get("adapter") or {}
     native = adapter.get("native_serve") if local else None
     declared = () if local else _explicit_devices(root, settings, box)
-    if local and (not supported or settings.get("cold_device_lease") or not (group or native)):
+    if local and (not supported or settings.get("cold_device_lease")):
         raise ValueError("Cannot resolve physical devices for local Box")
     if conditions.get("runtime") != settings["conditions"].get("runtime"):
         raise ValueError("Cold runtime differs from the frozen deployment")
