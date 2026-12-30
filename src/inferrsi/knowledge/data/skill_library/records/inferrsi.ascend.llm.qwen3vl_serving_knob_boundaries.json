@@ -1,0 +1,142 @@
+{
+  "schema_version": 2,
+  "id": "inferrsi.ascend.llm.qwen3vl_serving_knob_boundaries",
+  "title": "Qwen3-VL-32B-Instruct on vLLM and vllm-ascend: when to revisit batching and chunked prefill",
+  "repo": "inferrsi",
+  "tier": "contribution",
+  "backend": "ascend",
+  "component": "llm",
+  "scenario": "llm.serving",
+  "tags": [
+    "qwen3vl", "vllm", "vllm-ascend", "serving", "p99", "timeouts", "kv_cache",
+    "--max-num-seqs", "--gpu-memory-utilization", "--max-num-batched-tokens",
+    "--long-prefill-token-threshold", "--enable-chunked-prefill", "--no-enable-chunked-prefill", "--scheduling-policy"
+  ],
+  "summary": "On InferRSI's T replay, none of four launch candidates or two later chunked-prefill retests met the original P99 target. The report distinguishes signs of a binding concurrency cap from evidence needed to test prefill interference or memory pressure.",
+  "status": "imported",
+  "verification": {"locally_verified": false, "evidence_level": "upstream_reported"},
+  "when": {
+    "model": "Qwen3-VL-32B-Instruct",
+    "engine": "vllm",
+    "engine_version": "0.35.0",
+    "dependency_version": "0.35.0rc1",
+    "hardware": "4x910B2-TP4",
+    "workload": "T-90a04886b45e-3600-1qps-max512-timeout120s",
+    "measurement": "all-request-e2e-p99"
+  },
+  "applicability": {
+    "hardware": ["Four Ascend 910B2 devices, tensor parallelism 4"],
+    "software": ["vLLM 0.35.0", "vllm-ascend 0.35.0rc1"],
+    "conditions": ["Issue #1835 sequence T (SHA-256 prefix 90a04886b45e): 3,600 requests per window at 1 QPS, at most 512 output tokens per request. Client end-to-end P99 covers all requests with a 120 s total timeout."]
+  },
+  "limitations": ["INCONCLUSIVE. The source is an offline report, not the raw trials. The comparisons do not establish a deployment setting or a benefit from retrieval."],
+  "sources": [
+    {
+      "id": "t-report",
+      "type": "issue_comment",
+      "url": "https://github.com/InferMatrixLab/InferRSI/issues/1835#issuecomment-8139957329",
+      "content_sha256": "d41eb9e2ea1455f674e7e52445c6a3ebebab2fa9e3c71ab9a11e8a121a357472",
+      "locator": "UTF-8 comment body: section 2 client timing; section 3 T windows, controls and retry conditions; section 5 checks and limits."
+    }
+  ],
+  "claims": [
+    {
+      "id": "launch-candidates",
+      "kind": "historical_observation",
+      "use": "effect",
+      "description": "A-T-r2 (Dec 27, 15:13 to about 16:20 UTC+8) reported 116.831 s all-request E2E P99 and 18 timeouts in 3,600 requests. Two single overrides missed the P99 target: long prefill threshold 1024 (120.357 s, 71 timeouts) and sequence cap 32 (120.095 s, 41). Two bundles also missed: cap 128 with memory fraction 0.94 (120.257 s, 59) and cap 256 with the same fraction and a 32768-token budget (119.622 s, 23). Chunked prefill was already on in A.",
+      "when": {},
+      "evidence_refs": ["t-report"],
+      "limitations": ["INCONCLUSIVE. One reported window per candidate cannot rule out timing or co-resident load. A, not the 23-timeout bundle, is the control; bundles cannot isolate one setting. The 120 s client timeout censors completion: P99 includes measured time to the exception, not a fixed 120 s."],
+      "review": {
+        "state": "active",
+        "evidence": "measurement",
+        "checked_through": "2026-12-28T05:29:50Z",
+        "recheck_by": "2027-06-28T00:00:00Z",
+        "reason": "From the displayed P99 values, the single overrides were 3.526 and 3.264 s above A; the bundles were 3.426 and 2.791 s above A. The position counts reconcile to 18+58-5=71 and 18+27-4=41.",
+        "revisit_when": ["The report corrects a launch override or a repeated single-variable comparison becomes available."]
+      }
+    },
+    {
+      "id": "chunking-off",
+      "kind": "historical_observation",
+      "use": "effect",
+      "description": "All three windows had effective --max-num-batched-tokens=16384. Reported all-request E2E P99 / timeout rate / success rate / ok-scope macro (UTC+8): A-T-r2 (Dec 27 15:13, chunked prefill on) 116.831 s / 0.500% / 99.028% / 12.365% (422/423 questions). Dec 28 retests changed only chunked prefill to off: Bprime-T-c3 (07:19) 117.074 s / 0.528% / 99.056% / 12.089%; C2prime-T-c4 (08:25) 117.778 s / 0.417% / 99.250% / 12.157%. Both covered 423/423 questions and missed only P99.",
+      "when": {},
+      "evidence_refs": ["t-report"],
+      "limitations": ["INCONCLUSIVE. A previous-day reference cannot separate chunking from timing or possible co-resident load. The 120 s client timeout censors completion; elapsed time until the client catches a timeout does not reveal when the server would finish."],
+      "review": {
+        "state": "active",
+        "evidence": "measurement",
+        "checked_through": "2026-12-29T03:08:45Z",
+        "recheck_by": "2027-06-28T00:00:00Z",
+        "reason": "Subtracting the displayed A row gives P99 differences of +0.243 and +0.947 s but timeout count differences of +1 and -3. Only the reported contrasts were checked.",
+        "revisit_when": ["A matched on/off series or a correction to the effective chunking mode is reported."]
+      }
+    },
+    {
+      "id": "admission-samples",
+      "kind": "author_reported",
+      "use": "observation",
+      "description": "With the sequence cap at 32, running requests peaked at 32 and the waiting queue was nonempty in 88 of 373 samples. A-T-r2 peaked at 39 running and had waiters in 34 of 370 samples. The report counted no preemptions in any of the seven T windows.",
+      "when": {},
+      "evidence_refs": ["t-report"],
+      "limitations": ["These are engine samples, not counts of delayed clients. A zero preemption count does not measure free KV capacity."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-28T05:29:50Z",
+        "reason": "The report gives separate running peaks and sampling denominators for A and the cap-only window.",
+        "revisit_when": ["Time-aligned admission and KV usage traces become available."]
+      }
+    },
+    {
+      "id": "prefill-intervals",
+      "kind": "author_reported",
+      "use": "observation",
+      "description": "At a long prefill threshold of 1024, reported mean prefill time was 1.559 s and mean inter-token latency was 233.9 ms. A-T-r2 recorded 0.761 s and 218.2 ms respectively. The shorter token gaps expected from smaller chunks did not appear in these means.",
+      "when": {},
+      "evidence_refs": ["t-report"],
+      "limitations": ["Engine averages cannot show whether a particular long prefill interrupted decode or explain an individual client's tail latency."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-28T05:29:50Z",
+        "reason": "The T table reports prefill in seconds and adjacent-token intervals in milliseconds for both windows.",
+        "revisit_when": ["A step trace links prefill work to decode gaps."]
+      }
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "choose-a-limit",
+      "text": "If running requests repeatedly reach the cap while others wait, vary only the sequence cap and compare queue time. Test the batch token budget separately if batches often exhaust it. Revisit the memory fraction when KV pressure or preemption appears. Check priority scheduling only if requests of different priorities actually wait.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["t-report"],
+      "limitations": ["Diagnostic choices, not recommended values. The T bundles did not isolate memory or token budget, and the report has no priority-only comparison."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-28T05:29:50Z",
+        "reason": "The report distinguishes observed waiting at the cap from untested priority and memory explanations.",
+        "revisit_when": ["Scheduler limits, queue instrumentation or KV allocation change."]
+      }
+    },
+    {
+      "id": "test-prefill-interference",
+      "text": "Align long prefills with decode stalls before retesting the long prefill threshold. If chunking behavior changes, verify the effective mode and alternate on/off windows on the same sequence with the token budget fixed. Compare all-request P99 alongside timeouts, success and answer quality, not just mean token gaps.",
+      "when": {},
+      "requires": [],
+      "evidence_refs": ["t-report"],
+      "limitations": ["The report supplies no step-level attribution. A different release or workload needs its own controlled comparison."],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-28T05:29:50Z",
+        "reason": "The threshold hypothesis lacked synchronized traces, and the off windows used a previous day's reference.",
+        "revisit_when": ["The chunking implementation, workload mix or measurement protocol changes."]
+      }
+    }
+  ]
+}
