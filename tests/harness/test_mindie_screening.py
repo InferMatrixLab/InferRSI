@@ -194,9 +194,13 @@ def test_launch_mapping_cache_and_frozen_profile(task, tmp_path):
     legacy = dict(policy, identity=dict(identity, schema=2))
     legacy["identity"].pop("launch")
     assert not prepare.prepare(settings, case, cached=legacy)["table"]
+    identity["launch"] = {"options": {}}
+    with pytest.raises(ValueError, match="launch"):
+        _plan.validate_mindie(settings)
+    identity["launch"] = launch
     profile["serve_args"][profile["serve_args"].index("4096")] = "2048"
     assert not prepare.prepare(settings, case, cached=policy)["table"]
-    with pytest.raises(ValueError, match="launch"):
+    with pytest.raises(ValueError, match="deployment"):
         _plan.validate_mindie(settings)
     screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
     assert read(tmp_path, "s1")["s1"] == {"status": "skipped", "reason": "deployment_changed"}
@@ -1027,8 +1031,9 @@ def test_quantized_identity_and_cache(task):
 
 
 def test_resolved_precision_must_match_the_requested_deployment(task):
-    plan, _, policy, _ = task
+    plan, _, _, case = task
     plan["evaluation_settings"]["conditions"]["precision"] = "fp32"
+    policy = prepare.prepare(plan["evaluation_settings"], case)
     sim = Mock()
     sim.resolve_scenario.return_value = SimpleNamespace(
         hardware=SimpleNamespace(sku="Ascend910_9362", num_devices=1),

@@ -7,6 +7,7 @@ from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 
+from inferrsi.harness.executor.serving.hardware import MINDIE_SCHEMA as SCHEMA
 from inferrsi.harness.executor.serving.hardware import (
     launch_options,
     launch_parallelism,
@@ -26,7 +27,6 @@ _PARALLEL_FIELDS = {
     "pipeline_parallel_size": ("pp", 1),
     "enable_expert_parallel": ("expert_parallel", False),
 }
-SCHEMA = 3
 _LAUNCH_ENV = {
     "HCCL_BUFFSIZE", "HCCL_OP_EXPANSION_MODE", "HCCL_ALGO", "TASK_QUEUE_ENABLE",
     "PYTORCH_NPU_ALLOC_CONF", "CANN_VERSION",

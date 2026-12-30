@@ -14,7 +14,7 @@ from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
-from .hardware import validate_hardware
+from .hardware import MINDIE_SCHEMA, validate_hardware
 
 DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS = 300.0
 DEFAULT_ZYGOTE_HBM_TOLERANCE_MB = 2048.0
@@ -188,21 +188,22 @@ def cold_device(settings):
 
 def validate_mindie(settings):
     """Check prepared evidence against the service deployment before any device use."""
-    from . import _mindie_sim
-
     policy = settings["mindie_screening"]
     conditions = settings["conditions"]
     config = conditions["effective_config"]
     try:
         identity = policy["identity"]
         schema = identity.get("schema", 2)
-        if type(schema) is not int or schema not in (1, 2, _mindie_sim.SCHEMA):
+        if type(schema) is not int or schema not in (1, 2, MINDIE_SCHEMA):
             raise ValueError("Invalid MindIE identity schema")
-        if schema == _mindie_sim.SCHEMA and not service_io.same_json(
-            identity.get("launch"),
-            _mindie_sim.launch_inputs(conditions, settings.get("box_adapter")),
-        ):
-            raise ValueError("Invalid MindIE launch inputs")
+        if schema == MINDIE_SCHEMA:
+            # The active Box deployment is checked by S1 before preparing or using any row.
+            launch = identity["launch"]
+            ascend = conditions["runtime"].casefold().replace("_", "-") == "vllm-ascend"
+            fields = {"options", "env"} if ascend else set()
+            if (not isinstance(launch, dict) or launch.keys() != fields
+                    or not all(isinstance(v, dict) for v in launch.values())):
+                raise ValueError("Invalid MindIE launch inputs")
         dp = identity.get("dp", 1)
         expert = identity.get("expert_parallel", False)
         if (identity["conditions"] != conditions or not identity["version"]

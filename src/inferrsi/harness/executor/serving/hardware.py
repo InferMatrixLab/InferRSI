@@ -4,6 +4,7 @@ import os
 from copy import deepcopy
 
 GPU_RUNTIMES = {"vllm", "vllm_cuda", "vllm-cuda", "cuda", "gpu"}
+MINDIE_SCHEMA = 3
 _SIZES = {
     "tp": "tensor_parallel_size", "dp": "data_parallel_size", "pp": "pipeline_parallel_size",
 }

@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import time
+from copy import deepcopy
 from importlib.metadata import version
 from pathlib import Path
 from statistics import median
@@ -83,7 +84,7 @@ def prepare(settings, case, *, report=None, cached=None):
     if (not target["sku"].startswith("Ascend") or not case["steps"]
             or type(case["reuse"]) is not int or case["reuse"] < 1):
         raise ValueError("Expected an Ascend target, at least one step and positive reuse")
-    identity = dict(target, schema=_mindie_sim.SCHEMA, conditions=conditions,
+    identity = dict(target, schema=_mindie_sim.SCHEMA, conditions=deepcopy(conditions),
                     launch=_mindie_sim.launch_inputs(conditions, settings.get("box_adapter")),
                     protocol_id=settings["protocol_id"],
                     version=version("mindie-agent"), inferrsi_version=version("inferrsi"))
