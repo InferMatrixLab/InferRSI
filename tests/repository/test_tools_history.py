@@ -56,6 +56,9 @@ def assert_frozen(path, blob, expected):
         assert suffix.startswith("\n  },\n"), path
         assert extension == json.loads(text)["technical_leaf"]["registry_extension"], path
         assert extension["issue"] == "#1975", path
+        assert hashlib.sha256(after[:end].encode("utf-8")).hexdigest() == (
+            "a7c80f199687905c3ab6bf130d75bfc1ff539054e95ec09668d3855d40352011"
+        ), "approved #1975 registry extension changed"
         blob = subprocess.check_output(
             ["git", "hash-object", "--stdin"], input=(before + suffix).encode("utf-8"), cwd=ROOT,
         ).decode("ascii").strip()
