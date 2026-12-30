@@ -36,7 +36,8 @@ from inferrsi.benchmark.registry import has_iterative_protocol, protocol_resourc
 from inferrsi.benchmark.summary import POLICY, supported_policy, token_usage
 from inferrsi.benchmark.summary import comparison as metrics_comparison
 from inferrsi.harness import manager
-from inferrsi.harness.executor import resolve_round_execution, run_task_protocol
+from inferrsi.harness.executor import run_task_protocol
+from inferrsi.harness.executor.serving.packaged_runtime import resolve_round_execution
 from inferrsi.harness.manager import benchmark_grading, session_runtime_identity
 from inferrsi.harness.records.artifact_primitives import digest, file_lock, sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json

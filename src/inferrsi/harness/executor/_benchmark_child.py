@@ -2,6 +2,7 @@
 
 import runpy
 import sys
+from contextlib import nullcontext
 from functools import partial
 from itertools import count
 from pathlib import Path
@@ -13,7 +14,8 @@ def _nested_trial(execute_trial, directory, sequence, *args, **kwargs):
     )
 
 
-def _run_entry(entry: str, arguments: list[str], *, launch_directory: Path | None = None) -> None:
+def _run_entry(entry: str, arguments: list[str], *, launch_directory: Path | None = None,
+               prepare_entry=None) -> None:
     # Direct-file launch avoids importing a caller's cwd/inferrsi.py. Once the
     # bundled runner is selected, remove its directory so task imports cannot
     # resolve generic names such as project or candidates from Harness.
@@ -31,15 +33,14 @@ def _run_entry(entry: str, arguments: list[str], *, launch_directory: Path | Non
     if launch_directory is not None:
         execute_trial = partial(_nested_trial, execute_trial, launch_directory, count(1))
     context = {"execute_trial": execute_trial}
-    if launch_directory is not None and entry == "--packaged-box":
-        from inferrsi.harness.executor.serving.packaged import prepare_entry
-
-        entry, *arguments = arguments
-        if prepare_entry(Path(entry), arguments, launch_directory, context):
+    scope = (prepare_entry(Path(entry), arguments, launch_directory, context)
+             if prepare_entry is not None else nullcontext(False))
+    with scope as handled:
+        if handled:
             return
-    sys.argv = [entry, *arguments]
-    sys.path.insert(0, str(Path(entry).parent))
-    runpy.run_path(entry, run_name="__main__", init_globals=context)
+        sys.argv = [entry, *arguments]
+        sys.path.insert(0, str(Path(entry).parent))
+        runpy.run_path(entry, run_name="__main__", init_globals=context)
 
 
 if __name__ == "__main__":

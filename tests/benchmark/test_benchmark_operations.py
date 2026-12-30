@@ -286,30 +286,31 @@ def test_generic_launcher_preserves_task_arguments_and_status(name, exit_code, m
 @pytest.mark.parametrize("name", registry.builtin_tasks())
 def test_all_packaged_tasks_freeze_independent_round_controls(name, tmp_path, monkeypatch):
     from inferrsi.harness.executor import _task_protocol as protocol
+    from inferrsi.harness.executor.serving.packaged_runtime import resolve_round_execution
 
     task = Path(str(registry.task_resources(name)))
     manifest = registry.describe_task(name)["manifest"]
-    default = protocol.resolve_round_execution(manifest)["round_execution"]
+    default = resolve_round_execution(manifest)["round_execution"]
     is_ttft = name == "qwen4-35b-ttft-npu"
     assert default["async_overlap"] is is_ttft
     assert default["box"] == ("auto" if is_ttft else "off")
     assert (default["adapter"] == "ascend_ttft") is is_ttft
     for box in ("on", "off"):
         for overlap in ("on", "off"):
-            resolved = protocol.resolve_round_execution(
+            resolved = resolve_round_execution(
                 manifest, box=box, async_overlap=overlap,
             )["round_execution"]
             assert resolved == {**default, "box": box, "async_overlap": overlap == "on"}
-    assert protocol.resolve_round_execution(manifest)["round_execution"] == default
+    assert resolve_round_execution(manifest)["round_execution"] == default
     if is_ttft:
         settings = {"box_ineligible_reason": "legacy_launch"}
-        auto = protocol.resolve_round_execution(manifest, settings=settings)
+        auto = resolve_round_execution(manifest, settings=settings)
         assert auto["round_execution"]["ineligible_reason"] == "legacy_launch"
         with pytest.raises(ValueError, match="Required Box profile"):
-            protocol.resolve_round_execution(manifest, box="on", settings=settings)
+            resolve_round_execution(manifest, box="on", settings=settings)
     else:
         with pytest.raises(ValueError, match="Zygote"):
-            protocol.resolve_round_execution(manifest, box="on", box_zygote="on")
+            resolve_round_execution(manifest, box="on", box_zygote="on")
 
     # Freeze the actual installed resource set independently of hardware-specific inputs.
     def validate(path, fingerprint, operation, arguments):

@@ -2699,6 +2699,11 @@ def test_runtime_identity_covers_migrated_process_domain_and_not_removed_executo
     assert "harness/records/artifact_primitives.py" in identity
     # #412 R3: the protocol child entry runs every task protocol operation.
     assert "harness/executor/_task_protocol.py" in identity
+    assert {
+        "harness/executor/_packaged_child.py", "harness/executor/serving/packaged_runtime.py",
+        "harness/executor/serving/packaged.py", "harness/executor/serving/packaged_ascend.py",
+        "harness/executor/serving/packaged_python.py", "box/python_worker.py",
+    } <= identity.keys()
     assert "harness/task_protocol.py" not in identity
     assert "harness/executor/protocol_child.py" in identity
     assert "harness/protocol_child.py" not in identity
@@ -3820,3 +3825,64 @@ def test_packaged_async_seals_snapshot_and_waits_for_one_round(tmp_path, task, c
     trace = agent_trace_report(root)
     assert trace["overlap"]["work_overlap_seconds"] > 0
     assert trace["experiments"][0]["scope"] == "process"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Private resident Unix socket")
+@pytest.mark.parametrize("route", ["sync", "async", "recover"])
+def test_packaged_box_uses_its_frozen_launcher_and_verifier(tmp_path, task, capsys, monkeypatch,
+                                                           route):
+    from inferrsi.harness.executor import _benchmark_child
+    from inferrsi.harness.executor.serving.packaged_python import retire
+
+    root = tmp_path / "session"
+    policy = {"adapter": "python_worker", "box": "on", "async_overlap": route == "async"}
+    (task / "task.json").write_text(json.dumps({"round_execution": policy}))
+    (task / "baseline.py").write_text("def compute():\n    return 1\n")
+    entry = task / "benchmark.py"
+    entry.write_text(entry.read_text().replace("['FACTOR']", "['compute']()"))
+    command = start_args(task, root)
+    command[command.index("--rounds") + 1] = "1"
+    assert main(command) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    plan = json.loads((root / "plan.json").read_bytes())
+    assert plan["round_execution"] == policy
+    with pytest.raises(ValueError, match="benchmark launcher"):
+        executor.execute_ordinary(root, root, plan, time.time() + 60)
+    with pytest.raises(ValueError, match="benchmark launcher"):
+        executor.execute_ordinary(root, root, plan, time.time() + 60, boxed_child=_benchmark_child)
+    with pytest.raises(ValueError, match="receipt verifier"):
+        executor.assess_packaged_task(root, root, plan, {})
+    args = round_arguments(root, 2)
+    (root / "work/candidate.py").write_text("def compute():\n    return 2\n")
+    original = executor.execute_ordinary
+
+    def interrupted(*args, **kwargs):
+        original(*args, **kwargs)
+        raise KeyboardInterrupt("After task, before settlement")
+
+    try:
+        if route == "recover":
+            with monkeypatch.context() as patch:
+                patch.setattr(executor, "execute_ordinary", interrupted)
+                with pytest.raises(KeyboardInterrupt):
+                    main(args)
+            assert main(["session", "recover", "--session", str(root)]) == 0
+        else:
+            assert main(args) == 0
+        if route == "async":
+            view = json.loads(capsys.readouterr().out)
+            receipt = view.get("receipt", view)
+            assert receipt["status"] == "submitted"
+            assert main(["session", "wait", "--session", str(root),
+                         "--attempt", receipt["attempt_id"]]) == 0
+        capsys.readouterr()
+        assert main(["session", "final", "--session", str(root)]) == 0
+        state = json.loads((root / "state.json").read_bytes())
+        (record,) = state["rounds"]
+        assert record["assessment"]["box_mode"] == "hot_patch"
+        assert "box-execution.json" in record["assessment"]["evidence_files"]
+        assert state["final"]["assessment"]["box_mode"] == "independent_final"
+        assert (root / "calls.log").read_text().splitlines() == ["2", "2"]
+    finally:
+        assert retire(root)

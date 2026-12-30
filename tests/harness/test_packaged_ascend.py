@@ -373,7 +373,7 @@ def test_recovery_cannot_skip_an_unresolved_transaction(target):
 
 
 def test_host_requires_managed_lease_at_freeze(monkeypatch):
-    from inferrsi.harness.executor._task_protocol import resolve_round_execution
+    from inferrsi.harness.executor.serving.packaged_runtime import resolve_round_execution
 
     monkeypatch.delenv("INFERRSI_BOX_LEASE_DIR", raising=False)
     manifest = describe_task(TASK)["manifest"]

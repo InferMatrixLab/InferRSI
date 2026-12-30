@@ -386,7 +386,9 @@ def run_session(
                 shared_resources=shared_resources,
             )
             manifest = root / "frozen/task.json"
-            settings.update(executor.resolve_round_execution(
+            from ..executor.serving.packaged_runtime import resolve_round_execution
+
+            settings.update(resolve_round_execution(
                 json.loads(manifest.read_bytes()) if manifest.is_file() else {},
                 box=request.box, async_overlap=request.async_overlap, box_zygote=request.box_zygote,
                 settings=settings["evaluation_settings"], local_target=not evaluation_prefix,

@@ -1359,6 +1359,12 @@ def _assess_execution(root, directory, plan, pending, execution, assess):
     if (execution.get("status") not in ("completed", "failed")
             or type(execution.get("returncode")) is not int or execution["returncode"] < 0):
         raise ValueError("Execution did not finish normally; candidate result cannot resume search")
+    if plan.get("round_execution", {}).get("box", "off") != "off":
+        from ..executor.serving.packaged_runtime import assess_packaged_task
+
+        return evaluator.assess_ordinary(
+            root, directory, plan, execution, assess_packaged=assess_packaged_task,
+        )
     mechanism = pending.get("mechanism")
     return (assess(root, directory, plan, execution, mechanism=mechanism) if mechanism is not None
             else assess(root, directory, plan, execution))
@@ -2253,7 +2259,9 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
 def _ordinary_execution(root, directory, plan, deadline, execute):
     """Collect exactly one execution receipt, including after coordinator interruption."""
     try:
-        execution = execute(root, directory, plan, deadline)
+        from ..executor.serving import packaged_runtime
+
+        execution = packaged_runtime.execute_ordinary(root, directory, plan, deadline, execute)
     except (Exception, SystemExit) as error:
         # A completed child may have persisted its receipt before the caller
         # failed. Collect it without launching the same candidate again.

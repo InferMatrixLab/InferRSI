@@ -12,8 +12,9 @@ import pytest
 
 from inferrsi.benchmark.registry import builtin_tasks, task_resources
 from inferrsi.box.python_worker import Interpreter
-from inferrsi.harness.executor._task_protocol import assess_packaged_task, prepare_task_protocol
+from inferrsi.harness.executor._task_protocol import prepare_task_protocol
 from inferrsi.harness.executor.serving import packaged_python as box
+from inferrsi.harness.executor.serving.packaged_runtime import assess_packaged_task
 from inferrsi.harness.records.artifact_primitives import sha256
 from tests.benchmark.test_http_iteration import (
     OMNI,
@@ -146,6 +147,16 @@ def test_assessment_rebuilds_prepared_module_inventory_in_an_isolated_child(tmp_
         _write(directory / "box-execution.json", {**receipt, "modules": forged})
         with pytest.raises(ValueError, match="Prepared modules do not match"):
             assess_packaged_task(tmp_path, directory, plan, execution)
+
+    def swap_receipt(*args, **kwargs):
+        _write(directory / "box-execution.json", {**receipt, "cleanup_verified": False})
+        return {}
+
+    _write(directory / "box-execution.json", receipt)
+    monkeypatch.setattr("inferrsi.harness.executor.serving.packaged_runtime.run_task_protocol",
+                        swap_receipt)
+    with pytest.raises(ValueError, match="receipt changed during assessment"):
+        assess_packaged_task(tmp_path, directory, plan, execution)
     _write(tmp_path / "frozen/box_sources.py", "raise AssertionError('not frozen')")
     with pytest.raises(ValueError, match="Frozen task resources changed"):
         box.verify_preparation(tmp_path, directory, receipt, plan)
