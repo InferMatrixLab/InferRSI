@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from inferrsi.apps.delivery import export_bundle, read_bundle
+from inferrsi.apps.delivery import export_bundle, read_bundle, retrospective
 from inferrsi.apps.delivery.schema import encode
 from inferrsi.apps.delivery.snapshot import MAX_DOCUMENT_BYTES
 from inferrsi.apps.storage import archive
@@ -254,6 +254,17 @@ def test_private_output_needs_review_and_cannot_modify_inputs(campaign, tmp_path
     with pytest.raises(FileExistsError):
         save(campaign, output, text="Replace the note")
     assert files(output) == before
+
+
+def test_parent_destination_is_rejected_before_staging(campaign, monkeypatch):
+    def unexpected_staging(**kwargs):
+        pytest.fail("An existing destination must be rejected before staging")
+
+    monkeypatch.setattr(retrospective, "TemporaryDirectory", unexpected_staging)
+    root, bundle, _ = campaign
+    for parent in (root, bundle):
+        with pytest.raises(FileExistsError):
+            save(campaign, parent / "..")
 
 
 def test_interrupted_write_discards_staging_and_preserves_previous_version(

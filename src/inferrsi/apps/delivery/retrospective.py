@@ -50,9 +50,11 @@ def manifest(text, delivery, citations):
 
 def write_version(output, text, document, *, campaign, bundle):
     """Publish both files together. The returned digest belongs with the caller."""
-    output = _safe_root(output)
+    output = _safe_root(output).resolve()
+    if output.exists():
+        raise FileExistsError("Retrospective destination already exists")
     for source in (campaign, bundle):
-        if output.resolve().is_relative_to(Path(source).resolve()):
+        if output.is_relative_to(Path(source).resolve()):
             raise ValueError("Retrospective output must be outside both inputs")
     body, raw = text.encode("utf-8"), encode(document)
     if max(len(raw), len(body)) > MAX_DOCUMENT_BYTES:
