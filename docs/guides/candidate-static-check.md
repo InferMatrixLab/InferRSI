@@ -53,6 +53,19 @@ including changes inherited from an earlier candidate. It reads the same
 immutable Git objects as the host scanner, within the same deadline, without
 launching the candidate or allocating a device.
 
+New multistage plans also freeze `ascend-triton-v1`. For Python sources
+under `vllm_ascend/ops/triton/`, S0 checks both retained revisions. It
+records Triton JIT definitions as R1. A direct or indexed call adds R3
+when its target name matches a JIT definition in the same file revision.
+An imported target alone or a subscript such as `[grid]` or `[(1,)]` cannot
+establish dispatch. Plain re-exports still count as R3 and may include a
+literal `__all__` list. Both revisions contribute required checks, including
+a deleted kernel. A replacement must qualify on its own to clear an
+unknown path. The private handoff records direct matches and original path
+fallbacks separately. Graph, reverse-import and cache obligations still
+apply. S1 cannot remove a check. Plans frozen before this extension keep
+their original routes.
+
 The default policy preserves the baseline. The task maintainer can authorize
 specific exceptions in `s0-precision.json` in the project or service protocol
 directory, or in the packaged benchmark task directory. For example, the

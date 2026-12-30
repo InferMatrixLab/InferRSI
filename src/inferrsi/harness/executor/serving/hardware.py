@@ -4,6 +4,7 @@ import os
 from copy import deepcopy
 
 GPU_RUNTIMES = {"vllm", "vllm_cuda", "vllm-cuda", "cuda", "gpu"}
+MINDIE_SCHEMA = 3
 _SIZES = {
     "tp": "tensor_parallel_size", "dp": "data_parallel_size", "pp": "pipeline_parallel_size",
 }
@@ -108,6 +109,13 @@ def launch_parallelism(args, *, strict=False, remaining=None):
     for arg in argv:
         flag, sep, value = (arg if strict else arg.replace("_", "-")).partition("=")
         if strict:
+            if flag.startswith("--") and "." in flag and not sep:
+                value = next(argv, "")
+                if not value or (value.startswith("-") and not value[1:2].isdigit()):
+                    raise ValueError("Ambiguous dotted launch option")
+                if remaining is not None:
+                    remaining.extend((arg, value))
+                continue
             flag = strict_parallel_flag(flag)
         key = _FLAGS.get(flag)
         if key:

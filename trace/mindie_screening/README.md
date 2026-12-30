@@ -73,8 +73,10 @@ same SDK identifier.
 When a profile includes `serve_args`, its effective launch settings must
 match the declared parallelism, even for unnamed profiles. Omitted size
 flags default to 1 and omitted EP defaults to off.
-For native Box, preparation and cache reuse also check the adapter's
-`native_serve.engine_args` with its trailing `serve_args` overrides. Use
+For native Box, preparation and cache reuse check the engine arguments
+in the order Box emits them, including the boundary with trailing
+`serve_args`. The native model must match the reviewed `model_path` when
+set, otherwise the declared model. Use
 `tensor_parallel_size`, `data_parallel_size`, `pipeline_parallel_size` and
 `enable_expert_parallel` in `engine_args`. S1 rejects aliases even when their
 values agree because the launcher can emit duplicate flags alongside its defaults.
@@ -83,8 +85,12 @@ separate argument, so S1 rejects scalar or list values that introduce parallel
 flags, even if a later argument reverses them. In `serve_args`, use full
 option names or the explicit short forms `-tp`, `-dp`, `-pp` and `-ep`.
 S1 cannot verify abbreviated parallel flags or settings loaded via `--config`.
-A native round checks the frozen adapter or registered profile again. An ambiguous
-launch or a mismatch in TP, DP, PP or EP skips S1 with `deployment_changed`.
+Use `--additional-config.tag=demo` for a dotted option before a parallel
+switch. With a separate value, vLLM can consume the switch as data. An
+ambiguous pair prevents preparation and cache reuse. Frozen rounds skip
+prediction with `deployment_changed` when the launch cannot be verified.
+Plan validation checks the frozen inputs. S1 checks the active Box adapter
+or registered profile before preparing or using a row.
 
 Without a named profile, use `tensor_parallel_size`, `data_parallel_size`
 and `enable_expert_parallel` in `conditions.effective_config`. The defaults
@@ -102,6 +108,30 @@ and charges that time once, even when a replica has no work. This assumes
 round-robin placement within each batch.
 
 ### Precision and preparation
+
+New preparations use identity schema 3. For vLLM-Ascend, the CPU worker
+parses the reviewed launch with MindIE's `from_launch`. It uses model and
+batch limits, prefix caching, graph mode, speculative method and proposal
+count, shared expert DP and overlap, sequence parallelism, HCCL settings,
+task queue and allocator configuration. JSON and dotted options map to the
+same supported fields. Dotted options accept unquoted method and graph
+names. An explicit `additional_config.enable_sequence_parallel`
+is checked against the resolved `parallel.sp`. MindIE interprets the model
+length `128K` as 131072 tokens and `128k` as 128000.
+The native Box launch must include every modeled option declared by the
+profile with the same effective value. For example, if the profile sets
+`--max-model-len=8192`, set `max_model_len` to 8192 in `engine_args` or
+pass the equivalent flag in `serve_args`. Omitting it blocks preparation
+and reuse. A frozen round skips S1 with `deployment_changed`.
+Eager mode disables graph capture even when Box derives the adapter later.
+To disable chunked prefill or asynchronous scheduling in an explicit native
+adapter, pass `--no-enable-chunked-prefill` or `--no-async-scheduling` in
+`serve_args`. Box omits false engine values for these switches.
+The task still supplies the quantization recipe, KV dtype, CANN version
+and Engram CPU offload. The launch selector `ascend` alone does not specify
+the weight recipe. The worker never runs a launch script. Existing frozen
+identities retain their original table semantics. Prepare a fresh table
+when changing the schema or deployment.
 
 For a W4A8 deployment with BF16 residuals, set `conditions.precision` to
 `bf16` and `conditions.effective_config.quantization` to `w4a8`. Include
@@ -148,7 +178,10 @@ per-layer quantization or accuracy of a mixed-precision checkpoint.
   evaluation. Matching covers the SDK version, deployment conditions, protocol,
   model, SKU, TP, DP, EP, phase, ordered lengths and optional `prefix`. A
   legacy table without DP and EP means DP=1 and EP off. One SDK scenario
-  supplies missing rows. Reuse never copies a previous device authorization.
+  supplies missing rows. A missing operator ABI is recorded per step.
+  Reuse keeps gaps for requested steps outside the retry budget and removes
+  a gap when its row succeeds. A partial table remains usable. Reuse never
+  copies a previous device authorization.
 * The optional scheduler window supports a standalone Python candidate file
   exposing `evaluate(requests, table)`. It returns batches of request indices
   such as `[[0, 1]]`. The existing bubblewrap sandbox exposes system Python
@@ -161,8 +194,15 @@ per-layer quantization or accuracy of a mixed-precision checkpoint.
   advances by arrival times and matching prefill or decode costs. Missing
   shapes, isolation, decisions or comparable parents give no direction. This
   adapter cannot import a full vLLM runtime.
-* For a kernel, omit `window` and put the representative step first. A rewrite
-  with unchanged shape has unknown benefit in S1.
+* For a kernel, omit `window`. A rewrite with unchanged shape has unknown
+  benefit in S1. New receipts list coverage gaps for unmodeled changes.
+  Schema 3 omits the legacy `s1.step` field. The first row is a reference
+  cost and cannot serve as a candidate estimate.
+  A scheduler delta applies only to the replayed window. Required task checks
+  remain separate. If a step lacks a native vector ABI in the SDK, the
+  worker records the affected shape and operator and retains other valid
+  rows. A missing decode cost cannot establish TPOT. The accounting report
+  distinguishes a completed observation from a comparable prediction.
 
 ## Optional short measurement
 
