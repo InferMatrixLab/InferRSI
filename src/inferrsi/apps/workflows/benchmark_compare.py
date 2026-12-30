@@ -267,6 +267,14 @@ def _arms_for_focus(focus):
     return ("candidate", "baseline") if focus in ("indexer", "analyzer") else ("on", "off")
 
 
+def _round_execution(plan, trial):
+    """Older comparisons and other focuses freeze one policy for the whole task."""
+    settings = plan["task_settings"][trial["task"]]
+    if "round_execution_by_arm" in settings:
+        return settings["round_execution_by_arm"][trial["condition"]]
+    return settings.get("round_execution", {})
+
+
 def _knowledge_enabled(plan, trial):
     return (plan.get("focus") in ("indexer", "analyzer")
             or trial["condition"] in ("on", "inferrsi"))
@@ -506,11 +514,20 @@ def prepare(args, *, bundled_seal=None):
             task_files[shared.name] = sha256(shared)
         task_settings[name] = {"settings": settings, "files": task_files,
                                "evaluation_prefix": _prefix(config, manifest)}
-        task_settings[name].update(resolve_round_execution(
+        execution = resolve_round_execution(
             manifest, box=config["box"], async_overlap=config["async_overlap"],
             box_zygote=config["box_zygote"], settings=settings,
             local_target=not shlex.split(task_settings[name]["evaluation_prefix"]),
-        ))
+        )
+        if focus == "inferrsi" and "round_execution" in execution:
+            # The host grades plain submissions cold, even with explicit managed overrides.
+            plain = resolve_round_execution(manifest, box="off", async_overlap="off",
+                                            box_zygote="off")
+            task_settings[name]["round_execution_by_arm"] = {
+                "inferrsi": execution["round_execution"], "plain": plain["round_execution"],
+            }
+        else:
+            task_settings[name].update(execution)
         requirement = _freeze_knowledge_delivery(manifest, name, bundled_seal=bundled_seal)
         if requirement is not None:
             task_settings[name]["knowledge_delivery"] = requirement
@@ -856,8 +873,8 @@ def _plain_handoff(plan, trial, workspace):
     revision = _object(source / "task.json").get("revision")
     target = f"Use target revision {revision}. " if revision else ""
     config = plan["config"]
-    wait = "Wait for the host's measurement before editing again. "
-    if plan["task_settings"][trial["task"]].get("round_execution", {}).get("async_overlap"):
+    wait = "Wait for the host's measurement before drafting or editing the next candidate. "
+    if _round_execution(plan, trial).get("async_overlap"):
         wait = (
             "After the host acknowledges submission, you may prepare a separate draft using "
             "only light CPU work. Wait for the host's measurement and check the selected parent "
@@ -986,7 +1003,7 @@ def _prompt(root, plan, trial, workspace, *, number=1):
     for key in ("box", "async_overlap", "box_zygote"):
         if config.get(key) is not None:
             start.extend(("--" + key.replace("_", "-"), config[key]))
-    if plan["task_settings"][trial["task"]].get("round_execution", {}).get("async_overlap"):
+    if _round_execution(plan, trial).get("async_overlap"):
         overlap = (
             "On submitted, prepare separate lightweight drafts only. Run session wait "
             "--attempt ID --until settled with this session and reconcile the selected "
@@ -1122,6 +1139,8 @@ def _status(root, plan, state, *, host_views=None):
                "campaign": str(_workspace(root, trial, number) / "campaign"),
                "state": view["state"] if view else "pending", "collection": collection,
                "host": view}
+        if plan["focus"] == "inferrsi" and (policy := _round_execution(plan, trial)):
+            row["round_execution"] = policy
         rows.append(row)
         if active is None and collection is None:
             active = row
@@ -1176,8 +1195,7 @@ def _status(root, plan, state, *, host_views=None):
                 + " --step N --description TEXT. Return only feedback to the same agent. "
                 "The last submission triggers an independent final before terminal record."
             )
-            policy = plan["task_settings"][active["task"]].get("round_execution", {})
-            if policy.get("async_overlap"):
+            if active.get("round_execution", {}).get("async_overlap"):
                 action["grading"] += (
                     " Keep grade running. During evaluation call --action grade-status --trial "
                     + active["id"] + " --step N and forward only a submitted acknowledgement "
@@ -1450,8 +1468,8 @@ def _campaign_settings(plan, trial, job_id, *, number=1):
               "evaluation_settings": settings["settings"],
               "evaluation_prefix": shlex.split(settings["evaluation_prefix"]),
               "frozen_files": settings["files"]}
-    if "round_execution" in settings:
-        wanted["round_execution"] = settings["round_execution"]
+    if execution := _round_execution(plan, trial):
+        wanted["round_execution"] = execution
     if "metrics_policy" in plan:
         wanted["report_metadata"] = {"benchmark_metrics": plan["metrics_policy"]}
     if plan.get("focus") == "inferrsi":
@@ -1544,6 +1562,8 @@ def _trial_result(root, plan, trial, host, payload, *, number, workspace, host_e
               "benchmark_metrics": None, "campaign_window": None, "campaign_ownership": None,
               "attempt_tokens": None,
               "attempt_window": None, "attempt_window_missing": None}
+    if plan.get("focus") == "inferrsi" and (policy := _round_execution(plan, trial)):
+        result["round_execution"] = policy
     if host_error is not None:
         if isinstance(host_error, _AttemptMismatch):
             result["campaign_ownership"] = "request_mismatch"

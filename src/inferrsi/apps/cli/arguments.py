@@ -1026,7 +1026,9 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         help=(
             "Comparison focus: knowledge on/off (default), inferrsi vs plain agent "
             "(two rounds per arm by default), indexer candidate vs baseline "
-            "policy, or analyzer candidate vs baseline policy"
+            "policy, or analyzer candidate vs baseline policy. With --focus inferrsi, "
+            "--box, --box-zygote and --async-overlap apply only to the InferRSI arm. "
+            "The plain host grades synchronously with cold starts."
         ),
     )
     compare.add_argument("--action", choices=("prepare", "status", "dispatch", "bind", "record",
