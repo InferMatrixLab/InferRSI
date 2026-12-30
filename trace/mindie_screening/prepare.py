@@ -64,11 +64,20 @@ def _key(row):
 
 def prepare(settings, case, *, report=None, cached=None):
     """Return a small, data-only extension to the task's reviewed evaluation settings."""
+    from inferrsi.harness.executor.serving import _mindie_sim
+    from inferrsi.harness.records.service_io import same_json
+
     started = time.monotonic()
     cpu = time.process_time()
     conditions = settings["conditions"]
     config = conditions["effective_config"]
-    target = {key: case[key] for key in ("model", "sku", "tp")}
+    parallel = _mindie_sim.parallelism(config, adapter=settings.get("box_adapter"))
+    if not parallel or any(not same_json(case.get(k, v), v) for k, v in parallel.items()):
+        raise ValueError("Invalid or mismatched MindIE parallel deployment")
+    target = dict(model=case["model"], sku=case["sku"], **parallel)
+    if report is not None and (settings["protocol_id"] != "ascend-hotspot-cold-v2"
+                               or target["tp"] * target["dp"] != 1 or target["expert_parallel"]):
+        raise ValueError("S3 requires the single-device Ascend hotspot protocol")
     if (not target["sku"].startswith("Ascend") or not case["steps"]
             or type(case["reuse"]) is not int or case["reuse"] < 1):
         raise ValueError("Expected an Ascend target, at least one step and positive reuse")
@@ -76,7 +85,7 @@ def prepare(settings, case, *, report=None, cached=None):
                     version=version("mindie-agent"), inferrsi_version=version("inferrsi"))
     shapes = {_key(shape): shape for shape in case["steps"]}
     rows = {}
-    if cached and cached["identity"] == identity:
+    if cached and same_json({"dp": 1, "expert_parallel": False, **cached["identity"]}, identity):
         rows = {_key(row): row for row in cached["table"] if _key(row) in shapes}
     history = case.get("history", {})
     times = [median(values) for values in history.values() if values]
@@ -103,8 +112,6 @@ def prepare(settings, case, *, report=None, cached=None):
     if "window" in case:
         prepared["window"] = case["window"]
     if report is not None:
-        if settings["protocol_id"] != "ascend-hotspot-cold-v2" or target["tp"] != 1:
-            raise ValueError("S3 requires the single-device Ascend hotspot protocol")
         prepared["hotspot"] = hotspot(report, config, target["sku"])
     prepared["preparation_seconds"] = time.monotonic() - started
     prepared["cpu_seconds"] = time.process_time() - cpu + job.get("cpu_seconds", 0)

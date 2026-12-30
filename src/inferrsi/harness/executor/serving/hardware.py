@@ -10,6 +10,7 @@ _SIZES = {
 _FLAGS = {
     flag: k for k, name in _SIZES.items() for flag in ("-" + k, "--" + name.replace("_", "-"))
 }
+_EP_FLAGS = {"--enable-expert-parallel": True, "-ep": True, "--no-enable-expert-parallel": False}
 _ROLES = ("prefill", "decode")
 
 
@@ -75,17 +76,35 @@ def normalize_pd_plan(plan, *, error_cls=ValueError) -> tuple[tuple[str, str, di
     return tuple(instances)
 
 
-def launch_parallelism(args):
+def strict_parallel_flag(token):
+    """Identify vLLM parallel options and reject launches that need further resolution."""
+    if not token.startswith("-") or token == "-":
+        return None
+    flag = token.partition("=")[0].replace("_", "-")
+    if flag in _FLAGS or flag in _EP_FLAGS:
+        return flag
+    if flag == "--disable-expert-parallel":
+        return "--no-enable-expert-parallel"
+    if flag == "--config" or any(option.startswith(flag) for option in (
+        *_FLAGS, *_EP_FLAGS, "--disable-expert-parallel",
+    )):
+        raise ValueError("Ambiguous parallel launch arguments")
+    return None
+
+
+def launch_parallelism(args, *, strict=False):
     """Return only the parallel settings supplied by the launcher."""
     options = {}
     argv = iter(args)
     for arg in argv:
-        flag, sep, value = arg.replace("_", "-").partition("=")
+        flag, sep, value = (arg if strict else arg.replace("_", "-")).partition("=")
+        if strict:
+            flag = strict_parallel_flag(flag)
         key = _FLAGS.get(flag)
         if key:
             options[_SIZES[key]] = int(value if sep else next(argv, ""))
-        elif flag in ("--enable-expert-parallel", "-ep", "--no-enable-expert-parallel"):
-            options["enable_expert_parallel"] = flag != "--no-enable-expert-parallel"
+        elif flag in _EP_FLAGS:
+            options["enable_expert_parallel"] = _EP_FLAGS[flag]
     return options
 
 
