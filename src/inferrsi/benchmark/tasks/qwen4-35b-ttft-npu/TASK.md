@@ -278,6 +278,15 @@ identity, replays offline `benchmark.py assess`, maximizes `speedup` (`base_ttft
 across valid rounds, and keeps partial valid improvements (`speedup > 1.0`) eligible while
 rejecting quality/TPOT regressions as `candidate_failure`.
 
+For candidate startup or request failures, the grader also checks the failed phase of
+the server log for a GDN sequence-length or `useExp2` rejection, or an unsupported
+union-attention `maskType` and `softmaxPrecision` combination. It matches the worker
+traceback to an edited call or argument in the reapplied patch. After confirmed cleanup
+and verified replay, a candidate failure spends one search round without a score.
+The same session continues with its history, incumbent and remaining budget. Unattributed
+failures, infrastructure errors and unconfirmed cleanup block the session. Independent
+Final evaluation retains its own completion requirements.
+
 Operators running a custom external protocol can still plug directly into
 `inferrsi session start project --repo <vllm-ascend-checkout> --include vllm_ascend --comparison abba`
 using `prepare / serve / collect / assess`.

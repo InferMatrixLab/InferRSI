@@ -1451,13 +1451,7 @@ def test_ttft_request_timeout_ignores_handled_startup_error(tmp_path, monkeypatc
     assert not (output / "result.json").exists()
 
 
-@pytest.mark.parametrize("startup_error", [
-    None, "AttributeError", "ModuleNotFoundError", "KeyError", "ZeroDivisionError",
-])
-def test_ttft_full_managed_iterative_session_and_final(
-    tmp_path, monkeypatch, capsys, startup_error,
-):
-    fx = _build_ttft_fixture(tmp_path, monkeypatch)
+def _start_ttft_session(tmp_path, monkeypatch, capsys, fx, rounds):
     real_resources = registry.task_resources
     monkeypatch.setattr(
         registry,
@@ -1466,7 +1460,6 @@ def test_ttft_full_managed_iterative_session_and_final(
     )
 
     session = tmp_path / "session-ttft"
-    rounds = 3 if startup_error else 4
     eval_args = shlex.join(
         [
             "--prepared",
@@ -1513,6 +1506,194 @@ def test_ttft_full_managed_iterative_session_and_final(
 
     assert cli_main(diagnosis_args(session, "session")) == 0
     capsys.readouterr()
+    return session
+
+
+_GDN_PATH = "vllm_ascend/attention/gdn.py"
+_DEVICE_PATH = "vllm_ascend/device/device_op.py"
+_UNION_PATH = "vllm_ascend/models/qwen4_exp/gbsa_union.py"
+_OPERATOR_FILES = {
+    _GDN_PATH: """from vllm_ascend.device.device_op import fla_gdn_prefill
+def _forward_core(length):
+    return fla_gdn_prefill(length)
+def prefill():
+    return _forward_core(4094)
+""",
+    _DEVICE_PATH: """from fake_runtime.fla_npu.ops.ascendc import wrapper as fused_fwd
+def fla_gdn_prefill(length):
+    return fused_fwd(
+        length,
+        use_exp2=False,
+    )
+""",
+    "fake_runtime/fla_npu/ops/ascendc/__init__.py": """
+from ._stable import npu_chunk_gated_delta_rule_fwd
+def wrapper(*args, **kwargs):
+    return npu_chunk_gated_delta_rule_fwd(*args, **kwargs)
+""",
+    "fake_runtime/fla_npu/ops/ascendc/_stable.py": """
+from fake_runtime.torch._ops import op
+def npu_chunk_gated_delta_rule_fwd(length, use_exp2):
+    return op(length=length, use_exp2=use_exp2)
+""",
+    _UNION_PATH: """from vllm_ascend.ops import gbsa
+def _run_union_gbsa():
+    common = dict(
+        mask_mode=3,
+        softmax_precision=0,
+    )
+    return gbsa.generic_block_sparse_attention_metadata(**common)
+""",
+    "vllm_ascend/ops/gbsa.py": """from fake_runtime.torch._ops import op
+def generic_block_sparse_attention_metadata(**kw):
+    return op(**kw)
+""",
+    "fake_runtime/torch/_ops.py": """
+def op(length=4094, use_exp2=False, mask_mode=0, softmax_precision=0):
+    gdn = "fla_npu(stable): aclnnChunkGatedDeltaRuleFwdGetWorkspaceSize failed: 161002. "
+    if length != 4094:
+        raise RuntimeError(gdn + "Invalid_Argument(EZ0027): Parameters cuSeqlens[0],cuSeqlens[last]"
+                           " of aclnnChunkGatedDeltaRuleFwd have incorrect values 0,4095. "
+                           "Reason: cuSeqlens must start at 0 and end at T=4094.")
+    if use_exp2:
+        raise RuntimeError(gdn + "Invalid_Argument(EZ0026): Parameter useExp2 of "
+                           "aclnnChunkGatedDeltaRuleFwd has incorrect value true. "
+                           "Reason: DAV_2201 ChunkFwdO does not support useExp2.")
+    if mask_mode == 3 and softmax_precision == 1:
+        raise RuntimeError("call aclnnGenericBlockSparseAttentionMetadata failed, detail: "
+                           "AclNN_Parameter_Error(EZ1001): Union mode (maskType=3) "
+                           "only supports softmaxPrecision=0, but got 1.")
+    return 0.05
+""",
+}
+
+
+def test_ttft_operator_failure_requires_matching_worker_phase_and_edit(tmp_path):
+    protocol = runpy.run_path(str(TTFT_TASK_DIR / "optimization.py"))
+    repo = tmp_path / "repo"
+    commit = _init_git_repo(repo, _OPERATOR_FILES)
+    log = tmp_path / "server.log"
+    patch = tmp_path / "engine.patch"
+    worker = "(Worker_TP0 pid=1) ERROR "
+    frames = [
+        "Traceback (most recent call last):",
+        f'  File "{repo / _UNION_PATH}", line 7, in _run_union_gbsa',
+        '  File "pkg/vllm_ascend/ops/gbsa.py", line 3, in generic_block_sparse_attention_metadata',
+        '  File "pkg/torch/_ops.py", line 2, in __call__',
+        "RuntimeError: call aclnnGenericBlockSparseAttentionMetadata failed, detail: "
+        "AclNN_Parameter_Error(EZ1001): Union mode (maskType=3) only supports "
+        "softmaxPrecision=0, but got 1.",
+    ]
+    trace = "".join(worker + line + "\n" for line in frames)
+    original = _OPERATOR_FILES[_UNION_PATH]
+    changed = original.replace("softmax_precision=0", "softmax_precision=1")
+    patch.write_text(_make_patch_from_repo(repo, commit, {_UNION_PATH: changed}))
+
+    def replay(text, offset=0):
+        log.write_bytes(text.encode())
+        return protocol["service_failure"](tmp_path, repo, commit, offset)
+
+    rejection = replay(trace)
+    assert rejection["diagnostic"] == f"RuntimeError (softmax_precision) at {_UNION_PATH}:5"
+    assert rejection["log_sha256"] == _sha256(log) and rejection["patch_sha256"] == _sha256(patch)
+    native = "ERROR HCCL operation timed out; connection lost\n"
+    assert replay(native + trace) is None
+    assert replay(trace + native) is None
+    assert replay(native + trace, len(native.encode()))["diagnostic"] == rejection["diagnostic"]
+    config = "INFO HCCL timeout configured\nERROR plugin configuration: HCCL timeout=30\n"
+    assert replay(config + trace)["diagnostic"] == rejection["diagnostic"]
+    assert replay(trace.replace(worker, "(Worker_TP1 pid=2) ERROR ", 2)) is None
+    assert replay(trace + "connection lost\n", len(trace.encode())) is None
+    assert replay(trace.replace("RuntimeError:", "Traceback (most recent call last):\n"
+                                + worker + "RuntimeError:")) is None
+    for error in ("RuntimeError: HCCL operation timed out", "OutOfMemoryError: NPU exhausted",
+                  "RuntimeError: device unavailable", "OSError: no space left on device"):
+        assert replay(trace + worker + error + "\n") is None
+    # An edit to the same keyword in a different function is not the failing call.
+    unrelated = original + "\ndef other():\n    common = dict(softmax_precision=1)\n"
+    patch.write_text(_make_patch_from_repo(repo, commit, {_UNION_PATH: unrelated}))
+    assert replay(trace) is None
+
+
+def test_ttft_operator_rejections_spend_one_round_and_preserve_session(
+    tmp_path, monkeypatch, capsys,
+):
+    fx = _build_ttft_fixture(tmp_path, monkeypatch, extra_repo_files=_OPERATOR_FILES)
+    session = _start_ttft_session(tmp_path, monkeypatch, capsys, fx, 5)
+    candidate = session / "work/candidate.py"
+
+    def submit(source, **edits):
+        patch = _make_patch_from_repo(
+            fx["repo"], fx["commit"], {"vllm_ascend/tune.py": source, **edits},
+        )
+        candidate.write_text(repr(patch), encoding="utf-8")
+        assert cli_main([
+            "session", "round", "--session", str(session), "--candidate", str(candidate),
+            "--hypothesis", "Change the prefill operator inputs",
+        ]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    best = submit("PREFILL_DELAY_S = 0.04\nCHUNK_DELAY_S = 0.005\n")["best"]
+    assert best["kind"] == "candidate"
+    for step, (path, before, after, parameter) in enumerate([
+        (_GDN_PATH, "_forward_core(4094)", "_forward_core(4095)", "cuSeqlens"),
+        (_DEVICE_PATH, "use_exp2=False", "use_exp2=True", "use_exp2"),
+        (_UNION_PATH, "softmax_precision=0", "softmax_precision=1", "softmax_precision"),
+    ], start=2):
+        entry = ("models.qwen4_exp.gbsa_union import _run_union_gbsa"
+                 if path == _UNION_PATH else "attention.gdn import prefill")
+        source = (
+            f"from vllm_ascend.{entry} as run\n"
+            "class Delay:\n"
+            "    def __float__(self):\n"
+            "        return run()\n"
+            "PREFILL_DELAY_S = Delay()\n"
+        )
+        status = submit(source, **{path: _OPERATOR_FILES[path].replace(before, after)})
+        assert status["state"] == "active" and status["completed_rounds"] == step
+        assert status["best"] == best
+        result = status["latest_observation"]["assessment"]
+        assert result["status"] == "candidate_failure" and result["verdict"] == "FAIL"
+        assert result["reason"] == "candidate_code_error"
+        assert result["score"] is None and not result["eligible"]
+        assert result["diagnostic"].startswith(f"RuntimeError ({parameter}) at {path}:")
+
+        # Replay the same stack against a baseline that already has this input.
+        # A comment or whitespace-only edit on the precise line cannot explain it.
+        record = json.loads((session / "state.json").read_bytes())["rounds"][-1]
+        log = session / record["path"] / "measurement/server.log"
+        control = tmp_path / f"unchanged-{step}"
+        repo = control / "repo"
+        original = _OPERATOR_FILES[path].replace(before, after)
+        commit = _init_git_repo(repo, {path: original})
+        cosmetic = original.replace(after, after.replace("=", " = ")) if "=" in after else (
+            original.replace(after, after + "  # unchanged")
+        )
+        patch = _make_patch_from_repo(repo, commit, {path: cosmetic})
+        (control / "engine.patch").write_text(patch)
+        shutil.copyfile(log, control / "server.log")
+        protocol = runpy.run_path(str(TTFT_TASK_DIR / "optimization.py"))
+        assert protocol["service_failure"](control, repo, commit, 0) is None
+
+    status = submit("PREFILL_DELAY_S = 0.09\nCHUNK_DELAY_S = 0.005\n")
+    assert status["completed_rounds"] == status["round_limit"] == 5
+    assert status["best"] == best and status["can_finalize"]
+    assert cli_main(["session", "final", "--session", str(session)]) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "completed"
+    state = json.loads((session / "state.json").read_bytes())
+    assert len(state["rounds"]) == 5
+    assert state["final"]["candidate_sha256"] == best["sha256"]
+
+
+@pytest.mark.parametrize("startup_error", [
+    None, "AttributeError", "ModuleNotFoundError", "KeyError", "ZeroDivisionError",
+])
+def test_ttft_full_managed_iterative_session_and_final(
+    tmp_path, monkeypatch, capsys, startup_error,
+):
+    fx = _build_ttft_fixture(tmp_path, monkeypatch)
+    rounds = 3 if startup_error else 4
+    session = _start_ttft_session(tmp_path, monkeypatch, capsys, fx, rounds)
 
     broken_source = {
         "AttributeError": "PREFILL_DELAY_S = object().missing\n",
