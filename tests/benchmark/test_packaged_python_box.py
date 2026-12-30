@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 
 from inferrsi.benchmark.registry import builtin_tasks, task_resources
+from inferrsi.box.python_worker import Interpreter
 from inferrsi.harness.executor._task_protocol import assess_packaged_task, prepare_task_protocol
 from inferrsi.harness.executor.serving import packaged_python as box
-from inferrsi.harness.executor.serving._packaged_python_worker import Interpreter
 from inferrsi.harness.records.artifact_primitives import sha256
 from tests.benchmark.test_http_iteration import (
     OMNI,

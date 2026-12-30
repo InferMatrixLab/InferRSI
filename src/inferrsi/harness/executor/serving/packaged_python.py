@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from uuid import uuid4
 
+from inferrsi.box import python_worker
 from inferrsi.box.protocol import MAX_SOURCE_BYTES, source_hash
 
 from ...records.artifact_primitives import digest, file_lock, sha256
@@ -33,13 +34,11 @@ _BOOT = (
 
 
 def _serve():
-    from ._packaged_python_worker import Interpreter
-
     owner = json.load(sys.stdin)
     if owner["pid"] != os.getpid():
         raise RuntimeError("Unexpected worker process")
     endpoint = Path(owner["socket"])
-    worker = Interpreter(owner["nonce"])
+    worker = python_worker.Interpreter(owner["nonce"])
     with file_lock(endpoint.parent / "worker.lock"), socket.socket(socket.AF_UNIX) as listener:
         try:
             listener.bind(str(endpoint))
@@ -246,7 +245,7 @@ def _prepare(root, control, candidate, plan, evidence):
         "session": str(root.resolve()), "python": sys.executable,
         "adapter": plan["round_execution"], "protocol": plan["frozen_files"],
         "settings": plan["evaluation_settings"], "supervisor": sha256(Path(__file__)),
-        "worker": sha256(Path(__file__).with_name("_packaged_python_worker.py")),
+        "worker": sha256(Path(python_worker.__file__)),
     })
     owner, reused = _acquire(control, binding, plan["evaluation_timeout_seconds"])
     evidence.update(worker_pid=owner["pid"], instance_id=owner["instance"],
