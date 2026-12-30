@@ -6,8 +6,9 @@ relative VBench aggregate loss. It supplies a quality command to the existing
 project session; that session still owns candidate snapshots, performance,
 budgets, process supervision, selection and independent final execution.
 
-New CLI preparations default to `--quality-mode gates`: performance first,
-then output checks, then VBench only when necessary. This path uses no confidence
+New CLI preparations default to `--quality-mode gates` with `--require-vbench final`.
+Search can skip VBench on a pixel match. An independent final must pass
+VBench on the frozen target to succeed. This path uses no confidence
 sequence, risk allocation or statistical early acceptance. It judges the frozen
 selected target; it does not claim a confidence level about unselected prompts.
 The existing project session still owns real performance measurements and the
@@ -22,13 +23,16 @@ By default the gates run in this order:
 2. Check every generated output for defects. NaN/Inf, shape/dtype mismatch,
    whole-black output, excessive relative blur or appearance drift give FAIL.
    These checks take precedence over pixel acceptance.
-3. If **every frame of every selected request** meets both the minimum PSNR and
-   minimum SSIM, quality passes without running either baseline or candidate VBench.
+3. During search, if **every frame of every selected request** meets both the
+   minimum PSNR and minimum SSIM, the candidate can pass the quality screen
+   without scoring either side.
    Higher PSNR/SSIM mean smaller differences. One similar prefix cannot accept
    the whole target. A defect can stop future candidate generation immediately.
-4. Otherwise reuse those videos and run VBench once over the complete selected
-   metadata on each side. Accept quality when relative aggregate loss is at most
-   the frozen budget (`--max-loss-pct`).
+4. For an independent final or a search candidate that misses the pixel
+   thresholds, score both sides over the complete selected target. Reuse the
+   videos generated for that attempt and any verified baseline score. Accept
+   quality when relative aggregate loss is at most the frozen budget
+   (`--max-loss-pct`).
 
 The task must supply the VBench loss budget and, for gates mode, the minimum
 PSNR, SSIM and sharpness ratio and the maximum appearance distance. Preparation
@@ -41,17 +45,24 @@ This is a palette/layout proxy, **not a complete semantic style detector**.
 VBench fallback assesses its applicable appearance/temporal-style dimensions.
 Pixel passing is a task-authorized similarity rule, not proof of perceptual equivalence.
 
-To keep pixel shortcuts during search and verify the independent final,
-freeze `--require-vbench final` with `video-quality prepare --quality-mode gates`.
-Use `--require-vbench always` to measure agreement during search as well.
-Omitting the option keeps pixel acceptance available in both phases.
-The protocol binds this choice to the execution and offline replay.
+For new gates protocols, `video-quality prepare` records the scoring policy
+in `quality.json` for both execution and offline replay. The table applies
+after performance and defect checks succeed.
+
+| Scoring policy | Search with a pixel match | Independent final with a pixel match |
+|---|---|---|
+| Omitted or `--require-vbench final` | Skip scoring | Score the complete target |
+| `--require-vbench always` | Score the complete target | Score the complete target |
+
+Pixel similarity can miss [temporal flicker](../reviews/issue1032-video-gate-agreement.md#a-pixel-pass-can-miss-temporal-flicker).
+If the required score is missing or invalid, offline assessment returns
+`INCONCLUSIVE`. A pixel receipt cannot substitute for that score.
 A scored candidate reports `pixel_shortcut_eligible` when the comparison
 completes. A true value means every screen would have passed without scoring.
 The complete score determines the quality verdict in that case.
 
-Budget for scoring both sides on the first
-fallback. Subsequent comparisons can reuse the verified baseline score.
+Budget for scoring both sides at final when search skipped all scoring.
+Subsequent comparisons can reuse the verified baseline score.
 
 In gates mode, `run --full-target` bypasses the pixel shortcut. Hard defects
 can still stop generation. A study of rejected candidates needs an independent
@@ -76,9 +87,11 @@ rejects this flag. For both full and sequential preparation:
 3. Prepare a fresh output directory and baseline. A per-request adapter needs
    no generation-session marker.
 
-Evaluator source files are part of the frozen protocol identity. Protocols
-prepared before this implementation must be prepared again, with a new baseline;
-existing recordings are not silently migrated to the new evaluator.
+Evaluator source files are part of the frozen protocol identity. Replay old
+recordings with the evaluator revision that produced them. Historical gates
+plans without `require_vbench` allowed pixel acceptance in both phases.
+To use the new evaluator, prepare a fresh protocol and baseline. Full and
+sequential scoring keep their existing behavior.
 
 ## One generator initialization per source
 
@@ -444,9 +457,10 @@ Project commands expand `{session}`, `{attempt_dir}`, `{side}` and
 This applies to measurement and quality argv alike; these spellings are reserved
 for substitution, including when they occur inside a longer argument.
 
-A definitive quality result uses a Boolean admission field (`unit: boolean`). Its supporting
-`relative_loss_pct` is reported in percent. The frozen quality command decides
-that Boolean from the explicitly chosen loss tolerance. The existing intake's
+A definitive quality result uses a Boolean admission field (`unit: boolean`).
+For scored comparisons the frozen quality command compares `relative_loss_pct`
+in percent against the chosen loss tolerance. A search pixel pass has no
+measured loss. The existing intake's
 Boolean bound must not reinterpret the percentage as an absolute quality score.
 The frozen loss budget records `threshold_source: explicit_user`. Gates mode
 claims no statistical risk.

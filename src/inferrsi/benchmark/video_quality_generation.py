@@ -171,7 +171,7 @@ def execute(
 def run(session_path, source, factory, *, launch):
     """Worker recipe. Apps supplies the model context and Harness executor port."""
     from .video_quality import source_identity
-    from .video_quality_gates import _screen
+    from .video_quality_gates import screen_request
 
     session = _object(session_path)
     protocol, directory, reference = (Path(session[k]) for k in ("protocol", "run", "reference"))
@@ -215,7 +215,7 @@ def run(session_path, source, factory, *, launch):
                     files[output] = sha256(directory / output)
             generated.append(request["id"])
             if plan.get("quality_mode") == "gates":
-                checked = _screen(
+                checked = screen_request(
                     plan,
                     protocol,
                     source,

@@ -1,0 +1,100 @@
+{
+  "date": "2026-12-23",
+  "scope": "Selected receipt fields for arithmetic checks. Media and original logs are omitted. H3 acceptance remains INCONCLUSIVE.",
+  "scoring": {
+    "columns": ["group", "min", "max", "weight", "divisor_for_cpu_video_results"],
+    "dimensions": {
+      "subject_consistency": ["quality", 0.1462, 1.0, 1, 1],
+      "temporal_flickering": ["quality", 0.6293, 1.0, 1, 1],
+      "motion_smoothness": ["quality", 0.706, 0.9975, 1, 1],
+      "dynamic_degree": ["quality", 0.0, 1.0, 0.5, 1],
+      "aesthetic_quality": ["quality", 0.0, 1.0, 1, 1],
+      "imaging_quality": ["quality", 0.0, 1.0, 1, 100],
+      "temporal_style": ["semantic", 0.0, 0.364, 1, 1],
+      "overall_consistency": ["semantic", 0.0, 0.364, 1, 1]
+    },
+    "group_weights": {
+      "quality": 4,
+      "semantic": 1
+    },
+    "rule": "For CPU, average video results per dimension and divide by its divisor. For both runs, normalize each dimension as (value - min) / (max - min). Take weighted means within groups and then across groups."
+  },
+  "built_in_cpu": {
+    "revision": "129f55e89e426f0646f15b1d3465364270b275fa",
+    "protocol_sha256": "8ca8593f8ae4c0412e5c619ad547382763b95840fff8ab49d5c9053d3c8c7c33",
+    "seed": 1231,
+    "input": "Five retained clips, 32 frames each. CPU postprocessing only. Baseline rounding and candidate flooring. No audio.",
+    "policy": "gates, per_side, require_vbench=final",
+    "search": "pixels",
+    "final": "VBench",
+    "max_loss_pct": 1,
+    "final_score_receipt_sha256": {
+      "baseline": "2dc671085f3ac14ec95fc8a5d607317662f79f758ca5f5969ed5cfe110ac5f0c",
+      "candidate": "8418dac5b13384d3626db0aceee107b27ab848dcd18bbd185a33bba9562d6817"
+    },
+    "media_columns": ["baseline_sha256", "candidate_sha256"],
+    "media_by_request": {
+      "000000": ["46aa7dbf8dfb211c5ae9ccb81c09e49695c01c8cadcbd7ddeb44e97722c31b83", "fd2d6fc67fe69c6ed0373f7de9725b9507a141cf7905c90d42d38b4202cab799"],
+      "000001": ["9e510ff5e90213f4fedc154e152759e86846b3d9cd7a8c5a22c080074276ec0f", "6a521bec10f5c065c68bb58bb48978ec22d5808ea0e9c843f41a5491bb8152c8"],
+      "000002": ["49bfca99103856a3c1852d7ef92566db67107a9e1a5505823763f36382da1d18", "ddc6b84987637fa772c5e7b04680e5a5499759c2a37355273601f7bbde4511c6"],
+      "000003": ["1ba3759647cc5a9ea0159e6e3eb1c7bf2c73f8d39ce95b2b8eafad32e08f60e8", "b4c659fbc25d4dd5e93bfc6747e995ce340747faeb6b239ef64482fe62254448"],
+      "000004": ["23b255d268da7bd6b676cab61833a466a48eeb30aeb3ceb20e4dea0c402626d1", "3ed1f38dc01d65b3be032c9a173ee2740ad9f1ae8ca167e4fe6a75b6d808a66c"]
+    },
+    "video_result_columns": ["request_id", "baseline_raw", "candidate_raw"],
+    "video_results": {
+      "subject_consistency": [["000000", 0.9986705087846325, 0.9986355093217665]],
+      "temporal_flickering": [["000003", 0.9937694512161555, 0.993765019902996]],
+      "motion_smoothness": [["000000", 0.9963624422208119, 0.9963628130288574]],
+      "dynamic_degree": [["000000", 0, 0]],
+      "aesthetic_quality": [["000001", 0.5766317248344421, 0.57331383228302], ["000004", 0.7538859248161316, 0.7541883587837219]],
+      "imaging_quality": [["000001", 65.57462430000305, 65.51154470443726], ["000004", 61.58235216140747, 61.49586570262909]],
+      "temporal_style": [["000002", 0.3254067599773407, 0.3257906138896942]],
+      "overall_consistency": [["000001", 0.2557469308376312, 0.2556566596031189], ["000004", 0.32831624150276184, 0.3282081186771393]]
+    },
+    "final_totals": {
+      "baseline": 0.7919934261947441,
+      "candidate": 0.7917360309652375
+    },
+    "relative_loss_pct": 0.032499667420637
+  },
+  "h3_sessions": {
+    "seed": 1231,
+    "steps": 4,
+    "frames_per_video": 107,
+    "quality_order": "before_performance",
+    "revisions": {
+      "main": "1b2b549d3d0c2975c355bbde2e122fe75564e10e",
+      "1501": "b30f7261922fee3b034df085a8572fc55d5735ba",
+      "1269": "b648b8aaaa3e044cd35a70e8f9dedc71f50d0fac"
+    },
+    "input": "Pre-encoding off for baseline and on for candidates. External CPU scoring on decoded video. No pre-encoding tensor or audio quality checks.",
+    "timing": "One run per condition. Subtract start from end for session wall time including waits. Independent scoring of L3 routes followed timing. No inference speedup claim.",
+    "session_columns": ["harness_revision_key", "screen_revision_key", "search_route", "final_route", "start_unix_s", "end_unix_s"],
+    "sessions": {
+      "paired-main-full-0": ["main", null, "L4", "L4", 1797995209.8550596, 1797996242.1488492],
+      "paired-1501-gates-0": ["1501", "1501", "L3", "L4", 1797996249.9179883, 1797997210.721201],
+      "paired-1269-prior-0": ["1501", "1269", "L3", "L3", 1797997219.9831004, 1797997961.753322],
+      "paired-1501-default-0": ["1501", "1501", "L3", "L3", 1797997970.031429, 1797998657.2684727]
+    },
+    "plan_sha256": "398605c76def311ce2ce6fc515599b3b4e871a7470e24769edc51d70fa96f936",
+    "shared_fields": "All 12 score receipts (baseline, search and final in each session) have exactly the following five media hashes, eight dimension scores and total. These repeated observations do not quantify false acceptance.",
+    "media_sha256_by_request": {
+      "p01": "709956372cc059c053184319ad77c9d4028e189369a3c140d50fcf343300dc52",
+      "p02": "e25edc4d6ee7aad5cff0aea5de8d9d5037a5d61c49fb486eda5603031afde6ad",
+      "p03": "f7e150717401be0f55a99c89a001dee1b02e16284a1f6c57aaf1282dfb5b3b50",
+      "p04": "c999a9f2deb595ef9ca1f878088d4bd0fbcf3fa31db142001bab37f9664f7f37",
+      "p05": "a75a56326dfe52de4c6d007345aaef0e7b8ba34f21f8b3053c5c83fbe4bc2e13"
+    },
+    "dimension_scores": {
+      "subject_consistency": 0.9948632466905521,
+      "temporal_flickering": 0.9884355750738406,
+      "motion_smoothness": 0.9941828844386341,
+      "dynamic_degree": 0.0,
+      "aesthetic_quality": 0.6949427425861359,
+      "imaging_quality": 0.6654319912919374,
+      "temporal_style": 0.3170543313026428,
+      "overall_consistency": 0.2916010022163391
+    },
+    "total": 0.79438140202521
+  }
+}

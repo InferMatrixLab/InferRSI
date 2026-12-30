@@ -109,8 +109,9 @@ def _pair(plan, reference, candidate, binding, request, *, baseline=False):
     return video_rules.assess_pair(report, gates)
 
 
-def _screen(plan, protocol, source, reference, candidate, binding, request, *, launch,
-            deadline, baseline=False):
+def screen_request(plan, protocol, source, reference, candidate, binding, request, *, launch,
+                   deadline, baseline=False):
+    """Run the frozen screen for one generated request and verify its evidence."""
     stage = ("screen-baseline-" if baseline else "screen-") + request["id"]
     scratch = candidate / (stage + "-scratch")
     argv = vbench_context.scorer_command(
@@ -246,8 +247,9 @@ def evaluate(plan, protocol, candidate, baseline, directory, cache, *, phase, ba
         for request in ([] if shared else plan["requests"]):
             generate_request(plan, protocol, baseline, reference, baseline_binding, request,
                              launch=launch, deadline=deadline, python=python)
-            result = _screen(plan, protocol, baseline, reference, reference, baseline_binding,
-                             request, launch=launch, deadline=deadline, baseline=True)
+            result = screen_request(plan, protocol, baseline, reference, reference,
+                                    baseline_binding, request, launch=launch,
+                                    deadline=deadline, baseline=True)
             if result["verdict"] != "PASS":
                 raise ValueError("Baseline output violates the frozen output gates")
         _manifest(reference, "media-completed.json", baseline_binding,
@@ -276,9 +278,9 @@ def evaluate(plan, protocol, candidate, baseline, directory, cache, *, phase, ba
                     generate_request(plan, protocol, candidate, target, candidate_binding, request,
                                      launch=launch, deadline=deadline, python=python)
                 measured = (_pair(plan, reference, target, candidate_binding, request) if shared
-                            else _screen(plan, protocol, candidate, reference, target,
-                                         candidate_binding, request, launch=launch,
-                                         deadline=deadline))
+                            else screen_request(plan, protocol, candidate, reference, target,
+                                                candidate_binding, request, launch=launch,
+                                                deadline=deadline))
                 generated.append(request["id"])
                 if measured["verdict"] == "FAIL":
                     _manifest(target, name, candidate_binding, mode=MODE, route="reject",

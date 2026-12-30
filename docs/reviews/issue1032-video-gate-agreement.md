@@ -125,8 +125,9 @@ baseline and rejected this synthetic candidate at the pilot tolerance.
 This single constructed example disproves a guarantee of aggregate
 agreement. It cannot estimate the error rate on model candidates. For a
 comparison study use `--require-vbench always` to collect the reference for
-pixel matches. For search with an independently scored final use
-`--require-vbench final`. A hard rejection still needs independent
+pixel matches. New gates protocols default to `--require-vbench final`
+so search can skip scoring while final independently scores the target.
+A hard rejection still needs independent
 collection to establish a reference label.
 
 ## Cost of the decoded screen
@@ -152,7 +153,8 @@ worker startup and receipt handling. They cannot establish session speedup.
 
 On 2026-12-23, revision `129f55e89e426f0646f15b1d3465364270b275fa` ran
 `video-quality` with `--quality-mode gates --generation-mode per_side
---require-vbench final`. This checks the opt-in policy. The default is unchanged.
+--require-vbench final`. That revision required an explicit flag to force
+final scoring. This run predates the change to the preparation default.
 
 The CPU adapter took 32 frames from each of five retained four-step H3 clips
 (seed 1231), applied 3 × 3 average pooling with stride 3, then rounded to nearest
@@ -182,3 +184,40 @@ The frozen target SHA-256 was
 This exercise covers CPU postprocessing and scoring. H3 inference on NPU,
 audio, the full 16-dimension suite and performance acceptance remain untested
 by this run.
+
+## Rechecking the December 23 results
+
+The [receipt extract](issue1032-video-receipts.json) separates the CPU
+postprocessing run above from four earlier H3 sessions with external scoring.
+It retains revisions, protocol or plan digests, request IDs and media hashes.
+The logs, local paths, prompts, video files and audio tracks are not included.
+Hashes let reviewers match files they already have. Independent decoding,
+listening and rescoring require the original media.
+
+**CPU scores.** In `built_in_cpu.video_results`, match each request ID to
+`media_by_request`. Average each column of scores within a dimension, treating
+false motion detections as zero. Divide imaging quality by 100. For each
+dimension use `(value - min) / (max - min)` with the limits in `scoring`.
+Compute the weighted mean within each group, then combine quality and
+semantic means with weights 4 and 1. The relative loss is
+`100 × (1 - candidate / baseline)`, or 0.032500% rounded.
+
+**H3 session timing.** For each entry in `h3_sessions.sessions`, subtract
+`start_unix_s` from `end_unix_s`. These were single runs with seed 1231.
+The timing includes waiting and excludes subsequent diagnostic scoring.
+L3 denotes pixel acceptance and L4 denotes scoring the selected target.
+
+| Session | Search | Final | Elapsed (s) |
+|---|---|---|---:|
+| Main, full scoring | L4 | L4 | 1,032.29 |
+| Explicit final scoring | L3 | L4 | 960.80 |
+| Earlier screen on the same scheduler | L3 | L3 | 741.77 |
+| Historical default | L3 | L3 | 687.24 |
+
+The first two sessions differed by 71.49 seconds (6.93%). The last two
+used pixel acceptance at final, so they do not measure the new default.
+All 12 baseline, search and final score records shared the same five media
+hashes and the same aggregate (0.7943814020). The timing comparison gives
+no estimate of model inference speedup or false acceptance on different
+outputs. Audio quality and pre-encoding tensors were not assessed in these
+sessions. Formal H3 acceptance remains `INCONCLUSIVE`.

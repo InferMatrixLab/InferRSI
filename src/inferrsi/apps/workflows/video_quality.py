@@ -42,6 +42,8 @@ def prepare(args):
         raise ValueError("An explicit --max-loss-pct is required")
     gates = None
     if mode == "gates":
+        if required is None:
+            required = "final"
         if getattr(args, "risk_pct", None) is not None:
             raise ValueError("Rule gates do not use --risk-pct. " + MIGRATION)
         from dataclasses import asdict
@@ -96,9 +98,8 @@ def prepare(args):
     if generation_mode == "per_side":
         plan["generation_mode"] = generation_mode
     if gates is not None:
-        plan.update(quality_mode=mode, output_gates=gates, assessment_basis=video_rules.VERSION)
-        if required is not None:
-            plan["require_vbench"] = required
+        plan.update(quality_mode=mode, output_gates=gates, assessment_basis=video_rules.VERSION,
+                    require_vbench=required)
     if getattr(args, "risk_pct", None) is not None:
         from ...benchmark.validators.vbench_sequential import configure
 
@@ -333,8 +334,9 @@ def register(commands):
     freeze.add_argument("--selection-seed", type=int, required=True)
     freeze.add_argument("--quality-mode", choices=("gates", "full"), default="gates")
     freeze.add_argument("--require-vbench", choices=("final", "always"),
-                        help="Require full scores for final or all non-rejected candidates "
-                             "even when every frame clears the pixel gates.")
+                        help="In gates mode, final (default) requires full target scoring "
+                             "for final validation. Use always to require it during search "
+                             "as well. Hard output defects still stop generation.")
     freeze.add_argument("--generation-mode", choices=("per_side", "per_request"),
                         default="per_side",
                         help="One generator context per source (default); per_request is legacy")

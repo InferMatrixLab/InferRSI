@@ -100,6 +100,8 @@ def test_legacy_prepare_cli_requires_explicit_migration(runtime_fixture, capsys,
     assert main(migrated) == 0
     result = json.loads(capsys.readouterr().out)
     assert (result["quality_mode"], result["generation_mode"]) == ("full", "per_request")
+    assert "require_vbench" not in result
+    assert "require_vbench" not in vbench.read(output / "quality.json")
     assert result["output_gates"] is None
     assert (result["sequential"] is not None) == bool(risk)
 

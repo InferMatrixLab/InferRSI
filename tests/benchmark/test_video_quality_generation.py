@@ -94,14 +94,17 @@ def events(source):
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
-@pytest.mark.parametrize("shared_fixture", ["always"], indirect=True)
-@pytest.mark.parametrize("black", [True, False])
-def test_always_scores_shared_pixel_matches_but_stops_at_hard_defects(shared_fixture, black):
+@pytest.mark.parametrize(
+    "shared_fixture,phase,black",
+    [("always", "search", True), ("always", "search", False), (None, "final", True)],
+    indirect=["shared_fixture"],
+)
+def test_required_scoring_still_stops_at_hard_defects(shared_fixture, phase, black):
     config = {"quality": 1, "pixel_match": True}
     if black:
         config["black_request"] = 0
     write_json(shared_fixture[2] / "config.json", config)
-    result = run_fixture(shared_fixture)
+    result = run_fixture(shared_fixture, phase=phase)
     if black:
         assert result["verdict"] == "FAIL" and result["completed"]["videos"] == 1
         assert not list(shared_fixture[4].rglob("steps/score"))
@@ -176,14 +179,19 @@ def test_vbench_fallback_does_not_reopen_model_and_relocated_evidence_is_offline
 
 
 def test_final_is_one_new_candidate_context_and_reuses_only_baseline(shared_fixture, tmp_path):
+    assert vbench.read(shared_fixture[0] / "quality.json")["require_vbench"] == "final"
     write_json(shared_fixture[2] / "config.json", {"quality": 1, "latency": 5})
     search = run_fixture(shared_fixture)
+    assert search["vbench_status"] == "not_performed"
     final = run_fixture(
         shared_fixture, phase="final", attempt="final-new", directory=tmp_path / "final"
     )
     assert (
         final["verdict"] == "PASS" and final["candidate_identity"] != search["candidate_identity"]
     )
+    assert final["vbench_status"] == "performed" and final["pixel_shortcut_eligible"] is True
+    assert final["completed"] == {"videos": 6, "dimensions": 16}
+    assert assessment(shared_fixture, final)["verdict"] == "PASS"
     assert sum(r["event"] == "open" for r in events(shared_fixture[1])) == 1
     assert sum(r["event"] == "open" for r in events(shared_fixture[2])) == 2
 
