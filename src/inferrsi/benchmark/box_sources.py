@@ -5,6 +5,7 @@ attempt. A non-Python or unresolvable edit cannot use host-side module preparati
 """
 
 import ast
+import hashlib
 import json
 import os
 import re
@@ -98,3 +99,22 @@ def modules(candidate, settings):
     base = Path(settings["snapshot"]) if "snapshot" in settings else ROOT
     with protocol["checkout"](candidate, settings) as (staged, _):
         return _staged(paths, base, staged)
+
+
+def assess(directory, settings, execution):
+    """Replay exactly the sealed edit in the isolated protocol child, without importing it."""
+    path = directory / "candidate.py"
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Invalid source preparation candidate")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != execution["candidate_sha256"]:
+        raise ValueError("Source preparation candidate changed")
+    with tempfile.TemporaryDirectory(prefix="box-replay-") as work:
+        candidate = Path(work) / "candidate.py"
+        candidate.write_bytes(raw)
+        return {"modules": [
+            {"name": module["name"],
+             "parent_sha256": hashlib.sha256(module["before"].encode()).hexdigest(),
+             "candidate_sha256": hashlib.sha256(module["after"].encode()).hexdigest()}
+            for module in modules(candidate, settings)
+        ]}

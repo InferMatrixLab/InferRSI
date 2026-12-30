@@ -5,6 +5,7 @@ import os
 import runpy
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -77,7 +78,8 @@ def _cpu_case(root, name):
                 metadata = frozen / "task.json"
                 _write(metadata, {**_read(metadata), "revision": tree})
         candidate = _patch(module, SOURCE, EDIT)
-    files = {p.name: sha256(p) for p in frozen.iterdir() if p.is_file()}
+    files = {p.relative_to(frozen).as_posix(): sha256(p)
+             for p in frozen.rglob("*") if p.is_file()}
     adapter = "python_worker" if name in WORKERS else "python_sources"
     return {**_policy(adapter), "evaluation_settings": settings, "frozen_files": files}, candidate
 
@@ -113,12 +115,46 @@ def test_box_materializes_real_code_for_original_evaluator(tmp_path, name, monke
         target = receipt["modules"][0]["bindings"]["compute"]
         assert target["active_code"] != target["baseline_code"]
         assert launched == [tmp_path / "frozen/benchmark.py"]
+        directory = tmp_path / "attempt-1"
+        assert box.verify_preparation(tmp_path, directory, receipt, plan) == {
+            "box-prepared/candidate.py": sha256(directory / "candidate.py")
+        }
+        launch = directory / "protocol-box-sources-0001.json"
+        assert launch.exists() == (name not in WORKERS)
+        if launch.exists():
+            record = _read(launch)
+            assert record["pid"] != os.getpid() and record["domain_empty"] is True
     finally:
         assert box.retire(tmp_path)
 
 
+def test_assessment_rebuilds_prepared_module_inventory_in_an_isolated_child(tmp_path, monkeypatch):
+    plan, candidate = _cpu_case(tmp_path, "qwen4-35b-pd-decode-npu")
+    monkeypatch.setattr(box, "_measure", lambda *_: None)
+    try:
+        receipt = _launch(tmp_path, plan, candidate, 1)
+    finally:
+        assert box.retire(tmp_path)
+    directory = tmp_path / "attempt-1"
+    (module,) = receipt["modules"]
+    execution = {"status": "completed", "returncode": 0}
+    monkeypatch.setattr(runpy, "run_path", lambda *_: pytest.fail("In-process protocol replay"))
+    for forged in (
+        [{**module, "name": "other.py"}], [{**module, "parent_sha256": "a" * 64}],
+        [{**module, "candidate_sha256": "a" * 64}], [module, module],
+    ):
+        _write(directory / "box-execution.json", {**receipt, "modules": forged})
+        with pytest.raises(ValueError, match="Prepared modules do not match"):
+            assess_packaged_task(tmp_path, directory, plan, execution)
+    _write(tmp_path / "frozen/box_sources.py", "raise AssertionError('not frozen')")
+    with pytest.raises(ValueError, match="Frozen task resources changed"):
+        box.verify_preparation(tmp_path, directory, receipt, plan)
+
+
 @pytest.mark.parametrize("name", [TTS, OMNI])
 def test_box_preserves_actual_http_evaluation_and_assessment(tmp_path, monkeypatch, name):
+    # The normal benchmark child receives PYTHONDONTWRITEBYTECODE=1 from execute_ordinary.
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
     if name == TTS:
         monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0")
         source, args = _tts_inputs(tmp_path)

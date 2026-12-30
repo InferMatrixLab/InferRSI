@@ -275,7 +275,7 @@ def _prepare(root, control, candidate, plan, evidence):
     return effective.encode() if evidence["adapter"] == "python_worker" else candidate.read_bytes()
 
 
-def verify_preparation(directory, receipt, plan):
+def verify_preparation(root, directory, receipt, plan):
     """Require a staged copy and a verified binding change for a host hot-path result."""
     mode = receipt["mode"]
     if (receipt.get("scope") != "host_source_preparation"
@@ -298,6 +298,21 @@ def verify_preparation(directory, receipt, plan):
                 or modules[0]["parent_sha256"] != plan["frozen_files"]["baseline.py"]
                 or modules[0]["candidate_sha256"] != receipt["candidate_sha256"]):
             raise ValueError("Worker preparation does not bind the frozen submission")
+    else:
+        from .._ordinary import validate_frozen_files
+        from .._task_protocol import run_task_protocol
+
+        frozen = root / "frozen"
+        validate_frozen_files(frozen, plan["frozen_files"])
+        replay = run_task_protocol(
+            frozen, plan["frozen_files"]["box_sources.py"], "assess",
+            protocol_name="box_sources.py", launch_directory=directory, directory=directory,
+            settings=plan["evaluation_settings"],
+            execution={"candidate_sha256": receipt["candidate_sha256"]},
+        )
+        keys = ("name", "parent_sha256", "candidate_sha256")
+        if replay["modules"] != [{key: module[key] for key in keys} for module in modules]:
+            raise ValueError("Prepared modules do not match the frozen submission")
     warm = False
     for module in modules:
         if (module.get("reset_verified") is not True or not module.get("activation_id")
