@@ -559,7 +559,7 @@ def _question(record: dict, field: dict) -> dict:
     if field["path"] == HOT_RELOAD_BOX and record.get("ask_managed_box") is True:
         question = "Enable Box hot reload for managed session rounds?"
         options = [item for item in options if item["value"] == "off"]
-        options.append({"value": "on", "hint": "use a qualified profile for formal managed rounds"})
+        options.append({"value": "on", "hint": "try local hot reload for formal managed rounds"})
     entry = _entry(record, field["path"])
     if entry["status"] == "assumed":
         suggestion = {"value": entry["value"], "hint": f"suggested by {entry['source']}"}
@@ -752,11 +752,14 @@ def _performance_brief(record: dict, spec: dict) -> dict:
         }
     elif values.get(HOT_RELOAD_BOX) == "on":
         brief["box_round"] = {
-            "enrollment_mode": "registered_profile",
             "cold_final_required": True,
             "summary": "Box may reuse the managed service between formal rounds. "
                        "Unsupported candidates and the independent final use cold evaluation.",
         }
+        if frozen := record.get("campaign_launch", {}).get("box_round"):
+            brief["box_round"]["enrollment_mode"] = frozen.get(
+                "enrollment_mode", "registered_profile",
+            )
     if "campaign_launch" in record:
         brief["campaign_launch"] = record["campaign_launch"]
         service_quality = _bound_service_quality(record)

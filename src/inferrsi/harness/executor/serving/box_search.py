@@ -98,8 +98,38 @@ class EnrolledModule:
         return tuple(module_key(role, self.module) for role in self.roles)
 
 
-def _profile_registration(payload):
-    return service_io.box_profile_registration(payload)
+def _supports_service(spec, root, plan, parent, candidates, *, formal=False):
+    settings = plan["evaluation_settings"]
+    if formal and (
+        "short_check" in plan["comparison"].get("reference_guard", {})
+        or settings.get("profiler", {}).get("driver") == "wrap"
+        or settings.get("profiler", {}).get("window", {}).get("kind", "requests") != "requests"
+    ):
+        return False
+    if (spec.native_serve and "pd" in spec.native_serve
+            and (settings.get("box_zygote") or {}).get("enabled")):
+        return False
+    protocol = service_io.safe_path(root, parent["protocol_path"])
+    configuration = (
+        service_io.safe_path(root, parent["stage_protocol"])
+        if "stage_protocol" in parent else None
+    )
+    return (
+        os.name == "posix"
+        and hasattr(socket, "AF_UNIX")
+        and (plan.get("comparison") or {}).get("protocol") == "reference_then_candidate"
+        and plan.get("service_lifetime") == {"scope": "attempt"}
+        and "reference_path" not in settings["quality"]
+        and spec.conditions_digest == conditions_digest(parent["conditions"])
+        and all(
+            job["conditions"] == parent["conditions"]
+            and job["protocol_path"] == parent["protocol_path"] for job in candidates
+        )
+        and spec.protocol_digest == protocol_digest(
+            protocol, settings, python=plan["python"], prefix=plan["evaluation_prefix"],
+            configuration=configuration,
+        )
+    )
 
 
 class _RegisteredProfile:
@@ -137,7 +167,8 @@ class _RegisteredProfile:
                     )
                 ):
                     raise ValueError("Declare one native Box tensor-parallel group in engine_args")
-                if self.round_qualification and tp > 1 and (
+                formal = self.round_qualification or isinstance(self, RuntimeBoxRoundAdapter)
+                if formal and tp > 1 and (
                     not isinstance(self.workload_input, dict)
                     or self.workload_input.get("witness_policy") != "all_ranks"
                 ):
@@ -161,52 +192,22 @@ class _RegisteredProfile:
             payload.pop("release_old", None)
         if payload.get("drain_seconds") is None:
             payload.pop("drain_seconds", None)
-        return _profile_registration(payload)
+        return service_io.box_profile_registration(payload)
 
     def supports(self, root, plan, parent, candidates, *, formal=False):
         settings = plan["evaluation_settings"]
-        mode = settings.get("box_enrollment_mode", ENROLLMENT_REGISTERED)
-        if mode != ENROLLMENT_REGISTERED:
-            return False
-        if (
-            self.native_serve is not None
-            and "pd" in self.native_serve
-            and (settings.get("box_zygote") or {}).get("enabled")
-        ):
-            return False
-        protocol = service_io.safe_path(root, parent["protocol_path"])
-        configuration = (
-            service_io.safe_path(root, parent["stage_protocol"])
-            if "stage_protocol" in parent else None
-        )
         registered = (
             plan["box_round"]["registration"] if formal else settings.get("box_search_profile")
         )
         return (
-            os.name == "posix"
-            and hasattr(socket, "AF_UNIX")
+            settings.get("box_enrollment_mode", ENROLLMENT_REGISTERED) == ENROLLMENT_REGISTERED
             and bool(self.qualification)
             and registered == self.registration
             and (not formal or (
                 self.round_qualification
                 and settings.get("box_search_profile", registered) == registered
-                and "short_check" not in plan["comparison"].get("reference_guard", {})
-                and settings.get("profiler", {}).get("driver") != "wrap"
-                and settings.get("profiler", {}).get("window", {}).get("kind", "requests")
-                == "requests"
             ))
-            and (plan.get("comparison") or {}).get("protocol") == "reference_then_candidate"
-            and plan.get("service_lifetime") == {"scope": "attempt"}
-            and "reference_path" not in settings["quality"]
-            and self.conditions_digest == conditions_digest(parent["conditions"])
-            and all(
-                job["conditions"] == parent["conditions"]
-                and job["protocol_path"] == parent["protocol_path"] for job in candidates
-            )
-            and self.protocol_digest == protocol_digest(
-                protocol, settings, python=plan["python"], prefix=plan["evaluation_prefix"],
-                configuration=configuration,
-            )
+            and _supports_service(self, root, plan, parent, candidates, formal=formal)
         )
 
 
@@ -288,9 +289,21 @@ class CompoundBoxSearchProfile(_RegisteredProfile):
 
 @dataclass(frozen=True)
 class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
-    """A qualified native adapter whose targets are supplied by each round."""
+    """A native adapter whose targets are supplied by each formal round."""
 
     modules: tuple[EnrolledModule, ...] = field(default=(), init=False)
+
+    @property
+    def enrollment_mode(self):
+        if self.qualification is None and self.round_qualification is None:
+            return service_io.LOCAL_BOX_ROUND
+        return super().enrollment_mode
+
+    @property
+    def registration(self):
+        if self.enrollment_mode == service_io.LOCAL_BOX_ROUND:
+            return self.id
+        return super().registration
 
     def __post_init__(self):
         _RegisteredProfile.__post_init__(self)
@@ -302,7 +315,9 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
         if (
             not all(_nonempty_str(value) for value in (
                 self.id, self.device, self.participant, self.workload,
-                self.qualification, self.round_qualification,
+            ))
+            or (self.enrollment_mode != service_io.LOCAL_BOX_ROUND and not (
+                _nonempty_str(self.qualification) and _nonempty_str(self.round_qualification)
             ))
             or type(self.warmup_requests) is not int
             or self.warmup_requests < 0
@@ -313,7 +328,7 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
             or not isinstance(self.workload_input, dict)
             or self.workload_input.get("observe_targets")
         ):
-            raise ValueError("Runtime Box requires qualified native eager serving")
+            raise ValueError("Runtime Box requires native eager serving")
         try:
             parse_workload_payload(
                 {"workload": self.workload, "input": self.workload_input}, native_http=True,
@@ -346,7 +361,28 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
             raise ValueError("rebuild, sizes, and release_old require a PD native adapter")
 
     def supports(self, root, plan, parent, candidates, *, formal=False):
-        declared = plan["evaluation_settings"].get("box_adapter")
+        settings = plan["evaluation_settings"]
+        if self.enrollment_mode == service_io.LOCAL_BOX_ROUND:
+            from ._box_devices import native_device_assignment, service_lease_devices
+
+            try:
+                devices, indices = native_device_assignment(self.native_serve)
+                if "pd" not in self.native_serve and self.device != ",".join(devices):
+                    return False
+                for job in candidates:
+                    group = job.get("service_devices")
+                    if group and service_lease_devices(root, plan, group) != devices + indices:
+                        return False
+            except ValueError:
+                return False
+            return (
+                formal and plan["box_round"].get("enrollment_mode") == service_io.LOCAL_BOX_ROUND
+                and not settings.keys() & {
+                    "box_enrollment_mode", "box_search_profile", "box_adapter", "box_local_spec",
+                }
+                and _supports_service(self, root, plan, parent, candidates, formal=True)
+            )
+        declared = settings.get("box_adapter")
         return (
             formal and isinstance(declared, dict)
             and declared.get("qualified_registration") == self.registration
@@ -463,32 +499,14 @@ class LocalBoxSearchSpec:
             del payload["release_old"]
         if payload.get("drain_seconds") is None:
             del payload["drain_seconds"]
-        return _profile_registration(payload)
+        return service_io.box_profile_registration(payload)
 
     def supports(self, root, plan, parent, candidates) -> bool:
         settings = plan["evaluation_settings"]
-        protocol = service_io.safe_path(root, parent["protocol_path"])
-        configuration = (
-            service_io.safe_path(root, parent["stage_protocol"])
-            if "stage_protocol" in parent else None
-        )
         return (
-            os.name == "posix"
-            and hasattr(socket, "AF_UNIX")
-            and settings.get("box_enrollment_mode") == ENROLLMENT_AD_HOC_LOCAL
+            settings.get("box_enrollment_mode") == ENROLLMENT_AD_HOC_LOCAL
             and "box_search_profile" not in settings
-            and (plan.get("comparison") or {}).get("protocol") == "reference_then_candidate"
-            and plan.get("service_lifetime") == {"scope": "attempt"}
-            and "reference_path" not in settings["quality"]
-            and self.conditions_digest == conditions_digest(parent["conditions"])
-            and all(
-                job["conditions"] == parent["conditions"]
-                and job["protocol_path"] == parent["protocol_path"] for job in candidates
-            )
-            and self.protocol_digest == protocol_digest(
-                protocol, settings, python=plan["python"], prefix=plan["evaluation_prefix"],
-                configuration=configuration,
-            )
+            and _supports_service(self, root, plan, parent, candidates)
         )
 
 
@@ -842,6 +860,14 @@ def runtime_box_round_adapter(data, *, conditions=None, protocol=None):
 
 def qualified_runtime_box_adapter(root, plan, parent, raw):
     settings = plan["evaluation_settings"]
+    if plan["box_round"].get("enrollment_mode") == service_io.LOCAL_BOX_ROUND:
+        if not isinstance(raw, dict) or not isinstance(raw.get("native_serve"), dict):
+            raise ValueError("Missing local Box deployment")
+        raw = dict(raw, qualification=None)
+        settings = service_io.read(root / "frozen/evaluation.json")
+        parent = {"protocol_path": "frozen/protocol", "conditions": settings["conditions"]}
+        if plan.get("stage_transitions"):
+            parent["stage_protocol"] = "frozen/evaluation.json"
     configuration = (
         service_io.safe_path(root, parent["stage_protocol"]) if "stage_protocol" in parent else None
     )

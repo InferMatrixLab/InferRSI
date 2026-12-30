@@ -189,6 +189,13 @@ def _spec_lease_devices(spec) -> tuple[str, ...]:
         from .pd_search import pd_lease_devices
 
         return pd_lease_devices(native["pd"])
+    if spec.enrollment_mode == service_io.LOCAL_BOX_ROUND:
+        from ._box_devices import native_device_assignment
+
+        physical, indices = native_device_assignment(native)
+        if spec.device != ",".join(physical):
+            raise ValueError("Resident device assignment changed")
+        return physical + indices
     return (spec.device,)
 
 
@@ -2253,7 +2260,14 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         raise ValueError("Recorded resident lease_devices is invalid")
     if "lease_devices" in record and proof.get("lease_devices") != list(lease_devices):
         raise ValueError("Resident cleanup receipt mismatch for lease_devices")
-    if "pd_devices" in record or len(lease_devices) > 1:
+    physical = tuple(record["device"].split(","))
+    indices = lease_devices[len(physical):]
+    local_group = (
+        record.get("enrollment_mode") == service_io.LOCAL_BOX_ROUND
+        and lease_devices[:len(physical)] == physical
+        and (not indices or len(indices) == len(physical) and all(i.isdecimal() for i in indices))
+    )
+    if "pd_devices" in record or (len(lease_devices) > 1 and not local_group):
         pd_devices = _record_pd_devices(record, lease_devices)
         if pd_devices is None:
             raise ValueError("Recorded resident pd_devices is invalid")
@@ -2482,12 +2496,11 @@ def verify_and_acquire_resident(
         spec_kind = "local"
     else:
         spec_kind = "compound_profile" if selected_spec.is_compound else "profile"
-    pd_meta = {}
+    lease_meta = {}
+    if is_pd or len(expected_lease_devices) > 1:
+        lease_meta["lease_devices"] = list(expected_lease_devices)
     if is_pd:
-        pd_meta = {
-            "lease_devices": list(expected_lease_devices),
-            "pd_devices": expected_pd_devices,
-        }
+        lease_meta["pd_devices"] = expected_pd_devices
     atomic_write_json(
         bootstrap_path,
         {
@@ -2497,7 +2510,7 @@ def verify_and_acquire_resident(
             "nonce": nonce,
             "lease_dir": str(lease.directory.resolve()),
             "device": selected_spec.device,
-            **pd_meta,
+            **lease_meta,
             "spec_kind": spec_kind,
             "spec_dict": asdict(selected_spec),
             "settings": plan["evaluation_settings"],
@@ -2522,7 +2535,7 @@ def verify_and_acquire_resident(
         "startup_id": startup_id,
         "lease_dir": str(lease.directory.resolve()),
         "device": selected_spec.device,
-        **pd_meta,
+        **lease_meta,
         "enrollment_mode": selected_spec.enrollment_mode,
         "profile_registration": selected_spec.registration,
         "binding": expected_binding,

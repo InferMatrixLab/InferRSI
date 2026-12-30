@@ -326,6 +326,16 @@ def _box_ready(root, plan, record, execution, ready, receipt):
         return False
     native_http = windows["mode"] == "native_vllm_pause"
     adapter = plan["box_round"].get("adapter")
+    profile = plan["box_round"].get("registration")
+    if plan["box_round"].get("enrollment_mode") == service_io.LOCAL_BOX_ROUND:
+        if (not isinstance(adapter, dict)
+                or box.get("enrollment_mode") != service_io.LOCAL_BOX_ROUND
+                or "box_adapter" in plan["evaluation_settings"]):
+            return False
+        profile = adapter["id"]
+    elif (adapter is not None
+          and plan["evaluation_settings"]["box_adapter"].get("qualified_registration") != profile):
+        return False
     if adapter is not None:
         install = box["install"]["details"]
         runtime_targets = install.get("runtime_targets")
@@ -334,8 +344,6 @@ def _box_ready(root, plan, record, execution, ready, receipt):
         if (
             not native_http
             or (type(native_ranks) is not int and not valid_pd_ranks)
-            or plan["evaluation_settings"]["box_adapter"].get("qualified_registration")
-            != plan["box_round"]["registration"]
             or not isinstance(runtime_targets, dict)
             or not runtime_targets
             or not any(runtime_targets.values())
@@ -464,7 +472,7 @@ def _box_ready(root, plan, record, execution, ready, receipt):
                 return False
     if not (
         activation["revision"] == record["revision"]
-        and activation["profile"] == plan["box_round"]["registration"]
+        and profile and activation["profile"] == profile
         and activation["loaded_revision"] == owner["revision"]
         and activation["loaded_root"] == ready["loaded_root"] == owner["cwd"]
         and binding["service_id"] == owner["service_id"]
@@ -566,7 +574,7 @@ def _box_ready(root, plan, record, execution, ready, receipt):
             observed.add(request_id)
     required_phases = (
         ("measure", "quality")
-        if _box_warmup_skipped(root, plan)
+        if adapter is None and _box_warmup_skipped(root, plan)
         else ("warmup", "measure", "quality")
     )
     required = {step["id"] for step in execution["steps"]

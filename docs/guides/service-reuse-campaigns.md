@@ -996,25 +996,39 @@ qualification `INCONCLUSIVE`.
 
 ## Native managed rounds
 
-For opt-in formal rounds, the evaluation configuration can declare a qualified
-`box_adapter` for native eager `vllm` or `vllm_ascend`. Supply `id`, `device`,
-`participant`, the `qualification` and `round_qualification` evidence references,
-`reset_items`, `workload`, `workload_input`, `warmup_requests`, and `native_serve`.
-Set `qualified_registration` to the registration recorded in that qualification
-evidence for the approved adapter, conditions, and evaluation protocol. The
-registration can be recorded during qualification with
-`runtime_box_round_adapter(...).registration`, using `conditions_digest` and
-`protocol_digest` for the qualified inputs. A missing or mismatched registration
-routes the round to cold evaluation.
-Use `workload_input.witness_policy: all_ranks` for tensor parallel size greater
-than one. The ready and activation records bind every rank to its PID.
+`protocol.hot_reload_box=on` uses local runtime admission by default, as in
+local screening. No `box_adapter`, `box_local_spec`, `--box-profile` or
+prior qualification is required. Formal rounds can promote a candidate
+directly. Screening results remain `search_only`.
 
-The adapter supplies the launcher. Its executable, serving arguments and
-environment can use retained path replacements such as `{protocol}` and
-`{candidate}`. In `native_serve.source_roots`, map each qualified Python package
-to its directory under `{candidate}`. For a standalone module, use the directory
-containing its Python file. New helpers require a qualified `create_module_roots`
-entry. The project service command supplies independent starts.
+Harness uses the frozen model, eager engine options, serving arguments,
+environment and candidate Python sources. It reads serving arguments from
+`conditions.effective_config.hardware_profile` or directly from
+`conditions.effective_config`. Native vLLM-Ascend supplies its worker extension.
+Other native vLLM deployments can supply their existing Box-capable worker
+through `engine_args.worker_extension_cls` or `--worker-extension-cls` in
+`serve_args`. Conflicting engine settings prevent hot reload.
+
+The host provides the shared absolute `INFERRSI_BOX_LEASE_DIR`. Hot and cold
+rounds lock the same physical devices. A launch prefix can narrow the host's
+visible devices. If hot setup fails, including in graph mode, `session round`
+and `session final` can run cold without an assigned group when the frozen
+device count and effective visibility identify the exact physical devices.
+If the session could not freeze a shared lease directory,
+that directory changes, or physical devices cannot be identified, both
+`session round` and `session final` return `INCONCLUSIVE` without launching.
+
+Explicit `box_adapter` and `--box-profile` configurations retain their existing
+qualification checks and device names. Cold launches lock the declared device
+or PD devices together with any assigned group keys. For single-service vLLM
+deployments, local residents and cold launches also lock the launcher indices
+alongside the physical devices. For example, container index `0` mapped to
+NPU 2 uses both `0` and `npu-2`. This applies even when the profile already
+names `npu-2`. For each cold launch, Harness checks the effective visibility
+against the frozen device count and allocation, then starts the service with
+that same environment. Without an assigned group, the host or deployment
+must identify the exact devices. Missing, wider or conflicting visibility
+blocks the launch.
 
 The round checks the complete Git diff against the approved source scope and
 verifies each changed callable on every participating rank. A hot transaction
