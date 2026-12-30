@@ -227,7 +227,7 @@ def _optimization_start(start, *, project):
         start.add_argument("--ask-box", action="store_true",
                            help="Request a Box choice card during managed intake preparation")
         start.add_argument("--box-profile", type=Path,
-                           help="Qualified registered profile for approved Box round reuse")
+                           help="Optional registered profile for formal Box rounds")
         start.add_argument("--repo", type=Path, required=True)
         start.add_argument("--public-sources", action="store_true",
                            help="Allow the assistant to choose one approved public source")

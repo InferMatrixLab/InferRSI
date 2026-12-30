@@ -28,7 +28,7 @@ from ..candidates import members, private_git_environment, retain
 from ..launch_records import LaunchRecord, observe
 from . import s4 as s4_driver
 from ._plan import cold_device, is_private_service_snapshot, retain_service_revision
-from .hardware import service_device_environment
+from .hardware import service_device_environment, service_lease_devices
 from .profile_receipt import (
     freeze_profile_capture,
     retain_service_profile,
@@ -70,7 +70,7 @@ COMMAND_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed_emp
 def execute_service_attempt(
     root, directory, plan, pending, deadline, *, final_baseline=None,
     managed_search=None, cancellation=None, before_runtime=None, resident_cold=False,
-    progress=None, device_lease=None, advisory=None,
+    progress=None, device_lease=None, lease_devices=(), advisory=None,
 ):
     """Run the frozen stages against an independently started or owned search service."""
     device = cold_device(plan["evaluation_settings"])
@@ -88,8 +88,10 @@ def execute_service_attempt(
         defer = device and plan.get("candidate_pre_check") == "multistage"
         if device and not defer:
             acquire()
-        elif not device and device_lease and pending.get("service_devices"):
-            proof = stack.enter_context(device_lease.guard_many(pending["service_devices"]))
+        elif not device and device_lease:
+            keys = lease_devices or service_lease_devices(plan, pending.get("service_devices"))
+            if keys:
+                proof = stack.enter_context(device_lease.guard_many(keys))
         result = _execute_stages(
             root, directory, plan, pending, deadline, final_baseline=final_baseline,
             managed_search=managed_search, cancellation=cancellation, before_runtime=before_runtime,

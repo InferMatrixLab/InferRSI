@@ -12,6 +12,7 @@ from .evidence import validate_quality_unit
 JSON_SIZE_LIMIT = 4 * 1024 * 1024
 LEGACY_PLAN_SCHEMA = 3
 ATTEMPT_PLAN_SCHEMA = 5
+LOCAL_BOX_ROUND = "local_runtime"
 _LEGACY_MODE = "service_reuse"
 
 # Schema 5 reads a versioned ranking document without loading the Knowledge registry.

@@ -26,6 +26,7 @@ from ..executor.serving.box_search import (
     _classify_candidate_delta,
     qualified_runtime_box_adapter,
 )
+from ..records import service_io
 from ..records.atomic_json import atomic_write_json
 from . import _service_stages
 
@@ -40,6 +41,7 @@ def execute(
     parent = pending["parent"]
     config = plan["box_round"]
     dynamic = "adapter" in config
+    local = config.get("enrollment_mode") == service_io.LOCAL_BOX_ROUND
     try:
         if dynamic:
             raw = config["adapter"]
@@ -53,10 +55,16 @@ def execute(
     supported = profile is not None and profile.supports(
         root, plan, parent, (pending,), formal=True,
     )
-    lease = (
-        DeviceLease(resolve_box_lease_dir(Path(config["lease_dir"]), require_env=True))
-        if supported else None
-    )
+    lease = None
+    reason = config.get("reason")
+    if supported:
+        try:
+            lease = DeviceLease(resolve_box_lease_dir(Path(config["lease_dir"]), require_env=True))
+        except (OSError, ValueError):
+            if not local:
+                raise
+            supported = False
+            reason = "box_lease_unavailable"
     idle_seconds = resolve_resident_idle_timeout_seconds(plan["evaluation_settings"])
 
     def acquire(loaded, *, replace_drifted=True):
@@ -183,11 +191,13 @@ def execute(
             )
         except BoxError as error:
             reason, source_rejection = error.code, str(error)
-    elif profile is None:
-        reason = (config.get("reason", "missing_box_adapter") if dynamic
-                  else "invalid_frozen_box_round_profile")
-    else:
-        reason = "box_profile_incompatible_with_current_conditions"
+    elif not reason:
+        if local:
+            reason = "incompatible_local_box_deployment"
+        elif profile is not None:
+            reason = "box_profile_incompatible_with_current_conditions"
+        else:
+            reason = "missing_box_adapter" if dynamic else "invalid_frozen_box_round_profile"
     if reason:
         with _session_lock():
             owner = read_owner_record(root)

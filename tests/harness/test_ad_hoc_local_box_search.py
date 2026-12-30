@@ -33,6 +33,7 @@ from inferrsi.harness.executor.serving.box_search import (
 from inferrsi.harness.manager import (
     BaselineSession,
     DiagnoseSession,
+    FinalizeSession,
     ScreenServiceCandidates,
     StartProjectSession,
 )
@@ -562,6 +563,8 @@ class RuntimeExtension(CudaExtension):
         self.box_service.group_rollback = rollback_fault
         return reply
 """
+        if runtime_adapter == "local":
+            fixture_src += "\nAscendWorkerExtension = AscendExtension\n"
     if pd:
         package = repo / "vllm_ascend"
         package.mkdir()
@@ -780,6 +783,16 @@ class RuntimeExtension(CudaExtension):
         profile_args = []
         if runtime_adapter:
             include.extend(("native_worker.py", "native_other"))
+        if runtime_adapter == "local":
+            configuration["conditions"].update(
+                runtime="vllm_ascend", model="fixture",
+                effective_config={
+                    "vllm": str(http_cli),
+                    "serve_args": ["--enforce-eager", "-tp", str(formal_ranks),
+                                   "--disable-prefix-caching"],
+                },
+            )
+        elif runtime_adapter:
             qualification["native_serve"]["source_roots"] = {
                 "native_worker": "{candidate}",
                 "native_other": "{candidate}/native_other",
@@ -2050,24 +2063,42 @@ def test_native_formal_cold_round_handoff(
 
 
 @pytest.mark.parametrize(
-    "fault", [
-        "", "missing_rank", "partial_commit", "rollback_loss", "unproved_hook_removal",
+    "case", [
+        "", "local", "missing_rank", "partial_commit", "rollback_loss", "unproved_hook_removal",
         "boolean_hook_rank", "float_hook_pid", "float_hook_generation",
         "bad_probe", "qualification_drift",
     ],
 )
 def test_formal_round_binds_previously_unregistered_modules(
-    tmp_path, monkeypatch, capsys, fault,
+    tmp_path, monkeypatch, capsys, case,
 ):
+    local = case == "local"
+    fault = "" if local else case
     hook_removal_fault = fault in (
         "unproved_hook_removal", "boolean_hook_rank", "float_hook_pid", "float_hook_generation",
     )
     lease_dir = tmp_path / "leases"
     lease_dir.mkdir()
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease_dir))
+    if local:
+        monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1")
+        monkeypatch.delenv("ASCEND_VISIBLE_DEVICES", raising=False)
+        monkeypatch.delenv("NPU_VISIBLE_DEVICES", raising=False)
+        monkeypatch.setattr(
+            "inferrsi.box.repos.vllm_ascend.zygote_campaign.discover_ascend_container_devices",
+            lambda: None,
+        )
     root, _, (first, first_rev), _ = _native_campaign(
-        tmp_path, formal_ranks=2, runtime_adapter=True, runtime_fault=fault,
+        tmp_path, formal_ranks=2, runtime_adapter="local" if local else True,
+        runtime_fault=fault,
     )
+    if local:
+        plan = service_io.read(root / "plan.json")
+        assert not any(key.startswith("box_") for key in plan["evaluation_settings"])
+        assert plan["box_round"]["enrollment_mode"] == "local_runtime"
+        assert "reason" not in plan["box_round"]
+        assert "registration" not in plan["box_round"]
+        assert not {"qualification", "round_qualification"} & plan["box_round"]["adapter"].keys()
     assert not (root / "frozen/box-round-profile.json").exists()
     second = tmp_path / "candidate-new-module"
     _git(first, "worktree", "add", "--quiet", "--detach", str(second), first_rev)
@@ -2138,6 +2169,12 @@ def test_formal_round_binds_previously_unregistered_modules(
         if not fault:
             plan = service_io.read(root / "plan.json")
             assert evaluation_reason(root, plan, record) is None
+            if local:
+                assert initial["enrollment_mode"] == "local_runtime"
+                assert read_owner_record(root)["lease_devices"] == ["npu-0", "npu-1"]
+                with monkeypatch.context() as patch:
+                    patch.setitem(initial, "enrollment_mode", ENROLLMENT_AD_HOC_LOCAL)
+                    assert evaluation_reason(root, plan, record) == "unverifiable_box_activation"
             receipt = initial["measurement_instrumentation"][1]
             identity = receipt["identity"]
             invalid_fields = (
@@ -2191,6 +2228,23 @@ def test_formal_round_binds_previously_unregistered_modules(
         assert active["source_after"]["native_worker"]["details"]["bindings"] == (
             initial["source_retained"]["native_worker"]["details"]["bindings"]
         )
+        if local:
+            _commit(
+                second, "native_other/native_other.py",
+                "def bias(value):\n    return value - 1\n\ndef gain(value):\n    return value\n",
+            )
+            with monkeypatch.context() as patch:
+                patch.setenv("ASCEND_RT_VISIBLE_DEVICES", "2,3")
+                cold = evaluate(3, second)["execution"]
+            assert cold["evaluation_path"] == "cold"
+            assert cold["box_fallback"]["reason"] == "incompatible_local_box_deployment"
+            assert cold["box_fallback"]["retirement"]["lease_released"]
+            assert not read_owner_record(root)
+            _op(FinalizeSession(session=root, reason="Independent confirmation"))
+            (final,) = (root / "final").glob("attempt-*")
+            execution = service_io.read(final / "execution/execution.json")
+            assert execution["assessment"]["verdict"] == "PASS" and "box" not in execution
+            assert not read_owner_record(root)
     finally:
         retire_resident_box(root)
 

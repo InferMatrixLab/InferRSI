@@ -9,7 +9,7 @@ import time
 from dataclasses import fields
 from pathlib import Path
 
-from ..hardware import GPU_RUNTIMES, launch_parallelism
+from ..hardware import GPU_RUNTIMES, launch_options
 from .base_model import BACKEND_ERRORS, BackendUnavailableError, backend_available
 from .contracts import (
     CalibrationProfile,
@@ -55,42 +55,10 @@ def configured_sku(conditions):
 
 
 def _launch_options(profile):
-    args = profile.get("serve_args", [])
-    options = launch_parallelism(args)
-    argv = iter(args)
-    for arg in argv:
-        flag, sep, value = arg.partition("=")
-        key = flag.removeprefix("--").replace("-", "_")
-        switch = key.removeprefix("no_")
-        if switch in (
-            "enforce_eager",
-            "enable_chunked_prefill",
-            "enable_prefix_caching",
-            "async_scheduling",
-        ):
-            if sep and value.casefold() not in ("true", "false"):
-                raise ValueError("Invalid boolean launch option")
-            options[switch] = (key == switch) != (value.casefold() == "false")
-        elif key in (
-            "max_num_seqs",
-            "max_num_batched_tokens",
-            "max_seq_prefill_tokens",
-            "long_prefill_token_threshold",
-        ):
-            if key == "long_prefill_token_threshold":
-                key = "max_seq_prefill_tokens"
-            options[key] = int(value if sep else next(argv, ""))
-        elif key in (
-            "gpu_memory_utilization",
-            "block_size",
-            "quantization",
-            "kv_cache_dtype",
-        ):
-            value = value if sep else next(argv, "")
-            if key == "block_size":
-                value = int(value)
-            options[key] = value
-    return options
+    launch = launch_options(profile.get("serve_args", []))
+    if "long_prefill_token_threshold" in launch:
+        launch["max_seq_prefill_tokens"] = launch.pop("long_prefill_token_threshold")
+    return launch
 
 
 def _model_key(name):

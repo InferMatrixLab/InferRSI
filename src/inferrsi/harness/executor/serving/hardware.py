@@ -3,6 +3,12 @@
 import os
 from copy import deepcopy
 
+from ...records import service_io
+
+DEVICE_VISIBILITY = {
+    "CUDA_VISIBLE_DEVICES", "ASCEND_RT_VISIBLE_DEVICES", "NPU_VISIBLE_DEVICES",
+    "ASCEND_VISIBLE_DEVICES",
+}
 GPU_RUNTIMES = {"vllm", "vllm_cuda", "vllm-cuda", "cuda", "gpu"}
 _SIZES = {
     "tp": "tensor_parallel_size", "dp": "data_parallel_size", "pp": "pipeline_parallel_size",
@@ -32,6 +38,65 @@ def service_device_environment(settings, devices, *, error_cls=ValueError):
             if not allowed.issuperset(devices):
                 raise error_cls(f"Device group outside {key}")
     return dict.fromkeys((*keys, "INFERRSI_SERVICE_DEVICES"), visible)
+
+
+def _physical_device_keys(backend, env, count):
+    """Resolve runtime-visible indices before acquiring host-wide device locks."""
+    if type(count) is not int or count < 1:
+        raise ValueError("Invalid device count")
+    if backend == "vllm_ascend":
+        from inferrsi.box.repos.vllm_ascend.zygote_campaign import (
+            discover_ascend_container_devices,
+            resolve_ascend_physical_devices,
+        )
+
+        devices = resolve_ascend_physical_devices(
+            "", env, container_devices=discover_ascend_container_devices(),
+            tensor_parallel_size=count,
+        )
+        prefix = "npu"
+    else:
+        visible = env.get("CUDA_VISIBLE_DEVICES")
+        devices = range(count) if visible is None else tuple(map(int, visible.split(",")))
+        prefix = "gpu"
+    if len(devices) < count or min(devices) < 0 or len(set(devices)) != len(devices):
+        raise ValueError("Device assignment cannot satisfy native launch")
+    return tuple(f"{prefix}-{device}" for device in devices[:count])
+
+
+def native_lease_devices(native):
+    if "pd" in native:
+        from .pd_search import pd_lease_devices
+
+        return pd_lease_devices(native["pd"])
+    backend = native["backend"]
+    count = native["engine_args"].get("tensor_parallel_size", 1)
+    env = {**os.environ, **native["env"]}
+    for key in DEVICE_VISIBILITY.intersection(os.environ, native["env"]):
+        if not set(env[key].split(",")) <= set(os.environ[key].split(",")):
+            raise ValueError("Service visibility conflicts with the host allocation")
+    return _physical_device_keys(backend, env, count)
+
+
+def service_lease_devices(plan, group):
+    """Keep launcher indices in the job and use physical identities for ownership."""
+    settings = plan["evaluation_settings"]
+    box = plan.get("box_round") or {}
+    native = None
+    if box.get("enrollment_mode") == service_io.LOCAL_BOX_ROUND and box.get("adapter"):
+        native = box["adapter"]["native_serve"]
+    if not group:
+        return native_lease_devices(native) if native else ()
+    env = service_device_environment(settings, group)
+    runtime = str(settings["conditions"].get("runtime", "")).lower().replace("-", "_")
+    if (settings.get("cold_device_lease") or runtime not in {"vllm_ascend", "vllm", "vllm_cuda"}
+            or not all(device.isdecimal() for device in group)):
+        return tuple(group)
+    devices = _physical_device_keys(runtime, env, len(group))
+    if native and ("pd" in native or DEVICE_VISIBILITY.intersection(native["env"])):
+        if devices != native_lease_devices(native):
+            raise ValueError("Launch visibility differs from the allocated devices")
+    return devices
 
 
 def supports_gpu_screening(settings):
@@ -92,7 +157,7 @@ def strict_parallel_flag(token):
     return None
 
 
-def launch_parallelism(args, *, strict=False):
+def launch_parallelism(args, *, strict=False, remaining=None):
     """Return only the parallel settings supplied by the launcher."""
     options = {}
     argv = iter(args)
@@ -105,6 +170,48 @@ def launch_parallelism(args, *, strict=False):
             options[_SIZES[key]] = int(value if sep else next(argv, ""))
         elif flag in _EP_FLAGS:
             options["enable_expert_parallel"] = _EP_FLAGS[flag]
+        elif remaining is not None:
+            remaining.append(arg)
+    return options
+
+
+_SWITCHES = {"enforce_eager", "enable_chunked_prefill", "enable_prefix_caching", "async_scheduling"}
+_VALUES = {
+    "max_num_seqs": int, "max_num_batched_tokens": int, "max_seq_prefill_tokens": int,
+    "long_prefill_token_threshold": int, "block_size": int, "gpu_memory_utilization": float,
+    "quantization": str, "kv_cache_dtype": str, "worker_extension_cls": str,
+}
+ENGINE_OPTIONS = {*_SIZES.values(), "enable_expert_parallel", *_SWITCHES, *_VALUES}
+
+
+def launch_options(args, *, remaining=None):
+    """Parse deployment flags shared by screening and native service launch."""
+    rest = []
+    options = launch_parallelism(args, strict=remaining is not None, remaining=rest)
+    argv = iter(rest)
+    for arg in argv:
+        flag, sep, value = arg.partition("=")
+        key = flag.removeprefix("--").replace("-", "_")
+        if key == "disable_prefix_caching":
+            key = "no_enable_prefix_caching"
+        switch = key.removeprefix("no_")
+        if flag.startswith("--") and switch in _SWITCHES:
+            if sep and value.casefold() not in ("true", "false"):
+                raise ValueError("Invalid boolean launch option")
+            value = (key == switch) != (value.casefold() == "false")
+            key = switch
+        elif flag.startswith("--") and key in _VALUES:
+            value = value if sep else next(argv, "")
+            if not value or value.startswith("--"):
+                raise ValueError("Missing native launch option value")
+            value = _VALUES[key](value)
+        else:
+            if remaining is not None:
+                remaining.append(arg)
+            continue
+        if remaining is not None and key in options and options[key] != value:
+            raise ValueError("Conflicting native launch options")
+        options[key] = value
     return options
 
 

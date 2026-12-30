@@ -296,7 +296,182 @@ def test_dynamic_adapter_and_absent_profile_do_not_read_static_files(monkeypatch
     assert reads == []
     assert len(qualifications) == 2
     assert "box_round" in absent_plan
-    assert absent_plan["box_round"] == {"adapter": None, "registration": None}
+    assert absent_plan["box_round"]["reason"] == "unsupported_local_box_deployment"
+
+
+@pytest.fixture
+def local_round(tmp_path, monkeypatch):
+    if not POSIX:
+        pytest.skip("native serving requires Unix sockets")
+    from inferrsi.harness.executor.serving.hardware import configure_hardware
+
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "2,3")
+    monkeypatch.delenv("ASCEND_VISIBLE_DEVICES", raising=False)
+    monkeypatch.delenv("NPU_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(
+        "inferrsi.box.repos.vllm_ascend.zygote_campaign.discover_ascend_container_devices",
+        lambda: None,
+    )
+    config = settings()
+    config["conditions"]["runtime"] = "vllm-ascend"
+    configure_hardware(config, {"default_profile": "tp2", "hardware_profiles": {"tp2": {
+        "devices": 2, "parallelism": {"tp": 2, "dp": 1, "pp": 1, "expert_parallel": False},
+        "serve_args": ["--enforce-eager", "--tensor-parallel-size=2", "--max-model-len", "128",
+                       "--disable-prefix-caching"],
+    }}})
+    (tmp_path / "frozen/protocol").mkdir(parents=True)
+    (tmp_path / "frozen/protocol/serve.py").touch()
+    package = tmp_path / "frozen/baseline/src/vllm_ascend"
+    package.mkdir(parents=True)
+    (package / "__init__.py").touch()
+    plan = {
+        "baseline_path": "frozen/baseline", "evaluation_settings": config,
+        "python": sys.executable, "evaluation_prefix": [],
+        "comparison": {"protocol": "reference_then_candidate"},
+        "service_lifetime": {"scope": "attempt"},
+    }
+
+    def freeze():
+        atomic_write_json(tmp_path / "frozen/evaluation.json", config)
+        args = SimpleNamespace(box_profile=None)
+        assert campaign_intake._freeze_box_round(args, tmp_path, plan) is None
+        return plan["box_round"]
+
+    return plan, config["conditions"]["effective_config"], freeze
+
+
+def test_local_round_uses_the_frozen_service_deployment(local_round, monkeypatch):
+    plan, config, freeze = local_round
+    frozen = freeze()
+    assert frozen["native_tensor_parallel_size"] == 2
+    adapter = frozen["adapter"]
+    assert adapter["device"] == "npu-2,npu-3"
+    assert adapter["workload_input"]["witness_policy"] == "all_ranks"
+    native = adapter["native_serve"]
+    assert native["source_roots"] == {"vllm_ascend": "{candidate}/src/vllm_ascend"}
+    assert native["serve_args"] == ["--max-model-len", "128"]
+    assert native["engine_args"] == {
+        "enforce_eager": True, "enable_prefix_caching": False, "tensor_parallel_size": 2,
+    }
+
+    plan["comparison"]["reference_guard"] = {"short_check": {}}
+    assert freeze()["reason"] == "incompatible_local_box_protocol"
+    del plan["comparison"]["reference_guard"]
+    monkeypatch.delenv("INFERRSI_BOX_LEASE_DIR")
+    assert freeze()["reason"] == "box_lease_unavailable"
+    config["hardware_profile"]["serve_args"].pop(0)
+    assert freeze()["reason"] == "unsupported_local_box_deployment"
+
+
+@pytest.mark.parametrize("flag", [
+    ["--worker-extension-cls", "fixture.Worker"], ["--worker-extension-cls=fixture.Worker"],
+])
+def test_native_round_preserves_existing_engine_options(local_round, tmp_path, flag, monkeypatch):
+    from inferrsi.box.repos.vllm_common import NativeHttpVllmLab, VllmConfig
+
+    plan, config, freeze = local_round
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "2,3")
+    plan["evaluation_settings"]["conditions"]["runtime"] = "vllm"
+    overrides = dict(max_num_seqs=7, kv_cache_dtype="fp8", gpu_memory_utilization=0.65,
+                     quantization="awq")
+    config.update(overrides)
+    args = config["hardware_profile"]["serve_args"]
+    args.extend(flag)
+    native = freeze()["adapter"]["native_serve"]
+    lab = NativeHttpVllmLab(
+        VllmConfig(native["model"], engine_args=native["engine_args"]), "fixture", None,
+        serve_args=tuple(native["serve_args"]),
+    )
+    argv = lab._argv(tmp_path / "env", tmp_path / "uds")
+    for key, value in dict(overrides, worker_extension_cls="fixture.Worker").items():
+        option = "--" + key.replace("_", "-")
+        assert argv.count(option) == 1 and argv[argv.index(option) + 1] == str(value)
+    args.extend(["--max-num-seqs", "8"])
+    assert freeze()["reason"] == "unsupported_local_box_deployment"
+    del args[-2:]
+    config["engine_args"] = {"worker_extension_cls": "other.Worker"}
+    assert freeze()["reason"] == "unsupported_local_box_deployment"
+
+
+def test_local_round_uses_launch_prefix_and_physical_assignment(local_round, tmp_path, monkeypatch):
+    from inferrsi.harness.executor.serving.box_search import qualified_runtime_box_adapter
+
+    plan, _, freeze = local_round
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
+    plan["evaluation_prefix"] = ["env", "ASCEND_RT_VISIBLE_DEVICES=2,3"]
+    assert freeze()["adapter"]["device"] == "npu-2,npu-3"
+    plan["evaluation_prefix"] = ["env", "ASCEND_RT_VISIBLE_DEVICES=4,5"]
+    assert freeze()["reason"] == "unsupported_local_box_deployment"
+
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1")
+    monkeypatch.setattr(
+        "inferrsi.box.repos.vllm_ascend.zygote_campaign.discover_ascend_container_devices",
+        lambda: (4, 5),
+    )
+    plan["evaluation_prefix"] = []
+    parent = {"protocol_path": "frozen/protocol",
+              "conditions": plan["evaluation_settings"]["conditions"]}
+    raw = freeze()["adapter"]
+    assert raw["device"] == "npu-4,npu-5"
+    profile = qualified_runtime_box_adapter(tmp_path, plan, parent, raw)
+    for group, expected in ((["0", "1"], True), (["1", "0"], False)):
+        job = {**parent, "service_devices": group}
+        assert profile.supports(tmp_path, plan, parent, (job,), formal=True) is expected
+
+
+@pytest.mark.parametrize(("kind", "group"), [
+    ("round", ["2", "3"]), ("final", ["2", "3"]), ("round", None),
+])
+def test_local_round_cold_launch_contends_with_hot_lease(
+    local_round, tmp_path, monkeypatch, kind, group,
+):
+    from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+    from inferrsi.harness.executor.serving import _attempt
+    from inferrsi.harness.manager import _service_stages
+
+    plan, _, freeze = local_round
+    frozen = freeze()
+    lease = DeviceLease(Path(frozen["lease_dir"]))
+    pending = {"kind": kind, "service_devices": group}
+
+    def check_locks(*args, **kwargs):
+        for key in frozen["adapter"]["device"].split(","):
+            with pytest.raises(LeaseError, match="busy"):
+                lease.acquire(key)
+        return {"cleanup_verified": True}
+
+    monkeypatch.setattr(_attempt, "_execute_stages", check_locks)
+    _service_stages.execute_attempt(tmp_path, tmp_path, plan, pending, 0)
+    with lease.acquire("npu-2"), pytest.raises(LeaseError, match="busy"):
+        _service_stages.execute_attempt(tmp_path, tmp_path, plan, pending, 0)
+
+
+@pytest.mark.parametrize("conflict", ["lease_directory", "assigned_devices"])
+def test_local_round_ownership_conflict_never_launches(
+    local_round, tmp_path, monkeypatch, conflict,
+):
+    from inferrsi.harness.manager import _service_box, _service_stages
+
+    plan, _, freeze = local_round
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
+    plan["evaluation_prefix"] = ["env", "ASCEND_RT_VISIBLE_DEVICES=2,3"]
+    freeze()
+    parent = {"protocol_path": "frozen/protocol",
+              "conditions": plan["evaluation_settings"]["conditions"]}
+    pending = {**parent, "kind": "round", "parent": parent, "service_devices": ["2", "3"]}
+    if conflict == "lease_directory":
+        monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "other"))
+        reason = "box_lease_unavailable"
+    else:
+        pending["service_devices"] = ["0", "1"]
+        reason = "incompatible_local_box_deployment"
+    monkeypatch.setattr(_service_stages.executor, "execute_service_attempt",
+                        lambda *a, **kw: pytest.fail("unverified device ownership"))
+    result = _service_box.execute(tmp_path, tmp_path, plan, {}, pending, 0)
+    assert result["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert result["assessment"]["reason"] == "box_lease_unavailable"
+    assert result["box_fallback"]["reason"] == reason
 
 
 def test_session_runtime_digest_ignores_cli_profile_module():

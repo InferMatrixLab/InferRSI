@@ -184,8 +184,9 @@ final brief. Resolve reported mismatches. Preparation starts no measurements.
 For managed service start on a host with native cards, pass `--ask-box` during
 preparation when the user's Box choice is missing. Present the returned
 `protocol.hot_reload_box` question before the complete brief. Unattended
-starts default to `off`. For `on`, supply the eligible registered
-`--box-profile` at launch and use normal `session round` thereafter. Performance,
+starts default to `off`. For `on`, use normal `session round`. Harness derives
+local Box settings from the managed deployment. No separate profile, adapter
+or prior qualification is required. Performance,
 quality and selection use the existing formal workflow, and the final starts
 independently. Explicit `screen_only` requires user confirmation of
 `protocol.box_enrollment_mode` (`registered_profile` or

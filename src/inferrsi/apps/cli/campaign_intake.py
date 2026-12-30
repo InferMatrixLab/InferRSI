@@ -452,6 +452,7 @@ def _freeze_box_round(args, staged, plan):
     from ...harness.executor.device_lease import resolve_box_lease_dir
     from ...harness.executor.serving.box_resident import ROUND_PROFILE_PATH
     from ...harness.executor.serving.box_search import qualified_runtime_box_adapter
+    from ...harness.records import service_io
     from ...harness.records.atomic_json import atomic_write_json
     from . import box_search_profile
 
@@ -460,22 +461,34 @@ def _freeze_box_round(args, staged, plan):
     if plan.get("stage_transitions"):
         anchor["stage_protocol"] = "frozen/evaluation.json"
     dynamic = args.box_profile is None
+    local = dynamic and "box_adapter" not in settings
     if dynamic:
-        plan["box_round"] = {"adapter": None, "registration": None}
-        if "box_adapter" not in settings:
-            return None
+        fallback = {"adapter": None}
+        if local:
+            fallback["enrollment_mode"] = service_io.LOCAL_BOX_ROUND
+        plan["box_round"] = fallback
         try:
-            profile = qualified_runtime_box_adapter(staged, plan, anchor, settings["box_adapter"])
+            if local:
+                from ...harness.executor.serving._local_box import derive_round_adapter
+
+                raw = derive_round_adapter(staged, plan)
+            else:
+                raw = settings["box_adapter"]
+            profile = qualified_runtime_box_adapter(staged, plan, anchor, raw)
         except (OSError, ValueError):
-            plan["box_round"]["reason"] = "invalid_box_adapter"
+            fallback["reason"] = (
+                "unsupported_local_box_deployment" if local else "invalid_box_adapter"
+            )
             return None
+        config = {**fallback, "adapter": raw}
+        if not local:
+            config["registration"] = raw.get("qualified_registration")
     else:
         if "box_adapter" in settings:
             return _blocked("conflicting_box_enrollment_policy")
         profile = box_search_profile._box_search_profile(args.box_profile)
+        config = {"registration": profile.registration}
 
-    config = {"registration": (settings["box_adapter"].get("qualified_registration")
-                               if dynamic else profile.registration)}
     if profile.native_serve is not None:
         if "pd" in profile.native_serve:
             from ...harness.executor.serving.pd_search import normalize_pd_plan
@@ -488,16 +501,12 @@ def _freeze_box_round(args, staged, plan):
             config["native_tensor_parallel_size"] = profile.native_serve["engine_args"].get(
                 "tensor_parallel_size", 1,
             )
-    if dynamic:
-        config["adapter"] = json.loads(json.dumps(asdict(profile)))
-        for name in ("modules", "conditions_digest", "protocol_digest"):
-            config["adapter"].pop(name)
     plan["box_round"] = config
     if not profile.supports(staged, plan, anchor, (), formal=True):
         if dynamic:
-            plan["box_round"] = {
-                "adapter": None, "registration": None, "reason": "unqualified_box_adapter",
-            }
+            plan["box_round"] = {**fallback, "reason": (
+                "incompatible_local_box_protocol" if local else "unqualified_box_adapter"
+            )}
             return None
         return _blocked(
             "unqualified_box_profile",
@@ -508,9 +517,7 @@ def _freeze_box_round(args, staged, plan):
     except (OSError, ValueError):
         if not dynamic:
             raise
-        plan["box_round"] = {
-            "adapter": None, "registration": None, "reason": "box_lease_unavailable",
-        }
+        plan["box_round"] = {**fallback, "reason": "box_lease_unavailable"}
         return None
     if not dynamic:
         profile_path = staged / ROUND_PROFILE_PATH
