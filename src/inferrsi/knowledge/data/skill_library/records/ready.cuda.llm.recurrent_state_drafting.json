@@ -45,7 +45,7 @@
     ]
   },
   "limitations": [
-    "Source-derived candidate. Nothing was run: no GPU, model download, checkpoint or SGLang checkout. The upstream validation ran its six reader-forward cases on CPU and its Triton kernel and end-to-end cases on one NVIDIA B200 at concurrency 1 with greedy decoding. The speedup numbers are the paper's, as the README states; the README does not state the concurrency of that measurement.",
+    "Source-derived candidate. Nothing was run: no GPU, model download, checkpoint or SGLang checkout. The upstream validation ran its six reader-forward cases on CPU, its 24 Triton kernel cases on one NVIDIA B200 at batch sizes 1, 2 and 4, and its three end-to-end prompts on one B200 at concurrency 1 with temperature 0. The speedup numbers are the paper's, as the README states; the README does not state the concurrency of that measurement.",
     "The pinned tree has no LICENSE file and no license statement for the repository's own code; the README states only that third-party source and weights retain their upstream licensing requirements. The reuse terms for this code are therefore not stated in the pinned sources.",
     "The pinned files contain no training code, no no-state fine-tuning control and no throughput measurement; the speedup numbers are the paper's, as the README states. The paper is not a source of this Record.",
     "Rejection rollback is not implemented in this repository. The reader reads whatever the pinned SGLang revision keeps in the request pool, and that engine behavior was not inspected for this Record.",
