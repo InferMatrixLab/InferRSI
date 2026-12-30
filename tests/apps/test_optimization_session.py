@@ -3760,33 +3760,63 @@ def test_managed_reader_rejects_mismatched_receipt_before_writing(tmp_path, dama
     assert [p.name for p in root.iterdir()] == ["campaign.json"]
 
 
-def test_packaged_async_seals_snapshot_and_waits_for_one_round(tmp_path, task, capsys):
+def test_packaged_async_seals_snapshot_and_waits_for_one_round(tmp_path, task, capsys, monkeypatch):
+    from inferrsi.apps.views.agent_trace import agent_trace_report
+    from inferrsi.harness.records.agent_trace import record_event
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     root = tmp_path / "session"
+    def read_receipt():
+        view = json.loads(capsys.readouterr().out)
+        return view.get("receipt", view)
+
     execution = {"box": "off", "async_overlap": True, "adapter": "python_worker"}
     (task / "task.json").write_text(json.dumps({"round_execution": execution}))
     entry = task / "benchmark.py"
-    entry.write_text("import time\ntime.sleep(0.8)\n" + entry.read_text())
+    entry.write_text(
+        "import time\nfrom pathlib import Path\nPath('entered').touch()\n"
+        "while not Path('continue').exists():\n    time.sleep(0.02)\n" + entry.read_text()
+    )
     assert main([
         "session", "start", "benchmark", task.name, "--session", str(root),
         "--rounds", "1", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
         "--condition", "synthetic-current-agent", "--evaluation-args", "",
     ]) == 0
-    assert json.loads(capsys.readouterr().out)["round_execution"] == execution
+    assert read_receipt()["round_execution"] == execution
     diagnose(root, capsys)
     assert main(round_arguments(root, 2)) == 0
-    receipt = json.loads(capsys.readouterr().out)
+    receipt = read_receipt()
     assert receipt["status"] == "submitted" and not receipt["authoritative"]
     wait = ["session", "wait", "--session", str(root), "--attempt", receipt["attempt_id"]]
     assert main(wait + ["--timeout", "0"]) == 124
-    assert json.loads(capsys.readouterr().out)["timed_out"]
-    with pytest.raises(SystemExit):
-        main(round_arguments(root, 3))
-    assert "unresolved attempt" in capsys.readouterr().err
+    assert read_receipt()["timed_out"]
+    try:
+        with pytest.raises(SystemExit):
+            main(round_arguments(root, 3))
+        assert "unresolved attempt" in capsys.readouterr().err
+        cutoff = time.monotonic() + 8
+        while not (root / "entered").is_file() and time.monotonic() < cutoff:
+            time.sleep(0.02)
+        assert (root / "entered").is_file()
+        record_event(root, "decision", work_id="draft", task="candidate",
+                     action="local", reason="parallel")
+        record_event(root, "span_start", work_id="draft", span_id="work", kind="work", actor="main")
+        (root / "work/draft.py").write_text("FACTOR = 4\n")
+        record_event(root, "span_end", work_id="draft", span_id="work", status="ok")
+        with pytest.raises(SystemExit):
+            main(["session", "recover", "--session", str(root)])
+        assert "running" in capsys.readouterr().err
+    finally:
+        (root / "continue").touch()
     assert main(wait) == 0
-    result = json.loads(capsys.readouterr().out)
+    result = read_receipt()
     assert result["authoritative"] and result["reached"] == "settled"
     assert result["observation"]["assessment"]["score"] == 2
     assert result["best"]["sha256"] == receipt["sealed_revision"]
     assert main(["session", "final", "--session", str(root)]) == 0
-    assert json.loads(capsys.readouterr().out)["state"] == "completed"
+    assert read_receipt()["state"] == "completed"
     assert (root / "calls.log").read_text().splitlines() == ["2", "2"]
+    trace = agent_trace_report(root)
+    assert trace["overlap"]["work_overlap_seconds"] > 0
+    assert trace["experiments"][0]["scope"] == "process"

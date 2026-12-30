@@ -151,8 +151,15 @@ def _start_benchmark_cli(task, root: Path, capsys, extra: list[str]):
     capsys.readouterr()
 
 
-def test_multistage_benchmark_precision_uses_frozen_logical_path(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("overlap", [False, True])
+def test_multistage_benchmark_precision_uses_frozen_logical_path(
+    tmp_path, capsys, monkeypatch, overlap,
+):
     task = _make_benchmark_task(tmp_path, monkeypatch)
+    if overlap:
+        (task / "task.json").write_text(json.dumps({"round_execution": {
+            "adapter": "python_worker", "box": "off", "async_overlap": True,
+        }}))
     root = tmp_path / "session"
     path = "scheduler/policy.py"
     policy = {"version": 1, "allow": [{"path": path, "setting": "quantization", "value": "awq"}]}
@@ -167,7 +174,13 @@ def test_multistage_benchmark_precision_uses_frozen_logical_path(tmp_path, capsy
             "benchmarks", "session", "round", "--session", str(root),
             "--candidate", str(candidate), "--hypothesis", "Change weight storage",
         ]) == 0
-        observation = json.loads(capsys.readouterr().out)["latest_observation"]
+        receipt = json.loads(capsys.readouterr().out)
+        if overlap and expected == "PASS" and not receipt.get("authoritative"):
+            assert receipt["status"] == "submitted"
+            assert main(["session", "wait", "--session", str(root),
+                         "--attempt", receipt["attempt_id"]]) == 0
+            receipt = json.loads(capsys.readouterr().out)
+        observation = receipt["latest_observation"]
         assert observation["pre_check"]["verdict"] == expected
         assert (observation["execution"] is not None) == (expected == "PASS")
         assert "S0_PRECISION" not in json.dumps(observation["pre_check"])

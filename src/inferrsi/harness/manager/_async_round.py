@@ -180,7 +180,7 @@ class ProgressEmitter:
             self._observe_stage("install_check")
 
     def _observe_stage(self, stage: str) -> None:
-        if stage == "admitted" or stage == self._trace_stage:
+        if stage == "admitted" or stage == self._trace_stage or "parent_sha256" in self.pending:
             return
         from ..records.agent_trace import observe_stage
 
@@ -427,6 +427,7 @@ def submit(root: Path, pending: dict) -> dict:
         "round_number": pending["round_number"],
         "snapshot_committed": True,
         "sealed_revision": pending.get("revision") or pending["candidate_sha256"],
+        **({"parent_sha256": pending["parent_sha256"]} if "parent_sha256" in pending else {}),
         "authoritative": False,
         "verdict": None,
         "progress_path": f"{pending['path']}/{PROGRESS_FILE}",

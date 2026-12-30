@@ -1451,6 +1451,16 @@ def test_ttft_request_timeout_ignores_handled_startup_error(tmp_path, monkeypatc
     assert not (output / "result.json").exists()
 
 
+def _wait_ttft_round(session, capsys):
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "submitted" and receipt["snapshot_committed"]
+    assert cli_main(["session", "wait", "--session", str(session),
+                     "--attempt", receipt["attempt_id"], "--until", "settled"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["authoritative"] and result["reached"] == "settled"
+    return result
+
+
 def _start_ttft_session(tmp_path, monkeypatch, capsys, fx, rounds):
     real_resources = registry.task_resources
     monkeypatch.setattr(
@@ -1631,7 +1641,7 @@ def test_ttft_operator_rejections_spend_one_round_and_preserve_session(
             "session", "round", "--session", str(session), "--candidate", str(candidate),
             "--hypothesis", "Change the prefill operator inputs",
         ]) == 0
-        return json.loads(capsys.readouterr().out)
+        return _wait_ttft_round(session, capsys)
 
     best = submit("PREFILL_DELAY_S = 0.04\nCHUNK_DELAY_S = 0.005\n")["best"]
     assert best["kind"] == "candidate"
@@ -1727,7 +1737,7 @@ def test_ttft_full_managed_iterative_session_and_final(
         )
         == 0
     )
-    r1_status = json.loads(capsys.readouterr().out)
+    r1_status = _wait_ttft_round(session, capsys)
     assert r1_status["state"] == "active"
     assert r1_status["best"]["kind"] == "baseline"
     if startup_error:
@@ -1761,7 +1771,7 @@ def test_ttft_full_managed_iterative_session_and_final(
         )
         == 0
     )
-    r2_status = json.loads(capsys.readouterr().out)
+    r2_status = _wait_ttft_round(session, capsys)
     assert r2_status["best"]["kind"] == "candidate"
     assert r2_status["best"]["score"] > 1.0
 
@@ -1782,7 +1792,7 @@ def test_ttft_full_managed_iterative_session_and_final(
             "session", "round", "--session", str(session), "--candidate", str(candidate),
             "--hypothesis", "Reuse the GDN decay scale during prefill",
         ]) == 0
-        failed = json.loads(capsys.readouterr().out)
+        failed = _wait_ttft_round(session, capsys)
         assert failed["state"] == "active"
         assert failed["best"]["candidate_id"] == r2_status["best"]["candidate_id"]
         assessment = failed["latest_observation"]["assessment"]
@@ -1815,7 +1825,7 @@ def test_ttft_full_managed_iterative_session_and_final(
         )
         == 0
     )
-    last_status = json.loads(capsys.readouterr().out)
+    last_status = _wait_ttft_round(session, capsys)
     assert last_status["best"]["candidate_id"] == f"candidate-{rounds:03d}"
     assert last_status["best"]["score"] > r2_status["best"]["score"]
 
@@ -1906,7 +1916,7 @@ def test_ttft_zero_improvement_session_final_replays_baseline(tmp_path, monkeypa
         )
         == 0
     )
-    r1 = json.loads(capsys.readouterr().out)
+    r1 = _wait_ttft_round(session, capsys)
     assert r1["best"]["kind"] == "baseline"
 
     assert cli_main(["session", "final", "--session", str(session)]) == 0
