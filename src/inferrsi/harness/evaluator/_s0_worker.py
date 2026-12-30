@@ -11,8 +11,7 @@ from . import _s0_precision, _s0_settings, _static_check
 from ._act_base import l0_snapshot
 
 
-def _findings(repo: Path, policy: dict):
-    changes = l0_snapshot.changes_between(repo, "refs/heads/baseline", "refs/heads/candidate")
+def _findings(repo: Path, policy: dict, changes):
     contents = dict(l0_snapshot.blobs(repo, (
         oid for change in changes for path, oid in (
             (change.old_path, change.old_oid), (change.new_path, change.new_oid)
@@ -41,7 +40,11 @@ def _extend(repo: Path, handoff: dict, policy: dict) -> None:
     """Preserve confirmed blocks and attach private precision evidence to the same receipt."""
     if handoff.get("raw_status") not in {"PASS", "INCOMPLETE"} or handoff["block_count"]:
         return
-    findings = list(_findings(repo, policy))
+    changes = l0_snapshot.changes_between(repo, "refs/heads/baseline", "refs/heads/candidate")
+    handoff["changed_files"] = sorted({
+        path for change in changes for path in (change.old_path, change.new_path) if path
+    })
+    findings = list(_findings(repo, policy, changes))
     if findings:
         blocks = sum(item["severity"] == "BLOCK" for item in findings)
         handoff["findings"].extend(findings)

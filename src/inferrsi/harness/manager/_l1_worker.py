@@ -188,12 +188,14 @@ def accept(root: Path, directory: Path, relative: str) -> None:
     manifest = None
     missing_probes, missing_assets = [], []
     evidence = {}
+    host_required = "host_files" in l1_plan
     try:
         manifest = _l1_manifest.header(root, plan)
-        if manifest is not None:
+        if manifest is not None or host_required:
+            static_round.require_version(plan)
+        if manifest is not None and not host_required:
             from ..evaluator._device_probes import missing_probe_assets
 
-            static_round.require_version(plan)
             missing_probes = sorted(set(l1_plan["required_probes"]) - set(manifest["probes"]))
             missing_assets = missing_probe_assets(
                 manifest, l1_plan, single_file_entry=static_round.target_entry_name(plan)
@@ -202,7 +204,8 @@ def accept(root: Path, directory: Path, relative: str) -> None:
             if l1_plan.get("stage") == "S2" and not set(missing_assets) - {"op_shape_corpus"}:
                 missing_probes, missing_assets = [], []
         # Device replay verifies snapshots when it reads the entries after allocation.
-        will_schedule = (manifest is not None and not missing_probes and not missing_assets
+        will_schedule = (manifest is not None and (not host_required or l1_plan["base_probes"])
+                         and not missing_probes and not missing_assets
                          and time.time() < min(l1_deadline, evaluation_deadline))
         inputs_match = will_schedule or (
             candidates.identity(directory / plan["candidate_name"]) == snapshot_id
@@ -249,7 +252,7 @@ def accept(root: Path, directory: Path, relative: str) -> None:
         exclusive=True,
     )
     try:
-        if manifest is not None:
+        if manifest is not None or host_required:
             deadline = min(l1_deadline, evaluation_deadline)
             evidence = None
             options = {}

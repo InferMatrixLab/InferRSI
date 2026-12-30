@@ -7,6 +7,7 @@ import stat
 import tempfile
 from pathlib import Path
 
+from ..evaluator import _s2_policy
 from ..evaluator._l1_gate import DEFAULT_PROBE_THRESHOLDS
 from ..executor.artifact_sandbox import read_regular
 from ..executor.protocol_child import loads_strict
@@ -17,11 +18,7 @@ from ..records.atomic_json import durable_write_json, sync_directory
 _DIRECTORY = ".private/l1-probes"
 _ID = "l1_manifest_id"
 _ASSET_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
-_PROBES = frozenset({
-    "L1_A", "L1_B", "cache_content_aliasing", "env_invariance", "graph_and_trace_attribution",
-    "lookup_neighbor_pair", "multistream_fork_join", "precision_reference", "scope_attribution",
-    "shape_domain_sweep", "stream_resource_50x",
-})
+_PROBES = frozenset((*_s2_policy.WORKLOADS.values(), *_s2_policy.WORKLOAD_PROBES))
 
 
 def _thresholds(raw):
@@ -126,6 +123,10 @@ def freeze(root: Path, plan: dict, manifest: dict, *, source_root: Path, initial
                                                     service_io.JSON_SIZE_LIMIT))
             except (OSError, ValueError, RecursionError):
                 adapter = None
+            if "s2_policy" in plan["candidate_static_check"]:
+                plan["candidate_static_check"]["s2_policy"] = _s2_policy.freeze(
+                    plan.get("evaluation_settings", {}), adapter, frozen["probes"],
+                )
             if isinstance(adapter, dict):
                 profile = adapter.get("token_check")
                 if isinstance(profile, dict):

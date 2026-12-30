@@ -104,11 +104,12 @@ def test_service_round_keeps_compiler_evidence_advisory(tmp_path, capsys):
     path.write_text(_CANDIDATE)
     box._git(repo, "commit", "-qam", "Change register allocation")
     call(
-        task, "round", "--candidate", repo, "--hypothesis", "Change register allocation", expected=2
+        task, "round", "--candidate", repo, "--hypothesis", "Change register allocation"
     )
     root = task["root"]
     record = json.loads((root / "state.json").read_bytes())["attempts"][-1]
-    assert record["assessment"]["reason"] == "incomplete_screening"
+    assert record["pre_check"]["verdict"] == "PASS"
+    assert record["assessment"]["reason"] == "performance_gate_not_met"
     result = _read_private(root, record["attempt_id"], "s1")["s1"]
     assert result["advice"] == "unknown" and result["reason"] == "increased_spills"
     assert result["s1_only_prediction"]["amdahl_speedup_bound"] == pytest.approx(4 / 3)

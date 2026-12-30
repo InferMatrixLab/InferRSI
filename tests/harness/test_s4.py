@@ -343,9 +343,12 @@ def test_s2_rejection_never_enters_s4(campaign, tmp_path, monkeypatch):
         "entries": {"L1_B": "models/layer.py"},
     }))
     campaign["start"].extend(["--l1-probe-manifest", str(manifest)])
-    start(campaign, configuration(), module="models/layer.py")
+    config = configuration()
+    config["conditions"]["model"] = "qwen2"
+    start(campaign, config, module="models/layer.py")
     _install_device_probe_dispatch(monkeypatch, {
         "stage": "S2", "status": "failed", "device_executed": True, "precision_ok": False,
+        "host": "passed",
     })
     record = submit(campaign, a=80)["latest_observation"]
     assert record["pre_check"]["verdict"] == "FAIL"
@@ -354,22 +357,23 @@ def test_s2_rejection_never_enters_s4(campaign, tmp_path, monkeypatch):
     assert replay(campaign["root"], record["path"])["status"] == "verified"
 
 
-@pytest.mark.parametrize("latency, verdict", [(500, "INCONCLUSIVE"), (70, "FAIL")])
-def test_missing_s2_evidence_distinguishes_performance_and_precision(campaign, latency, verdict):
+@pytest.mark.parametrize("latency, verdict", [(80, "PASS"), (500, "FAIL"), (70, "FAIL")])
+def test_s4_decides_performance_and_precision_without_s2_adapter(campaign, latency, verdict):
     baseline = start(campaign, configuration(), module="models/layer.py")
-    result = submit(campaign, a=latency, expected=2 if verdict == "INCONCLUSIVE" else 0)
+    result = submit(campaign, a=latency)
     record = result["latest_observation"]
-    assert record["pre_check"]["verdict"] == "INCONCLUSIVE"
+    assert record["pre_check"]["verdict"] == "PASS"
     assert record["assessment"]["verdict"] == verdict
     execution = record["execution"]
     if latency == 500:
         assert execution["assessment"]["reason"] == "performance_gate_not_met"
         assert execution["measurements"] is not None and "s4_stop" not in execution
-    else:
+    elif latency == 70:
         assert execution["assessment"]["reason"] == "s4_early_stop"
         assert execution["s4_stop"]["trigger"]["reason"] == "precision"
-    assert result["completed_rounds"] == int(verdict == "FAIL")
-    assert result["best"] == baseline["best"]
+    assert result["completed_rounds"] == 1
+    assert record["selected"] is (verdict == "PASS")
+    assert (result["best"] == baseline["best"]) is (verdict == "FAIL")
     assert replay(campaign["root"], record["path"])["status"] == "verified"
 
 
