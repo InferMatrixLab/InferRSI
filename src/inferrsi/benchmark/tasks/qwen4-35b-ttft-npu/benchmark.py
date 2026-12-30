@@ -2415,6 +2415,7 @@ def _measure_box(
     with box.open(
         command=command, env=env, identity=identity, parent=prepare_parent,
         engine=engine, tree=tree, commit=commit, requests=requests,
+        service_failure=_ServiceFailure,
     ) as live:
         if live is None:
             return None
@@ -2918,7 +2919,7 @@ def main(argv=None) -> int:
             print(str(exc), file=sys.stderr)
             return CLEANUP_FAILURE_EXIT_CODE
         except _ServiceFailure as exc:
-            # _measure_trial's finally block has confirmed launcher cleanup.
+            # The cold launcher or managed attempt has already confirmed cleanup.
             output = args.output_dir.resolve()
             protocol = runpy.run_path(str(Path(__file__).with_name("optimization.py")))
             failure = protocol["service_failure"](

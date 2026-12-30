@@ -508,6 +508,7 @@ def prepare(args, *, bundled_seal=None):
         task_settings[name].update(resolve_round_execution(
             manifest, box=config["box"], async_overlap=config["async_overlap"],
             box_zygote=config["box_zygote"], settings=settings,
+            local_target=not shlex.split(task_settings[name]["evaluation_prefix"]),
         ))
         requirement = _freeze_knowledge_delivery(manifest, name, bundled_seal=bundled_seal)
         if requirement is not None:
@@ -930,10 +931,14 @@ def _grade(root, plan, progress, trial_id, step, description):
             settings=_campaign_settings(plan, trial, job_id), step=step,
         )
         check_attempt()
-    # Forward task measurements only, never session guidance or other trials' evidence.
+    # Keep the execution and grading ledger on the host.
+    def feedback(record):
+        return {k: v for k, v in record["assessment"].items()
+                if k not in ("box_mode", "box_execution", "evidence_files")}
+
     return {"trial": trial["id"], "step": step, "state": state["state"],
-            "feedback": state["rounds"][-1]["assessment"],
-            "final": state["final"]["assessment"] if state["final"] else None}
+            "feedback": feedback(state["rounds"][-1]),
+            "final": feedback(state["final"]) if state["final"] else None}
 
 
 def _prompt(root, plan, trial, workspace, *, number=1):
@@ -1683,7 +1688,15 @@ def _trial_result(root, plan, trial, host, payload, *, number, workspace, host_e
                            "delivery_accepted": delivery["acceptance"]["delivery_accepted"]}
         for index, record in enumerate(control["rounds"], 1):
             assessment = record["assessment"]
+            execution_policy = campaign_plan.get("round_execution", {})
+            box_outcome = assessment.get("box_execution")
+            if (box_outcome and box_outcome.get("reason") in {
+                    "no_managed_resident_device_lease", "unsupported_source_worker_platform",
+            } and box_outcome["reason"] != execution_policy.get("ineligible_reason")):
+                result["gaps"].append("Target Box availability differs from the frozen arm")
+                result["metrics_comparable"] = False
             result["trace"].append({
+                **({"box_execution": box_outcome} if box_outcome else {}),
                 "round": index, "strategy": record.get("strategy") or record["hypothesis"],
                 "diagnosis_id": record.get("diagnosis_id"),
                 "hypothesis": record["hypothesis"],

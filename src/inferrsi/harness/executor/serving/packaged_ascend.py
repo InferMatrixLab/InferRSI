@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import time
 from contextlib import contextmanager
@@ -77,6 +78,40 @@ def graph_profile(command, env, identity, *, policy_digest, protocol_digest):
     )
 
 
+def _log_offsets(directory):
+    # A failed request must never inherit a traceback from an earlier activation.
+    log_dir = directory / "worker-logs"
+    if log_dir.is_symlink():
+        raise ValueError("Invalid Box worker log directory")
+    locations = [directory / "service", *sorted(log_dir.glob("launch-*"))]
+    paths = [path / name for path in locations for name in ("stdout.log", "stderr.log")]
+    if any(path.is_symlink() or path.parent.is_symlink() for path in paths):
+        raise ValueError("Invalid Box service log")
+    return {path: path.stat().st_size if path.is_file() else 0 for path in paths}
+
+
+def _retain_failure_logs(directory, service, offsets):
+    target = directory / "measurement/server.log"
+    if not offsets or not target.parent.is_dir():
+        return False
+    with target.open("xb") as log:
+        # During a failed warm start the launch's log directory may have just appeared.
+        for path in _log_offsets(service):
+            offset = offsets.get(path, 0)
+            if path.is_symlink() or path.parent.is_symlink():
+                raise ValueError("Invalid Box service log")
+            if not path.is_file():
+                continue
+            with path.open("rb") as source:
+                if source.seek(0, os.SEEK_END) < offset:
+                    raise ValueError("Box log was truncated during measurement")
+                source.seek(offset)
+                if log.tell():
+                    log.write(b"\n")
+                shutil.copyfileobj(source, log)
+        return log.tell() > 0
+
+
 class NativeRound:
     def __init__(self, root, directory, plan, pending):
         self.root, self.directory, self.plan, self.pending = root, directory, plan, pending
@@ -110,7 +145,8 @@ class NativeRound:
         )
 
     @contextmanager
-    def open(self, *, command, env, identity, parent, engine, tree, commit, requests):
+    def open(self, *, command, env, identity, parent, engine, tree, commit, requests,
+             service_failure=None):
         """Expose only the inference proxy. No fallback is possible after the first request."""
         profile = graph_profile(
             command, env, identity, policy_digest=digest([self.policy, identity["serve_args"]]),
@@ -144,7 +180,10 @@ class NativeRound:
             raise BoxSearchError("Resident retirement was not verified")
         # One-shot launch: compare the full cumulative diff against the preloaded files,
         # even if the reason for falling back was a rejected dynamic module or witness.
-        with self._activate(profile, base, candidate, None, changed, requests, reason) as live:
+        with self._activate(
+            profile, base, candidate, None, changed, requests, reason,
+            service_failure=service_failure,
+        ) as live:
             if live is not None:
                 yield live
                 return
@@ -156,7 +195,8 @@ class NativeRound:
         yield None
 
     @contextmanager
-    def _activate(self, profile, base, candidate, delta, changed, requests, reason=None):
+    def _activate(self, profile, base, candidate, delta, changed, requests, reason=None,
+                  *, service_failure=None):
         one_shot = delta is None
         loaded = candidate if one_shot else base
         workspace = Path(loaded["source_repo"])
@@ -171,6 +211,8 @@ class NativeRound:
         self._write("activating")
         keep = False
         retry = False
+        failure = None
+        logs = {}
         try:
             pending = {
                 "path": self.pending["path"], "attempt_id": self.pending["attempt_id"],
@@ -180,7 +222,7 @@ class NativeRound:
             expected = {"attempt_id": pending["attempt_id"], "revision": candidate["revision"]}
             environment = {
                 **os.environ, "PYTHONDONTWRITEBYTECODE": "1",
-                "VLLM_CACHE_ROOT": str(self.root / "search/vllm-cache"),
+                "VLLM_CACHE_ROOT": str(proxy.directory / "vllm-cache"),
             }
             launch = {
                 "workspace": str(workspace), "paths": {"candidate": str(workspace)},
@@ -188,6 +230,8 @@ class NativeRound:
                 "expected": {**expected, "revision": loaded["revision"]},
                 "cold": one_shot, "changed_files": changed if one_shot else [],
             }
+            if one_shot:
+                logs = _log_offsets(proxy.directory)
             try:
                 process, service = proxy.open(
                     Path(candidate["source_repo"]), [], environment, expected, pending, self.end,
@@ -197,6 +241,8 @@ class NativeRound:
             except BoxSearchError as exc:
                 route.update(reason=evidence.get("fallback_reason") or str(exc))
                 if not (evidence.get("restart_required") or evidence.get("startup_unsupported")):
+                    if one_shot and service_failure is not None:
+                        failure = service_failure("Box candidate failed to start")
                     raise
                 # Only a settled admission rejection can retry, never a partial measurement.
                 retry = True
@@ -226,14 +272,21 @@ class NativeRound:
                         started, timezone.utc,
                     ).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 }
-                succeeded = False
+                logs = _log_offsets(proxy.directory)
+                definition = {"id": "measure-benchmark"}
                 try:
                     yield live
-                    succeeded = True
+                except BaseException as exc:
+                    failure = exc
+                    try:
+                        proxy.finish_stage(scope, {"status": "failed"}, self.end, definition)
+                    except (BoxSearchError, OSError, TimeoutError) as closing:
+                        # The service itself may have died. Retirement still has to succeed.
+                        route["stage_error"] = type(closing).__name__
+                    raise
+                else:
+                    proxy.finish_stage(scope, {"status": "completed"}, self.end, definition)
                 finally:
-                    definition = {"id": "measure-benchmark"}
-                    proxy.finish_stage(scope, {"status": "completed" if succeeded else "failed"},
-                                       self.end, definition)
                     route["audit"] = definition.get("box_request_audit")
                     route["measured_at"] = time.time()
                 if not one_shot:
@@ -255,6 +308,12 @@ class NativeRound:
             if (unresolved or not route["cleanup_verified"]
                     or summary["state"] != ("idle_ready" if keep else "absent")):
                 raise BoxSearchError("Box handoff or retirement is unconfirmed")
+            if failure is not None:
+                self._write("failed", verified=True, tree=candidate["revision"],
+                            commit=base["revision"])
+                if (_retain_failure_logs(self.directory, proxy.directory, logs)
+                        and "pid" not in route):
+                    raise failure
         if retry:
             yield None
         else:

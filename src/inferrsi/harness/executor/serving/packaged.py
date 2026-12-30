@@ -38,6 +38,19 @@ def record(directory, plan, pending, **fields):
     return receipt
 
 
+def recover_attempt(root, attempt, policy):
+    """An absent launcher does not establish cleanup of a detached service."""
+    if policy["adapter"] == "ascend_ttft":
+        from ...records.box_transactions import AttemptTransactions
+
+        attempt_id = Path(attempt).name.removeprefix("attempt-")
+        _, unresolved = AttemptTransactions(root, attempt, attempt_id).snapshot()
+        if unresolved:
+            raise ValueError("Unresolved packaged Box transaction blocks recovery")
+    if not retire(root, policy):
+        raise ValueError("Packaged service retirement is unconfirmed")
+
+
 def verify_transactions(root, directory, receipt):
     """Bind every retained dispatch and settlement, including a rejected hot route."""
     from ...records.box_transactions import AttemptTransactions

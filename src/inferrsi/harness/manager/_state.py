@@ -1206,6 +1206,7 @@ def _summary(root, plan, state):
         "schema_version": 1, "task": plan["task"], "condition": plan["condition"],
         "state": state["state"], "planned_rounds": plan["round_limit"],
         "completed_rounds": len(rounds), "selected_candidate": selected,
+        **({"round_execution": plan["round_execution"]} if "round_execution" in plan else {}),
         "final_assessment": final["assessment"] if final else None,
         **(_ordinary_final_history(state) if plan.get("allow_final_continuation") else {}),
         "optimization_speedup": (
@@ -2423,6 +2424,13 @@ def _recover_attempt(root, plan, state, assess, *, manual):
         root, attempt, receipt_present=receipt_present, earlier=earlier,
     )
     blocked = attempt_recovery.unconfirmed(root, state, attempt, launches)
+    policy = plan.get("round_execution", {})
+    if policy.get("box", "off") != "off":
+        if any(entry["observation"] == "live" for entry in launches):
+            raise ValueError("A packaged evaluation is still running")
+        from ..executor.serving.packaged import recover_attempt
+
+        recover_attempt(root, attempt, policy)
     if gate is None and (blocked or not receipt_present):
         reference = _record_recovery_snapshot(
             root, state, attempt, launches, blocked, receipt_present=receipt_present
@@ -2457,11 +2465,17 @@ def _recover_attempt(root, plan, state, assess, *, manual):
     return _settle(root, plan, state, pending, execution, assess)
 
 
-def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_check=None) -> dict:
+def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_check=None,
+            cleanup_receipt=None) -> dict:
     with _locked(root):
         control_plan, control = _control(root)
         if async_round.live_async_pending(root, control):
             raise ValueError("An async round is running. Wait for it to settle before recovery.")
+        if cleanup_receipt is not None:
+            from ._service_search import reconcile_resident_owner
+
+            if reconcile_resident_owner(root, cleanup_receipt) is None:
+                raise ValueError("No packaged Box owner needs reconciliation")
         if static_round.enabled(control_plan):
             static_round.reap_abandoned(root)
         if control["state"] == "blocked" and (error := control.get("integrity_error")):
@@ -2479,6 +2493,12 @@ def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_che
         if confirm_domain_empty and not state.get("cleanup_unconfirmed"):
             raise ValueError("No interrupted cleanup is awaiting confirmation")
         if state["pending"] is None and not state.get("cleanup_unconfirmed"):
+            policy = plan.get("round_execution", {})
+            if policy.get("box", "off") != "off" and state["state"] == "blocked":
+                from ..executor.serving.packaged import retire
+
+                if not retire(root, policy):
+                    raise ValueError("Packaged service retirement is unconfirmed")
             static_round.repair_reports(root, plan, state)
             atomic_write_json(root / "summary.json", _summary(root, plan, state))
             return status(root)

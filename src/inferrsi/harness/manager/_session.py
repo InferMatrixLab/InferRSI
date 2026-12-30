@@ -389,7 +389,7 @@ def run_session(
             settings.update(executor.resolve_round_execution(
                 json.loads(manifest.read_bytes()) if manifest.is_file() else {},
                 box=request.box, async_overlap=request.async_overlap, box_zygote=request.box_zygote,
-                settings=settings["evaluation_settings"],
+                settings=settings["evaluation_settings"], local_target=not evaluation_prefix,
             ))
             if (settings.get("round_execution", {}).get("async_overlap")
                     and static_check and static_check["level"] != "multistage"):
@@ -449,6 +449,8 @@ def run_session(
             "Follow the frozen round policy, then run session final to retest independently. "
             "Report summary.json and its curve. Import actual usage exports when available."
         )
+        if reason := plan.get("round_execution", {}).get("ineligible_reason"):
+            result["instructions"] += f" Box will use cold evaluation ({reason})."
         if plan.get("round_execution", {}).get("async_overlap"):
             result["instructions"] += (
                 " On submitted, use a separate draft for low-CPU work. Do not run additional "
@@ -525,6 +527,9 @@ def run_session(
         return result
     benchmark_async = (plan.get("task_source") == "benchmark"
                        and plan.get("round_execution", {}).get("async_overlap") is True)
+    benchmark_cleanup = (request.action == "recover" and plan.get("task_source") == "benchmark"
+                         and plan.get("round_execution", {}).get("adapter") == "ascend_ttft"
+                         and plan["round_execution"]["box"] != "off")
     if not benchmark_async and plan.get(LEVEL_KEY) == "multistage" and getattr(
         request, "async_round", False
     ):
@@ -568,7 +573,7 @@ def run_session(
         or getattr(request, "end_search", False)
         or getattr(request, "retry_of", None)
         or getattr(request, "repair_reason", None)
-        or getattr(request, "cleanup_receipt", None)
+        or (getattr(request, "cleanup_receipt", None) and not benchmark_cleanup)
         or getattr(request, "repair_protocol", None)
     ):
         raise ValueError(
@@ -608,6 +613,7 @@ def run_session(
         result = state.recover(
             root, assess, confirm_domain_empty=request.confirm_domain_empty,
             cancel_static_check=request.cancel_static_check,
+            cleanup_receipt=getattr(request, "cleanup_receipt", None),
         )
         return state.continue_static_round(root, result, assess, cancel=request.cancel_static_check)
     final = request.action == "final"

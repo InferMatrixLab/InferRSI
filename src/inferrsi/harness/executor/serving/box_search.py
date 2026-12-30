@@ -2021,6 +2021,12 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             Path(workspace).resolve()
             if (include_workspace and not plan["is_cold_launch"]) else None
         )
+        packaged = isinstance(self.profile, PackagedGraphAdapter)
+        if packaged:
+            # Even if the first edit needs a restart, preload the immutable reference.
+            desired_parent_root = self._session_root / "search/benchmark-parent"
+            if desired_parent_root.is_symlink() or not desired_parent_root.is_dir():
+                raise BoxSearchError("Missing verified packaged preload source")
         profile_drain = getattr(self.profile, "drain_seconds", None)
         drain_s = zcfg["drain_seconds"] if zcfg["drain_seconds"] is not None else (
             10.0 if profile_drain is None else profile_drain
@@ -2056,6 +2062,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 hbm_timeout_seconds=zcfg["hbm_timeout_seconds"],
                 drain_seconds=drain_s, startup_timeout_seconds=zcfg["startup_timeout_seconds"],
                 container_devices=plan.get("container_devices"),
+                isolate_preload_cwd=packaged,
             )
             pending_camp = None
             try:
@@ -2108,6 +2115,16 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             resident_baseline_hbm_mb=campaign.resident_baseline_hbm_mb,
         )
         return campaign
+
+    def _service_cwd(self, workspace):
+        """Keep writes by server plugins outside the checkout bound by source hashes."""
+        if not isinstance(self.profile, PackagedGraphAdapter):
+            return Path(workspace).resolve()
+        path = self.directory / "service-runtime"
+        path.mkdir(mode=0o700, exist_ok=True)
+        if path.is_symlink() or path.resolve().is_relative_to(Path(workspace).resolve()):
+            raise BoxSearchError("Unsafe packaged service working directory")
+        return path
 
     def _prepare_zygote_launcher(
         self,
@@ -2182,13 +2199,16 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             **{k: None for k in plan["prefix_unsets"]},
             **plan["child_device_env"],
         }
+        service_cwd = self._service_cwd(workspace)
         zygote_domain = campaign.launcher(
             cold_launch=cold_launch_domain,
             changed_files=plan["changed_files"],
             candidate_root=plan["candidate_root"],
             candidate_pythonpath=candidate_pythonpath,
             remove_sys_path=remove_sys_path,
-            cwd=resolved_ws,
+            cwd=service_cwd,
+            **({"log_dir": self.directory / "worker-logs"}
+               if isinstance(self.profile, PackagedGraphAdapter) else {}),
             base_env=plan["effective_base_env"],
             extra_env=extra_child_env,
             executable_module_map=zcfg["executable_module_map"],
@@ -2210,7 +2230,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                         state["last_route"] = dict(route_info)
                         if route_info.get("mode") == "zygote":
                             receipt.setdefault("argv", list(argv))
-                            receipt.setdefault("cwd", str(resolved_ws))
+                            receipt.setdefault("cwd", str(service_cwd))
                             for key, value in (expected or {}).items():
                                 receipt.setdefault(key, value)
                             service_dir.mkdir(parents=True, exist_ok=True)
@@ -2319,6 +2339,13 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         )
 
         resolved_executable = resolve(native["executable"])
+        cold_cwd, cold_env = workspace, base_env
+        if isinstance(self.profile, PackagedGraphAdapter):
+            cold_cwd = self._service_cwd(workspace)
+            old_path = base_env.get("PYTHONPATH")
+            cold_env = {**base_env, "PYTHONPATH": os.pathsep.join(
+                part for part in (str(Path(workspace).resolve()), old_path) if part
+            )}
 
         @contextmanager
         def launch_domain(argv, launch_number):
@@ -2337,7 +2364,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             try:
                 with supervised_service(
                     [*(launch["prefix"] if launch else ()), *argv],
-                    workspace, base_env, cold_dir, expected,
+                    cold_cwd, cold_env, cold_dir, expected,
                     on_launch_rejected=launch_rejected,
                     drain_seconds=getattr(self.profile, "drain_seconds", None),
                 ) as domain:

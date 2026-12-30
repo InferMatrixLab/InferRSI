@@ -575,7 +575,8 @@ server.server_close()
 
 
 def _build_ttft_fixture(
-    tmp_path: Path, monkeypatch, *, extra_repo_files: dict[str, str] | None = None
+    tmp_path: Path, monkeypatch, *, extra_repo_files: dict[str, str] | None = None,
+    profile: str = "a2",
 ) -> dict:
     model, manifest = _make_local_model(tmp_path)
     task_dir = _stage_task_copy(TTFT_TASK_DIR, tmp_path / "task-ttft", manifest)
@@ -609,7 +610,7 @@ def _build_ttft_fixture(
             "--output-dir",
             str(reference),
             "--profile",
-            "a2",
+            profile,
             "--image-digest",
             TEST_IMAGE_DIGEST,
             "--baseline-vllm-ascend-commit",
@@ -623,7 +624,7 @@ def _build_ttft_fixture(
             "--prompt-token-tolerance",
             "64",
             "--max-cached-prefix-tokens",
-            "32",
+            "0" if profile == "a2-box" else "32",
             "--tokenizer-mode",
             "whitespace",
             "--min-improvement-pct",
@@ -3200,3 +3201,92 @@ def test_harness_timeout_tears_down_detached_serving_groups_and_frees_ports(
     assert followup_verdict["status"] == "completed"
     assert followup_verdict["verdict"] == "PASS"
     assert followup_verdict["eligible"] is True
+
+
+def test_ttft_box_replays_full_sse_window_and_rejects_cross_route_receipts(tmp_path, monkeypatch):
+    """Keep the live task's PID challenge, collector, scoring and offline replay in the test."""
+    fx = _build_ttft_fixture(tmp_path, monkeypatch, profile="a2-box")
+    protocol = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+    settings = protocol["validate_arguments"]([
+        "--prepared", str(fx["prepared"]), "--repo", str(fx["repo"]),
+        "--model-path", str(fx["model"]), "--reference-trial", str(fx["base_trial"]),
+        "--reference-identity", str(fx["base_ident"]),
+    ])
+    assert "box_ineligible_reason" not in settings
+    directory = tmp_path / "session/rounds/round-01/attempt-1"
+    directory.mkdir(parents=True)
+    candidate = directory / "candidate.py"
+    patch = _make_patch_from_repo(fx["repo"], fx["commit"], {
+        "vllm_ascend/tune.py": "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.005\n",
+    })
+    candidate.write_text(repr(patch))
+    measurement = directory / "measurement"
+    launcher = runpy.run_path(str(fx["task_dir"] / "baseline.py"))
+
+    class StandIn:
+        @contextmanager
+        def open(self, *, command, env, parent, requests, tree, commit, **kwargs):
+            parent(tmp_path / "verified-parent")
+            assert requests == 7
+            endpoint = "http://127.0.0.1:" + command[6]
+            started = launcher["_utc_now"]()
+            with subprocess.Popen(command, env={**os.environ, **env}) as proc:
+                try:
+                    limit = time.monotonic() + 10
+                    while not launcher["probe_models_endpoint"](
+                        endpoint + "/v1/models", "qwen4-35B", timeout=1,
+                    ):
+                        assert proc.poll() is None and time.monotonic() < limit
+                        time.sleep(0.02)
+                    live = {"process": proc, "endpoint": endpoint, "started_utc": started}
+                    yield live
+                finally:
+                    proc.terminate()
+                    proc.wait(timeout=10)
+            route = {
+                "mode": "warm_restart", "requested": "restart", "resident_reused": False,
+                "launch_route": {"mode": "zygote"}, "cleanup_verified": True,
+                "disposition": "absent", "evidence": {"cold_loaded": True}, "pid": proc.pid,
+                "workers": [{"rank": i, "pid": proc.pid + i + 1, "prefix_cache_enabled": False}
+                            for i in (0, 1)],
+                "audit": {"verified": True, "requests_required": requests,
+                          "completed_requests_delta": requests, "activation_id": "window"},
+            }
+            live["receipt"] = {
+                "version": 1, "adapter": "ascend_ttft", "mode": "warm_restart",
+                "cleanup_verified": True, "requests": requests, "pid": proc.pid,
+                "candidate_sha256": _sha256(candidate), "commit": commit, "tree": tree,
+                "routes": [route],
+            }
+
+    api = runpy.run_path(str(fx["task_dir"] / "benchmark.py"), init_globals={"task_box": StandIn()})
+    status = api["main"](protocol["arguments"](candidate, measurement, settings))
+    assert status == 0
+    receipt_file = measurement / "checkout-receipt.json"
+    receipt = json.loads(receipt_file.read_bytes())
+    assert receipt["schema_version"] == 2
+    assert {"launcher_exit_code", "cleanup_confirmed"}.isdisjoint(receipt)
+    proof_file = measurement / "box-receipt.json"
+    proof = json.loads(proof_file.read_bytes())
+    execution = {"status": "completed", "returncode": 0, "box_execution": proof}
+    result = protocol["assess"](directory, settings, execution)
+    assert result["status"] == "completed" and result["quality_passed"]
+    with pytest.raises(ValueError, match="Box proof"):
+        protocol["assess"](directory, settings, {**execution, "box_execution": None})
+    for key in ("worker", "requests", "route", "cleanup", "extra"):
+        altered = json.loads(json.dumps(proof))
+        route = altered["routes"][0]
+        if key == "worker":
+            route["workers"][1]["prefix_cache_enabled"] = True
+        elif key == "requests":
+            route["audit"]["completed_requests_delta"] -= 1
+        elif key == "route":
+            route["launch_route"]["mode"] = "cold_exec"
+        elif key == "cleanup":
+            route["cleanup_verified"] = False
+        else:
+            altered["routes"].append(route)
+        _write_json(proof_file, altered)
+        _write_json(receipt_file, {**receipt, "box_sha256": _sha256(proof_file)})
+        with pytest.raises(ValueError, match="Box"):
+            protocol["assess"](directory, settings, {**execution, "box_execution": altered})

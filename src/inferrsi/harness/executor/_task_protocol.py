@@ -185,7 +185,7 @@ def run_task_protocol(
 
 
 def resolve_round_execution(manifest, *, box=None, async_overlap=None, box_zygote=None,
-                            settings=None):
+                            settings=None, local_target=False):
     """Resolve one task at a time. Undeclared legacy tasks keep their old plan."""
     policy = manifest.get("round_execution")
     if box not in (None, "auto", "on", "off") or async_overlap not in (None, "on", "off"):
@@ -210,10 +210,22 @@ def resolve_round_execution(manifest, *, box=None, async_overlap=None, box_zygot
         resolved["box_zygote"] = box_zygote
     if policy["adapter"] == "ascend_ttft" and resolved["box"] != "off":
         reason = (settings or {}).get("box_ineligible_reason")
+        if local_target and not reason:
+            from .device_lease import resolve_box_lease_dir
+
+            if os.name != "posix" or not os.getenv("INFERRSI_BOX_LEASE_DIR"):
+                reason = "no_managed_resident_device_lease"
+            else:
+                resolve_box_lease_dir()
         if reason:
             if resolved["box"] == "on" or box_zygote == "on":
                 raise ValueError(f"Required Box profile unavailable: {reason}")
             resolved["ineligible_reason"] = reason
+    elif (local_target and policy["adapter"] != "ascend_ttft"
+          and resolved["box"] != "off" and os.name != "posix"):
+        if resolved["box"] == "on":
+            raise ValueError("Required Box source worker needs a private Unix socket")
+        resolved["ineligible_reason"] = "unsupported_source_worker_platform"
     return {"round_execution": resolved}
 
 
@@ -286,4 +298,34 @@ def assess_packaged_task(root, directory, plan, execution):
         result.setdefault("evidence_files", {}).update({proof.name: sha256(proof),
                                                         **transaction_files})
         result["box_mode"] = receipt["mode"]
+        result["box_execution"] = _execution_summary(receipt)
     return result
+
+
+def _execution_summary(proof):
+    """Keep launch scope and fallbacks visible without exposing the worker's private files."""
+    info = {"mode": proof["mode"], "scope": proof.get("scope", "inference_service"),
+            "cleanup_verified": proof["cleanup_verified"]}
+    if proof["mode"] == "independent_final":
+        info["scope"] = "cold_final"
+    if reason := proof.get("reason"):
+        info["reason"] = reason
+    if "worker_reused" in proof:
+        info["worker_reused"] = proof["worker_reused"]
+    if proof.get("routes"):
+        info["routes"] = []
+        for route in proof["routes"]:
+            launch = route.get("launch_route") or {}
+            zygote = route.get("zygote") or {}
+            row = {
+                "requested": route["requested"], "mode": route.get("mode"),
+                "resident_reused": route["resident_reused"],
+                "zygote_route": launch.get("mode"), "zygote_reason": launch.get("reason"),
+                "zygote_reused": zygote.get("reused"), "generation": zygote.get("generation"),
+                "reason": route.get("reason"), "disposition": route["disposition"],
+                "window": {name: route[name] for name in (
+                    "started_at", "ready_at", "measured_at", "ended_at",
+                ) if name in route},
+            }
+            info["routes"].append(row)
+    return info
