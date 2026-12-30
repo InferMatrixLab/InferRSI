@@ -209,20 +209,21 @@
       "id": "reader-buffer-and-block-limits",
       "kind": "source_inspected",
       "use": "mechanism",
-      "description": "The released reader is hard-coded to a draft block of 7 and to at most 4 requests per proposal. The hook asserts that the hidden rows are a multiple of 7 and that the batch is at most 4, and the propose wrapper asserts the same batch limit. The launcher's tested configuration is narrower: `--speculative-dspark-block-size 7`, `--max-running-requests 1` and CUDA graph batch sizes 1, 2 and 4. A different block size or a larger batch fails by assertion inside the draft forward rather than by a configuration error at startup.",
+      "description": "The released reader is hard-coded to a draft block of 7 and to at most 4 requests per proposal. The hook asserts that the hidden rows are a multiple of 7 and that the batch is at most 4, and the propose wrapper asserts the same batch limit. The launcher's tested configuration is narrower: `--speculative-dspark-block-size 7`, `--max-running-requests 1` and CUDA graph batch sizes 1, 2 and 4. A batch above 4 or a row count that is not a multiple of 7 fails by assertion inside the draft forward rather than by a configuration error at startup.",
       "when": {},
       "evidence_refs": [
         "adapter",
         "launcher"
       ],
       "limitations": [
-        "The 4-request buffer is a constant in `initialize`; it is not tied to a scheduler setting."
+        "The 4-request buffer is a constant in `initialize`; it is not tied to a scheduler setting.",
+        "The row-count assert checks divisibility by 7 only. A block size that is a multiple of 7 other than 7 (for example 14 with one request) would pass it and be reshaped as several sequences of 7. This is a static reading of the code, not a run."
       ],
       "review": {
         "state": "active",
         "evidence": "source",
         "checked_through": "2026-12-30T10:37:11Z",
-        "reason": "`initialize` registers `torch.zeros(4, 2, 48, 128, 128, ...)`; `inject` asserts `hidden.shape[0] % 7 == 0` and `batch <= 4`; `propose` asserts `len(indices) == size and size <= 4`; serve.py passes the block size, running-request and CUDA-graph batch arguments.",
+        "reason": "`initialize` registers `torch.zeros(4, 2, 48, 128, 128, ...)`; `inject` asserts `hidden.shape[0] % 7 == 0` and `batch <= 4`; `propose` asserts `len(indices) == size and size <= 4`; serve.py passes the block size, running-request and CUDA-graph batch arguments. `inject` then reshapes with `batch = hidden.shape[0] // 7` and `hidden.reshape(batch, 7, -1)`.",
         "revisit_when": [
           "The buffer size or the block size becomes configurable."
         ]
@@ -573,7 +574,7 @@
     },
     {
       "id": "respect-reader-batch-and-block-limits",
-      "text": "Use the released reader with a draft block of 7 and at most 4 requests per proposal, and keep concurrency at 1 for any comparison with its published validation. A larger batch or a different block size raises an assertion inside the draft forward, not a configuration error at startup.",
+      "text": "Use the released reader with a draft block of exactly 7 and at most 4 requests per proposal, and keep concurrency at 1 for any comparison with its published validation. A batch above 4 or a row count that is not a multiple of 7 raises an assertion inside the draft forward, not a configuration error at startup. A larger block that is still a multiple of 7 passes that assert, so set the block size to 7 explicitly.",
       "when": {},
       "requires": [
         {
@@ -586,7 +587,8 @@
         "launcher"
       ],
       "limitations": [
-        "The limits are constants in the released integration; a later revision may raise them."
+        "The limits are constants in the released integration; a later revision may raise them.",
+        "The multiple-of-7 reshape is a static reading of the code, not a run."
       ],
       "review": {
         "state": "active",
