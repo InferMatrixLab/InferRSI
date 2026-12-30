@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+from math import nextafter
 from pathlib import Path
 
 import pytest
@@ -248,8 +249,9 @@ def test_latency_matrix_preserves_bucket_reference_without_startup_samples(campa
     assert evaluation_reason(root, read(root / "plan.json"), view["latest_observation"]) is None
 
 
-def task_start(campaign, script, *, adaptive=False, estimate=None):
-    config = settings()
+def task_start(campaign, script, *, adaptive=False, estimate=None, config=None):
+    if config is None:
+        config = settings()
     config["sampling"].update(s4_mode="task", adaptive=adaptive)
     repetitions(config, 12 if adaptive else 3)
     campaign["config"].write_text(json.dumps(config))
@@ -415,6 +417,43 @@ if phase == "measure":
                  "--repair-reason", "Check repeatability", expected=2)
     assert retry["best"] is None and retry["latest_observation"]["retry_of"] == row["attempt_id"]
     assert len(list((root / "baseline").rglob("service/owner.json"))) == 4
+
+
+@pytest.mark.parametrize("rule,target,admitted", [
+    ("paired-service/v1", 0.2, True),
+    ("paired-service/v2", 0.2, True),
+    ("paired-service/v3", 0.2, True),
+    ("paired-service/v4", nextafter(0.2, 0), False),
+    ("paired-service/v4", 0.2, False),
+    ("paired-service/v4", nextafter(0.2, 1), True),
+])
+def test_decimal_noise_boundary_and_replay(campaign, monkeypatch, rule, target, admitted):
+    config = settings()
+    a, b = config["objectives"]
+    a.update(direction="maximize", threshold_type="absolute", gain_threshold=target)
+    b.update(direction="maximize", threshold_type="percentage_point", unit="%",
+             gain_threshold=target)
+    with monkeypatch.context() as patch:
+        patch.setattr(s4, "BASELINE_RULE", rule)
+        task_start(campaign, """
+if phase in ("warmup", "measure"):
+    doc = json.loads(result_path.read_text())
+    for case in doc["scenarios"].values():
+        case["latency"] = 0.3 if attempt.name == "a2" else 0.1
+    doc["scenarios"]["b"]["units"]["b"] = "%"
+    write(result_path, doc)
+""", config=config)
+    root = campaign["root"]
+    row = call(campaign, "baseline", expected=0 if admitted else 2)["latest_observation"]
+    assert row["assessment"]["verdict"] == ("PASS" if admitted else "INCONCLUSIVE")
+    for review in row["execution"]["baseline"]["target_review"].values():
+        assert review["baseline_samples"] == [0.1, 0.3]
+        if rule == "paired-service/v4":
+            assert review["observed_noise"] == 0.2 and review["exceeds_noise"] is admitted
+        else:
+            assert review["observed_noise"] == 0.19999999999999998
+            assert "exceeds_noise" not in review
+    assert evaluation_reason(root, read(root / "plan.json"), row) is None
 
 
 def test_clean_pair_requires_both_service_and_client_receipts(campaign):

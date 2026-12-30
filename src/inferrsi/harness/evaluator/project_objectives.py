@@ -81,28 +81,26 @@ def _assess(objective, goal, calibration, *, defer=False, baseline=None, advisor
     )
     if not finite_number(noise):
         raise ValueError(f"Nonfinite target calibration for {name}")
-    reference = Fraction(str(baseline))
     threshold, spread = target, noise
-    if relative:
-        threshold = relative_target_delta(reference, target)
-        spread = Fraction(str(max(samples))) - Fraction(str(min(samples)))
-    exceeds_noise = threshold > spread
-
     if not advisory:
         gain = headroom = service_metric_change(objective, attainable, baseline)
     if relative or advisory:
+        reference = Fraction(str(baseline))
+        threshold = relative_target_delta(reference, target) if relative else Fraction(str(target))
+        spread = Fraction(str(max(samples))) - Fraction(str(min(samples)))
         gain = Fraction(str(attainable)) - reference
         if objective["direction"] == "minimize":
             gain = -gain
+    exceeds_noise = threshold > spread
     if advisory:
         proposal["exceeds_noise"] = exceeds_noise
+        if not relative:
+            noise = float(spread)
         estimate = 100 * gain / abs(reference) if relative else gain
         try:
             headroom = float(estimate)
         except OverflowError:
             headroom = str(estimate)
-        if not relative:
-            threshold = Fraction(str(target))
     if gain <= 0 or threshold > gain:
         verdict = "outside_attainable_range"
     elif (measured or spread > 0) and not exceeds_noise:

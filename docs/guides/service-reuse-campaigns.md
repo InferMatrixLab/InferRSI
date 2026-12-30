@@ -303,7 +303,9 @@ for scoring, bucket comparisons and online observation.
 The absolute difference of the two aggregates gives noise in the objective's
 gain units, including for media. A relative gain uses the merged reference
 as denominator. In v4, at least one gain threshold must strictly exceed its
-own measured noise. All other baseline checks still apply.
+own measured noise. The comparison uses the recorded decimal values for
+relative, absolute and percentage-point gains. Equality fails the check.
+All other baseline checks still apply.
 
 For each gain objective, `target_review` records `attainable_gain` and the
 calibration `decision`. If the estimated gain exceeds the finite float range,
