@@ -48,7 +48,10 @@ The session keeps its frozen policy through recovery.
 | [`vllm-omni-qwen-image-npu`](engineering-benchmarks.md#qwen-image-21-turbo-http) | Host preparation of edited Python modules | off | off |
 
 Pass overrides directly to `session start benchmark` or `benchmarks compare`
-when preparing the experiment. Keep task inputs inside `--evaluation-args`.
+when preparing the experiment. In a new
+[`--focus inferrsi` comparison](benchmark-comparison.md#compare-the-same-agent-with-and-without-inferrsi)
+the defaults and overrides apply only to the InferRSI arm. The plain host
+uses synchronous cold evaluations. Keep task inputs inside `--evaluation-args`.
 
 - `--box auto` prefers the adapter when available. `--box on` requires the
   adapter. A particular edit may still require a restart. `--box off` disables

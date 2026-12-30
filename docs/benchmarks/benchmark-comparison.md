@@ -34,12 +34,20 @@ budget. The default is one pair with two candidate submissions per arm.
 `--rounds` sets submissions per arm and `--repeats` sets independent pairs.
 Each repeat starts from the original baseline and reverses the previous order.
 
-At preparation, `--box auto|on|off`, `--async-overlap on|off` and
-`--box-zygote auto|on|off` apply to both arms. By default each selected task
-uses its own [frozen search policy](optimization-benchmarks.md#search-execution-by-package).
-The managed arm and the plain arm's host grader apply the same policy,
-candidate limits and independent cold Final. The plain agent works from its
-own inputs and feedback without InferRSI's retrieval or optimization workflow.
+For new `--focus inferrsi` comparisons, only the InferRSI arm uses the
+[task defaults](optimization-benchmarks.md#search-execution-by-package)
+and any project or CLI overrides for `--box`, `--box-zygote` and
+`--async-overlap`. Qwen4 TTFT defaults to Box `auto` and overlap `on`.
+The plain host grades synchronously with all three options off, even when
+the managed arm explicitly requests them. Other focuses keep a shared policy.
+Check each trial's frozen `round_execution` in status and the JSON report.
+Use the evaluation receipts to check actual reuse and trace timings to check overlap.
+
+Campaign time compares the full workflows, including search execution.
+Both arms keep the same candidate limits and selection rule. Independent
+cold finals measure the selected candidates separately from search time.
+The plain agent works from its own inputs and feedback without InferRSI's
+retrieval or optimization workflow.
 Keep the two workspaces, sessions, logs, drafts and measurement records
 isolated. Concurrent device measurements require disjoint allocations.
 
@@ -92,20 +100,16 @@ reports a busy lock, check the original job before resubmitting.
     --step "$step" --description "$description"
 ```
 
-With async overlap enabled, leave the original `grade` command running.
-The host can check the same submission from another shell.
+Wait for `grade` to return feedback before the plain agent drafts its next
+candidate. When the managed arm receives `submitted`, it may work on a
+separate draft. Run `session wait --attempt ID --until settled` with the
+corresponding `--session` before using the next candidate.
 
-```bash
-"${compare[@]}" --action grade-status --trial "$task-r001-plain" --step "$step"
-```
-
-A `submitted` response allows the host to acknowledge receipt to the plain
-agent. It may then prepare a separate draft without touching the submitted
-file or starting another measurement. Wait through `await_submission` or
-`await_grade_feedback`. The original grading call owns the reservation,
-settlement and any final retest. Do not issue a second grade for that step.
-On the managed side use `session wait --attempt ID --until settled` with
-the corresponding `--session` before using the next candidate.
+Earlier experiments retain their shared policy on resume and retry.
+Only for a frozen asynchronous plain arm, keep the original `grade` running
+and poll `--action grade-status --trial "$task-r001-plain" --step "$step"`
+from another shell. Acknowledge only `submitted` to allow a separate draft.
+The original call owns settlement and any final retest.
 
 Relay only that agent's `feedback` after grading. Both arms retain the best eligible
 candidate under the frozen selection rule. The last submission triggers
