@@ -1,0 +1,161 @@
+{
+  "schema_version": 2,
+  "id": "vllm_omni.common.diffusion.minimax_h3_adaln_wrapper_discovery",
+  "title": "MiniMax-H3 AdaLN: discover physical projections without bypassing Cache-DiT",
+  "repo": "vllm_omni",
+  "backend": "common",
+  "component": "diffusion",
+  "scenario": "diffusion.video_generation",
+  "tags": [
+    "minimax_h3",
+    "adaln",
+    "cache_dit",
+    "batch_vote",
+    "wrapper",
+    "quality",
+    "layer_skipping",
+    "physical_blocks",
+    "projection_lookup"
+  ],
+  "summary": "In the pinned proposal, collecting adaln_proj from every execution-list item can fail before the vote helper runs if a Cache-DiT wrapper hides that attribute. Physical-layer discovery and execution through the wrapper are separate operations.",
+  "status": "imported",
+  "verification": {
+    "locally_verified": false,
+    "evidence_level": "guidance"
+  },
+  "when": {
+    "model": [
+      "MiniMax-H3",
+      "MiniMaxAI/MiniMax-H3"
+    ],
+    "workload": "T2VA"
+  },
+  "applicability": {
+    "models": [
+      "MiniMax-H3"
+    ],
+    "hardware": [
+      "Check the selected backend"
+    ],
+    "software": [
+      "vLLM-Omni; see each pinned source"
+    ],
+    "conditions": [
+      "Proposal snapshot only: TP greater than one, active ordinary AdaLN cache and a request wrapper replacing the execution list."
+    ]
+  },
+  "limitations": [
+    "Pinned proposal, not a main-branch incident. Requires a wrapper that does not expose the projection. The switch test is not applicable to step execution that rejects high quality. No distributed service outcome claimed."
+  ],
+  "sources": [
+    {
+      "id": "caller",
+      "commit": "9ab0ba11609bef656fe242c865a83b39ab67a718",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9ab0ba11609bef656fe242c865a83b39ab67a718/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py#L2074-L2084",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py:2074-2084 — vote arguments evaluated before entering the voting helper",
+      "type": "source_code"
+    },
+    {
+      "id": "discovery",
+      "commit": "9ab0ba11609bef656fe242c865a83b39ab67a718",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9ab0ba11609bef656fe242c865a83b39ab67a718/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py#L1553-L1559",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py:1553-1559 — direct projection lookup on execution blocks",
+      "type": "source_code"
+    },
+    {
+      "id": "iterator",
+      "commit": "9ab0ba11609bef656fe242c865a83b39ab67a718",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9ab0ba11609bef656fe242c865a83b39ab67a718/vllm_omni/diffusion/models/minimax_h3/reference_kv_cache_dit.py#L21-L29",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/reference_kv_cache_dit.py:21-29 — physical block traversal",
+      "type": "source_code"
+    },
+    {
+      "id": "policy",
+      "commit": "9ab0ba11609bef656fe242c865a83b39ab67a718",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9ab0ba11609bef656fe242c865a83b39ab67a718/vllm_omni/diffusion/models/minimax_h3/quality_policy.py#L142-L170",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/quality_policy.py:142-170 — request-scoped caching selection",
+      "type": "source_code"
+    }
+  ],
+  "claims": [
+    {
+      "id": "mechanism",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "In the pinned proposal, collecting adaln_proj from every execution-list item can fail before the vote helper runs if a Cache-DiT wrapper hides that attribute. Physical-layer discovery and execution through the wrapper are separate operations.",
+      "when": {},
+      "evidence_refs": [
+        "caller",
+        "discovery",
+        "iterator",
+        "policy"
+      ],
+      "limitations": [
+        "Pinned proposal, not a main-branch incident. Requires a wrapper that does not expose the projection. The switch test is not applicable to step execution that rejects high quality. No distributed service outcome claimed."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T05:24:19Z",
+        "reason": "The lookup runs during argument evaluation in the proposal. The physical iterator is an inspection alternative, not a replacement execution loop.",
+        "revisit_when": [
+          "Recheck when the wrapper, quality policy, projection iterator or voting lifetime changes."
+        ]
+      }
+    },
+    {
+      "id": "diagnose",
+      "kind": "diagnostic_method",
+      "use": "procedure",
+      "description": "In the pinned proposal, check for an AdaLN cache, TP > 1, max_bytes > 0 and not online_checkpoint before diagnosing batch voting. Otherwise the batch vote is intentionally skipped. If a wrapper hides adaln_proj, retain rank-consistent per-layer voting or enumerate physical layers for discovery only. Keep execution wrapped. Check skipped layers for stale votes across lossless → high → lossless on one full-request service.",
+      "when": {},
+      "evidence_refs": [
+        "caller",
+        "discovery",
+        "iterator",
+        "policy"
+      ],
+      "limitations": [
+        "Pinned proposal, not a main-branch incident. Requires a wrapper that does not expose the projection. The switch test is not applicable to step execution that rejects high quality. No distributed service outcome claimed."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T08:23:24Z",
+        "reason": "The lookup runs during argument evaluation in the proposal. The physical iterator is an inspection alternative, not a replacement execution loop.",
+        "revisit_when": [
+          "Recheck when the wrapper, quality policy, projection iterator or voting lifetime changes."
+        ]
+      }
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "check",
+      "text": "Confirm the proposal's lookup runs with TP > 1, an AdaLN cache with max_bytes > 0 and not online_checkpoint. If the wrapper hides the projection, inspect physical layers for discovery only or retain rank-consistent per-layer voting. Do not bypass wrapped execution.",
+      "requires": [
+        {
+          "ref": "package:vllm_omni.common.diffusion.minimax_h3_adaln_wrapper_discovery",
+          "id": "mechanism"
+        }
+      ],
+      "when": {},
+      "limitations": [
+        "Pinned proposal, not a main-branch incident. Requires a wrapper that does not expose the projection. The switch test is not applicable to step execution that rejects high quality. No distributed service outcome claimed."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T08:23:24Z",
+        "reason": "The lookup runs during argument evaluation in the proposal. The physical iterator is an inspection alternative, not a replacement execution loop.",
+        "revisit_when": [
+          "Recheck when the wrapper, quality policy, projection iterator or voting lifetime changes."
+        ]
+      }
+    }
+  ],
+  "validation_plan": [
+    "Check ordered module identity with and without the wrapper and ensure exception cleanup restores the execution list.",
+    "Check TP1, zero budget, rank disagreement and a cache-hit step that skips layers."
+  ]
+}

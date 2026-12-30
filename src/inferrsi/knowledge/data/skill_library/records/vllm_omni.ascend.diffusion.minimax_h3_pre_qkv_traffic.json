@@ -1,0 +1,154 @@
+{
+  "schema_version": 2,
+  "id": "vllm_omni.ascend.diffusion.minimax_h3_pre_qkv_traffic",
+  "title": "MiniMax-H3 Ulysses: when gathering hidden rows beats exchanging QKV bytes",
+  "repo": "vllm_omni",
+  "backend": "ascend",
+  "component": "diffusion",
+  "scenario": "diffusion.video_generation",
+  "tags": [
+    "minimax_h3",
+    "ulysses",
+    "pre_qkv",
+    "all_gather",
+    "all_to_all",
+    "traffic_model",
+    "hidden_states",
+    "sequence_parallelism",
+    "activation_traffic",
+    "bandwidth"
+  ],
+  "summary": "For P ranks with R rows per rank, hidden width H, combined QKV width W and b bytes per element, non-self forward payload per rank is R·W·b·(P−1)/P for QKV All-to-All versus R·H·b·(P−1) for hidden AllGather. Under TP1 and strict sequence sharding the equal-width ratio is P·H/W. This is neither latency nor measured wire traffic.",
+  "status": "imported",
+  "verification": {
+    "locally_verified": false,
+    "evidence_level": "guidance"
+  },
+  "when": {
+    "model": [
+      "MiniMax-H3",
+      "MiniMaxAI/MiniMax-H3"
+    ],
+    "workload": "T2VA",
+    "dtype": "bf16"
+  },
+  "applicability": {
+    "models": [
+      "MiniMax-H3"
+    ],
+    "hardware": [
+      "Ascend"
+    ],
+    "software": [
+      "vLLM-Omni; see each pinned source"
+    ],
+    "conditions": [
+      "TP1, strict Ulysses, evenly sharded sequence, same element width on both hypothetical paths."
+    ]
+  },
+  "limitations": [
+    "The pinned path gathers dynamically quantized inputs and per-token scales separately, not a BF16 hidden tensor. Count both at their actual widths, the first RoPE gather per exchange object and the inverse collective separately. Packing, topology and transport overhead are outside the ratio."
+  ],
+  "sources": [
+    {
+      "id": "baseline",
+      "commit": "9dae4780cada309387e9584efa87f6cff3f4aae7",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9dae4780cada309387e9584efa87f6cff3f4aae7/vllm_omni/diffusion/attention/parallel/ulysses.py#L661-L683",
+      "locator": "vllm_omni/diffusion/attention/parallel/ulysses.py:661-683 — Q, K and V All-to-All on the ordinary path",
+      "type": "source_code"
+    },
+    {
+      "id": "exchange",
+      "commit": "9dae4780cada309387e9584efa87f6cff3f4aae7",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9dae4780cada309387e9584efa87f6cff3f4aae7/vllm_omni/diffusion/models/minimax_h3/npu/sp_input_exchange.py#L165-L193",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/npu/sp_input_exchange.py:165-193 — input gather and rank-specific output heads in the quantized implementation",
+      "type": "source_code"
+    },
+    {
+      "id": "dispatch",
+      "commit": "9dae4780cada309387e9584efa87f6cff3f4aae7",
+      "url": "https://github.com/vllm-project/vllm-omni/blob/9dae4780cada309387e9584efa87f6cff3f4aae7/vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py#L1079-L1085",
+      "locator": "vllm_omni/diffusion/models/minimax_h3/minimax_h3_transformer.py:1079-1085 — quantized entry condition",
+      "type": "source_code"
+    }
+  ],
+  "claims": [
+    {
+      "id": "mechanism",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "For P ranks with R rows per rank, hidden width H, combined QKV width W and b bytes per element, non-self forward payload per rank is R·W·b·(P−1)/P for QKV All-to-All versus R·H·b·(P−1) for hidden AllGather. Under TP1 and strict sequence sharding the equal-width ratio is P·H/W. This is neither latency nor measured wire traffic.",
+      "when": {},
+      "evidence_refs": [
+        "baseline",
+        "exchange",
+        "dispatch"
+      ],
+      "limitations": [
+        "The pinned path gathers dynamically quantized inputs and per-token scales separately, not a BF16 hidden tensor. Count both at their actual widths, the first RoPE gather per exchange object and the inverse collective separately. Packing, topology and transport overhead are outside the ratio."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T05:24:19Z",
+        "reason": "The ordinary path exchanges projected rows; the quantized implementation gathers inputs and scales. The formula compares equal-width alternatives only.",
+        "revisit_when": [
+          "Re-evaluate after changing sharding, QKV width, transport dtype or the baseline collective."
+        ]
+      }
+    },
+    {
+      "id": "diagnose",
+      "kind": "diagnostic_method",
+      "use": "procedure",
+      "description": "Use P·H/W only for TP1, strict Ulysses with uniform sequence sharding and equal bytes per element on both paths. P is the group size, H the hidden width and W the total Q+K+V width for the same rows. Otherwise recompute each rank's non-self forward payload from the actual shards, dtypes and scales. For H=5376 and W=21504 the ratios are 0.5, 1 and 2 at P=2, 4 and 8. Below one, test overlapping the gather with local projection; wait before reading remote rows. At or above one, require separate evidence of overlap before prioritizing.",
+      "when": {},
+      "evidence_refs": [
+        "baseline",
+        "exchange",
+        "dispatch"
+      ],
+      "limitations": [
+        "The pinned path gathers dynamically quantized inputs and per-token scales separately, not a BF16 hidden tensor. Count both at their actual widths, the first RoPE gather per exchange object and the inverse collective separately. Packing, topology and transport overhead are outside the ratio."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T08:23:24Z",
+        "reason": "The ordinary path exchanges projected rows; the quantized implementation gathers inputs and scales. The formula compares equal-width alternatives only.",
+        "revisit_when": [
+          "Re-evaluate after changing sharding, QKV width, transport dtype or the baseline collective."
+        ]
+      }
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "check",
+      "text": "Compare hidden AllGather to QKV All-to-All using P·H/W (group size × hidden width / total Q+K+V width) only for TP1, strict uniform sequence sharding and equal element widths. Otherwise recompute the payload from actual shard shapes, dtypes and scales. Verify overlap, head order and the inverse exchange separately.",
+      "requires": [
+        {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_pre_qkv_traffic",
+          "id": "mechanism"
+        }
+      ],
+      "when": {},
+      "limitations": [
+        "The pinned path gathers dynamically quantized inputs and per-token scales separately, not a BF16 hidden tensor. Count both at their actual widths, the first RoPE gather per exchange object and the inverse collective separately. Packing, topology and transport overhead are outside the ratio."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-29T08:23:24Z",
+        "reason": "The ordinary path exchanges projected rows; the quantized implementation gathers inputs and scales. The formula compares equal-width alternatives only.",
+        "revisit_when": [
+          "Re-evaluate after changing sharding, QKV width, transport dtype or the baseline collective."
+        ]
+      }
+    }
+  ],
+  "validation_plan": [
+    "Check a noncontiguous input and uneven sequence padding against the unsharded projection, including rank-local Q/K/V and restored rows.",
+    "Verify actual dispatch on every rank; compare matched performance and decoded media, not summed communication time."
+  ]
+}
