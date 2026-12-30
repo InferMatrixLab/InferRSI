@@ -295,7 +295,7 @@ def test_edge_dit_actions_follow_the_reviewed_device_and_task():
 def test_ready_actions_follow_the_reviewed_device_and_task():
     identity = "ready.cuda.llm.recurrent_state_drafting"
     target = dict(backend="cuda", hardware="NVIDIA-B200", model="Qwen3.8-27B",
-                  workload="greedy-block-7-concurrency-1")
+                  workload="temperature-0-thinking-block-7")
     unscoped = {"separate-adaptation-from-state-access", "trust-only-committed-state",
                 "run-only-on-the-verified-engine", "respect-reader-batch-and-block-limits"}
     _, actions = _read(identity, "action", **target)

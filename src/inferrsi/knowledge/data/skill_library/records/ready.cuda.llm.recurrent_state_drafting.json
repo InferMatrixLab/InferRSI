@@ -45,7 +45,7 @@
     ]
   },
   "limitations": [
-    "Source-derived candidate. Nothing was run: no GPU, model download, checkpoint or SGLang checkout. Every number is upstream-reported on one NVIDIA B200 at concurrency 1 with greedy decoding.",
+    "Source-derived candidate. Nothing was run: no GPU, model download, checkpoint or SGLang checkout. The upstream validation ran its six reader-forward cases on CPU and its Triton kernel and end-to-end cases on one NVIDIA B200 at concurrency 1 with greedy decoding. The speedup numbers are the paper's, as the README states; the README does not state the concurrency of that measurement.",
     "The pinned tree has no LICENSE file and no license statement for the repository's own code; the README states only that third-party source and weights retain their upstream licensing requirements. The reuse terms for this code are therefore not stated in the pinned sources.",
     "The pinned files contain no training code, no no-state fine-tuning control and no throughput measurement; the speedup numbers are the paper's, as the README states. The paper is not a source of this Record.",
     "Rejection rollback is not implemented in this repository. The reader reads whatever the pinned SGLang revision keeps in the request pool, and that engine behavior was not inspected for this Record.",
@@ -310,7 +310,7 @@
       "id": "triton-reader-is-partial-fusion",
       "kind": "source_inspected",
       "use": "mechanism",
-      "description": "The Triton backend (the launcher default) replaces three steps with custom kernels: the gather of both source layers into the stable buffer, the pointwise state normalization with one log-RMS value per state matrix, and the packing of the 864-wide feature vector, which multiplies each BF16 read by `0.08838834764831843` in FP32 and writes the log-RMS into the ninth slot. The mean-square reduction, the three einsums and the linear layers remain PyTorch operations, so the reader is not a single fused kernel. The gather asserts FP32 states with shape `(48, 128, 128)` and strides `(16384, 128, 1)`, integer indices on the same device, and a contiguous output; the feature kernel is written for a block of 7 and 96 layer-heads. Both pointwise kernels launch with `enable_fp_fusion=False`.",
+      "description": "The Triton backend (the launcher default) replaces three steps with custom kernels: the gather of both source layers into the stable buffer, the pointwise state normalization with one log-RMS value per state matrix, and the packing of the 864-wide feature vector, which multiplies each BF16 read by `0.08838834764831843` in FP32 and writes the log-RMS into the ninth slot. The mean-square reduction, the three einsums and the linear layers remain PyTorch operations, so the reader is not a single fused kernel. The gather asserts FP32 states with shape `(48, 128, 128)` and strides `(16384, 128, 1)`, contiguous 1-D indices of int32 or int64, a contiguous output, and CUDA residency for each of the four tensors; the feature kernel is written for a block of 7 and 96 layer-heads. Both pointwise kernels launch with `enable_fp_fusion=False`.",
       "when": {},
       "evidence_refs": [
         "kernels",
@@ -318,7 +318,8 @@
         "model-spec"
       ],
       "limitations": [
-        "The launch parameters (1024 elements per program for the gather and the normalization, 256 for the features) and the hard-coded 1572864, 786432 and 864 sizes are specific to this state layout."
+        "The launch parameters (1024 elements per program for the gather and the normalization, 256 for the features) and the hard-coded 1572864, 786432 and 864 sizes are specific to this state layout.",
+        "The asserts check that each tensor is a CUDA tensor; they do not compare device identities. Same-device placement is required for a correct gather but is not asserted; the launcher exposes one GPU, which reduces the exposure without making it a check."
       ],
       "review": {
         "state": "active",
@@ -336,9 +337,12 @@
       "use": "observation",
       "description": "`VALIDATION.json` records `passed: true` with scope 'Functional inference and backend equivalence checks': the exported reader tensors equal the selected checkpoint, six CPU reader-forward cases (FP32 and BF16, batch 1, 2 and 4, seven draft tokens) are bitwise equal to the reference, and 24 B200 Triton kernel cases (batch 1, 2 and 4; state scales 0, 0.0001, 1 and 100; 12 CUDA-graph replays; changing request indices; strided state pools) are bitwise equal to the reference. Three end-to-end prompts of 43, 74 and 55 completion tokens, at temperature 0 with a 256-token limit and concurrency 1, produced equal token ids, text and verification counts in two independent server launches.",
       "when": {
-        "hardware": "NVIDIA-B200",
+        "hardware": [
+          "NVIDIA-B200",
+          "CPU"
+        ],
         "model": "Qwen3.8-27B",
-        "workload": "greedy-block-7-concurrency-1"
+        "workload": "temperature-0-block-7-concurrency-1"
       },
       "evidence_refs": [
         "validation"
@@ -367,14 +371,15 @@
       "when": {
         "hardware": "NVIDIA-B200",
         "model": "Qwen3.8-27B",
-        "workload": "greedy-block-7-concurrency-1"
+        "workload": "temperature-0-thinking-block-7"
       },
       "evidence_refs": [
         "readme"
       ],
       "limitations": [
         "The numbers are the paper's; the pinned files do not contain the per-benchmark table or the measurement method.",
-        "The comparison is against the pretrained DSpark checkpoint; the pinned files do not state how ReaDy's training differs from that checkpoint's."
+        "The comparison is against the pretrained DSpark checkpoint; the pinned files do not state how ReaDy's training differs from that checkpoint's.",
+        "The pinned README does not state the request concurrency of the paper's measurement."
       ],
       "review": {
         "state": "active",
@@ -454,16 +459,12 @@
   "recommendations": [
     {
       "id": "attribute-speedup-to-the-paper",
-      "text": "Quote ReaDy's 3.16x, 7.97% and 8.50% as the paper's reported results under their stated conditions (one NVIDIA B200, Qwen3.8-27B, temperature 0, thinking mode, seven-token draft block, throughput excluding prefill). Do not present the repository's own checks as a speed measurement: they cover reader-backend equivalence and three prompts. A local speed claim needs its own run under the same conditions.",
+      "text": "Quote ReaDy's 3.16x, 7.97% and 8.50% as the paper's reported results under the conditions the pinned README states for them (one NVIDIA B200, temperature 0, thinking mode, a seven-token draft block, throughput excluding prefill); the README does not state the concurrency of that measurement. Do not present the repository's own checks as a speed measurement: `VALIDATION.json` scopes them to functional equivalence, with six reader cases on CPU and the Triton kernel and end-to-end cases on one B200 at concurrency 1. A local speed claim needs its own run.",
       "when": {},
       "requires": [
         {
           "ref": "package:ready.cuda.llm.recurrent_state_drafting",
           "id": "reported-speedup-is-paper-attributed"
-        },
-        {
-          "ref": "package:ready.cuda.llm.recurrent_state_drafting",
-          "id": "validation-is-functional-equivalence"
         }
       ],
       "evidence_refs": [
@@ -477,7 +478,7 @@
         "state": "active",
         "evidence": "source",
         "checked_through": "2026-12-30T10:37:11Z",
-        "reason": "The README attributes the three numbers to the paper, and VALIDATION.json scopes the repository's checks to functional equivalence.",
+        "reason": "The README attributes the three numbers to the paper and states their conditions; VALIDATION.json scopes the repository's checks to functional equivalence.",
         "revisit_when": [
           "The repository publishes its own benchmark."
         ]
