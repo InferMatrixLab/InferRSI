@@ -1,0 +1,441 @@
+{
+  "schema_version": 2,
+  "id": "edge_dit.cuda.diffusion.memory_budget_placement",
+  "title": "edge-dit.cpp auto placement fits a VRAM budget, but auto-fit can break editing quality",
+  "tier": "peer",
+  "repo": "edge_dit",
+  "backend": "cuda",
+  "component": "diffusion",
+  "scenario": "diffusion.*",
+  "tags": [
+    "edge_dit",
+    "vram_budget",
+    "auto_fit",
+    "auto_allocate",
+    "weight_offload",
+    "double_buffer_prefetch",
+    "cache_negotiation",
+    "quality_gate"
+  ],
+  "summary": "edge-dit.cpp plans device memory in three steps: fit components against min(--max-vram, live free VRAM) in DiT, text-encoder, VAE order, give the leftover budget to graph segmentation for whatever was offloaded, and under --auto-fit also lower quantization until the DiT fits. The double-buffered weight prefetch is compiled in but off by default and has three levels, of which only the third overlaps compute. The cache engine disables an unsupported method with a warning instead of silently degrading. Upstream reports that the auto-fit tier of Qwen-Image-Edit fits 24 GB but drops edit adherence (dir-CLIP 0.031 and 0.019 against 0.133-0.144 for the other rows), so a memory fit is not a quality result.",
+  "status": "imported",
+  "verification": {
+    "locally_verified": false,
+    "evidence_level": "guidance"
+  },
+  "when": {},
+  "applicability": {
+    "hardware": [
+      "NVIDIA GPU with the CUDA backend for the auto-fit allocation guard and the asynchronous prefetch path; the upstream numbers are from one RTX 4090 (24 GB)"
+    ],
+    "software": [
+      "THU-MIG/edge-dit.cpp at 97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2",
+      "Default-branch head fb064ff05cab769707c11741e11fb69226635b39 (2026-11-18) differs from the pin only by the added scripts/build_onednn.sh, so the cited files are identical at both revisions; later revisions need reinspection",
+      "Apache-2.0 license at the pinned commit"
+    ],
+    "models": [
+      "Upstream tables only: FLUX.1-dev, FLUX-schnell, SD3-Medium, SD3.5-Medium-Turbo, Qwen-Image and Qwen-Image-Lightning (text-to-image); FLUX.1-Kontext, Qwen-Image-Edit and Qwen-Image-Edit-Lightning (editing); Wan2.1-T2V-1.3B (video)"
+    ],
+    "conditions": [
+      "A GPU runtime backend with an offload flag or --auto-allocate / --auto-fit enabled",
+      "Graph-cut segmentation produces more than one segment before ED_ASYNC_OFFLOAD can engage",
+      "Equal weight precision and the same budget class for any cross-system comparison"
+    ]
+  },
+  "limitations": [
+    "Source-derived candidate. No native run, allocator behavior, image quality or performance was reproduced. Every number is upstream-reported on one RTX 4090 with batch 1, seed 0, one untimed warm-up per configuration and a mean over three prompts.",
+    "The planner's headroom, slack and floor constants and the 0.85 x free-VRAM default are implementation details of this revision, not portable tuning rules or process-memory caps. Backend-owned CUDA/cuDNN workspaces can raise the measured process peak above --max-vram.",
+    "The inspected double-buffer path is CUDA-only and creates its copy stream on device 0, with a source comment that multi-GPU would map the device index. Multi-GPU, Metal unified memory and the CPU backend were not inspected beyond the documented statements.",
+    "Cache behavior was read from the engine's capability negotiation and its extrapolate step only. Individual cache policies, device-store allocation failures and per-model contracts were not audited.",
+    "The #177 research note cites upstream issue 86 for the auto-fit quality failure. At the pinned repository issue 86 is a oneDNN build-script report and does not contain those numbers; the dir-CLIP values come from docs/performance-4090.md."
+  ],
+  "sources": [
+    {
+      "id": "memory-doc",
+      "url": "https://github.com/THU-MIG/edge-dit.cpp/blob/97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2/docs/optimization/memory-efficient-execution.md",
+      "type": "technical_document",
+      "commit": "97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2",
+      "accessed_at": "2026-12-30",
+      "content_sha256": "d3e43ff854ba5742e13184673b93a9ff825a79fc7383a3f3dd2c4a86e71ea2ea",
+      "locator": "Section 3, lines 149-180: automatic placement (--auto-allocate) and fully automatic budgeting (--auto-fit). Section 4, lines 198-228: graph VRAM control and its two caveats. Section 7, lines 295-308: the command-line flags."
+    },
+    {
+      "id": "runtime-planner",
+      "url": "https://github.com/THU-MIG/edge-dit.cpp/blob/97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2/src/core/runtime/model_runtime.cpp",
+      "type": "source_code",
+      "commit": "97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2",
+      "accessed_at": "2026-12-30",
+      "content_sha256": "22fa4adc4d78edd13a2ee1a7e5b0da9bce2fbae2444d6ad7204667046e37b980",
+      "locator": "init_flags lines 237-263 (auto-fit enables auto-allocate). init_backends lines 274-313 (auto-fit CUDA allocation budget) and 336-357 (0.85 x free VRAM default). resident_headroom_bytes lines 377-396. plan_component_offload lines 452-539. finalize_auto_segment_budget lines 541-564. replan_dit_quant_for_budget lines 566-672. effective_budget_bytes lines 674-689."
+    },
+    {
+      "id": "async-offload",
+      "url": "https://github.com/THU-MIG/edge-dit.cpp/blob/97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2/src/core/backend/ggml/ggml_extend.hpp",
+      "type": "source_code",
+      "commit": "97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2",
+      "accessed_at": "2026-12-30",
+      "content_sha256": "ceeb7d4aa459904b17e7733ec5d9b796cffa277481e8301d0a50e00b5a9ae168",
+      "locator": "Lines 2717-2742: the two-slot structure, the ED_ASYNC_OFFLOAD ladder and its default. Lines 5959-6130: prefetch, apply and restore of one slot. Lines 6625-6660: the engage condition and the device-0 copy stream. Lines 6821-6900: the per-segment loop and the end-of-run drain."
+    },
+    {
+      "id": "async-offload-cuda",
+      "url": "https://github.com/THU-MIG/edge-dit.cpp/blob/97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2/src/core/backend/ggml/cuda/ed_async_offload.cu",
+      "type": "source_code",
+      "commit": "97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2",
+      "accessed_at": "2026-12-30",
+      "content_sha256": "46b486fce0ddb964bf11ce02c13738923900af3ec12401e60e1f2c19a253ab26",
+      "locator": "Whole file: non-blocking copy stream, timing-disabled event, asynchronous host-to-device copy, host event synchronize and compute-stream wait."
+    },
+    {
+      "id": "perf-4090",
+      "url": "https://github.com/THU-MIG/edge-dit.cpp/blob/97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2/docs/performance-4090.md",
+      "type": "technical_document",
+      "commit": "97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2",
+      "accessed_at": "2026-12-30",
+      "content_sha256": "9bd854233471254aeceb6b983d2a7d49f6d7fc4cbfad1ac621a542d929b653d0",
+      "locator": "Lines 12-36: how to read the numbers, including the same-precision rule and the non-comparable offload tiers. Lines 250-274: the editing quality table and the auto-fit note. Lines 336-345: the reproducibility contract."
+    },
+    {
+      "id": "cache-engine",
+      "url": "https://github.com/THU-MIG/edge-dit.cpp/blob/97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2/src/core/optimization/cache/runtime/cache_engine.cpp",
+      "type": "source_code",
+      "commit": "97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2",
+      "accessed_at": "2026-12-30",
+      "content_sha256": "20f214ca4818ed81fe9e2f113baef2c9508563092c839d7bcbb697b7c20cab5b",
+      "locator": "Lines 479-484: an extrapolate step with an empty result runs the full forward to seed the ring. Lines 659-687: capability negotiation and the CFG-parallel refusal both warn, reset the policy and return false. Lines 776-780: a branch with no enabled policy runs the full forward."
+    },
+    {
+      "id": "cache-engine-hpp",
+      "url": "https://github.com/THU-MIG/edge-dit.cpp/blob/97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2/src/core/optimization/cache/runtime/cache_engine.hpp",
+      "type": "source_code",
+      "commit": "97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2",
+      "accessed_at": "2026-12-30",
+      "content_sha256": "a455b5bd39addf48b63f7eae7077871fd9b22888e3826a816cbd531fcb5a2562",
+      "locator": "Lines 82-86: an unsupported method fails explicitly, or drops to no-cache with a log, instead of the earlier silent full-compute fallback."
+    },
+    {
+      "id": "build",
+      "url": "https://github.com/THU-MIG/edge-dit.cpp/blob/97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2/CMakeLists.txt",
+      "type": "source_code",
+      "commit": "97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2",
+      "accessed_at": "2026-12-30",
+      "content_sha256": "87130152fe600937141adf69f506aeaa02439f5edb11cf54d5e188efcae7b4c3",
+      "locator": "Lines 266 and 407: ED_ENABLE_ASYNC_OFFLOAD is defined for the CUDA ggml target and for edgedit."
+    },
+    {
+      "id": "license",
+      "url": "https://github.com/THU-MIG/edge-dit.cpp/blob/97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2/LICENSE",
+      "type": "source",
+      "commit": "97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2",
+      "accessed_at": "2026-12-30",
+      "content_sha256": "9f068c20c7aef40ad4c15db1ab9ee7595a53d3b725e1bf93f3a34e58764ab8d8",
+      "locator": "Whole file: Apache License, Version 2.0."
+    }
+  ],
+  "claims": [
+    {
+      "id": "budget-placement-order",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "--auto-allocate fits components in priority order (diffusion transformer, text encoders, VAE) against min(--max-vram, live free VRAM). A component stays resident only when its post-quantization weight bytes plus a compute-headroom reserve fit the remaining budget; otherwise it is offloaded. After all components are decided, the leftover budget minus a staging slack becomes the graph VRAM budget for the offloaded ones, with a 1 GiB floor.",
+      "when": {},
+      "evidence_refs": ["runtime-planner", "memory-doc"],
+      "limitations": [
+        "The headroom is a measured DiT compute buffer plus 10 percent plus a fixed 1.5 GiB allowance when a target resolution is known, and a fixed constant otherwise. These are implementation details of this revision.",
+        "The budget bounds the planned residency and the graph segments. It does not cap process memory: backend-owned workspaces can exceed --max-vram.",
+        "On a CPU runtime backend the placement path returns the legacy global offload flag, so there is nothing to fit."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "plan_component_offload compares comp_bytes + headroom with the running tally in the order the caller passes, and finalize_auto_segment_budget sets max_graph_vram_bytes_ from the leftover with a 1 GiB floor.",
+        "revisit_when": [
+          "The component order, the headroom formula, the slack or the segment floor changes."
+        ]
+      }
+    },
+    {
+      "id": "segment-safety-guard",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "Two guards keep a resident decision from overshooting the budget. If the remaining budget cannot hold even a minimum component plus headroom, every component is offloaded. Once any component is offloaded, a later component that would otherwise fit is still offloaded when its residency would leave the offloaded segments less than headroom plus twice headroom. The source comment attributes a Kontext 8 GB overshoot to a text encoder that flipped to resident and squeezed the DiT segment budget to about 1 GB.",
+      "when": {},
+      "evidence_refs": ["runtime-planner"],
+      "limitations": [
+        "The guard makes the placement order-dependent: the same component can be resident or offloaded depending on what was decided before it.",
+        "The Kontext 8 GB overshoot is the source's own explanation in a comment; no measurement of it is in the cited files."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "plan_component_offload has the all-offload fallback and the any_component_offloaded_ guard that sets fits to false when the leftover segment budget would drop below the safe floor.",
+        "revisit_when": [
+          "The safe-segment floor, the all-offload fallback or the order dependence changes."
+        ]
+      }
+    },
+    {
+      "id": "auto-fit-quant-ladder",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "--auto-fit enables --auto-allocate and also owns quantization, ignoring --type. Text encoders are lowered to at most q8_0 and are never raised. The diffusion transformer is set to q8_0, kept there when it fits resident, otherwise lowered to q4_K, and when even q4_K does not fit the post-q8 state is restored so that the component is offloaded instead. With --auto-fit and --max-vram, the CUDA allocator receives max-vram minus a 1 GiB external-workspace reserve, and initialization fails when max-vram does not exceed that reserve.",
+      "when": {},
+      "evidence_refs": ["runtime-planner", "memory-doc"],
+      "limitations": [
+        "Fitting is decided on weight bytes plus the headroom estimate. It does not read the model's task, so the chosen precision can be one the task cannot use.",
+        "The 1 GiB reserve and the q8_0 to q4_K ladder are this revision's constants."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "replan_dit_quant_for_budget applies the q8_0 override to the text encoders, walks q8_0 then q4_K for the DiT, restores the q8 precision state when q4_K does not fit, and init_backends sets the CUDA allocation budget and fails below the reserve.",
+        "revisit_when": [
+          "The ladder, the reserve, or the rule that lower-precision tensors are never raised changes."
+        ]
+      }
+    },
+    {
+      "id": "graph-budget-needs-offload",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "The graph VRAM budget drives graph-cut segmentation only when parameters are offloaded on a GPU backend; a pure-GPU run is not segmented by setting a budget alone. When an offload flag is set without --max-vram, the runtime derives 0.85 x free VRAM so that segmentation still engages, because staging every weight at once would defeat the offload. The budget is not validated against the largest single operation.",
+      "when": {},
+      "evidence_refs": ["memory-doc", "runtime-planner"],
+      "limitations": [
+        "The derived default depends on live free VRAM at initialization, so it changes with what else is resident on the device.",
+        "A budget below the largest single operation cannot be honored; the source states the runtime cannot merge below the finest segmentation."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "Section 4 of the document states both caveats, and init_backends derives the 0.85 x free budget only when an offload flag is set on a non-CPU backend with no explicit --max-vram.",
+        "revisit_when": [
+          "The segmentation eligibility or the derived default changes."
+        ]
+      }
+    },
+    {
+      "id": "auto-fit-quality-failure",
+      "kind": "counterexample",
+      "use": "quality",
+      "description": "On Qwen-Image-Edit at 1024x1024 the auto-fit tier (f16 to q4_K, text encoder and VAE offloaded) measured dir-CLIP 0.031, against 0.133 for q4_K resident and 0.144 for q8_0 with auto-allocate. Qwen-Image-Edit-Lightning auto-fit measured 0.019, against 0.144 for bf16 full offload and 0.063 for q4_K resident, which the same note calls degraded. Upstream marks the auto-fit tier a memory and speed reference only, not usable quality, because the edit barely follows the prompt.",
+      "when": {
+        "hardware": "RTX 4090 24 GB",
+        "model": "Qwen-Image-Edit",
+        "workload": "1024x1024 image editing"
+      },
+      "evidence_refs": ["perf-4090"],
+      "limitations": [
+        "Author-reported on one RTX 4090 with batch 1, seed 0, one untimed warm-up and a three-prompt mean. No variance, no per-prompt detail in the cited table and no independent reproduction.",
+        "The table gives one editing task family. It does not establish which other models or tasks lose adherence under auto-fit.",
+        "The comparison is within one system. The auto-fit row also offloads the text encoder and VAE, so it differs from the resident rows in more than quantization.",
+        "The author's note summarizes the reference as about 0.13-0.14 for bf16 and q4_K resident. In the table the lightning q4_K resident row is 0.063."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "recheck_by": "2027-03-30T00:00:00Z",
+        "reason": "The editing quality table lists dir-CLIP 0.031 for qwen-image-edit auto-fit and 0.019 for qwen-image-edit-lightning auto-fit, and the note below it states the tier is not usable quality.",
+        "revisit_when": [
+          "Upstream revises the editing quality table or the auto-fit note.",
+          "An independent run measures edit adherence for an auto-fit tier."
+        ]
+      }
+    },
+    {
+      "id": "offload-tiers-not-comparable",
+      "kind": "upstream_reported",
+      "use": "observation",
+      "description": "The upstream benchmark page states that cross-system numbers are comparable only at equal weight precision, that the stable-diffusion.cpp quantized tiers fold on-the-fly conversion into the denoise and end-to-end times, and that offload or auto-fit rows are not comparable to resident tiers. At the 8-bit offloaded working point for Qwen-Image the three runtimes use different offload budgets, so the page presents them as per-runtime working points rather than a speed ratio.",
+      "when": {
+        "hardware": "RTX 4090 24 GB"
+      },
+      "evidence_refs": ["perf-4090"],
+      "limitations": [
+        "This is the author's reading rule for the author's own tables. It does not measure how much of a gap comes from the budget difference.",
+        "The page's end-to-end boundary excludes model load and output encoding, and differs from the load-inclusive H200 page."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "The reading rules, the sd.cpp conversion caveat and the Qwen-Image 8-bit offload note are stated on the page.",
+        "revisit_when": [
+          "The benchmark page changes its comparison rules or its measurement boundary."
+        ]
+      }
+    },
+    {
+      "id": "async-offload-default-off",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "Double-buffered weight prefetch is compiled in only under ED_ENABLE_ASYNC_OFFLOAD and is gated by the environment variable ED_ASYNC_OFFLOAD, read once per process and defaulting to 0 (off, single-slot path). Level 1 uses two slots with a full backend synchronize, level 2 adds a dedicated non-blocking copy stream and blocks the host on the copy event, and level 3 makes the compute stream wait on the event, which is the only level that overlaps the copy with compute. It engages only when the parameter backend differs from the runtime backend, the parameters are not on the runtime backend, and the plan has more than one segment.",
+      "when": {},
+      "evidence_refs": ["async-offload", "async-offload-cuda", "build"],
+      "limitations": [
+        "The copy stream is created on device index 0 with a source comment that multi-GPU would map the device index, so levels 2 and 3 are a single-GPU path at this revision.",
+        "The level is a process-wide environment setting, not a per-request or per-model option.",
+        "The source marks the feature as its own development phases; no benchmark of the levels is in the cited files."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "async_offload_level reads ED_ASYNC_OFFLOAD with a default of 0, the engage condition requires a multi-segment plan with parameters off the runtime backend, and apply waits with a full synchronize, a host event synchronize or a stream wait according to the level.",
+        "revisit_when": [
+          "The default level, the ladder semantics, the engage condition or the device selection changes."
+        ]
+      }
+    },
+    {
+      "id": "async-slot-invariants",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "The prefetch loop keeps three invariants. Each of the two slots reuses a persistent GPU buffer that grows to the largest segment it has staged, because a fresh allocation per segment was profiled as a stall (compute 277 ms to 8674 ms in the source comment). The CPU source pointer of every parameter is snapshotted before the loop, because the swap overwrites the parameter's own data pointer. The previous slot is restored only after the current segment's compute has been enqueued, and both slot buffers are freed once at the end of the run.",
+      "when": {},
+      "evidence_refs": ["async-offload"],
+      "limitations": [
+        "The 277 ms to 8674 ms figure is a source comment without a benchmark artifact in the cited files.",
+        "Keeping both slot buffers alive until the end of the run means peak device memory includes two staged segments plus the resident set."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "async_prefetch_slot reuses slot.buffer and fills async_cpu_src_ from the precomputed map, async_restore_slot keeps the buffer, and the loop restores the previous slot after execute_graph and frees both buffers after the last segment.",
+        "revisit_when": [
+          "Buffer reuse, the source snapshot or the deferred restore order changes."
+        ]
+      }
+    },
+    {
+      "id": "cache-explicit-disable",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "The cache engine negotiates capability before it compiles a program. An unsupported method logs a warning, resets the policy and returns false; with no enabled policy, a branch runs the full forward. Output-granularity caching under CFG-parallel is refused the same way, because per-rank skip decisions could diverge and corrupt the combine. A full forward on an extrapolate step happens when the inject hook is absent or returns an empty result, which the source describes as seeding the ring. The header calls this an explicit failure or a logged drop to no-cache, in place of an earlier silent full-compute fallback.",
+      "when": {},
+      "evidence_refs": ["cache-engine", "cache-engine-hpp"],
+      "limitations": [
+        "This corrects the research note's wording that the cache IR falls back to full compute when a read fails. The inspected paths disable explicitly or seed a ring; device-store allocation failures and per-policy read errors were not audited.",
+        "Whether a caller treats the false return as a disabled cache or as an error is the caller's decision; the cited files cover the engine only."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "init validates requirements and, on failure, warns, resets policy_ and contract_ and returns false; the CFG-parallel branch does the same; the extrapolate branch calls hooks.full() when y is empty.",
+        "revisit_when": [
+          "The negotiation order, the CFG-parallel refusal or the empty-result handling changes."
+        ]
+      }
+    }
+  ],
+  "downstream_impact": [
+    "audit-sd-cpp-residency owns the stable-diffusion.cpp residency procedure. This record adds only the edge-dit.cpp planner, prefetch ladder and auto-fit counterexample.",
+    "diffusers.cuda.diffusion.group_offload_transfer_overlap owns the Diffusers hook and prefetch contracts. The budget-to-placement order here is a different runtime's policy and is not a portable budget.",
+    "cache_dit.common.diffusion.residual_cache_calibration owns DBCache threshold calibration. This record does not restate cache quality bounds.",
+    "vLLM-Omni and vllm-ascend have their own diffusion memory and cache owners. Use this record for the planning order and the quality-gate lesson, not for thresholds."
+  ],
+  "recommendations": [
+    {
+      "id": "plan-is-not-quality",
+      "text": "Treat an automatic placement or quantization tier as a memory plan, not a result. Record the budget inputs (--max-vram, live free VRAM, fit width, height and frames), the per-component resident or offload decision and the chosen quantization from the runtime log, then check output quality on the exact model and task before reading any latency. A tier that fits and fails the task's quality gate is a failed candidate.",
+      "when": {},
+      "requires": [
+        {"ref": "package:edge_dit.cuda.diffusion.memory_budget_placement", "id": "budget-placement-order"},
+        {"ref": "package:edge_dit.cuda.diffusion.memory_budget_placement", "id": "auto-fit-quant-ladder"},
+        {"ref": "package:edge_dit.cuda.diffusion.memory_budget_placement", "id": "auto-fit-quality-failure"}
+      ],
+      "evidence_refs": ["memory-doc", "perf-4090"],
+      "limitations": [
+        "The upstream failure is one editing model family on one GPU. It motivates the check; it does not predict which tasks will fail."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "The planner decides residency and precision from bytes and headroom only, and the upstream editing table shows an auto-fit tier that fits but loses edit adherence.",
+        "revisit_when": [
+          "The planner starts using a task or quality input, or upstream reports usable quality for the auto-fit editing tier."
+        ]
+      }
+    },
+    {
+      "id": "compare-within-budget-class",
+      "text": "Compare an offload or auto-fit row only with rows of the same weight precision and the same budget class. Keep DiT sampling, text encode, VAE decode and end-to-end times separate, state whether model load and output encoding are inside the timed region, and name the offload budget of each row.",
+      "when": {},
+      "requires": [
+        {"ref": "package:edge_dit.cuda.diffusion.memory_budget_placement", "id": "offload-tiers-not-comparable"},
+        {"ref": "package:edge_dit.cuda.diffusion.memory_budget_placement", "id": "graph-budget-needs-offload"}
+      ],
+      "evidence_refs": ["perf-4090", "memory-doc"],
+      "limitations": [
+        "Follows the upstream reading rules for its own tables. It does not establish a method for comparing different budgets."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "The page marks offload and auto-fit rows as not comparable to resident tiers and reports three different offload budgets at the 8-bit offloaded working point.",
+        "revisit_when": [
+          "A budget-matched cross-runtime measurement becomes available."
+        ]
+      }
+    },
+    {
+      "id": "verify-prefetch-level",
+      "text": "Before attributing a speed change to double-buffered prefetch, read the effective ED_ASYNC_OFFLOAD level and confirm that the run was segmented with parameters on a different backend than the runtime. Level 0 is the single-slot path, levels 1 and 2 do not overlap compute with the copy, and only level 3 does. Do not enable level 2 or 3 on a multi-GPU run at this revision, because the copy stream is created on device 0.",
+      "when": {},
+      "requires": [
+        {"ref": "package:edge_dit.cuda.diffusion.memory_budget_placement", "id": "async-offload-default-off"},
+        {"ref": "package:edge_dit.cuda.diffusion.memory_budget_placement", "id": "async-slot-invariants"}
+      ],
+      "evidence_refs": ["async-offload", "async-offload-cuda"],
+      "limitations": [
+        "The levels are a development ladder in the source, and no benchmark of them is in the cited files."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "The level defaults to 0, the engage condition requires a multi-segment offloaded plan, and only level 3 uses a stream wait instead of a host or backend synchronize.",
+        "revisit_when": [
+          "The ladder becomes a documented option, gains a benchmark, or selects the device by index."
+        ]
+      }
+    },
+    {
+      "id": "expect-explicit-cache-disable",
+      "text": "When a diffusion cache method does not apply, expect a logged disable and a no-cache run rather than a silent full-compute fallback. Record the warning and the mode actually used. A full forward on an extrapolate step means the ring was not ready or the inject hook was absent; it is not evidence that a cache read failed.",
+      "when": {},
+      "requires": [
+        {"ref": "package:edge_dit.cuda.diffusion.memory_budget_placement", "id": "cache-explicit-disable"}
+      ],
+      "evidence_refs": ["cache-engine", "cache-engine-hpp"],
+      "limitations": [
+        "Read from the engine's negotiation and extrapolate paths only. A different cache engine or a later revision may behave differently."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-30T01:30:00Z",
+        "reason": "init warns, resets the policy and returns false on a failed negotiation or a CFG-parallel Output method, and the extrapolate branch runs the full forward only when the inject result is empty.",
+        "revisit_when": [
+          "The engine changes its negotiation result or adds a read-failure path."
+        ]
+      }
+    }
+  ],
+  "validation_plan": [
+    "Compare resident, manual offload, --auto-allocate and --auto-fit on one model, resolution and seed with the budget fixed. Record per-component placement, chosen quantization, peak device memory, host memory and completed outputs.",
+    "Check the task's quality gate before latency. For editing, measure edit adherence and source preservation (dir-CLIP, keep-SSIM, keep-LPIPS) against the resident reference.",
+    "Measure DiT sampling, text encode, VAE decode and end-to-end separately, with model load and output encoding outside the timed region. Repeat at least three times and report variance.",
+    "For prefetch, run ED_ASYNC_OFFLOAD 0, 1, 2 and 3 on the same single-GPU segmented configuration and record the copy and apply wait times from ED_ASYNC_OFFLOAD_DEBUG=1.",
+    "For cache methods, record the negotiated mode and any disable warning, and compare against cache disabled on the same prompts and seeds."
+  ]
+}
