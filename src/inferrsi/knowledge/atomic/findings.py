@@ -123,6 +123,24 @@ class InstalledFindings:
     def _read_args(ref: str, revision: str, *selection: str) -> list[str]:
         return ["read", ref, "--revision", revision, *selection]
 
+    def session_read_args(
+        self, document: Document, revision: str, query_tokens: list[str],
+    ) -> list[str]:
+        """Bind a scoped negative lead to its evidence, including the limits L0 omits."""
+        ref = document.qualified
+        indices = document.relevant_finding_indices(query_tokens)
+        if indices:
+            first = indices[0]
+            lead = document.findings[first]
+            if (lead.scope in ("local", "regime_bound")
+                    and lead.outcome in ("no_gain", "rejected", "inconclusive", "failure_signal")):
+                source = self._source(ref, revision)
+                if source is not None:
+                    return self._read_args(
+                        ref, revision, "--layer", "L1", "--finding", source.finding_locator(first)
+                    )
+        return self._read_args(ref, revision)
+
     def find_view(
         self,
         document: Document,
