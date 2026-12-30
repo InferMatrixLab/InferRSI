@@ -350,14 +350,15 @@ def require_version(plan):
     level = effective_level(plan)
     if level is None:
         return
+    version = plan[CONFIG]["rules_version"]
     if level == _screening.LEVEL and "precision_policy" in plan[CONFIG]:
         from ..evaluator import _s0_precision
 
         _s0_precision.validate_policy(plan[CONFIG]["precision_policy"])
-        expected = _s0_precision.rules_version()
+        supported = _s0_precision.supports_version(version)
     else:
-        expected = checker.rules_version()
-    if plan[CONFIG]["rules_version"] != expected:
+        supported = version == checker.rules_version()
+    if not supported:
         raise ValueError("Static check rules changed; use the frozen runtime to recover")
     if (level in ("l1", _screening.LEVEL)
             and plan[CONFIG].get("l1_rules_version") != l1_gate.rules_version()):

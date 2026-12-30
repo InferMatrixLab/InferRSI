@@ -188,11 +188,21 @@ def cold_device(settings):
 
 def validate_mindie(settings):
     """Check prepared evidence against the service deployment before any device use."""
+    from . import _mindie_sim
+
     policy = settings["mindie_screening"]
     conditions = settings["conditions"]
     config = conditions["effective_config"]
     try:
         identity = policy["identity"]
+        schema = identity.get("schema", 2)
+        if type(schema) is not int or schema not in (1, 2, _mindie_sim.SCHEMA):
+            raise ValueError("Invalid MindIE identity schema")
+        if schema == _mindie_sim.SCHEMA and not service_io.same_json(
+            identity.get("launch"),
+            _mindie_sim.launch_inputs(conditions, settings.get("box_adapter")),
+        ):
+            raise ValueError("Invalid MindIE launch inputs")
         dp = identity.get("dp", 1)
         expert = identity.get("expert_parallel", False)
         if (identity["conditions"] != conditions or not identity["version"]

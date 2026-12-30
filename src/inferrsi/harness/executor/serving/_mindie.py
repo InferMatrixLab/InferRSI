@@ -155,10 +155,21 @@ def _budget(group, policy, mode):
 
 def _prediction(root, plan, pending, policy, buckets, deadline):
     table = policy["table"]
+    current_schema = policy["identity"].get("schema") == _mindie_sim.SCHEMA
     result = {"status": "completed", "advice": "unknown", "buckets": buckets}
+    if current_schema:
+        missing = {
+            "R1_kernel": "kernel_implementation_unmodeled",
+            "R3_model_graph": "model_graph_unmodeled",
+            "R4_loader_infra": "loader_unmodeled",
+        }
+        if not policy.get("window"):
+            missing["R2_scheduler"] = "missing_scheduler_window"
+        result["gaps"] = [missing[b] for b in buckets if b in missing]
     if "R1_kernel" in buckets and policy.get("hotspot"):
-        result.update(step=table[0], hotspot=policy["hotspot"],
-                      reason="kernel_implementation_unmodeled")
+        result.update(hotspot=policy["hotspot"], reason="kernel_implementation_unmodeled")
+        if not current_schema:
+            result["step"] = table[0]
     elif "R2_scheduler" in buckets and (window := policy.get("window")):
         from .. import artifact_sandbox
 
@@ -185,6 +196,12 @@ def _prediction(root, plan, pending, policy, buckets, deadline):
         delta = current / baseline - 1
         result.update(window_ms=current, parent_ms=baseline, relative_change=delta,
                       advice=_advice(delta, policy["noise"]))
+        if result.get("gaps"):
+            result.update(window_advice=result["advice"], advice="unknown",
+                          reason="incomplete_coverage")
+    elif current_schema:
+        result["reason"] = (result["gaps"][0] if len(result["gaps"]) == 1
+                            else "incomplete_coverage")
     else:
         result.update(step=table[0], reason="no_comparable_change")
     return result
@@ -202,10 +219,11 @@ def predict(root, plan, pending, *, box=False):
 
     admission = _l1_timing.read_evidence(root, pending["attempt_id"], "admission", optional=True)
     if admission is not None:
-        begin(root, plan, pending, admission["l1_plan"]["matched_buckets"], box=box)
+        begin(root, plan, pending, admission["l1_plan"]["matched_buckets"], box=box,
+              task_checks=admission["l1_plan"].get("task_checks"))
 
 
-def begin(root, plan, pending, buckets, *, box=False, hot=False):
+def begin(root, plan, pending, buckets, *, box=False, hot=False, task_checks=None):
     """Reuse an existing observation when recovering the same attempt."""
     start = time.monotonic()
     path = _path(root, pending, "s1")
@@ -233,6 +251,7 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False):
             _, _, group = _series(root, plan, pending)
             prepared = group.get("prepared", {})
             policy = dict(policy, table=policy["table"] + prepared.get("table", []),
+                          gaps=policy.get("gaps", []) + prepared.get("gaps", []),
                           preparation_seconds=group.get("preparation_seconds",
                                                         policy["preparation_seconds"]))
             budget = _budget(group, policy, mode)
@@ -250,6 +269,15 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False):
         result = {"status": "inconclusive", "reason": "unavailable_input", "advice": "unknown"}
     with suppress(OSError):
         epoch = _epoch(plan, pending)
+        if policy["identity"].get("schema") == _mindie_sim.SCHEMA:
+            if result["status"] == "completed":
+                result["comparable"] = "relative_change" in result
+            if result.get("comparable"):
+                result["scope"] = "scheduler_window"
+            if policy.get("gaps"):
+                result["unmodeled_steps"] = policy["gaps"]
+            if task_checks:
+                result["required_task_checks"] = task_checks
         _write(root, pending, "s1", {
             "startup": mode, "snapshot_id": pending["pre_check"]["snapshot_id"],
             "stage_id": pending.get("stage_id"), "protocol_id": settings["protocol_id"],

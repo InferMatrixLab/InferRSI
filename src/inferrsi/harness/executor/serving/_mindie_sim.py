@@ -7,7 +7,11 @@ from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 
-from inferrsi.harness.executor.serving.hardware import launch_parallelism, strict_parallel_flag
+from inferrsi.harness.executor.serving.hardware import (
+    launch_options,
+    launch_parallelism,
+    strict_parallel_flag,
+)
 from inferrsi.harness.records.service_io import same_json
 
 _FLOATS = {"bf16", "fp16", "fp32"}
@@ -22,6 +26,22 @@ _PARALLEL_FIELDS = {
     "pipeline_parallel_size": ("pp", 1),
     "enable_expert_parallel": ("expert_parallel", False),
 }
+SCHEMA = 3
+_LAUNCH_ENV = {
+    "HCCL_BUFFSIZE", "HCCL_OP_EXPANSION_MODE", "HCCL_ALGO", "TASK_QUEUE_ENABLE",
+    "PYTORCH_NPU_ALLOC_CONF", "CANN_VERSION",
+}
+_JSON_FIELDS = {
+    "compilation_config": ("cudagraph_mode", "cudagraph_capture_sizes"),
+    "additional_config": ("enable_shared_expert_dp", "multistream_overlap_shared_expert"),
+    "speculative_config": ("method", "num_speculative_tokens"),
+    "engram_config": ("cpu_offload",),
+}
+_SERVICE_FIELDS = (
+    "max_model_len", "max_num_seqs", "max_num_batched_tokens", "block_size",
+    "enable_prefix_caching", "enable_chunked_prefill", "async_scheduling", "enforce_eager",
+)
+_LAUNCH_FIELDS = {*_SERVICE_FIELDS, "quantization", "kv_cache_dtype", *_JSON_FIELDS}
 
 
 def _dtype(value, default=None):
@@ -62,8 +82,8 @@ def parallelism(config, *, adapter=None):
     launches = []
     native = adapter.get("native_serve") if isinstance(adapter, dict) else None
     try:
-        if "serve_args" in profile:
-            launches.append(_launch(profile["serve_args"]))
+        if "serve_args" in profile or "serve_args" in config:
+            launches.append(_launch(profile.get("serve_args", config.get("serve_args"))))
         if native is not None:
             if not isinstance(native, dict) or "pd" in native:
                 return None
@@ -85,6 +105,83 @@ def parallelism(config, *, adapter=None):
     if result.pop("pp") != 1 or not same_json(devices, result["tp"] * result["dp"]):
         return None
     return result
+
+
+def _options(args, engine=None):
+    """Keep only launch settings understood by the CPU model."""
+    options = {k.replace("-", "_"): v for k, v in (engine or {}).items()}
+    rest = []
+    options.update(launch_options(args, remaining=rest))
+    argv = iter(rest)
+    dotted = {}
+    for arg in argv:
+        if not arg.startswith("--"):
+            continue
+        key, sep, raw = arg.partition("=")
+        key, _, field = key.removeprefix("--").replace("-", "_").partition(".")
+        if field and field in _JSON_FIELDS.get(key, ()):
+            value = raw if sep else next(argv, "")
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError:
+                pass  # vLLM also accepts unquoted method and graph names.
+            dotted.setdefault(key, {})[field] = value
+            options.setdefault(key, {})
+        elif not field and key == "max_model_len":
+            options[key] = int(raw if sep else next(argv, ""))
+        elif not field and key in _JSON_FIELDS:
+            options[key] = raw if sep else next(argv, "")
+    result = {}
+    for key in sorted(_LAUNCH_FIELDS & options.keys()):
+        value = options[key]
+        if key in _JSON_FIELDS:
+            if isinstance(value, str):
+                value = json.loads(value)
+            if not isinstance(value, dict):
+                raise ValueError(f"Invalid MindIE launch field {key}")
+            value = {k: value[k] for k in _JSON_FIELDS[key] if k in value}
+            value.update(dotted.get(key, {}))
+            if not value:
+                continue
+        result[key] = value
+    return result
+
+
+def launch_inputs(conditions, adapter=None):
+    """Bind the table to the reviewed launch, without copying arbitrary flags or secrets."""
+    if conditions["runtime"].casefold().replace("_", "-") != "vllm-ascend":
+        return {}
+    config = conditions["effective_config"]
+    profile = config.get("hardware_profile", {})
+    options = _options(profile.get("serve_args", config.get("serve_args", [])),
+                       config.get("engine_args"))
+    env = {**config.get("env", {}), **profile.get("env", {})}
+    native = adapter.get("native_serve") if isinstance(adapter, dict) else None
+    if native is not None:
+        from inferrsi.box.repos.vllm_ascend.config import VllmAscendConfig
+
+        box = VllmAscendConfig(native.get("model", conditions["model"]),
+                              engine_args=native.get("engine_args", {}))
+        active = _options(native.get("serve_args", []), box.effective_engine_args())
+        for key, value in options.items():
+            if not same_json(active.get(key), value):
+                raise ValueError(f"MindIE native launch mismatch: {key}")
+        options = active
+        for key, value in native.get("env", {}).items():
+            if key in _LAUNCH_ENV and env.setdefault(key, value) != value:
+                raise ValueError(f"MindIE native launch mismatch: {key}")
+    env = {k: v for k, v in env.items() if k in _LAUNCH_ENV}
+    if config.get("cann"):
+        env.setdefault("CANN_VERSION", config["cann"])
+        if env["CANN_VERSION"] != config["cann"]:
+            raise ValueError("MindIE launch mismatch: CANN_VERSION")
+    for key in _SERVICE_FIELDS:
+        if key in config and not same_json(options.setdefault(key, config[key]), config[key]):
+            raise ValueError(f"MindIE launch mismatch: {key}")
+    if engram := options.pop("engram_config", None):
+        if engram["cpu_offload"] is not config.get("engram_cpu_offload"):
+            raise ValueError("MindIE launch mismatch: engram_cpu_offload")
+    return {"options": options, "env": env}
 
 
 def _deployment(conditions, identity, *, adapter=None):
@@ -122,7 +219,45 @@ def _deployment(conditions, identity, *, adapter=None):
 
 
 def compatible(conditions, identity, *, adapter=None):
-    return _deployment(conditions, identity, adapter=adapter) is not None
+    if _deployment(conditions, identity, adapter=adapter) is None:
+        return False
+    if identity.get("schema", 2) in (1, 2):
+        return True
+    try:
+        return (identity.get("schema") == SCHEMA
+                and same_json(identity["launch"], launch_inputs(conditions, adapter)))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
+
+
+def _launch_spec(sim, identity, hardware, options):
+    launch = identity["launch"]
+    args = ["vllm", "serve", identity["model"], f"--tensor-parallel-size={identity['tp']}",
+            f"--data-parallel-size={identity['dp']}", "--pipeline-parallel-size=1"]
+    if identity["expert_parallel"]:
+        args.append("--enable-expert-parallel")
+    for key, value in launch["options"].items():
+        if key == "quantization" and value == "ascend":
+            continue
+        if key == "enforce_eager" and value is False:
+            continue
+        if key == "kv_cache_dtype" and value == "auto":
+            continue
+        flag = key.replace("_", "-")
+        if isinstance(value, bool):
+            args.append("--" + ("" if value else "no-") + flag)
+        else:
+            raw = json.dumps(value) if isinstance(value, dict) else str(value)
+            args.append(f"--{flag}={raw}")
+    spec, receipt = sim.from_launch(args, hardware=hardware, env=launch["env"],
+                                    admission_tier="structural_probe")
+    if receipt.unconsumed_flags:
+        raise ValueError("Unmodeled MindIE launch field: " + receipt.unconsumed_flags[0].flag)
+    for key, value in options.items():
+        actual = getattr(spec.opt, key)
+        if actual is not sim.UNSET and actual != value:
+            raise ValueError(f"MindIE launch mismatch: {key}")
+    return replace(spec, opt=replace(spec.opt, **options))
 
 
 def resolve(sim, identity):
@@ -139,12 +274,15 @@ def resolve(sim, identity):
     options = dict(quant=method, kv_cache_dtype=kv)
     if "engram_cpu_offload" in config:
         options["engram_cpu_offload"] = config["engram_cpu_offload"]
-    spec = sim.SimulationSpec(
-        model=identity["model"], admission_tier="structural_probe", env=env,
-        hardware=sim.HardwareTarget(sku=identity["sku"], num_devices=devices),
-        parallel=sim.ParallelSpec(tp=tp, dp=dp, ep=ep, pp=1),
-        opt=sim.OptimizationSpec(**options),
-    )
+    hardware = sim.HardwareTarget(sku=identity["sku"], num_devices=devices)
+    if identity.get("schema") == SCHEMA and identity.get("launch"):
+        spec = _launch_spec(sim, identity, hardware, options)
+    else:
+        spec = sim.SimulationSpec(
+            model=identity["model"], admission_tier="structural_probe", env=env,
+            hardware=hardware, parallel=sim.ParallelSpec(tp=tp, dp=dp, ep=ep, pp=1),
+            opt=sim.OptimizationSpec(**options),
+        )
     scenario = sim.resolve_scenario(spec)
     quant = scenario.quant
     weight = _A8_WEIGHTS.get(method, dtype)
@@ -172,6 +310,22 @@ def predict(case):
     from mindie_agent import sim
 
     scenario = resolve(sim, identity)
+    if identity.get("schema") == SCHEMA and identity.get("launch"):
+        spec = scenario.spec
+        fields = {
+            "workload": ("max_model_len", "max_num_seqs", "max_num_batched_tokens", "prefix_cache",
+                         "block_size", "chunked_prefill", "async_scheduling"),
+            "parallel": ("tp", "dp", "pp", "ep", "shared_expert_dp"),
+            "opt": ("graph_capture", "multistream_shared_expert", "engram_cpu_offload",
+                    "quant", "kv_cache_dtype"),
+            "speculation": ("method", "proposal_tokens"),
+            "env": ("cann_version", "hccl_op_expansion_mode", "hccl_buffsize_mib",
+                    "task_queue_level"),
+        }
+        case["resolved_launch"] = {
+            f"{group}.{key}": value for group, keys in fields.items() for key in keys
+            if (value := getattr(getattr(spec, group), key, sim.UNSET)) is not sim.UNSET
+        }
     for shape in case["steps"]:
         lengths = tuple(shape["lengths"])
         prefix = shape.get("prefix", 0)
@@ -193,7 +347,18 @@ def predict(case):
             expected = tuple((rank, request.request_views[rank::dp]) for rank in range(dp))
             if resolved.requests_by_replica != expected:
                 raise ValueError("MindIE changed the global batch placement")
-        step = sim.predict(resolved)
+        try:
+            step = sim.predict(resolved)
+        except sim.ModelingError as error:
+            # A missing ABI for one shape must not discard other supported phases.
+            reason, _, op = str(error).partition(":")
+            if (identity.get("schema") != SCHEMA or reason != "vector_native_abi_unavailable"):
+                raise
+            case.setdefault("gaps", []).append({
+                "phase": shape["phase"], "lengths": list(lengths), "prefix": prefix,
+                "reason": reason, "operator": op.partition(":")[0],
+            })
+            continue
         yield {"phase": shape["phase"], "lengths": list(lengths), "prefix": prefix,
                "ms": step.span_ms, "bottleneck": step.dominant_bottleneck,
                "calibration": step.calibration.status}
@@ -202,6 +367,13 @@ def predict(case):
 if __name__ == "__main__":
     started = time.process_time()
     job, output = map(Path, sys.argv[1:])
-    rows = list(predict(json.loads(job.read_bytes())))
-    output.write_text(json.dumps({"table": rows, "cpu_seconds": time.process_time() - started},
-                                 allow_nan=False), encoding="utf-8")
+    case = json.loads(job.read_bytes())
+    rows = list(predict(case))
+    result = {"table": rows, "cpu_seconds": time.process_time() - started}
+    if "resolved_launch" in case:
+        result["resolved_launch"] = case["resolved_launch"]
+    if "gaps" in case:
+        result["gaps"] = case["gaps"]
+        if not rows:
+            result["unavailable"] = "unsupported_steps"
+    output.write_text(json.dumps(result, allow_nan=False), encoding="utf-8")

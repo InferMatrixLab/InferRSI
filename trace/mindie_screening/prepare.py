@@ -31,7 +31,9 @@ def predict(case):
                                    else "simulation_unavailable")
             return []
         result = json.loads(Path(run["result_path"]).read_bytes())
-        case["cpu_seconds"] = result["cpu_seconds"]
+        for name in ("cpu_seconds", "unavailable", "gaps", "resolved_launch"):
+            if name in result:
+                case[name] = result[name]
         return result["table"]
 
 
@@ -81,7 +83,9 @@ def prepare(settings, case, *, report=None, cached=None):
     if (not target["sku"].startswith("Ascend") or not case["steps"]
             or type(case["reuse"]) is not int or case["reuse"] < 1):
         raise ValueError("Expected an Ascend target, at least one step and positive reuse")
-    identity = dict(target, schema=2, conditions=conditions, protocol_id=settings["protocol_id"],
+    identity = dict(target, schema=_mindie_sim.SCHEMA, conditions=conditions,
+                    launch=_mindie_sim.launch_inputs(conditions, settings.get("box_adapter")),
+                    protocol_id=settings["protocol_id"],
                     version=version("mindie-agent"), inferrsi_version=version("inferrsi"))
     shapes = {_key(shape): shape for shape in case["steps"]}
     rows = {}
@@ -92,6 +96,8 @@ def prepare(settings, case, *, report=None, cached=None):
     missing = [s for key, s in shapes.items() if key not in rows]
     estimate = case.get("estimate_seconds", 0)
     prepared = dict(identity=identity, reuse=case["reuse"], history=history, noise=case["noise"])
+    if rows and "resolved_launch" in cached:
+        prepared["resolved_launch"] = cached["resolved_launch"]
     job = dict(identity=identity, steps=missing)
     if missing and not times:
         prepared["deferred"] = dict(python=sys.executable, steps=missing,
@@ -104,8 +110,9 @@ def prepare(settings, case, *, report=None, cached=None):
                 job["steps"] = missing[:int(limit / estimate)]
             for row in predict(job):
                 rows[_key(row)] = row
-            if "unavailable" in job:
-                prepared["unavailable"] = job["unavailable"]
+            for name in ("unavailable", "gaps", "resolved_launch"):
+                if name in job:
+                    prepared[name] = job[name]
     prepared["table"] = [rows[k] for k in shapes if k in rows]
     if not prepared["table"] and "deferred" not in prepared and "unavailable" not in prepared:
         raise ValueError("No prepared step fits the budget. Reuse a compatible table.")

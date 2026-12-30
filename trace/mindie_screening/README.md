@@ -83,6 +83,10 @@ separate argument, so S1 rejects scalar or list values that introduce parallel
 flags, even if a later argument reverses them. In `serve_args`, use full
 option names or the explicit short forms `-tp`, `-dp`, `-pp` and `-ep`.
 S1 cannot verify abbreviated parallel flags or settings loaded via `--config`.
+Use `--additional-config.tag=demo` for a dotted option before a parallel
+switch. With a separate value, vLLM can consume the switch as data. An
+ambiguous pair prevents preparation and cache reuse. Frozen rounds skip
+prediction with `deployment_changed` when the launch cannot be verified.
 A native round checks the frozen adapter or registered profile again. An ambiguous
 launch or a mismatch in TP, DP, PP or EP skips S1 with `deployment_changed`.
 
@@ -102,6 +106,18 @@ and charges that time once, even when a replica has no work. This assumes
 round-robin placement within each batch.
 
 ### Precision and preparation
+
+New preparations use identity schema 3. For vLLM-Ascend, the CPU worker
+parses the reviewed launch with MindIE's `from_launch`. It uses model and
+batch limits, prefix caching, graph mode, speculative method and proposal
+count, shared expert DP and overlap, HCCL settings, task queue and allocator
+configuration. JSON and dotted options map to the same supported fields.
+Native Box settings must agree with the declared profile.
+The task still supplies the quantization recipe, KV dtype, CANN version
+and Engram CPU offload. The launch selector `ascend` alone does not specify
+the weight recipe. The worker never runs a launch script. Existing frozen
+identities retain their original table semantics. Prepare a fresh table
+when changing the schema or deployment.
 
 For a W4A8 deployment with BF16 residuals, set `conditions.precision` to
 `bf16` and `conditions.effective_config.quantization` to `w4a8`. Include
@@ -161,8 +177,14 @@ per-layer quantization or accuracy of a mixed-precision checkpoint.
   advances by arrival times and matching prefill or decode costs. Missing
   shapes, isolation, decisions or comparable parents give no direction. This
   adapter cannot import a full vLLM runtime.
-* For a kernel, omit `window` and put the representative step first. A rewrite
-  with unchanged shape has unknown benefit in S1.
+* For a kernel, omit `window`. A rewrite with unchanged shape has unknown
+  benefit in S1. New receipts list coverage gaps for unmodeled changes.
+  The first row remains a reference cost and is never a candidate estimate.
+  A scheduler delta applies only to the replayed window. Required task checks
+  remain separate. If a step lacks a native vector ABI in the SDK, the
+  worker records the affected shape and operator and retains other valid
+  rows. A missing decode cost cannot establish TPOT. The accounting report
+  distinguishes a completed observation from a comparable prediction.
 
 ## Optional short measurement
 
