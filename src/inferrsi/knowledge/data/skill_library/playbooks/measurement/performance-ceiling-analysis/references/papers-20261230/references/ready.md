@@ -1,6 +1,6 @@
 # ReaDy — paper facts and proposed uses
 
-Source: [arXiv 2610.20503v2](https://arxiv.org/abs/2610.20503v2), CC BY 4.0. Readset and digests: [READSET.md](../READSET.md). **F** marks a fact stated by the paper; **P** marks a proposed use of that fact. Every number is author-reported for one NVIDIA B200 with Qwen3.8-27B at concurrency 1 and temperature 0; nothing was run.
+Source: [arXiv 2610.20503v2](https://arxiv.org/abs/2610.20503v2), CC BY 4.0. Readset and digests: [READSET.md](../READSET.md). **F** marks a fact stated by the paper; **P** marks a proposed use of that fact. Every inference number is author-reported for one NVIDIA B200 with Qwen3.8-27B at concurrency 1 and temperature 0. Training used four GPUs, and the operator latencies are a separate microbenchmark; nothing was run.
 
 ## Setup (F)
 
@@ -59,7 +59,7 @@ Against the no-state fine-tuned control, ReaDy gains 5.68% throughput and 5.97% 
 ## Proposed uses (P)
 
 - **Attribute the gain to the right comparison.** Quote 5.68% throughput and 5.97% acceptance length against the no-state fine-tuned control as the state-access part, and 7.97% and 8.50% against pretrained DSpark as the combined adaptation plus state access. A comparison with a public checkpoint and no matched fine-tuned control measures the recipe, not the reader.
-- **Budget the reader, not only the acceptance.** Every ablation that adds reader work lowers throughput, and acceptance does not rise with it: higher rank gives a small acceptance increase here (4.5285 to 4.5404), extra injection layers change acceptance negligibly (4.5285, 4.5288 and 4.5284), and a third state source layer lowers both acceptance (4.5285 to 4.4614) and throughput. Measure the acceptance and the cost of each added read instead of assuming that more reader capacity helps.
+- **Budget the reader, not only the acceptance.** Relative to the selected default (rank 8, source layers 30 and 62, one injection in draft layer 4), every ablation that adds reader work lowers throughput. Higher rank gives a small acceptance increase here (4.5285 to 4.5404), while the throughput gain over DSpark falls from 7.97% to 7.82%, 7.77% and 7.81% for ranks 16, 32 and 128, which is not a monotonic sequence. Extra injection layers change acceptance negligibly (4.5285, 4.5288 and 4.5284). A third state source layer lowers both acceptance (4.5285 to 4.4614) and throughput (302.78 to 297.86 tokens/s). Neither metric is monotonic in reader capacity: adding layer 30 to layer 62 raises both. Measure the acceptance and the cost of each added read instead of assuming that more reader capacity helps.
 - **Choose source layers by measurement.** Layer 62 alone supplies most of the acceptance gain; an early layer adds little, and adding it to layers 30 and 62 lowers both metrics. Do not assume that more state sources are better.
 - **Keep the fixed-size argument separate from the cost argument.** A state whose size does not grow with the prefix still costs gather and preparation work per proposal; measure both before claiming an I/O advantage over token-wise KV access.
 - **Transfer needs a local run.** All results are for one target model, one GPU, concurrency 1 and greedy decoding. Treat any other model, hardware, batch size or sampling setting as unmeasured.

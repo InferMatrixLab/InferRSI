@@ -15,7 +15,7 @@ SHA-256 of the downloaded versioned files:
 - PDF (4,669,068 bytes): `bfb2dfddd4d1c4cfe3854aa080cbab61526ff9c780eeca62c79b971a501adc52`
 - HTML (272,041 bytes): `b6aabb4f8d307c96569eeab680d938339c06658f75d2cb04135f2811eb544338`
 
-The PDF was read through text extraction (`pdftotext -layout`, 12 pages); it was not rendered. Dynamic arXiv page chrome may change without changing the versioned paper. Pin the version and these digests, not a claim that web rendering is immutable.
+The PDF was read through text extraction (`pdftotext -layout`, 13 pages); it was not rendered. Dynamic arXiv page chrome may change without changing the versioned paper. Pin the version and these digests, not a claim that web rendering is immutable.
 
 ## Prior-readset check
 
