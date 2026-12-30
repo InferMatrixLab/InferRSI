@@ -1,5 +1,7 @@
 """Freeze device coverage at session creation and match it to the S0 route."""
 
+from ._diagnostics import validate_rel_candidate_path
+
 VERSION = "s2-capability-v1"
 WORKLOADS = {"R1_kernel": "L1_A", "R3_model_graph": "L1_B"}
 _UNKNOWN = "applicability_unknown"
@@ -10,16 +12,13 @@ def _unsupported(config):
     if not isinstance(config, dict):
         return _UNKNOWN
     model = config.get("model_type", "qwen2")
-    if model != "qwen2":
-        return "unsupported_model" if isinstance(model, str) and model else _UNKNOWN
+    if not isinstance(model, str) or not model.strip():
+        return _UNKNOWN
     quant = config.get("quantization")
     quant_config = config.get("quantization_config")
     if ((quant is not None and (not isinstance(quant, str) or not quant.strip()))
             or (quant_config is not None and not isinstance(quant_config, dict))):
         return _UNKNOWN
-    if (quant_config or (quant and quant.casefold() != "none")
-            or str(config.get("precision", "")).lower().startswith(("w4a8", "w8a8"))):
-        return "unsupported_quantization"
     parallel = config.get("parallelism", {})
     if not isinstance(parallel, dict):
         return _UNKNOWN
@@ -30,6 +29,11 @@ def _unsupported(config):
     if (any(type(size) is not int or size < 1 for size in sizes)
             or any(type(flag) is not bool for flag in experts)):
         return _UNKNOWN
+    if model != "qwen2":
+        return "unsupported_model"
+    if (quant_config or (quant and quant.casefold() != "none")
+            or str(config.get("precision", "")).lower().startswith(("w4a8", "w8a8"))):
+        return "unsupported_quantization"
     if "prefill" in config or "decode" in config or max(sizes) > 1 or any(experts):
         return "unsupported_topology"
 
@@ -38,11 +42,15 @@ def _deployment(settings, adapter):
     if not isinstance(adapter, dict):
         return _UNKNOWN
     model = adapter.get("model")
-    if isinstance(model, str) and model and model != "qwen2":
-        return "unsupported_model"
-    if (model != "qwen2" or adapter.get("schema_version") != 1
+    native = adapter.get("cxx17_syntax_entry")
+    entries = adapter.get("entries", {} if native else None)
+    if (type(adapter.get("schema_version")) is not int or adapter["schema_version"] != 1
+            or not isinstance(model, str) or not model.strip()
             or type(adapter.get("graph_required")) is not bool
-            or not isinstance(adapter.get("entries", {}), dict)):
+            or type(adapter.get("cross_layer_fusion", False)) is not bool
+            or (native is not None and not validate_rel_candidate_path(native))
+            or not isinstance(entries, dict)
+            or not all(validate_rel_candidate_path(path) for path in entries.values())):
         return _UNKNOWN
     conditions = settings.get("conditions", {})
     if not isinstance(conditions, dict):
@@ -51,17 +59,21 @@ def _deployment(settings, adapter):
     if not isinstance(config, dict):
         return _UNKNOWN
     topology = conditions.get("topology", {})
-    native = (settings.get("box_adapter") or {}).get("native_serve") or {}
-    for source in (adapter, adapter.get("config", {}), conditions, config,
-                   config.get("hardware_profile", {}),
-                   {} if isinstance(topology, str) else topology,
-                   native.get("engine_args", {})):
-        if reason := _unsupported(source):
-            return reason
-    model = conditions.get("model")
-    if (isinstance(model, str) and model and "model_type" not in config
-            and not model.rsplit("/", 1)[-1].casefold().startswith("qwen2")):
+    box = (settings.get("box_adapter") or {}).get("native_serve") or {}
+    sources = (adapter, adapter.get("config", {}), conditions, config,
+               config.get("hardware_profile", {}), {} if isinstance(topology, str) else topology,
+               box.get("engine_args", {}))
+    # A malformed source takes precedence over any apparent capability gap.
+    reasons = [_unsupported(source) for source in sources]
+    if _UNKNOWN in reasons:
+        return _UNKNOWN
+    name = conditions.get("model")
+    if name is not None and (not isinstance(name, str) or not name.strip()):
+        return _UNKNOWN
+    if model != "qwen2" or (name and "model_type" not in config
+                            and not name.rsplit("/", 1)[-1].casefold().startswith("qwen2")):
         return "unsupported_model"
+    return next((reason for reason in reasons if reason), None)
 
 
 def freeze(settings=None, adapter=None, probes=()):

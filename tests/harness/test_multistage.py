@@ -290,13 +290,20 @@ def test_service_mixed_checks_require_bound_quality_receipt(tmp_path, capsys, co
         assert not list(multistage_candidates(root, index))
 
 
-@pytest.mark.parametrize("deployment, reason", [
-    ({"tensor_parallel_size": 2}, "unsupported_topology"),
-    ({"quantization": "w4a8"}, "unsupported_quantization"),
-    ({"model_type": "qwen3"}, "unsupported_model"),
-    ({}, None),
+@pytest.mark.parametrize("deployment, metadata, reason", [
+    ({"tensor_parallel_size": 2}, {}, "unsupported_topology"),
+    ({"quantization": "w4a8"}, {}, "unsupported_quantization"),
+    ({"model_type": "qwen3"}, {}, "unsupported_model"),
+    ({}, {"model": "qwen3"}, "unsupported_model"),
+    ({}, {"model": "qwen3", "schema_version": 99}, "applicability_unknown"),
+    ({}, {"model": "qwen3", "graph_required": None}, "applicability_unknown"),
+    ({}, {"model": "qwen3", "entries": None}, "applicability_unknown"),
+    ({"tensor_parallel_size": 0}, {"model": "qwen3"}, "applicability_unknown"),
+    ({}, {}, None),
 ])
-def test_s2_requests_device_only_for_matching_deployment(tmp_path, capsys, deployment, reason):
+def test_s2_requests_device_only_for_matching_deployment(
+    tmp_path, capsys, deployment, metadata, reason,
+):
     from tests.fixtures.service_reuse import begin, call
     from tests.harness.test_screening_replay import _make_manifest, _make_service_campaign
 
@@ -306,10 +313,11 @@ def test_s2_requests_device_only_for_matching_deployment(tmp_path, capsys, deplo
     config["conditions"]["effective_config"].update(deployment)
     campaign["config"].write_text(json.dumps(config))
     manifest = _make_manifest(tmp_path)
-    manifest.with_name("inputs.json").write_text(json.dumps({
-        "model": "qwen2", "schema_version": 1, "graph_required": False,
-        "entries": {"L1_B": "models/layer.py"},
-    }))
+    adapter = {"model": "qwen2", "schema_version": 1, "graph_required": False,
+               "entries": {"L1_B": "models/layer.py"}, **metadata}
+    manifest.with_name("inputs.json").write_text(json.dumps(
+        {key: value for key, value in adapter.items() if value is not None}
+    ))
     marker = tmp_path / "scheduled"
     spec = json.loads(manifest.read_bytes())
     spec["scheduler_prefix"] = [
@@ -322,14 +330,17 @@ def test_s2_requests_device_only_for_matching_deployment(tmp_path, capsys, deplo
     (campaign["repo"] / "models/layer.py").write_text(
         "CONFIG = {'version': 'candidate', 'a': 60, 'b': 60, 'quality': 1}\n"
     )
+    eligible = reason not in (None, "applicability_unknown")
     result = call(campaign, "round", "--candidate", campaign["repo"], "--hypothesis",
-                  "Verify the registered device scope", expected=0 if reason else 2)
+                  "Verify the registered device scope", expected=0 if eligible else 2)
     attempt = result["latest_observation"]
     assert marker.exists() is (reason is None)
     root = campaign["root"]
-    assert bool(list(multistage_candidates(root, collect_settlement(root)))) is bool(reason)
-    assert attempt["assessment"]["verdict"] == ("PASS" if reason else "INCONCLUSIVE")
-    assert attempt["selected"] is bool(reason)
+    assert bool(list(multistage_candidates(root, collect_settlement(root)))) is eligible
+    assert attempt["assessment"]["verdict"] == ("PASS" if eligible else "INCONCLUSIVE")
+    assert attempt["selected"] is eligible
+    if not eligible:
+        assert attempt["execution"]["assessment"]["verdict"] == "PASS"
     checked = replay(campaign["root"], attempt["path"])
     assert checked["status"] == "verified"
     assert checked["device_checks"][1] == {
@@ -463,8 +474,9 @@ def test_unsupported_bundle_never_requests_a_device(tmp_path, bundle, reason):
         manifest.write_text(json.dumps(spec))
     elif bundle == "malformed":
         adapter = {}
-    if bundle != "model":
-        manifest.with_name("inputs.json").write_text(json.dumps(adapter))
+    elif bundle == "model":
+        adapter["model"] = "qwen3"
+    manifest.with_name("inputs.json").write_text(json.dumps(adapter))
     c.start(multistage=True, l1_probe_manifest=manifest)
     c.run(manager.BaselineSession)
     c.diagnose()
