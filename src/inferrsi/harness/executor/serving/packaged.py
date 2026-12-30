@@ -53,7 +53,7 @@ def recover_attempt(root, attempt, policy):
 
 def verify_transactions(root, directory, receipt):
     """Bind every retained dispatch and settlement, including a rejected hot route."""
-    from ...records.box_transactions import AttemptTransactions
+    from ...records.box_transactions import AttemptTransactions, response_digest
 
     attempt = directory.relative_to(root).as_posix()
     ledger = AttemptTransactions(root, attempt, receipt["attempt_id"])
@@ -65,6 +65,11 @@ def verify_transactions(root, directory, receipt):
         if route["cleanup_verified"] is not True:
             raise ValueError("Unverified Box route")
         ledger.verify(route["transactions"])
+    files = {Path(ref["path"]).relative_to(attempt).as_posix(): ref["sha256"] for ref in refs}
+    if receipt["mode"] in ("hot_patch", "warm_restart", "cold_restart"):
+        if not routes:
+            raise ValueError("Missing Box serving route")
+        files.update(ledger.verify_witness(routes[-1]["workers"], routes[-1]["evidence"]))
     if receipt["mode"] == "hot_patch":
         evidence = routes[-1]["evidence"]
         settlements = {
@@ -74,7 +79,7 @@ def verify_transactions(root, directory, receipt):
         seen = set()
         for stage, operation in (
             ("install", "install"), ("evaluation_reset", "reset_state"),
-            ("uninstall", "uninstall"), ("idle_reset", "reset_state"),
+            ("check", "check"), ("uninstall", "uninstall"), ("idle_reset", "reset_state"),
         ):
             event = evidence[stage]
             key = event["transaction_id"], event["operation_id"]
@@ -82,10 +87,18 @@ def verify_transactions(root, directory, receipt):
                 raise ValueError("Missing or reused Box transaction")
             seen.add(key)
             result = json.loads((root / settlements[key]).read_bytes())
-            if (result["operation"] != operation or result["phase"] != "committed"
+            phase = "observed" if operation == "check" else "committed"
+            if (result["operation"] != operation or result["phase"] != phase
                     or result["code"] != "ok" or result["phase"] != event["phase"]):
                 raise ValueError("Uncommitted Box operation")
-    return {Path(ref["path"]).relative_to(attempt).as_posix(): ref["sha256"] for ref in refs}
+            view = dict(event)
+            full_hash = view.pop("response_sha256", None)
+            if (not full_hash or full_hash != result.get("response_sha256")
+                    or response_digest(view) != result.get("evidence_sha256")):
+                raise ValueError("Box evidence differs from the settled worker response")
+        if seen != settlements.keys():
+            raise ValueError("Unexpected Box transaction on a hot route")
+    return files
 
 
 def prepare_entry(entry, arguments, launch_directory, context):

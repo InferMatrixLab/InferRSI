@@ -33,7 +33,6 @@ from inferrsi.box.protocol import (
     Identity,
     decode,
     encode,
-    public_failure_diagnostics,
     runtime_manifest_digest,
     source_hash,
 )
@@ -44,7 +43,7 @@ from ... import evaluator
 from ...evaluator import _s4_isolated, s4
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
-from ...records.box_transactions import AttemptTransactions
+from ...records.box_transactions import AttemptTransactions, receipt_evidence, response_digest
 from .._private import command_prefix
 from ..candidates import members, private_git_environment
 from ..device_lease import DeviceLease, LeaseError
@@ -1429,23 +1428,11 @@ class ManagedBoxSearch:
             )
 
     def _receipt(self, evidence, key, receipt):
-        evidence[key] = {
-            k: receipt[k] for k in ("operation_id", "transaction_id", "identity", "code", "phase")
-        }
+        evidence[key] = receipt_evidence(receipt, formal=self.formal)
+        if (isinstance(self.profile, PackagedGraphAdapter) and receipt["code"] == "ok"
+                and receipt["operation"] != "source"):
+            evidence[key]["response_sha256"] = response_digest(receipt)
         details = receipt["details"]
-        failure = details.get("failure_diagnostics")
-        excluded = {"source", "output", "failure_diagnostics"}
-        if self.formal:
-            excluded.update(("token_ids_sha256", "text_sha256"))
-        if failure is not None:
-            excluded.update(("reason", "commit_errors"))
-        evidence[key]["details"] = {
-            k: v for k, v in details.items() if k not in excluded
-        }
-        if failure is not None:
-            evidence[key]["details"]["failure_diagnostics"] = public_failure_diagnostics(
-                failure, receipt["phase"],
-            )
         if receipt["code"] != "ok" or self.box.isolated:
             raise BoxSearchError(f"Box {key} did not settle (code {receipt['code']})")
         return details
@@ -2454,7 +2441,9 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             )
         self.require_owner()
         self.box.transaction_recorder = (
-            AttemptTransactions(*attempt, pending["attempt_id"]) if attempt is not None else None
+            AttemptTransactions(*attempt, pending["attempt_id"],
+                                record_checks=isinstance(self.profile, PackagedGraphAdapter))
+            if attempt is not None else None
         )
         self._assert_admission_open()
         if launch and launch.get("cold"):
@@ -2465,6 +2454,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 drain_window_verification={"verified": False, "stages": []},
             )
             self._current_evidence = evidence
+            if isinstance(self.profile, PackagedGraphAdapter):
+                self.box.transaction_recorder.retain_witness(self._lab.startup["workers"], evidence)
             return self.process, self.owner
         if self._witness_instrumentation_disabled:
             self._set_witness_instrumentation(True)
@@ -2481,6 +2472,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         self._stage_identity = self.box.identity
         if isinstance(self.profile, RuntimeBoxRoundAdapter):
             evidence["measurement_instrumentation"] = self._set_witness_instrumentation(False)
+        if isinstance(self.profile, PackagedGraphAdapter):
+            self.box.transaction_recorder.retain_witness(self._lab.startup["workers"], evidence)
         evidence["drain_window_verification"] = {
             "mode": "native_vllm_pause",
             "control_plane": "native_http",

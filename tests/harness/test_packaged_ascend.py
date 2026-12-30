@@ -14,7 +14,11 @@ from inferrsi.harness.executor.serving import box_resident as resident
 from inferrsi.harness.executor.serving import packaged
 from inferrsi.harness.executor.serving import packaged_ascend as native
 from inferrsi.harness.records.artifact_primitives import sha256
-from inferrsi.harness.records.box_transactions import AttemptTransactions
+from inferrsi.harness.records.box_transactions import (
+    AttemptTransactions,
+    receipt_evidence,
+    response_digest,
+)
 
 TASK = "qwen4-35b-ttft-npu"
 PROFILE = describe_task(TASK)["manifest"]["hardware_profiles"]["a2-box"]
@@ -33,9 +37,19 @@ def _record(ledger, stage, operation):
     command = SimpleNamespace(operation=operation, operation_id=uuid4().hex,
                               transaction_id=uuid4().hex)
     ledger("dispatch", command, None)
-    event = {**vars(command), "code": "ok", "phase": "committed", "details": {}}
+    details = {
+        "participants": {f"workers/rank{i}": {
+            "rank": i, "pid": 100 + i, "graphs": {"captured_sizes": [1, 2]},
+            "witnesses": {"test:compute": 2},
+        } for i in range(2)},
+        "graphs": {"captured_sizes": [1, 2]},
+        "output": "private test response", "text_sha256": "f" * 64,
+    }
+    event = {**vars(command), "code": "ok", "identity": {"activation_id": "active"},
+             "phase": "observed" if operation == "check" else "committed", "details": details}
     ledger("settled", command, event)
-    return {stage: event}
+    projection = receipt_evidence(event, formal=True)
+    return {stage: {**projection, "response_sha256": response_digest(event)}}
 
 
 @pytest.fixture
@@ -78,7 +92,8 @@ def target(tmp_path, monkeypatch):
     )
     trial = SimpleNamespace(
         box=session, launch=launch, root=task, directory=directory, path=path,
-        ledger=AttemptTransactions(task, path, aid), routes=[], closures=[], measures=[],
+        ledger=AttemptTransactions(task, path, aid, record_checks=True),
+        routes=[], closures=[], measures=[],
         retire_ok=True, reject=False, unsafe=False, unresolved=False, reuse=False, warm=True,
         cleanup=True, startup_error=False, equivocation=False,
     )
@@ -119,11 +134,17 @@ def target(tmp_path, monkeypatch):
                     raise native.BoxSearchError("rejected")
                 evidence.update(_record(trial.ledger, "install", "install"))
                 evidence.update(_record(trial.ledger, "evaluation_reset", "reset_state"))
+                evidence.update(_record(trial.ledger, "check", "check"))
+                evidence["measurement_instrumentation"] = [
+                    {"rank": i, "pid": 100 + i, "enabled": False} for i in range(2)
+                ]
+            workers = [{"rank": i, "pid": i + 100, "prefix_cache_enabled": False}
+                       for i in range(2)]
+            trial.ledger.retain_witness(workers, evidence)
             self.service_receipt.write_text(json.dumps({
                 "owner_pid": 99, "loaded_revision": self.loaded["revision"],
                 "loaded_root": self.loaded["source_repo"], "endpoint": "http://127.0.0.1:1234",
-                "boot_workers": [{"rank": i, "pid": i + 100, "prefix_cache_enabled": False}
-                                 for i in range(2)],
+                "boot_workers": workers,
                 "zygote": {"active": trial.warm, "generation": 1, "reused": self.reused},
             }))
             proc = SimpleNamespace(pid=98 if trial.equivocation else 99, poll=lambda: None)
@@ -171,7 +192,7 @@ def test_hot_round_verifies_the_tree_and_restores_the_parent(target, reuse):
     assert target.measures == [("measure-benchmark", 7)]
     assert target.closures == [True]
     files = packaged.verify_transactions(target.root, target.directory, proof)
-    assert len(files) == 8
+    assert len(files) == 11 and "box-witness.json" in files
     path = target.directory / next(iter(files))
     path.write_bytes(path.read_bytes() + b"\n")
     with pytest.raises(ValueError):
@@ -187,6 +208,10 @@ def test_rejected_patch_tries_one_restart_before_measurement(target, warm):
     proof = live["receipt"]
     assert proof["mode"] == ("warm_restart" if warm else "cold_restart")
     assert proof["routes"][-1]["reason"] == "install_rejected"
+    assert "box-witness.json" in packaged.verify_transactions(target.root, target.directory, proof)
+    (target.directory / "box-witness.json").write_bytes(b"{")
+    with pytest.raises(ValueError, match="serving witness"):
+        packaged.verify_transactions(target.root, target.directory, proof)
     assert target.closures == [False, False]
     assert target.measures == [("measure-benchmark", 7)]
     assert [s["changed_files"] for s in target.routes] == [[], ["vllm_ascend/operations.py"]]
@@ -369,3 +394,43 @@ def test_warm_request_failure_does_not_include_earlier_plugin_exceptions(target)
     assert native._retain_failure_logs(target.directory, logs.parent.parent, offsets)
     text = (target.directory / "measurement/server.log").read_text()
     assert text == "RuntimeError: actual sample\n"
+
+
+@pytest.mark.parametrize("change", [
+    "graphs", "participant", "witness", "identity", "instrumentation", "worker", "full_response",
+])
+def test_matching_reports_cannot_rewrite_worker_evidence(target, change):
+    with target.box.open(**target.launch) as live:
+        pass
+    proof = live["receipt"]
+    archived = packaged.verify_transactions(target.root, target.directory, proof)
+    route = proof["routes"][0]
+    evidence = route["evidence"]
+    if change == "graphs":
+        # Keep both ranks and the rollback entirely consistent with the modified report.
+        for stage in ("install", "uninstall"):
+            details = evidence[stage]["details"]
+            for row in [details, *details["participants"].values()]:
+                row["graphs"]["captured_sizes"] = [4, 8]
+    elif change == "participant":
+        evidence["evaluation_reset"]["details"]["participants"]["workers/rank1"]["pid"] += 1
+    elif change == "witness":
+        evidence["check"]["details"]["participants"]["workers/rank0"]["witnesses"] = {}
+    elif change == "identity":
+        evidence["idle_reset"]["identity"]["activation_id"] = "another"
+    elif change == "instrumentation":
+        evidence["measurement_instrumentation"][1]["enabled"] = True
+    elif change == "worker":
+        route["workers"][1]["pid"] += 1
+    else:
+        evidence["install"]["response_sha256"] = "e" * 64
+    measurement = target.directory / "measurement"
+    measurement.mkdir(exist_ok=True)
+    for path in (target.directory / "box-execution.json", measurement / "box-receipt.json"):
+        path.write_text(json.dumps(proof))
+    from inferrsi.harness.executor._task_protocol import assess_packaged_task
+
+    for relative, digest in archived.items():
+        assert sha256(target.directory / relative) == digest
+    with pytest.raises(ValueError, match="settled worker response|serving witness"):
+        assess_packaged_task(target.root, target.directory, target.box.plan, {"returncode": 0})

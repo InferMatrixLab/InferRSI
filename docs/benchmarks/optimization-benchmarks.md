@@ -67,6 +67,13 @@ restart first. A cold restart requires verified cleanup. An unresolved
 transaction or unconfirmed cleanup blocks the next launch. A fallback stays
 inside the same attempt. Retain every measured failure and its original score.
 
+For a managed Ascend round, retain the complete per-rank graph and execution
+evidence in both Box reports. The grader compares each successful install,
+reset, execution check and uninstall against the worker response digests in
+`box-transactions/`. The supervising process binds the boot workers and
+measurement instrumentation in `box-witness.json` before sampling. Keep
+these files together with the attempt for replay.
+
 For the other nine tasks the session owns an isolated Python interpreter on
 the host. The worker checks the effective source and live callable identities,
 reverses the edit and verifies reset. A safe reload can reuse the interpreter

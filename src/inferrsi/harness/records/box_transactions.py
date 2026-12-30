@@ -11,6 +11,7 @@ from inferrsi.box.protocol import (
     decode,
     encode,
     identifier,
+    public_failure_diagnostics,
     validate_failure_diagnostics,
     validate_late_rpc,
 )
@@ -22,8 +23,33 @@ from .service_io import safe_path
 _LIMIT = 64 * 1024
 
 
+def receipt_evidence(receipt, *, formal):
+    """The safe route view of a worker response. Keep all rank, graph and witness details."""
+    view = {
+        k: receipt[k] for k in ("operation_id", "transaction_id", "identity", "code", "phase")
+    }
+    details = receipt["details"]
+    failure = details.get("failure_diagnostics")
+    excluded = {"source", "output", "failure_diagnostics"}
+    if formal:
+        excluded.update(("token_ids_sha256", "text_sha256"))
+    if failure is not None:
+        excluded.update(("reason", "commit_errors"))
+    view["details"] = {k: v for k, v in details.items() if k not in excluded}
+    if failure is not None:
+        view["details"]["failure_diagnostics"] = public_failure_diagnostics(
+            failure, receipt["phase"],
+        )
+    return view
+
+
+def response_digest(value):
+    return hashlib.sha256(encode(value)).hexdigest()
+
+
 class AttemptTransactions:
-    def __init__(self, root: Path, attempt: str, attempt_id: str):
+    def __init__(self, root: Path, attempt: str, attempt_id: str, *, record_checks=False):
+        self.record_checks = record_checks
         self.root = root
         self.attempt = attempt
         self.attempt_id = identifier(attempt_id)
@@ -53,6 +79,11 @@ class AttemptTransactions:
                 **binding, "event": event, "dispatch_sha256": digest,
                 "code": result["code"], "phase": result["phase"],
             }
+            if self.record_checks and event == "settled" and result["code"] == "ok":
+                # Commit both the original reply and the independently replayable projection.
+                # The output, source text and confidential task payload never enter the ledger.
+                document["response_sha256"] = response_digest(result)
+                document["evidence_sha256"] = response_digest(receipt_evidence(result, formal=True))
             diagnostics = validate_failure_diagnostics(
                 result["details"], command.operation_id, transaction,
             )
@@ -70,6 +101,32 @@ class AttemptTransactions:
             if retained != document:
                 raise ValueError("Box transaction already holds different evidence") from None
             sync_directory(path.parent)
+
+    def _witness(self, workers, evidence):
+        # The measurement-mode switch is a direct worker RPC outside Box._run.
+        # Bind its reply to the same check and process set before serving requests.
+        return {
+            "schema_version": 1, "session": self.root.name, "attempt": self.attempt,
+            "attempt_id": self.attempt_id, "workers_sha256": response_digest(workers),
+            "ready_sha256": response_digest({key: evidence.get(key) for key in (
+                "check", "activation", "runtime_targets", "measurement_instrumentation",
+                "cold_loaded", "workers",
+            )}),
+        }
+
+    def retain_witness(self, workers, evidence):
+        path = safe_path(self.root, f"{self.attempt}/box-witness.json")
+        durable_write_json(path, self._witness(workers, evidence), exclusive=True)
+
+    def verify_witness(self, workers, evidence):
+        name = "box-witness.json"
+        raw, _ = bounded_record_bytes(self.root, f"{self.attempt}/{name}", _LIMIT)
+        try:
+            if raw is None or decode(raw) != self._witness(workers, evidence):
+                raise ValueError("Box worker evidence differs from the serving witness")
+        except BoxError as exc:
+            raise ValueError("Invalid Box serving witness") from exc
+        return {name: hashlib.sha256(raw).hexdigest()}
 
     def _read(self, name):
         relative = f"{self.attempt}/box-transactions/{name}"
@@ -95,11 +152,12 @@ class AttemptTransactions:
         suffix = "-" + hashlib.sha256(encode(document)).hexdigest() if event == "late" else ""
         if (event not in ("dispatch", "settled", "late")
                 or name != f"{transaction}-{event}{suffix}.json"
-                or document.get("operation") not in (*MUTATIONS, "reset_respawn")):
+                or document.get("operation") not in (*MUTATIONS, "reset_respawn", "check")):
             raise ValueError("Invalid Box transaction record")
         operation = identifier(document.get("operation_id"))
         if event != "dispatch":
             dispatch, digest = self._read(f"{transaction}-dispatch.json")
+            success = "observed" if document["operation"] == "check" else "committed"
             if (document.get("dispatch_sha256") != digest
                     or dispatch.get("event") != "dispatch"
                     or any(document[key] != dispatch[key] for key in (
@@ -107,8 +165,9 @@ class AttemptTransactions:
                     ))
                     or not isinstance(document.get("code"), str)
                     or document["code"] not in RESULT_CODES
-                    or document.get("phase") not in ("rejected", "committed", "rolled_back",
-                                                     "in_doubt")):
+                    or document.get("phase") not in (
+                        "rejected", success, "rolled_back", "in_doubt",
+                    )):
                 raise ValueError("Box transaction result does not match its dispatch")
             try:
                 validate_failure_diagnostics(document, operation, transaction)
