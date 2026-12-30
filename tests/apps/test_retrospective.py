@@ -14,6 +14,9 @@ from inferrsi.apps.workflows.retrospective import read_retrospective, save_retro
 from inferrsi.harness.records.optimization_log import read_latest_log
 from tests.apps.test_optimization_story import log_document, write_log
 from tests.apps.test_result_delivery import export, make_campaign, rewrite_final, state
+from tests.fixtures import service_reuse
+
+service_campaign = service_reuse.campaign
 
 
 @pytest.fixture
@@ -208,6 +211,7 @@ def test_protocol_is_shared_but_cannot_be_replaced_by_current_state(campaign, tm
         ("metric_index", True),
         ("metric_index", -1),
         ("value", True),
+        ("value", object()),
         ("value", float("nan")),
         ("side", "speedup"),
         ("attempt_id", ""),
@@ -428,3 +432,28 @@ def test_changed_protocol_requires_the_revision_named_in_the_result(campaign, tm
     index.write_bytes(encode(data))
     checks = save(campaign, tmp_path / "private")["checks"]
     assert all(c["protocol"] == "not_checked" and c["status"] == "unverified" for c in checks)
+
+
+def test_service_assessment_without_metric_rows_is_unverified(service_campaign, tmp_path):
+    service_reuse.begin(service_campaign)
+    service_reuse.submit(service_campaign, version="tie")
+    final = service_reuse.call(service_campaign, "final", "--reason", "Synthetic retest")
+    bundle = Path(final["delivery"]["output"])
+    result = read_bundle(bundle)
+    assert result["metrics"] is None
+    assert result["final"]["assessment_provenance"]["verification"] == "verified"
+    citation = {
+        "metric_index": 0,
+        "attempt_id": result["final"]["attempt_id"],
+        "phase": "final",
+        "name": "latency",
+        "side": "candidate",
+        "value": 5,
+        "unit": "ms",
+    }
+    root = service_campaign["root"]
+    output = tmp_path / "private"
+    receipt = save((root, bundle, [citation]), output)
+    replay = read_retrospective(root, bundle, output, version=receipt["version"])
+    assert replay["checks"] == receipt["checks"]
+    assert replay["checks"][0]["status"] == "unverified"

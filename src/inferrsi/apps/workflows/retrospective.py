@@ -5,7 +5,7 @@ from pathlib import Path, PurePosixPath
 
 from ..delivery import _safe_root, retrospective
 from ..delivery.projection import _metrics
-from ..delivery.schema import decode, encode, number
+from ..delivery.schema import encode, number
 from ..delivery.snapshot import Snapshot
 
 _FIELDS = {"attempt_id", "phase", "metric_index", "name", "unit", "side", "value"}
@@ -65,6 +65,7 @@ def _attempts(result):
 def _bind(citation, attempts, entries, protocol):
     """Resolve an attempt first. A cached assessment may have no metric row at all."""
     _validate(citation)
+    citation = dict(citation)
     key = citation["phase"], citation["attempt_id"]
     round_index, record = attempts.get(key) or (None, {})
     provenance = record.get("assessment_provenance")
@@ -166,7 +167,7 @@ def _matches(item, result, observation, plan):
 def _check(item, result, read):
     observation, evidence = read(item["observation"])
     plan, protocol = read(item["protocol"])
-    if "not_checked" in (evidence, protocol):
+    if result["metrics"] is None or "not_checked" in (evidence, protocol):
         status = "unverified"
     elif observation is None or plan is None:
         status = "unavailable"
@@ -218,7 +219,7 @@ def save_retrospective(
         raise ValueError("Caller-reviewed text is required")
     if not isinstance(citations, list):
         raise ValueError("Expected a list of citations")
-    document, checks = _review(campaign, bundle, text, decode(encode(citations)), index_sha256)
+    document, checks = _review(campaign, bundle, text, citations, index_sha256)
     receipt = retrospective.write_version(output, text, document, campaign=campaign, bundle=bundle)
     return {**receipt, "checks": checks}
 

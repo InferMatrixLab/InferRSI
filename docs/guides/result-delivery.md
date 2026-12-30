@@ -94,7 +94,7 @@ within one request. The next read checks the bytes again.
 | `supported` | The recorded row agrees with the original assessment and plan, including the cited value and unit. |
 | `conflict` | The citation or exported row disagrees with the original measurement or its position. |
 | `unavailable` | A required source is missing, restricted, unreadable, or has a size or digest mismatch. |
-| `unverified` | The export lacks a unique retained assessment or a usable local binding. A cached assessment alone cannot support a citation. |
+| `unverified` | The export lacks a unique retained assessment, a usable local binding or recorded metrics. A service assessment with `metrics: null` cannot verify a measurement. |
 
 Free text remains author commentary even with supported citations. An empty list
 records commentary alone. A match establishes no budget, quality or campaign
