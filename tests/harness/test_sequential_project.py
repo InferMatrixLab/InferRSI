@@ -721,6 +721,68 @@ def test_recover_is_read_only_until_cleanup_and_settles_once(one_shot, monkeypat
     assert len(state["attempts"]) == 2 and len(calls) == 1 and c.events("measure") == ["A"]
 
 
+@pytest.mark.parametrize("stage", ["baseline", "round", "final"])
+def test_recover_repairs_summary_after_state_commit(one_shot, monkeypatch, stage):
+    c = one_shot
+    c.start()
+    if stage != "baseline":
+        c.run(manager.BaselineSession)
+        c.diagnose()
+    if stage == "final":
+        c.submit("B", 12)
+
+    path = c.root / "summary.json"
+    previous = path.read_bytes() if path.exists() else None
+    write = sequential.atomic_write_json
+    publications = []
+
+    def interrupt_once(target, value):
+        if target == path:
+            publications.append(value)
+            if len(publications) == 1:
+                raise KeyboardInterrupt
+        write(target, value)
+
+    monkeypatch.setattr(sequential, "atomic_write_json", interrupt_once)
+    with pytest.raises(KeyboardInterrupt):
+        if stage == "baseline":
+            c.run(manager.BaselineSession)
+        elif stage == "round":
+            c.submit("B", 12)
+        else:
+            c.run(manager.FinalizeSession, reason="Independent confirmation")
+
+    state = (c.root / "state.json").read_bytes()
+    events = c.events()
+    monkeypatch.setattr(sequential, "durable_write_json",
+                        lambda *_: pytest.fail("Recovery committed the attempt twice"))
+    assert c.run(manager.SessionStatus)["pending"] is None
+    assert (path.read_bytes() if path.exists() else None) == previous
+    for _ in range(2):
+        assert c.run(manager.RecoverSession)["summary"] == str(path)
+        repaired = json.loads(path.read_bytes())
+        expected = publications[0].copy()
+        if stage != "final":
+            # Active sessions report elapsed time at the time of the snapshot.
+            expected["wall_elapsed_seconds"] = repaired["wall_elapsed_seconds"]
+        assert repaired == expected
+        assert (c.root / "state.json").read_bytes() == state
+        assert c.events() == events
+    assert len(publications) == 2
+
+
+def test_recover_validates_observation_before_rebuilding_summary(one_shot):
+    c = one_shot
+    c.start()
+    attempt = c.run(manager.BaselineSession)["latest_observation"]
+    path = c.root / "summary.json"
+    path.unlink()
+    (c.root / attempt["path"] / "observation.json").write_text("{}")
+    with pytest.raises(ValueError, match="Retained evidence changed"):
+        c.run(manager.RecoverSession)
+    assert not path.exists()
+
+
 def test_missing_baseline_anchor_prevents_activation(one_shot):
     c = one_shot
     c.start({"max_age_seconds": 120, "short_check": _short_check()})
