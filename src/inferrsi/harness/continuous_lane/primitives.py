@@ -570,18 +570,34 @@ def _ticket_caller_narrowed(ticket: dict) -> bool:
     return bool(ticket.get("caller_narrowed", _ticket_globs_are_literal(ticket)))
 
 
+def _ticket_explicit_allowlist(ticket: dict) -> list[str] | None:
+    """Caller allowlist stays separate from the provisional owned-path snapshot."""
+    allowed = ticket.get("allowed_globs")
+    if (
+        isinstance(allowed, list)
+        and allowed
+        and all(type(pattern) is str and pattern for pattern in allowed)
+    ):
+        return list(allowed)
+    if _ticket_caller_narrowed(ticket):
+        # Older narrowed tickets stored the last owned set in ``globs``. Keep
+        # that set as the allowlist until a durable charge freezes ownership.
+        return list(ticket.get("globs") or [])
+    return None
+
+
 def _uncharged_owned_relpaths(ticket: dict) -> list[str]:
     """Live ownership before a durable charge.
 
     An aborted pre-budget freeze must not hide later recommended-scope edits.
-    An explicit caller narrow stays inside that allowlist.
+    An explicit caller narrow stays inside that allowlist, not the last
+    provisional owned-path snapshot.
     """
     work = Path(ticket["work_tree"])
     base = Path(ticket["base_tree"])
-    if _ticket_caller_narrowed(ticket):
-        return _owned_relpaths(
-            work, base, list(ticket.get("globs") or []), literal=True
-        )
+    allowed = _ticket_explicit_allowlist(ticket)
+    if allowed is not None:
+        return _owned_relpaths(work, base, allowed, literal=False)
     return _owned_relpaths(work, base, _ticket_scope_globs(ticket), literal=False)
 
 
@@ -651,6 +667,11 @@ def _live_tickets(campaign_dir: Path) -> list[dict]:
     return live
 
 
+def _claim_baseline_unbound(ticket: dict) -> bool:
+    """An in-flight claim has not bound a readable baseline yet."""
+    return not ticket.get("base_digest")
+
+
 def _ownership_clash(campaign_dir: Path, ticket: dict, owned: list[str]) -> list[str]:
     """Paths this ticket shares with another live ticket's current ownership."""
     if not owned:
@@ -661,6 +682,10 @@ def _ownership_clash(campaign_dir: Path, ticket: dict, owned: list[str]) -> list
         if other.get("ticket_id") == ticket.get("ticket_id"):
             continue
         other_charged = _ticket_durably_charged(campaign_dir, other)
+        if not other_charged and _claim_baseline_unbound(other):
+            # Claim publishes the ticket before the baseline copy finishes.
+            # A half-copied base is not an edit and must not reserve paths.
+            continue
         if other_charged and not _has_frozen_ticket_ownership(other):
             clash.add(f"unknown ownership: {other.get('ticket_id') or 'unknown'}")
             continue
@@ -674,12 +699,24 @@ def _ownership_clash(campaign_dir: Path, ticket: dict, owned: list[str]) -> list
 def _charged_ownership_error(campaign_dir: Path, ticket: dict) -> str | None:
     if not _has_frozen_ticket_ownership(ticket):
         return "charged ticket has no frozen literal ownership; refusing unsafe resume"
+    return None
+
+
+def _charged_overlap_refusal(
+    campaign_dir: Path, ticket: dict, *, attempt_charged: bool
+) -> dict | None:
+    """Keep a charged ticket retryable when another live ticket shares a path."""
     overlaps = _ownership_clash(
         campaign_dir, ticket, list(ticket.get("globs") or [])
     )
-    if overlaps:
-        return "charged ticket overlaps live ticket paths: " + ", ".join(overlaps)
-    return None
+    if not overlaps:
+        return None
+    return _refusal(
+        reason="charged ticket overlaps live ticket paths: " + ", ".join(overlaps),
+        ticket=ticket,
+        paths=overlaps,
+        attempt_charged=attempt_charged,
+    )
 
 
 def _fail_charged_ticket(
@@ -1155,6 +1192,11 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
                     ownership_error,
                     attempt_charged=True,
                 )
+            overlap = _charged_overlap_refusal(
+                campaign_dir, ticket, attempt_charged=True
+            )
+            if overlap is not None:
+                return overlap
             if not ticket.get("measure_budget_started"):
                 ticket["measure_budget_started"] = True
                 ticket["status"] = "measuring"
@@ -1243,7 +1285,11 @@ def narrow_continuous_lane_ticket_globs(
             )
         if "recommended_globs" not in ticket:
             ticket["recommended_globs"] = list(ticket.get("globs") or [])
-        ticket["caller_narrowed"] = globs is not None or _ticket_caller_narrowed(ticket)
+        if globs is not None:
+            ticket["allowed_globs"] = list(globs)
+            ticket["caller_narrowed"] = True
+        else:
+            ticket["caller_narrowed"] = _ticket_caller_narrowed(ticket)
         _apply_literal_globs(ticket, owned)
         write_json(path, ticket)
         return {"ok": True, "ticket": ticket, "globs": list(owned)}
@@ -1284,6 +1330,11 @@ def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
                     ownership_error,
                     attempt_charged=attempt_charged,
                 )
+            overlap = _charged_overlap_refusal(
+                campaign_dir, ticket, attempt_charged=attempt_charged
+            )
+            if overlap is not None:
+                return overlap
             if not ticket.get("measure_budget_started"):
                 ticket["measure_budget_started"] = True
                 ticket["status"] = "measuring"
@@ -1462,6 +1513,11 @@ def cancel_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
                     ownership_error,
                     attempt_charged=True,
                 )
+            overlap = _charged_overlap_refusal(
+                campaign_dir, ticket, attempt_charged=True
+            )
+            if overlap is not None:
+                return overlap
             if ticket_id in budget.get("attempts", {}) and not ticket.get(
                 "measure_budget_started"
             ):

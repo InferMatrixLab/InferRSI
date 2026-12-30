@@ -51,11 +51,15 @@ These do not change:
 1. **Frozen measurement gate** — size / prompt / seed / repeats / aggregate /
    digest stay fixed for the campaign (see also gate-digest practice used by
    image e2e callers).
-2. **Live path ownership** — plan / recommended globs may overlap. Before
-   serve, each ticket's globs narrow to the paths that ticket actually
-   changed or deleted. The harness refuses serve at 0 attempt when two live
-   tickets own the same path. Callers still serialize same-path edits with a
-   file lock.
+2. **Live path ownership** — plan / recommended globs may overlap. A
+   no-argument `narrow` stays dynamic until the first successful charge: it
+   follows the ticket's actual changed or deleted paths inside the
+   recommended set. Only an explicit allowlist restricts that scope. The
+   first charge freezes the paths owned at that moment. The harness refuses
+   an uncharged serve at 0 attempt when two live tickets own the same path.
+   An unbound in-flight claim is not live ownership. A charged ticket that
+   later sees a live overlap stays retryable; the uncharged ticket is the
+   one refused. Callers still serialize same-path edits with a file lock.
 3. **Exclusive device leases** — serve + measure require a lease; no silent
    sharing across active lane work and merge work.
 4. **Promote only when beating HEAD** — a candidate (or batch) updates trunk
@@ -139,10 +143,12 @@ Caller remains the director. InferRSI supplies primitives:
    bind a stale baseline.
 3. **Edit, optional compile check, narrow** — claim / edit / cancel /
    compile check / same-ticket repair stay **0** attempt. A required
-   compile check that fails must not call serve. Narrow ticket globs to
-   the changed (and deleted) paths; `narrow` may take a wider allowlist
-   than the recommended globs. An unchanged work tree is `no_edit` at 0
-   attempt: `narrow`, serve, and `mark_measure_budget_started` all refuse it.
+   compile check that fails must not call serve. A no-argument `narrow`
+   records the currently changed (and deleted) recommended paths and stays
+   live until first charge. An explicit allowlist restricts later scans to
+   that allowlist, including a wider set than the recommended globs. An
+   unchanged work tree is `no_edit` at 0 attempt: `narrow`, serve, and
+   `mark_measure_budget_started` all refuse it.
 4. **Serve + measure** — under device lease, against the frozen gate vs the
    **claim-bound** baseline (`base_digest` / claim snapshot), never against a
    newer Trunk HEAD that advanced after claim. Persist the metric on the
@@ -421,18 +427,23 @@ and babysit stay outside `src/inferrsi/harness/continuous_lane/`.
 5. Optional pre-serve compile check. Failure must not call serve. Same-ticket
    repair stays 0 attempt. Stop repair on a repeated build error, no edit, a
    repair cap, or a wall clock; then cancel at 0.
-6. Narrow ticket globs to the changed paths (`narrow`, or serve auto-narrows
-   within the ticket's current globs). Unchanged trees refuse as `no_edit`
-   at 0 attempt. Then serve. Charge happens here.
+6. Narrow ticket globs to the changed paths. A no-argument `narrow` stays
+   dynamic until first charge; an explicit allowlist restricts scope; serve
+   auto-narrows within that current scope. Unchanged trees refuse as
+   `no_edit` at 0 attempt. Then serve. Charge happens here and freezes the
+   owned paths.
 7. PASS tickets enqueue. Release locks and claim again.
 
 **Invariants for orchestrators:**
 
 - Recommended globs may overlap. Live tickets must not keep conflicting edits
-  to the same path. Narrowing before serve is required for that ownership.
-- Serve refuses overlapping live paths at 0 attempt. Drain still applies only
-  in-glob diffs, so a caller that wants allowlist edits outside the recommended
-  set must pass that allowlist to `narrow`.
+  to the same path. A no-argument narrow stays dynamic until first charge;
+  only an explicit allowlist restricts scope.
+- Serve refuses overlapping live paths at 0 attempt. An unbound in-flight
+  claim is not ownership. A charged ticket that later sees a live overlap
+  stays retryable. Drain still applies only frozen-path diffs, so a caller
+  that wants allowlist edits outside the recommended set must pass that
+  allowlist to `narrow`.
 - Planning ticks may change **direction** and **recommended globs** in
   campaign-local overlay files. A new claim copies the harness plan globs
   frozen at `open`; overlay recommended globs are a caller hint unless the
@@ -454,5 +465,6 @@ Playbook `skill_library/playbooks/planning/continuous-lane-campaign` must
 3. Confirm **directory digest substrate** for v1.
 4. Confirm budget table (`measure_budget_started` charge point).
 5. Follow-up: device lease / confinement / Ascend qualify on `serve`/`drain`.
-6. Accept overlapping recommended globs, with live path ownership narrowed
-   before serve and frozen at first charge.
+6. Accept overlapping recommended globs. A no-argument narrow is dynamic
+   until first charge; only an explicit allowlist restricts scope; first
+   charge freezes the actual owned paths. Live ownership must stay disjoint.
