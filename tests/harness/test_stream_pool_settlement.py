@@ -36,8 +36,8 @@ def _state(root):
     return json.loads((root / "state.json").read_bytes())
 
 
-def _store(root, state):
-    attempt = state["attempts"][-1]
+def _store(root, state, index=-1):
+    attempt = state["attempts"][index]
     _write(root / "state.json", state)
     _write(root / attempt["path"] / "observation.json", attempt)
 

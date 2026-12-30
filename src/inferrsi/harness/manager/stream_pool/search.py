@@ -40,6 +40,7 @@ def _available(status):
 
 def bound_lease_dir(record, directory):
     """Reuse the pool's resolved directory, including when the caller omits it."""
+    require(not record or record["phase"] != "abandoned", "search_abandoned")
     if not record or "lease_dir" not in record:
         return directory
     bound = Path(record["lease_dir"])
@@ -377,7 +378,7 @@ class PairedSearch:
         job["verdict"] = result["verdict"]
         measurements = result["observation"]["execution"].get("measurements")
         if measurements:
-            job["values"] = measurements["values"]
+            job.update(fields(measurements, "values"))
         elif job["verdict"] == "FAIL":
             job.pop("snapshot_id", None)
 
@@ -405,11 +406,12 @@ class PairedSearch:
                         and row["assessment"]["verdict"] == job["verdict"], "changed_round")
             rows = list(multistage_candidates(session, index))
             for row in rows:
+                job = jobs[row["attempt_id"]]
                 snapshot = row.get("snapshot_id")
-                require(snapshot and snapshot == jobs[row["attempt_id"]].get("snapshot_id"),
-                        "changed_snapshot")
+                require(snapshot and snapshot == job.get("snapshot_id"), "changed_snapshot")
                 require(snapshot not in snapshots, "snapshot_already_measured")
                 snapshots.add(snapshot)
+                job.setdefault("values", row["values"])
             if not rows:
                 continue
             require(index["best"] is not None, "target_changed")
@@ -457,9 +459,14 @@ class PairedSearch:
                         record["phase"] = "open"
                         save(record)
                         raise ValueError("incomplete_round_policy")
-                record["phase"] = "closed"
-                if not record["best"]:
+                best = record["best"]
+                if not best:
                     record["final"] = {"status": "skipped", "reason": "no_candidate"}
+                elif best["attempt_id"] != best["holder_attempt_id"]:
+                    # Final rechecks the native best's references even when another round wins.
+                    reason = self._status(best["slot_id"])["final_block_reason"]
+                    require(reason != "unverifiable_selected_attempt_binding", "final_blocked")
+                record["phase"] = "closed"
             save(record)
             return record
 
