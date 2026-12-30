@@ -27,6 +27,7 @@ from ..indexer import find as indexer_find
 from ..indexer import ranking as indexer_ranking
 from ..indexer import read as indexer_read
 from ..indexer import refs as indexer_refs
+from ..profiler import search as profiling
 from ..records import agent_trace, decision_capture, knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
@@ -37,7 +38,7 @@ from . import _async_round as async_round
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
 from . import _direction_policy as direction_policy
-from . import _l1_manifest, _round_worker, _service_controller
+from . import _l1_manifest, _round_worker, _search_profile, _service_controller
 from . import _l1_round as l1_round
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
@@ -214,6 +215,8 @@ def _load(root, *, read_only=False):
         from . import _sequential_project as sequential
 
         return sequential.load(root, read_only=read_only, records=(plan, state))
+    if "search_profiling" in plan:
+        _search_profile.check(root, plan, state, read_only=read_only)
     if service_io.is_service_record(plan):
         return _service_load(root, plan, state, read_only=read_only)
     # The selected path also appears as the baseline or a retained round. Verify
@@ -489,6 +492,7 @@ def _ordinary_status(root, plan, state):
         **({direction_policy.STATE_KEY: direction_policy.view(
             direction, policy, state, plan["selection"]["direction"])}
            if direction is not None else {}),
+        **profiling.feedback(state),
         "latest_observation": static_round.latest(state, "rounds"),
         "diagnosis": diagnosis,
         **({"retrieval_guidance": guidance} if guidance is not None else {}),
@@ -1389,6 +1393,8 @@ def _publish_attempt(root, plan, state, record):
         summary.update(integrity_error=state["integrity_error"], optimization_speedup=None,
                        selected_candidate=None)
     atomic_write_json(root / "summary.json", summary)
+    if record["kind"] == "round":
+        _search_profile.capture(root, plan, state)
     return status(root)
 
 

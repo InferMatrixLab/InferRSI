@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Literal
 
+from ..profiler.search import Mode
+
 
 @dataclass(frozen=True, kw_only=True)
 class _Session:
@@ -21,6 +23,7 @@ class _StartSession(_Session):
     condition: str
     python: str = sys.executable
     evaluation_prefix: str = ""
+    profiling: Mode | None = None
     final_reserve_seconds: float | None = None
     knowledge: Literal["on", "off"] = "on"
     # A registered policy name, or a candidate configuration frozen by full value.

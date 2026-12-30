@@ -187,6 +187,8 @@ def _execution(plan, args, staged, conditions, *, legacy_service):
         launch.update(gates)
         measure, quality_command = settings["commands"]["measure"], settings["commands"]["quality"]
     else:
+        if plan.get("search_profiling", {}).get("mode", "off") != "off":
+            fields["protocol.profiling"] = "yes"
         baseline = identity(staged / plan["baseline_path"])
         launch["baseline_identity"] = baseline
         fields.update(

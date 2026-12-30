@@ -573,6 +573,35 @@ def test_ordinary_fallback_holds_the_pair_beyond_the_box_context(target, monkeyp
                 target.box.lease.acquire(device)
 
 
+def test_diagnostic_retires_box_and_holds_the_cold_device_pair(target, monkeypatch):
+    from inferrsi.harness.executor._profile_child import _lease
+    from inferrsi.harness.executor.device_lease import LeaseError
+
+    root = target.directory.parents[2]
+    directory = root / "search-profiles" / "capture"
+    directory.mkdir(parents=True)
+    (directory / "candidate.py").write_text(BASE)
+    policy = describe_task(TASK)["manifest"]["round_execution"]
+    plan = {"round_execution": policy, "candidate_name": "candidate.py", "evaluation_settings": {}}
+    seen = []
+    monkeypatch.setattr(packaged, "retire", lambda session, mode: seen.append(session) or True)
+    monkeypatch.setattr(native, "_cold_devices", lambda _: ("npu-2", "npu-3"))
+    with _lease(directory, plan):
+        assert (directory / "box-inflight.json").is_file()
+        assert seen == [root]
+        for name in ("npu-2", "npu-3"):
+            with pytest.raises(LeaseError), target.box.lease.acquire(name):
+                pytest.fail("Diagnostic did not reserve both devices")
+    record = json.loads((directory / "box-execution.json").read_bytes())
+    assert record["cleanup_verified"] and record["mode"] == "diagnostic"
+    assert record["candidate_sha256"] == sha256(directory / "candidate.py")
+    monkeypatch.setattr(packaged, "retire", lambda *_: False)
+    assert not (directory / "box-inflight.json").exists()
+    with pytest.raises(RuntimeError, match="retirement"), _lease(directory, plan):
+        pytest.fail("Missing retirement must block the workload")
+    assert (directory / "box-inflight.json").is_file()
+
+
 def test_ordinary_fallback_cannot_change_the_visible_pair(target, monkeypatch):
     monkeypatch.setattr(native, "_cold_devices", lambda _: ("npu-1", "npu-2"))
     with pytest.raises(ValueError, match="original Box devices"), native.cold_launch(

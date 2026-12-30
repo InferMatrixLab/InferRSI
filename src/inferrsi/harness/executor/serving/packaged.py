@@ -115,6 +115,21 @@ def verify_transactions(root, directory, receipt):
 
 
 @contextmanager
+def cold_service(directory, plan, pending, **fields):
+    """Use the same frozen device admission for cold rounds, Finals and diagnostics."""
+    from .packaged_ascend import cold_launch
+
+    policy = plan["round_execution"]
+    if policy.get("ineligible_reason") and "INFERRSI_BOX_LEASE_DIR" not in os.environ:
+        # Only a plan frozen for unmanaged execution can run without a lease.
+        record(directory, plan, pending, cleanup_verified=True, **fields)
+        yield
+        return
+    with cold_launch(directory, plan, pending, **fields):
+        yield
+
+
+@contextmanager
 def prepare_entry(entry, arguments, launch_directory, context):
     """Resolve the attempt in the target environment, including under an evaluation prefix."""
     from .._ordinary import validate_frozen_files
@@ -149,7 +164,7 @@ def prepare_entry(entry, arguments, launch_directory, context):
         yield True
         return
 
-    from .packaged_ascend import NativeRound, cold_launch
+    from .packaged_ascend import NativeRound
 
     reason = policy.get("ineligible_reason")
     if reason and (policy["box"] == "on" or policy.get("box_zygote") == "on"):
@@ -158,13 +173,7 @@ def prepare_entry(entry, arguments, launch_directory, context):
         if not final and not retire(root, policy):
             raise ValueError("Unverified resident cannot be replaced with a cold service")
         fields = {"mode": "independent_final"} if final else {"mode": "cold", "reason": reason}
-        if reason and "INFERRSI_BOX_LEASE_DIR" not in os.environ:
-            # A plan frozen for ordinary, unmanaged execution never held a Box lease.
-            # A managed attempt must not downgrade when the lease setting disappears.
-            record(directory, plan, pending, cleanup_verified=True, **fields)
-            yield False
-            return
-        with cold_launch(directory, plan, pending, **fields):
+        with cold_service(directory, plan, pending, **fields):
             yield False
         return
     with ExitStack() as stack:

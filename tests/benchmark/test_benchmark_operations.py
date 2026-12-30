@@ -2,8 +2,10 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -281,6 +283,39 @@ def test_generic_launcher_preserves_task_arguments_and_status(name, exit_code, m
 
     monkeypatch.setattr("subprocess.call", call)
     assert main(["benchmarks", "run", name, *arguments]) == exit_code
+
+
+@pytest.mark.parametrize("name", registry.builtin_tasks())
+def test_search_replay_uses_each_real_frozen_protocol(name, tmp_path):
+    from inferrsi.harness.executor.search_profile import _workload
+    from inferrsi.harness.records.artifact_primitives import sha256
+
+    task = Path(str(registry.task_resources(name)))
+    frozen = tmp_path / "frozen"
+    shutil.copytree(task, frozen, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    for resource in registry.protocol_resources(name):
+        shutil.copyfile(resource, frozen / resource.name)
+    files = {p.relative_to(frozen).as_posix(): sha256(p)
+             for p in frozen.rglob("*") if p.is_file()}
+    # Only generate argv. Real task validation requires device-specific inputs.
+    settings = dict.fromkeys((
+        "prepared", "repo", "model", "model_path", "reference", "tier", "reference_trial",
+        "reference_identity", "host", "local_ip",
+    ), "synthetic")
+    settings.update(dict.fromkeys((
+        "port", "ready_timeout_seconds", "collect_timeout_seconds", "proxy_port", "prefill_port",
+        "decode_port", "prefill_kv_port", "decode_kv_port", "proxy_workers", "health_timeout",
+        "pairs", "samples", "warmups", "timeout_seconds",
+    ), 1))
+    plan = {"task_source": "benchmark", "python": sys.executable, "candidate_name": "candidate.py",
+            "evaluation_settings": settings, "frozen_files": files}
+    directory = tmp_path / "replay"
+    directory.mkdir()
+    shutil.copyfile(frozen / "baseline.py", directory / "candidate.py")
+    argv, cwd, _ = _workload(tmp_path, directory, plan, time.monotonic() + 30)
+    assert cwd == directory and argv[0] == sys.executable
+    assert str(frozen / "benchmark.py") in argv
+    assert str(directory / "candidate.py") in argv and str(directory / "measurement") in argv
 
 
 @pytest.mark.parametrize("name", registry.builtin_tasks())
