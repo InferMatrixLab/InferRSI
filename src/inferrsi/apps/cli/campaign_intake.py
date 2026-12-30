@@ -479,7 +479,7 @@ def _freeze_box_round(args, staged, plan):
             else:
                 raw = settings["box_adapter"]
             profile = qualified_runtime_box_adapter(staged, plan, anchor, raw)
-        except (OSError, ValueError):
+        except (ImportError, KeyError, OSError, ValueError):
             fallback["reason"] = (
                 "unsupported_local_box_deployment" if local else "invalid_box_adapter"
             )
@@ -517,7 +517,6 @@ def _freeze_box_round(args, staged, plan):
         if not local:
             plan["box_round"] = {**fallback, "reason": "unqualified_box_adapter"}
             return None
-        # The cold path still needs the deployment to resolve physical devices.
         config["reason"] = "incompatible_local_box_protocol"
     if not dynamic:
         config["lease_dir"] = str(resolve_box_lease_dir(None, require_env=True))

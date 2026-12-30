@@ -1798,6 +1798,18 @@ def test_managed_start_asks_for_box_once_before_the_brief(campaign, capsys):  # 
     assert not campaign["root"].exists()
 
 
+def test_formal_box_brief_waits_for_frozen_enrollment():
+    spec = spec_for()
+    record = intake.set_fields(build(), spec, {intake.HOT_RELOAD_BOX: "on"}, source="prompt")
+    assert "enrollment_mode" not in intake.evaluate(record, spec)["task_brief"]["box_round"]
+    for mode, frozen in (
+        ("registered_profile", {"registration": "existing"}),
+        ("local_runtime", {"enrollment_mode": "local_runtime"}),
+    ):
+        record["campaign_launch"] = {"box_round": frozen}
+        assert intake.evaluate(record, spec)["task_brief"]["box_round"]["enrollment_mode"] == mode
+
+
 @pytest.mark.parametrize("mode", ["registered_profile", "ad_hoc_local_search_only"])
 def test_explicit_box_screen_only_requires_enrollment_mode_and_discloses_in_brief(mode):
     spec = spec_for()

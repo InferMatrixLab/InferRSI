@@ -2107,16 +2107,21 @@ def test_formal_round_binds_previously_unregistered_modules(
         "def bias(value):\n    return value - 3\n\ndef gain(value):\n    return value - 2\n",
     )
 
-    def evaluate(number, candidate):
+    def evaluate(number, candidate, *, drift=False, retry=None):
         capsys.readouterr()
+        extra = [
+            "--retry-of", retry, "--repair-reason", "Restored the frozen device allocation",
+            "--repair-protocol", str(root / "frozen/protocol"),
+        ] if retry else []
         status = cli_main([
             "session", "round", "--session", str(root), "--candidate", str(candidate),
-            "--hypothesis", "Verify Box runtime bindings",
+            "--hypothesis", "Verify Box runtime bindings", *extra,
         ])
         output = capsys.readouterr()
-        path = next((root / f"rounds/round-{number:02d}").glob("attempt-*"))
+        path, = (p for p in (root / f"rounds/round-{number:02d}").glob("attempt-*")
+                 if p.name != f"attempt-{retry}")
         record = service_io.read(path / "observation.json")
-        assert status == 0 or fault == "rollback_loss" or hook_removal_fault, (
+        assert status == (2 if drift else 0) or fault == "rollback_loss" or hook_removal_fault, (
             output.out, output.err, record
         )
         return record
@@ -2242,11 +2247,16 @@ def test_formal_round_binds_previously_unregistered_modules(
             )
             with monkeypatch.context() as patch:
                 patch.setenv("ASCEND_RT_VISIBLE_DEVICES", "2,3")
-                cold = evaluate(3, second)["execution"]
-            assert cold["evaluation_path"] == "cold"
-            assert cold["box_fallback"]["reason"] == "incompatible_local_box_deployment"
-            assert cold["box_fallback"]["retirement"]["lease_released"]
+                blocked = evaluate(3, second, drift=True)
+            refused = blocked["execution"]
+            assert refused["assessment"]["verdict"] == "INCONCLUSIVE"
+            assert refused["assessment"]["reason"] == "box_lease_unavailable"
+            assert refused["steps"] == []
+            assert refused["box_fallback"]["retirement"]["lease_released"]
             assert not read_owner_record(root)
+            cold = evaluate(3, second, retry=blocked["attempt_id"])["execution"]
+            assert cold["evaluation_path"] == "cold" and cold["cleanup_verified"]
+            assert cold["box_fallback"]["reason"] == "incompatible_local_box_deployment"
             _op(FinalizeSession(session=root, reason="Independent confirmation"))
             (final,) = (root / "final").glob("attempt-*")
             execution = service_io.read(final / "execution/execution.json")

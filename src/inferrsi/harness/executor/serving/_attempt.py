@@ -28,7 +28,7 @@ from ..candidates import members, private_git_environment, retain
 from ..launch_records import LaunchRecord, observe
 from . import s4 as s4_driver
 from ._plan import cold_device, is_private_service_snapshot, retain_service_revision
-from .hardware import service_device_environment
+from .hardware import service_environment
 from .profile_receipt import (
     freeze_profile_capture,
     retain_service_profile,
@@ -70,7 +70,7 @@ COMMAND_DOMAIN_CLEAR = frozenset({"not_spawned", "recorded_empty", "observed_emp
 def execute_service_attempt(
     root, directory, plan, pending, deadline, *, final_baseline=None,
     managed_search=None, cancellation=None, before_runtime=None, resident_cold=False,
-    progress=None, device_lease=None, lease_devices=(), advisory=None,
+    progress=None, device_lease=None, lease_devices=(), advisory=None, environment=None,
 ):
     """Run the frozen stages against an independently started or owned search service."""
     device = cold_device(plan["evaluation_settings"])
@@ -89,13 +89,12 @@ def execute_service_attempt(
         if device and not defer:
             acquire()
         elif not device and device_lease is not None:
-            # Only the manager can translate launcher indices into physical lease keys.
             proof = stack.enter_context(device_lease.guard_many(lease_devices))
         result = _execute_stages(
             root, directory, plan, pending, deadline, final_baseline=final_baseline,
             managed_search=managed_search, cancellation=cancellation, before_runtime=before_runtime,
             resident_cold=resident_cold, progress=progress, device=device,
-            acquire=acquire if defer else None, advisory=advisory,
+            acquire=acquire if defer else None, advisory=advisory, environment=environment,
         )
         if proof is not None and result["cleanup_verified"] is True:
             proof.confirm_cleanup()
@@ -106,7 +105,7 @@ def execute_service_attempt(
 
 def _execute_stages(
     root, directory, plan, pending, deadline, *, final_baseline, managed_search, cancellation,
-    before_runtime, resident_cold, progress, device, acquire=None, advisory=None,
+    before_runtime, resident_cold, progress, device, acquire=None, advisory=None, environment=None,
 ):
     searching = pending.get("kind") == "search"
     formal = bool(plan.get("box_round")) and pending["kind"] == "round"
@@ -121,7 +120,6 @@ def _execute_stages(
         raise ValueError("Box requires an enrolled search or managed round")
     if resident_cold and (not formal or managed_search is None or managed_search.reused):
         raise ValueError("A resident cold round requires a new formal Box service")
-    from .. import runtime_environment
     from ..local_process import execute_command, supervised_service
     from ..trials.external import execute_trial
 
@@ -148,9 +146,8 @@ def _execute_stages(
     atomic_write_json(directory / "effective-config.json", config)
     receipt = managed_search.service_receipt if managed_search else directory / "service.json"
     values = service_evidence.command_values(root, directory, plan, workspace, receipt)
-    environment = runtime_environment()
-    if group := pending.get("service_devices"):
-        environment.update(service_device_environment(settings, group))
+    if environment is None:
+        environment = service_environment(settings, pending.get("service_devices"))
     environment.pop("INFERRSI_COLD_DEVICE", None)
     if device:
         environment["INFERRSI_COLD_DEVICE"] = device

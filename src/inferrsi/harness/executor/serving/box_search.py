@@ -861,7 +861,6 @@ def runtime_box_round_adapter(data, *, conditions=None, protocol=None):
 def qualified_runtime_box_adapter(root, plan, parent, raw):
     settings = plan["evaluation_settings"]
     if plan["box_round"].get("enrollment_mode") == service_io.LOCAL_BOX_ROUND:
-        # A later repair or stage cannot silently change the original service launch.
         if not isinstance(raw, dict) or not isinstance(raw.get("native_serve"), dict):
             raise ValueError("Missing local Box deployment")
         raw = dict(raw, qualification=None)

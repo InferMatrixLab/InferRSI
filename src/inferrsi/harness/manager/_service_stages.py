@@ -8,7 +8,7 @@ from .. import evaluator, executor
 from ..evaluator import _paired_baseline, _s4_isolated, _s4_matrix, _screening_evidence, s4
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
 from ..executor.device_lease import DeviceLease, LeaseError, resolve_box_lease_dir
-from ..executor.serving._box_devices import service_lease_devices
+from ..executor.serving._box_devices import service_launch
 from ..executor.serving.hardware import supports_gpu_screening
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
@@ -54,10 +54,13 @@ def execute_attempt(root, directory, plan, pending, deadline, *, cold_control=No
             if not box.get("lease_dir"):
                 raise LeaseError("Missing Box lease directory")
             path = resolve_box_lease_dir(Path(box["lease_dir"]), require_env=False)
-            keys = service_lease_devices(root, plan, pending.get("service_devices"))
+            keys, environment = service_launch(
+                root, plan, pending.get("service_devices"), pending["conditions"],
+            )
             if not keys:
                 raise LeaseError("Missing Box devices")
-            options.update(device_lease=DeviceLease(path), lease_devices=keys)
+            options.update(device_lease=DeviceLease(path), lease_devices=keys,
+                           environment=environment)
         except (LeaseError, OSError, ValueError):
             if progress := options.get("progress"):
                 progress.fail_early()

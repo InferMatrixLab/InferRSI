@@ -34,6 +34,15 @@ def service_device_environment(settings, devices, *, error_cls=ValueError):
     return dict.fromkeys((*keys, "INFERRSI_SERVICE_DEVICES"), visible)
 
 
+def service_environment(settings, devices):
+    from .. import runtime_environment
+
+    environment = runtime_environment()
+    if devices:
+        environment.update(service_device_environment(settings, devices))
+    return environment
+
+
 def supports_gpu_screening(settings):
     """Identify eligible deployments without loading a model or an optional backend."""
     if "mindie_screening" in settings:

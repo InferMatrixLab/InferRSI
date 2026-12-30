@@ -356,7 +356,6 @@ def test_campaign_isolates_streams_replays_and_profiles_only_due_failures(campai
     shutil.copy(Path(__file__).parents[1] / "fixtures" / name, protocol)
     for command in ("measure", "profile"):
         cfg["commands"][command][1] = "{protocol}/" + name
-    # This corpus maps each decode slot to a distinct first token. Guards may drain alone.
     load = isolated.options(cfg)
     _, offset = isolated.inputs(tokens, load, "D")
     first_guard = tokens[offset + isolated.Stream(load, "D").next_guard]

@@ -49,7 +49,6 @@ def send(request, top_k=0, emit=None):
     if profile:
         return
     top = [[i, math.log(v)] for i, v in enumerate([0.6, 0.2, 0.1, 0.06, 0.04])]
-    # Pair the six scored decodes per window. A trailing guard has no guaranteed peer.
     paired = request.kind == "D" and request.token_ids[0] < first_guard
     if not paired:
         time.sleep(0.001)

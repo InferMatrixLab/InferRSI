@@ -2260,7 +2260,6 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         raise ValueError("Recorded resident lease_devices is invalid")
     if "lease_devices" in record and proof.get("lease_devices") != list(lease_devices):
         raise ValueError("Resident cleanup receipt mismatch for lease_devices")
-    # The receipt must cover the original physical group and any launcher keys.
     physical = tuple(record["device"].split(","))
     indices = lease_devices[len(physical):]
     local_group = (

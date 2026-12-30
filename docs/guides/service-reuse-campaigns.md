@@ -1018,10 +1018,12 @@ qualification checks and device names. Cold launches lock the declared device
 or PD devices together with any assigned group keys. For single-service vLLM
 deployments, local residents and cold launches also lock the launcher indices
 alongside the physical devices. For example, container index `0` mapped to
-NPU 2 uses both `0` and `npu-2`. A numeric legacy name alone cannot establish
-the mapping. Without an assigned group, a legacy numeric cold launch needs
-visibility matching the frozen device count. Missing ownership information
-or a missing frozen lease directory blocks the launch.
+NPU 2 uses both `0` and `npu-2`. This applies even when the profile already
+names `npu-2`. For each cold launch, Harness checks the effective visibility
+against the frozen device count and allocation, then starts the service with
+that same environment. Without an assigned group, the host or deployment
+must identify the exact devices. Missing, wider or conflicting visibility
+blocks the launch.
 
 The round checks the complete Git diff against the approved source scope and
 verifies each changed callable on every participating rank. A hot transaction

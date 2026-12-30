@@ -79,7 +79,6 @@ def derive_round_adapter(root, plan):
     else:
         raise ValueError("Unsupported runtime")
     engine, extra = _launch_args(config, deployment)
-    # The shared vLLM worker needs a concrete device backend. Ascend provides its own.
     if backend == "vllm" and not engine.get("worker_extension_cls"):
         raise ValueError("No native vLLM worker extension")
     env = launch_environment(config, deployment, plan["evaluation_prefix"])
