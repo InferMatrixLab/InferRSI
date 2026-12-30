@@ -2463,7 +2463,15 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             )
             self._current_evidence = evidence
             if isinstance(self.profile, PackagedGraphAdapter):
-                self.box.transaction_recorder.retain_witness(self._lab.startup["workers"], evidence)
+                state = getattr(self, "_zygote_state", None) or {}
+                zygote = state if state.get("active") else {}
+                route = self.owner.get("zygote_route") or zygote.get("last_route", {})
+                self.box.transaction_recorder.retain_witness(
+                    self._lab.startup["workers"], evidence, restart={
+                        "pid": self.process.pid, "tree": self.loaded_revision,
+                        "launch_route": route, "zygote": zygote,
+                    },
+                )
             return self.process, self.owner
         if self._witness_instrumentation_disabled:
             self._set_witness_instrumentation(True)

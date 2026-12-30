@@ -70,7 +70,19 @@ def verify_transactions(root, directory, receipt):
     if receipt["mode"] in ("hot_patch", "warm_restart", "cold_restart"):
         if not routes:
             raise ValueError("Missing Box serving route")
-        files.update(ledger.verify_witness(routes[-1]["workers"], routes[-1]["evidence"]))
+        last = routes[-1]
+        restart = None
+        if receipt["mode"] != "hot_patch":
+            warm = last["launch_route"].get("mode") == "zygote"
+            if (receipt["mode"] != last["mode"] or last["pid"] != receipt["pid"]
+                    or warm != (receipt["mode"] == "warm_restart")
+                    or (warm and not last["zygote"].get("generation"))):
+                raise ValueError("Box restart mode differs from the service launch")
+            restart = {
+                "pid": last["pid"], "tree": receipt["tree"],
+                "launch_route": last["launch_route"], "zygote": last["zygote"],
+            }
+        files.update(ledger.verify_witness(last["workers"], last["evidence"], restart=restart))
     if receipt["mode"] == "hot_patch":
         evidence = routes[-1]["evidence"]
         settlements = {

@@ -74,8 +74,10 @@ For a managed Ascend round, retain the complete per-rank graph and execution
 evidence in both Box reports. The grader compares each successful install,
 reset, execution check and uninstall against the worker response digests in
 `box-transactions/`. The supervising process binds the boot workers and
-measurement instrumentation in `box-witness.json` before sampling. Keep
-these files together with the attempt for replay.
+measurement instrumentation in `box-witness.json` before sampling. For a
+restart the same witness binds the service PID, loaded tree, launcher
+decision and Zygote generation when present. Keep these files together
+with the attempt for replay.
 
 For the other nine tasks the session owns an isolated Python interpreter on
 the host. The worker checks the effective source and live callable identities,

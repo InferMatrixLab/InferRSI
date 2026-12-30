@@ -140,15 +140,21 @@ def target(tmp_path, monkeypatch):
                 ]
             workers = [{"rank": i, "pid": i + 100, "prefix_cache_enabled": False}
                        for i in range(2)]
-            trial.ledger.retain_witness(workers, evidence)
+            zygote = {}
+            if trial.warm:
+                zygote = {"active": True, "generation": "gen-a", "reused": self.reused}
+            route = {"mode": "zygote" if trial.warm else "cold"}
+            trial.ledger.retain_witness(workers, evidence, restart={
+                "pid": 99, "tree": self.loaded["revision"], "launch_route": route, "zygote": zygote,
+            } if launch["cold"] else None)
             self.service_receipt.write_text(json.dumps({
                 "owner_pid": 99, "loaded_revision": self.loaded["revision"],
                 "loaded_root": self.loaded["source_repo"], "endpoint": "http://127.0.0.1:1234",
                 "boot_workers": workers,
-                "zygote": {"active": trial.warm, "generation": 1, "reused": self.reused},
+                "zygote": zygote,
             }))
             proc = SimpleNamespace(pid=98 if trial.equivocation else 99, poll=lambda: None)
-            return proc, {"zygote_route": {"mode": "zygote" if trial.warm else "cold_exec"}}
+            return proc, {"zygote_route": route}
 
         def begin_stage(self, stage, deadline, *, requests):
             trial.measures.append((stage, requests))
@@ -215,6 +221,77 @@ def test_rejected_patch_tries_one_restart_before_measurement(target, warm):
     assert target.closures == [False, False]
     assert target.measures == [("measure-benchmark", 7)]
     assert [s["changed_files"] for s in target.routes] == [[], ["vllm_ascend/operations.py"]]
+
+
+@pytest.mark.parametrize("change", ["route", "generation", "pid", "tree", "reuse", "mode"])
+def test_restart_cannot_relabel_the_supervisors_launch(target, change):
+    target.reject = True
+    with target.box.open(**target.launch) as live:
+        assert live["process"].pid == 99
+    proof = live["receipt"]
+    route = proof["routes"][-1]
+    assert proof["mode"] == "warm_restart"
+    packaged.verify_transactions(target.root, target.directory, proof)
+    if change == "route":
+        proof["mode"] = route["mode"] = "cold_restart"
+        route["launch_route"]["mode"] = "cold"
+    elif change == "generation":
+        route["zygote"]["generation"] = "other-generation"
+    elif change == "pid":
+        proof["pid"] = route["pid"] = 199
+    elif change == "tree":
+        proof["tree"] = "d" * 40
+    elif change == "reuse":
+        route["zygote"]["reused"] = True
+    else:
+        proof["mode"] = route["mode"] = "cold_restart"
+    with pytest.raises(ValueError, match="serving witness|restart mode"):
+        packaged.verify_transactions(target.root, target.directory, proof)
+
+
+@pytest.mark.parametrize("route", ["zygote", "cold", None])
+def test_restart_supervisor_seals_actual_launcher_before_sampling(target, route, monkeypatch):
+    from inferrsi.harness.executor.serving import box_search as search
+
+    data = target.launch
+    spec = native.graph_profile(
+        data["command"], data["env"], data["identity"],
+        policy_digest="a" * 64, protocol_digest="b" * 64,
+    )
+    control = search.NativeVllmBoxSearch(
+        target.root / "service", spec, target.box.settings, None, session_root=target.root,
+    )
+    control.directory.mkdir()
+    control.formal = True
+    launch_route = {"mode": route, "reason": "admission"} if route else {}
+    owner = {"zygote_route": launch_route} if route else {}
+    if route:
+        control._zygote_state.update(active=True, generation="gen-a", reused=True,
+                                     last_route=launch_route)
+    workers = [{"pid": 100 + i, "rank": i, "device": i} for i in (0, 1)]
+    lab = SimpleNamespace(_process=SimpleNamespace(pid=99), _owner=owner,
+                          base_url="localhost", startup={"workers": workers}, isolated=False)
+    monkeypatch.setattr(control, "_build_lab", lambda *a, **kw: lab)
+    monkeypatch.setattr(control, "require_owner", lambda: None)
+    monkeypatch.setattr(search, "Box", lambda *a, **kw: SimpleNamespace(identity="test"))
+    revision = data["tree"]
+    launch = {"workspace": str(data["engine"]), "expected": {"revision": revision},
+              "cold": True, "environment": {}}
+    evidence = {}
+    try:
+        process, original = control.open(
+            data["engine"], [], {}, {}, {"attempt_id": target.ledger.attempt_id},
+            time.monotonic() + 20, None, evidence, launch=launch,
+            attempt=(target.root, target.path), on_launch_rejected=lambda: None,
+        )
+        endpoint = json.loads(control.service_receipt.read_bytes())
+        restart = {"pid": process.pid, "tree": endpoint["loaded_revision"],
+                   "launch_route": original.get("zygote_route", {}),
+                   "zygote": endpoint.get("zygote", {})}
+        assert restart["zygote"].get("generation") == ("gen-a" if route else None)
+        target.ledger.verify_witness(workers, evidence, restart=restart)
+    finally:
+        control._scratch.cleanup()
 
 
 def test_all_cumulative_paths_reach_warm_start_even_if_unpatchable(target):
