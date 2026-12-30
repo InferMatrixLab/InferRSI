@@ -29,6 +29,73 @@ and retained records after termination. A busy writer returns an explicit retry
 error. It never starts a missing final, executes a validator, recovers an attempt,
 fetches a reference, or changes selection/control state.
 
+## Recheck a private retrospective
+
+Use this Python workflow when you have permission to read both a managed campaign
+and its fixed delivery for private review. For example, suppose the second search
+attempt and the independent final both reported 5 ms. To cite the search, record
+its attempt and the zero-based index in `campaign-result.json` along with the
+measurement you want to check. Keep the index digest from the delivery you reviewed.
+
+```python
+from pathlib import Path
+
+from inferrsi.apps.delivery import read_bundle
+from inferrsi.apps.storage.artifacts import sha256
+from inferrsi.apps.workflows.retrospective import read_retrospective, save_retrospective
+
+campaign = Path("campaign")
+bundle = Path("delivery")
+output = Path("private-review-1")
+index_sha256 = sha256(bundle / "artifacts.json")
+run = read_bundle(bundle)
+search = run["rounds"][1]
+citation = {
+    "phase": "search",
+    "attempt_id": search["attempt_id"],
+    "metric_index": search["metric_refs"][0],
+    "name": "latency",
+    "side": "candidate",
+    "unit": "ms",
+    "value": 5,
+}
+receipt = save_retrospective(
+    campaign, bundle, output, index_sha256=index_sha256,
+    text="The second search recorded 5 ms. The reason for the change is unclear.",
+    citations=[citation], reviewed_by_caller=True,
+)
+print(receipt["status"], receipt["checks"])
+review = read_retrospective(campaign, bundle, output, version=receipt["version"])
+print(review["commentary"], review["checks"])
+```
+
+Save the returned version separately. Each version needs a new directory in an
+existing private parent outside both inputs. It contains `retrospective.md` and
+`citations.json`. The version pins the manifest, which binds the exact UTF-8 text,
+export ID, result and index digests, citations and local source references.
+If publication returns `uncertain` after a directory sync failure, read that version
+before retrying. Changed or missing files and a different delivery fail the whole
+read. The original v2 logs and delivery remain unchanged.
+
+Use `phase="final"` with the final attempt ID and its own metric index for an
+independent final. Either `baseline` or `candidate` can be cited. A check reports
+export-time assessment provenance separately from current observation and protocol
+checks. Each read checks the fixed documents under the supplied campaign root,
+without a session lock, live state lookup, remote fetch or rerun.
+
+| Citation status | Meaning |
+| --- | --- |
+| `supported` | The recorded row agrees with the original assessment and plan, including the cited value and unit. |
+| `conflict` | The citation or exported row disagrees with the original measurement or its position. |
+| `unavailable` | A required source is missing, restricted, unreadable, or has a size or digest mismatch. |
+| `unverified` | The export lacks a unique retained assessment or a usable local binding. A cached assessment alone cannot support a citation. |
+
+Free text remains author commentary even with supported citations. An empty list
+records commentary alone. A match establishes no budget, quality or campaign
+verdict. The caller supplies trusted roots and checks permission on every use.
+Copies with identical bytes cannot establish origin. Public contribution and
+formal evaluation require separate authorization.
+
 ## Contribute a verified project optimization upstream
 
 Opt in to upstream contribution in the host chat. The InferRSI Skill uses the
