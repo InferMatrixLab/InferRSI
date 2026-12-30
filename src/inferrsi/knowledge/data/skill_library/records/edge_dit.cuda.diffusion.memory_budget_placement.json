@@ -17,7 +17,7 @@
     "cache_negotiation",
     "quality_gate"
   ],
-  "summary": "edge-dit.cpp plans device memory in three steps: fit components against min(--max-vram, live free VRAM) in DiT, text-encoder, VAE order, give the leftover budget to graph segmentation for whatever was offloaded, and under --auto-fit also lower quantization until the DiT fits. The double-buffered weight prefetch is compiled in but off by default and has three levels with different synchronization; the source labels only the third as overlapping compute, and the cited files do not measure overlap. The cache engine disables an unsupported method with a warning instead of silently degrading. Upstream reports that the auto-fit tier of Qwen-Image-Edit fits 24 GB but drops edit adherence: dir-CLIP 0.031 against 0.133 for q4_K resident and 0.144 for q8_0 with auto-allocate, and 0.019 on Qwen-Image-Edit-Lightning against 0.144 for bf16 full offload and 0.063 for q4_K resident, so a memory fit is not a quality result.",
+  "summary": "edge-dit.cpp plans device memory in three steps: fit components against min(--max-vram, live free VRAM) in DiT, text-encoder, VAE order, give the leftover budget to graph segmentation for whatever was offloaded, and under --auto-fit also lower quantization until the DiT fits. The double-buffered weight prefetch is compiled in but off by default and has three levels with different synchronization, and the cited files do not measure copy and compute overlap. The cache engine disables an unsupported method with a warning instead of silently degrading. Upstream reports that the auto-fit tier of Qwen-Image-Edit fits 24 GB but drops edit adherence: dir-CLIP 0.031 against 0.133 for q4_K resident and 0.144 for q8_0 with auto-allocate, and 0.019 on Qwen-Image-Edit-Lightning against 0.144 for bf16 full offload and 0.063 for q4_K resident, so a memory fit is not a quality result.",
   "status": "imported",
   "verification": {
     "locally_verified": false,
@@ -273,7 +273,7 @@
       "id": "async-offload-default-off",
       "kind": "source_inspected",
       "use": "mechanism",
-      "description": "Double-buffered weight prefetch is compiled in only under ED_ENABLE_ASYNC_OFFLOAD and is gated by the environment variable ED_ASYNC_OFFLOAD, read once per process and defaulting to 0 (off, single-slot path). Level 1 uses two slots and synchronizes the whole backend before applying a slot. Levels 2 and 3 issue the host-to-device copy on a dedicated non-blocking copy stream and record an event; level 2 then blocks the host on that event before applying the slot, and level 3 makes the compute stream wait on it instead. The source labels level 2 'no compute overlap' and level 3 'true overlap'; the cited files contain no measurement of actual overlap. It engages only when the parameter backend differs from the runtime backend, the parameters are not on the runtime backend, and the plan has more than one segment.",
+      "description": "Double-buffered weight prefetch is compiled in only under ED_ENABLE_ASYNC_OFFLOAD and is gated by the environment variable ED_ASYNC_OFFLOAD, read once per process and defaulting to 0 (off, single-slot path). Level 1 uses two slots and synchronizes the whole backend before applying a slot. Levels 2 and 3 issue the host-to-device copy on a dedicated non-blocking copy stream and record an event; level 2 then blocks the host on that event before applying the slot, and level 3 makes the compute stream wait on it instead. The cited files specify these synchronization mechanisms only; they contain no measurement of actual copy and compute overlap. It engages only when the parameter backend differs from the runtime backend, the parameters are not on the runtime backend, and the plan has more than one segment.",
       "when": {},
       "evidence_refs": ["async-offload", "async-offload-cuda", "build"],
       "limitations": [
@@ -287,7 +287,7 @@
         "state": "active",
         "evidence": "source",
         "checked_through": "2026-12-30T01:30:00Z",
-        "reason": "async_offload_level reads ED_ASYNC_OFFLOAD with a default of 0, the engage condition requires a multi-segment plan with parameters off the runtime backend, and apply waits with a full synchronize, a host event synchronize or a stream wait according to the level. The overlap labels are the source author's.",
+        "reason": "async_offload_level reads ED_ASYNC_OFFLOAD with a default of 0, the engage condition requires a multi-segment plan with parameters off the runtime backend, and apply waits with a full synchronize, a host event synchronize or a stream wait according to the level.",
         "revisit_when": [
           "The default level, the ladder semantics, the engage condition or the device selection changes."
         ]
@@ -392,7 +392,7 @@
     },
     {
       "id": "verify-prefetch-level",
-      "text": "Before attributing a speed change to double-buffered prefetch, read the effective ED_ASYNC_OFFLOAD level and confirm that the run was segmented with parameters on a different backend than the runtime. Level 0 is the single-slot path; level 1 synchronizes the backend, level 2 blocks the host on the copy event, and level 3 makes the compute stream wait. The source labels only level 3 as overlapping compute, and no measurement in the cited files establishes the actual overlap, so compare each level against a level-0 baseline on the same run and measure device copy and compute intervals separately from the host-side debug timings. Do not enable level 2 or 3 on a multi-GPU run at this revision, because the copy stream is created on device 0. Do not enable levels 1 to 3 on a plan with three or more segments at this revision: the prefetch and the deferred restore address the same slot, and the cited source does not establish a correct restore there.",
+      "text": "Before attributing a speed change to double-buffered prefetch, read the effective ED_ASYNC_OFFLOAD level and confirm that the run was segmented with parameters on a different backend than the runtime. Level 0 is the single-slot path; level 1 synchronizes the backend, level 2 blocks the host on the copy event, and level 3 makes the compute stream wait. No measurement in the cited files establishes whether the copy overlaps compute, so compare each level against a level-0 run and measure device copy and compute intervals separately from the host-side debug timings. Do not enable level 2 or 3 on a multi-GPU run at this revision, because the copy stream is created on device 0. Do not enable levels 1 to 3 on a plan with three or more segments at this revision: the prefetch and the deferred restore address the same slot, and the cited source does not establish a correct restore there.",
       "when": {},
       "requires": [
         {"ref": "package:edge_dit.cuda.diffusion.memory_budget_placement", "id": "async-offload-default-off"},
@@ -440,7 +440,7 @@
     "Compare resident, manual offload, --auto-allocate and --auto-fit on one model, resolution and seed with the budget fixed. Record per-component placement, chosen quantization, peak device memory, host memory and completed outputs.",
     "Check the task's quality gate before latency. For editing, measure edit adherence and source preservation (dir-CLIP, keep-SSIM, keep-LPIPS) against the resident reference.",
     "Measure DiT sampling, text encode, VAE decode and end-to-end separately, with model load and output encoding outside the timed region. Repeat at least three times and report variance.",
-    "For prefetch, run ED_ASYNC_OFFLOAD 0, 1, 2 and 3 on the same single-GPU two-segment configuration and record the copy and apply wait times from ED_ASYNC_OFFLOAD_DEBUG=1. Treat those values as host-side durations, and measure device copy and compute intervals separately against the level-0 baseline. Do not run levels 1 to 3 with three or more segments until the same-slot restore is resolved.",
+    "For prefetch, run ED_ASYNC_OFFLOAD 0, 1, 2 and 3 in separate processes on identical single-GPU two-segment inputs and configuration, because the level is read once per process. The level-0 run does not enter the prefetch path, so the ED_ASYNC_OFFLOAD_DEBUG copy and apply fields do not apply to it. For levels 1 to 3 log the host-side issue and wait durations, and obtain device copy and compute timelines independently for comparison with the level-0 run. Do not run levels 1 to 3 with three or more segments until the same-slot restore is resolved.",
     "For cache methods, record the negotiated mode and any disable warning, and compare against cache disabled on the same prompts and seeds."
   ]
 }
