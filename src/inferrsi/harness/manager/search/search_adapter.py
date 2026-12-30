@@ -354,6 +354,8 @@ class CommandEvaluator:
             verdict = numeric.compare(candidate, document.get("observed"))
             if verdict != Verdict.INCONCLUSIVE:
                 result["independent_numeric"] = numeric.document()
+        if compare and verdict != Verdict.PASS:
+            result["objective"] = None
         return {**result, "verdict": verdict.value}
 
     def evaluate(self, candidate, check, output, deadline):

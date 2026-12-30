@@ -373,11 +373,12 @@ class Search:
             bound = next(a for a in current.attempts if a.attempt_id == operation)
             from inferrsi.contracts.claim import Verdict
 
+            verdict = Verdict(result["verdict"])
             receipt = tree.Receipt(
                 bound,
-                Verdict(result["verdict"]),
+                verdict,
                 result["evidence_digest"],
-                result.get("objective"),
+                result.get("objective") if verdict == Verdict.PASS else None,
             )
             current = tree.record_receipt(current, receipt, expected_revision=current.revision)
         search["tree"] = encode(current)

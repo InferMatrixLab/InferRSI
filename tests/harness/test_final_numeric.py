@@ -22,7 +22,7 @@ from tests.fixtures.speculative_search import contract
 
 GRADER = """import json, runpy, sys
 from pathlib import Path
-source, check, output = sys.argv[1:]
+source, check, output, observed_check = sys.argv[1:]
 compute = runpy.run_path(str(Path(source) / "op.py"))["compute"]
 inputs = json.loads(Path(__file__).with_name("inputs.json").read_bytes())
 values = compute(inputs)
@@ -30,13 +30,13 @@ ok = values == compute(inputs) and sum(values) == 20
 doc = {"verdict": "PASS" if ok else "FAIL", "independent_numeric": True}
 if check == "objective":
     doc["objective"] = 1 if "x + x" in (Path(source) / "op.py").read_text() else 2
-if check == "vector":
+if check == observed_check or doc.get("objective") == 1:
     doc["observed"] = values
 Path(output).write_text(json.dumps(doc))
 """
 
 
-def deploy(tmp_path, *, reverse=False, require=True, emit=True):
+def start_search(tmp_path, *, reverse=False, require=True, emit=True, numeric_check="vector"):
     validator = tmp_path / "validator"
     validator.mkdir()
     grader = validator / "grade.py"
@@ -45,13 +45,12 @@ def deploy(tmp_path, *, reverse=False, require=True, emit=True):
     inputs.write_text("[-3, 0, 2, 5]")
     reference.write_text("[-3, 3, 7, 13]")
     checks = {"quality": 6000, "objective": 6000, "vector": 6000}
-    numeric = IndependentNumeric("vector", reference) if require else None
+    numeric = IndependentNumeric(numeric_check, reference) if require else None
+    observed_check = numeric_check if emit else "none"
     commands = {
-        k: (sys.executable, "-I", "-B", str(grader), "{candidate}", k, "{result}")
+        k: (sys.executable, "-I", "-B", str(grader), "{candidate}", k, "{result}", observed_check)
         for k in checks
     }
-    if not emit:
-        commands["vector"] = commands["quality"]
     evaluator = CommandEvaluator(commands, [grader, inputs], independent_numeric=numeric)
     source = tmp_path / "source"
     source.mkdir()
@@ -74,9 +73,70 @@ def deploy(tmp_path, *, reverse=False, require=True, emit=True):
     initial = qualify_root(control, "case", adapter, root, spec)
     search = Search(control, "case", spec.search_id, snapshot, settings, adapter)
     search.start(initial, seed=2, collect=False)
-    selected = search_tree.accept(decode(search.run()["tree"]))
-    assert selected.parent_id == root.candidate_id
-    return control, adapter, selected, reference
+    return search, reference
+
+
+def deploy(tmp_path, **options):
+    search, reference = start_search(tmp_path, **options)
+    state = decode(search.run()["tree"])
+    selected = search_tree.accept(state)
+    assert selected.parent_id == state.root_id
+    return search.control, search.adapter, selected, reference
+
+
+@pytest.mark.parametrize("reverse, emit, verdict, score", [
+    (False, True, "PASS", 2), (True, True, "FAIL", None), (False, False, "INCONCLUSIVE", None),
+])
+def test_development_numeric_objective(tmp_path, reverse, emit, verdict, score):
+    search, _ = start_search(tmp_path, reverse=reverse, emit=emit, numeric_check="objective")
+    search.run()
+    doc, record, state = search.read()
+    child = [r for r in state.receipts if r.attempt.check_id == "objective"
+             and r.attempt.candidate_id != state.root_id]
+    assert child and record["pending"] is None
+    assert record["selected"] == (state.root_id if score is None else child[0].attempt.candidate_id)
+    for receipt in child:
+        saved = doc["operations"][receipt.attempt.attempt_id]["receipt"]
+        assert saved["verdict"] == receipt.verdict.value == verdict
+        assert saved["objective"] == receipt.objective == score
+
+
+@pytest.mark.parametrize("emit, verdict", [(True, "FAIL"), (False, "INCONCLUSIVE")])
+def test_recover_saved_nonpass_numeric_score(tmp_path, monkeypatch, emit, verdict):
+    search, _ = start_search(tmp_path, reverse=True, emit=emit, numeric_check="objective")
+    evaluate = search.adapter.evaluator.evaluate
+    settle = search.control.settle
+
+    def legacy(*args):
+        result = evaluate(*args)
+        return result | {"objective": 2} if result["verdict"] == verdict else result
+
+    def stop(campaign, operation, receipt, **kwargs):
+        if receipt.get("verdict") == verdict:
+            raise InterruptedError("before settlement")
+        return settle(campaign, operation, receipt, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(search.adapter.evaluator, "evaluate", legacy)
+        patch.setattr(search.control, "settle", stop)
+        with pytest.raises(InterruptedError, match="before settlement"):
+            search.run()
+    pending = search.read()[1]["pending"]
+    operation = pending["operation"]
+    saved = search.adapter.recover(operation, pending)
+    assert saved["verdict"] == verdict and saved["objective"] == 2
+    monkeypatch.setattr(search.adapter, "verify", lambda *a: pytest.fail("Replayed a paid check"))
+    search.control = WorkControl(RunStore(tmp_path / "store", "cpu-test"))
+    search.recover()
+    doc, record, state = search.read()
+    assert record["pending"] is None and record["selected"] == state.root_id
+    assert doc["operations"][operation]["status"] == "settled"
+    assert doc["operations"][operation]["receipt"] == saved
+    receipt = next(r for r in state.receipts if r.attempt.attempt_id == operation)
+    assert receipt.verdict.value == verdict and receipt.objective is None
+    assert receipt.evidence_digest == saved["evidence_digest"]
+    search.recover()
+    assert search.read()[0] == doc
 
 
 @pytest.mark.parametrize("reverse", [False, True], ids=["correct", "reordered"])
