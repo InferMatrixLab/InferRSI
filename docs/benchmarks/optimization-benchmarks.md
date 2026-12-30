@@ -74,8 +74,10 @@ For a managed Ascend round, retain the complete per-rank graph and execution
 evidence in both Box reports. The grader compares each successful install,
 reset, execution check and uninstall against the worker response digests in
 `box-transactions/`. The supervising process binds the boot workers and
-measurement instrumentation in `box-witness.json` before sampling. Keep
-these files together with the attempt for replay.
+measurement instrumentation in `box-witness.json` before sampling. For a
+restart the same witness binds the service PID, loaded tree, launcher
+decision and Zygote generation when present. Keep these files together
+with the attempt for replay.
 
 For the other nine tasks the session owns an isolated Python interpreter on
 the host. The worker checks the effective source and live callable identities,
@@ -85,8 +87,14 @@ can require cold execution. Device processes, external services and all
 quality checks still follow the original task protocol. A receipt with
 `scope=host_source_preparation` and `device_hot_update=false` establishes
 only host preparation. Inspect the attempt's `box-execution.json` for the
-actual mode, reason, candidate identity and cleanup. Record service startup
-cost separately from request latency.
+actual mode, reason, candidate identity and cleanup. Keep
+`box-source-witness.json` for every such attempt, including cold execution.
+The worker writes this file before its final reply, even if it rejects the
+source. If the launcher skips acquisition, it records `worker_acquired=false`
+and the reason in that file before measurement. The evaluator checks the
+decision, attempt identity and any worker, module and response digests before
+measuring and again at replay. A missing witness invalidates either path.
+Record service startup cost separately from request latency.
 
 The baseline and independent Final stay cold. Each Final retests the selected
 candidate outside the search budget after retiring any resident worker.

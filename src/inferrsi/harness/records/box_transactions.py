@@ -102,10 +102,15 @@ class AttemptTransactions:
                 raise ValueError("Box transaction already holds different evidence") from None
             sync_directory(path.parent)
 
-    def _witness(self, workers, evidence):
+    def _witness(self, workers, evidence, restart):
         # The measurement-mode switch is a direct worker RPC outside Box._run.
         # Bind its reply to the same check and process set before serving requests.
+        # A full restart has no install transaction. The supervisor seals the
+        # actual launcher, loaded tree and generation before the first request.
+        if (restart is not None) != (evidence.get("cold_loaded") is True):
+            raise ValueError("Box serving witness requires a matching restart record")
         return {
+            **({"restart_sha256": response_digest(restart)} if restart is not None else {}),
             "schema_version": 1, "session": self.root.name, "attempt": self.attempt,
             "attempt_id": self.attempt_id, "workers_sha256": response_digest(workers),
             "ready_sha256": response_digest({key: evidence.get(key) for key in (
@@ -114,15 +119,15 @@ class AttemptTransactions:
             )}),
         }
 
-    def retain_witness(self, workers, evidence):
+    def retain_witness(self, workers, evidence, *, restart=None):
         path = safe_path(self.root, f"{self.attempt}/box-witness.json")
-        durable_write_json(path, self._witness(workers, evidence), exclusive=True)
+        durable_write_json(path, self._witness(workers, evidence, restart), exclusive=True)
 
-    def verify_witness(self, workers, evidence):
+    def verify_witness(self, workers, evidence, *, restart=None):
         name = "box-witness.json"
         raw, _ = bounded_record_bytes(self.root, f"{self.attempt}/{name}", _LIMIT)
         try:
-            if raw is None or decode(raw) != self._witness(workers, evidence):
+            if raw is None or decode(raw) != self._witness(workers, evidence, restart):
                 raise ValueError("Box worker evidence differs from the serving witness")
         except BoxError as exc:
             raise ValueError("Invalid Box serving witness") from exc
