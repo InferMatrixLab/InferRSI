@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import ast
-import importlib.util
 import io
 import sys
 import tempfile
 import time
 import tokenize
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType
 from uuid import uuid4
 
 from .endpoint import Endpoint
@@ -131,12 +132,15 @@ class Interpreter:
         self.instance_id = uuid4().hex
         self.base = None
         self.temporary = None
+        self.module = None
         self.endpoint = None
         self.state = PreparationState()
 
     def close(self):
         self.endpoint = self.base = None
-        sys.modules.pop(_MODULE, None)
+        if self.module is not None and sys.modules.get(_MODULE) is self.module:
+            del sys.modules[_MODULE]
+        self.module = None
         if self.temporary is not None:
             self.temporary.cleanup()
             self.temporary = None
@@ -145,16 +149,28 @@ class Interpreter:
     def _load(self, source):
         self.close()
         _targets(source)
+        if _MODULE in sys.modules:
+            raise RuntimeError("Source worker module name is already in use")
         self.temporary = tempfile.TemporaryDirectory(prefix="box-source-")
+        try:
+            self._bind(source)
+        except BaseException:
+            self.close()
+            raise
+
+    def _bind(self, source):
         root = Path(self.temporary.name).resolve()
         path = root / (_MODULE + ".py")
-        path.write_bytes(source.encode())
-        spec = importlib.util.spec_from_file_location(_MODULE, path)
-        if spec is None or spec.loader is None:
-            raise RuntimeError("Cannot load the staged Box module")
-        module = importlib.util.module_from_spec(spec)
+        raw = source.encode()
+        path.write_bytes(raw)
+        if path.is_symlink() or path.read_bytes() != raw:
+            raise RuntimeError("Staged Box source mismatch")
+        module = self.module = ModuleType(_MODULE)
+        module.__file__ = str(path)
+        module.__package__ = ""
+        module.__spec__ = ModuleSpec(_MODULE, loader=None, origin=str(path))
         sys.modules[_MODULE] = module
-        spec.loader.exec_module(module)
+        exec(compile(raw, str(path), "exec", dont_inherit=True), vars(module))
         if Path(module.__file__).resolve() != path:
             raise RuntimeError("Source module origin mismatch")
         try:

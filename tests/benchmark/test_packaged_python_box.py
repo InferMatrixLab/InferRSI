@@ -297,3 +297,32 @@ def test_rejected_source_never_executes_top_level_statements(tmp_path):
             assert not marker.exists()
     finally:
         worker.close()
+
+
+def test_source_worker_binds_only_the_checked_bytes_and_owns_its_registration(monkeypatch):
+    from inferrsi.box.python_worker import _MODULE
+
+    worker = Interpreter("cpu")
+    paths = list(sys.path)
+    try:
+        worker._load(SOURCE)
+        module = sys.modules[_MODULE]
+        assert module.__name__ == module.__spec__.name == _MODULE
+        assert module.__file__ == module.__spec__.origin == module.compute.__code__.co_filename
+        assert Path(module.__file__).read_bytes() == SOURCE.encode()
+        assert sys.path == paths
+        with pytest.raises(ImportError):
+            worker._load("from math import missing_operator\n" + SOURCE)
+        assert _MODULE not in sys.modules and worker.temporary is None
+        write = Path.write_bytes
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "write_bytes", lambda path, raw: write(path, EDIT.encode()))
+            with pytest.raises(RuntimeError, match="Staged Box source mismatch"):
+                worker._load(SOURCE)
+        assert _MODULE not in sys.modules and worker.temporary is None
+        monkeypatch.setitem(sys.modules, _MODULE, module)
+        with pytest.raises(RuntimeError, match="already in use"):
+            worker._load(SOURCE)
+        assert sys.modules[_MODULE] is module
+    finally:
+        worker.close()
