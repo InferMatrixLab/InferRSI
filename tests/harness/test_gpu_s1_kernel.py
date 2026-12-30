@@ -141,7 +141,7 @@ def _route(root, aid, files):
         attempt_id=aid, baseline_id="initial", snapshot_id="snap-01", route={"file_buckets": files}
     )
     labels = sorted({b for path in files.values() for b in path})
-    admission = dict(snapshot_id="snap-01", l1_plan={"matched_buckets": labels})
+    admission = dict(attempt_id=aid, snapshot_id="snap-01", l1_plan={"matched_buckets": labels})
     _l1_timing.evidence_path(root, aid, "l0").write_text(json.dumps({"handoff": handoff}))
     _l1_timing.evidence_path(root, aid, "admission").write_text(json.dumps(admission))
 

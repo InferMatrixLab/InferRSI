@@ -1,6 +1,6 @@
 """Single-device batch replay shared by CPU screening estimators."""
 
-from ...records import service_io as io
+from ....records import service_io as io
 
 
 def window_ms(window, table, batches, *, timeline=None):
@@ -15,6 +15,7 @@ def window_ms(window, table, batches, *, timeline=None):
     ):
         raise ValueError("Invalid request window")
     now = 0.0
+    covered = True
     for batch in batches:
         if (
             not isinstance(batch, list)
@@ -37,11 +38,16 @@ def window_ms(window, table, batches, *, timeline=None):
             ),
             None,
         )
-        if cost is None:
-            return None
+        if not io.positive_number(cost):
+            covered = False
+            continue
         now = start + cost
         if timeline is not None:
             timeline.append((now, cost, batch))
-    if remaining or not io.positive_number(now):
+    if remaining or not batches:
         raise ValueError("Incomplete window")
+    if not covered:
+        return None
+    if not io.positive_number(now):
+        raise ValueError("Invalid duration")
     return now

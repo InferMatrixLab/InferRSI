@@ -18,6 +18,15 @@ def prepare(_):
 
 
 class _Instrument(ast.NodeTransformer):
+    def visit_Subscript(self, node):
+        self.generic_visit(node)
+        indices = node.slice.elts if isinstance(node.slice, ast.Tuple) else [node.slice]
+        if (isinstance(node.ctx, ast.Load) and indices
+                and all(isinstance(i, ast.Constant) and type(i.value) is int for i in indices)):
+            call = ast.Call(ast.Name("_index", ast.Load()), [node.value, node.slice], [])
+            return ast.copy_location(call, node)
+        return node
+
     def visit_Attribute(self, node):
         # CUDA visibility in the CPU namespace cannot establish a production branch.
         if getattr(node.value, "attr", None) == "cuda" and node.attr in (
@@ -67,7 +76,10 @@ def run(state, job, reply):
             observations[key] = True
             stopped = True
             raise _Sync
-        result = method(*args, **kwargs)
+        if torch.version.cuda is None and isinstance(method.__self__, torch.Tensor):
+            result = torch.ops.aten.contiguous.default(method.__self__, *args, **kwargs)
+        else:
+            result = method(*args, **kwargs)
         # A site visited repeatedly is free only if every execution preserves identity.
         observations[key] = observations.get(key, True) and result is method.__self__
         return result
@@ -80,7 +92,15 @@ def run(state, job, reply):
             return torch.empty_strided(spec["shape"], spec["stride"], **options)
         return torch.empty(spec["shape"], **options)
 
-    env = dict(torch=torch, F=torch.nn.functional, functional=torch.nn.functional, _observe=observe)
+    def index(value, key):
+        if torch.version.cuda is not None or not isinstance(value, torch.Tensor):
+            return value[key]
+        for position in key if isinstance(key, tuple) else (key,):
+            value = value.select(0, position)
+        return value
+
+    env = dict(torch=torch, F=torch.nn.functional, functional=torch.nn.functional,
+               _observe=observe, _index=index)
     with mode:
         exec(compile(tree, "/work/model.py", "exec"), env)
         target = env[fn.name]

@@ -8,8 +8,8 @@ from statistics import median
 
 from ...records import service_io as io
 from ...records.atomic_json import atomic_write_json, durable_write_json
-from . import _mindie_sim
-from ._screening_window import window_ms as _window_ms
+from . import _mindie_sim, _mindie_sources
+from .s1_common import replay, sources
 
 
 def _path(root, attempt, name):
@@ -154,7 +154,7 @@ def _budget(group, policy, mode):
     return max(0.0, median(costs) / 10 - share)
 
 
-def _prediction(root, plan, pending, policy, buckets, deadline):
+def _prediction(root, plan, pending, policy, buckets, deadline, admission=None):
     table = policy["table"]
     current_schema = policy["identity"].get("schema") == _mindie_sim.SCHEMA
     result = {"status": "completed", "advice": "unknown", "buckets": buckets}
@@ -167,33 +167,50 @@ def _prediction(root, plan, pending, policy, buckets, deadline):
         if not policy.get("window"):
             missing["R2_scheduler"] = "missing_scheduler_window"
         result["gaps"] = [missing[b] for b in buckets if b in missing]
+    scheduler = "R2_scheduler" in buckets
+    compare_sources = current_schema and plan.get("mindie_source_comparison")
+    if compare_sources and admission is not None:
+        try:
+            comparison = sources.compare(root, plan, pending, admission)
+            touched = _mindie_sources.describe(comparison, policy, result, deadline)
+        except sources.Mismatch as exc:
+            return dict(result, status="inconclusive", reason=str(exc))
+        except TimeoutError:
+            return dict(result, status="inconclusive", reason="deadline")
+        except (KeyError, ValueError, TypeError, OSError, RecursionError):
+            return dict(result, status="inconclusive", reason="unavailable_input")
+        if policy.get("window"):
+            if scheduler and not touched:
+                result["gaps"].append("scheduler_entry_unchanged")
+            scheduler = touched
+        if result["source_diff"] and "model_graph_unmodeled" not in result["gaps"]:
+            result["gaps"].append("unmodeled_source")
     if "R1_kernel" in buckets and policy.get("hotspot"):
         result.update(hotspot=policy["hotspot"], reason="kernel_implementation_unmodeled")
         if not current_schema:
             result["step"] = table[0]
-    elif "R2_scheduler" in buckets and (window := policy.get("window")):
-        from .. import artifact_sandbox
-
+    elif scheduler and (window := policy.get("window")):
         directory = io.safe_path(root, pending["path"])
         candidate = io.safe_path(directory, plan["candidate_name"])
-        source = artifact_sandbox.read_regular(io.safe_path(candidate, window["entry"]), 65536)
-        try:
-            batches, = artifact_sandbox.replay(
-                source, [[window["requests"], table]], deadline=deadline,
-            )
-        except artifact_sandbox.SandboxUnavailable:
-            return dict(result, status="inconclusive", reason="cpu_isolation_unavailable")
-        if not isinstance(batches, list):
-            return dict(result, status="inconclusive", reason="missing_decisions")
-        current = _window_ms(window, table, batches)
         parent = pending["parent"]
-        if parent["kind"] == "baseline":
-            baseline = _window_ms(window, table, window["parent_batches"])
-        else:
-            previous = _path(root, parent, "s1")
-            baseline = io.read(previous)["s1"].get("window_ms") if previous.is_file() else None
-        if current is None or not io.positive_number(baseline):
-            return dict(result, reason="uncovered_window", window_ms=current)
+        parent_dir = cached = None
+        if parent["kind"] != "baseline":
+            if compare_sources:
+                if not parent.get("path"):
+                    return dict(result, status="inconclusive", reason="missing_parent")
+                parent_dir = io.safe_path(root, parent["path"])
+            else:
+                previous = _path(root, parent, "s1")
+                cached = io.read(previous)["s1"].get("window_ms") if previous.is_file() else None
+                cached = cached or 0
+        try:
+            pair = replay.window(window, table, candidate, parent=parent_dir,
+                                 parent_ms=cached, deadline=deadline)
+        except replay.WindowError as exc:
+            reason = "unavailable_input" if exc.reason == "invalid_decisions" else exc.reason
+            return dict(result, status="inconclusive", reason=reason,
+                        failure_side=exc.side, replay_error=exc.reason)
+        baseline, current = pair.parent_ms, pair.candidate_ms
         delta = current / baseline - 1
         result.update(window_ms=current, parent_ms=baseline, relative_change=delta,
                       advice=_advice(delta, policy["noise"]))
@@ -221,10 +238,10 @@ def predict(root, plan, pending, *, box=False):
     admission = _l1_timing.read_evidence(root, pending["attempt_id"], "admission", optional=True)
     if admission is not None:
         begin(root, plan, pending, admission["l1_plan"]["matched_buckets"], box=box,
-              task_checks=admission["l1_plan"].get("task_checks"))
+              task_checks=admission["l1_plan"].get("task_checks"), admission=admission)
 
 
-def begin(root, plan, pending, buckets, *, box=False, hot=False, task_checks=None):
+def begin(root, plan, pending, buckets, *, box=False, hot=False, task_checks=None, admission=None):
     """Reuse an existing observation when recovering the same attempt."""
     start = time.monotonic()
     path = _path(root, pending, "s1")
@@ -263,9 +280,11 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False, task_checks=Non
             elif time.monotonic() >= deadline:
                 result = _skip("insufficient_budget")
             else:
-                result = _prediction(root, plan, pending, policy, buckets, deadline)
+                result = _prediction(root, plan, pending, policy, buckets, deadline, admission)
                 if time.monotonic() >= deadline:
-                    result = {"status": "inconclusive", "reason": "deadline", "advice": "unknown"}
+                    keep = ("comparison", "source_diff", "gaps", "buckets", "failure_side")
+                    result = {k: result[k] for k in keep if k in result}
+                    result.update(status="inconclusive", reason="deadline", advice="unknown")
     except (KeyError, ValueError, TypeError, OSError, ArithmeticError, IndexError, AttributeError):
         result = {"status": "inconclusive", "reason": "unavailable_input", "advice": "unknown"}
     with suppress(OSError):

@@ -20,27 +20,114 @@ def _functions(source, entrypoint):
                 if entrypoint is None or entrypoint in (name, node.name):
                     functions[name] = node
 
-    collect(ast.parse(source).body)
+    tree = source if isinstance(source, ast.Module) else ast.parse(source)
+    collect(tree.body)
     return functions
 
 
-# Coefficients per hidden element. Traffic counts both inputs and outputs.
-_COSTS = {
-    "clone": (2, 0),
-    "contiguous": (2, 0),
-    "copy_": (2, 0),
-    "add": (3, 1),
-    "mul": (3, 1),
-    "rms_norm": (2, 5),
-    "fused_add_rms_norm": (4, 6),
-    "silu": (2, 4),
-    "silu_and_mul": (3, 5),
-    "gelu": (2, 8),
-    "relu": (2, 1),
-    "layer_norm": (2, 8),
-    "softmax": (2, 5),
-    "rotary_embedding": (2, 4),
+_OPS = {
+    "clone", "contiguous", "copy_", "add", "mul", "rms_norm", "fused_add_rms_norm",
+    "silu", "silu_and_mul", "gelu", "relu", "layer_norm", "softmax", "rotary_embedding",
 }
+
+
+def _value(node, bindings, depth=0):
+    if depth > 7:
+        return "?"
+
+    def child(item):
+        return _value(item, bindings, depth + 1)
+
+    if isinstance(node, ast.Name):
+        return bindings.get(node.id, node.id[:96])
+    if isinstance(node, ast.Constant):
+        if isinstance(node.value, int) and node.value.bit_length() <= 63:
+            return node.value
+    if isinstance(node, ast.Attribute):
+        owner = child(node.value)
+        if isinstance(owner, str):
+            return f"{owner}.{node.attr}"[:128]
+    if isinstance(node, ast.Subscript):
+        name, index = child(node.value), child(node.slice)
+        if isinstance(name, str) and type(index) is int:
+            return f"{name}[{index}]"
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            and node.func.id == "type" and len(node.args) == 1):
+        return f"type({child(node.args[0])})"[:128]
+    if isinstance(node, ast.Compare) and len(node.ops) <= 8:
+        parts = [child(node.left), *map(child, node.comparators)]
+        tests = [[type(op).__name__, a, b] for op, a, b in zip(node.ops, parts, parts[1:])]
+        return tests[0] if len(tests) == 1 else ["And", *tests]
+    if isinstance(node, ast.BoolOp) and len(node.values) <= 16:
+        return [type(node.op).__name__, *(child(arg) for arg in node.values)]
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return ["Not", child(node.operand)]
+    return "?"
+
+
+def _bindings(body):
+    bindings = {}
+    for stmt in body:
+        if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+            for alias in stmt.names:
+                if isinstance(stmt, ast.ImportFrom):
+                    name = f"{stmt.module or ''}.{alias.name}"
+                else:
+                    name = alias.name if alias.asname else alias.name.split(".")[0]
+                bindings[alias.asname or alias.name.split(".")[0]] = name[:128]
+        elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else (stmt.target,)
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    value = _value(stmt.value, bindings)
+                    bindings[target.id] = value if not isinstance(value, list) else "?"
+    return bindings
+
+
+def _event(node, path, bindings, **fields):
+    record = dict(line=node.lineno, **fields)
+    if path:
+        guards = []
+        for guard, branch in path[:6]:
+            test = _value(guard, bindings)
+            guards.append(["Not", test] if branch else test)
+        if len(path) > 6:
+            guards.append("?")
+        record["when"] = guards
+    return record
+
+
+def _call(node, path, bindings):
+    name = _value(node.func, bindings)
+    record = _event(node, path, bindings, call=name if isinstance(name, str) else "?")
+
+    def argument(item):
+        if (isinstance(item, ast.Constant) and isinstance(item.value, str)
+                and len(item.value) <= 96 and item.value.isidentifier()
+                and ("register" in record["call"] or record["call"] == "getattr")):
+            return {"literal": item.value}
+        return _value(item, bindings)
+
+    if node.args:
+        record["args"] = [argument(x) for x in node.args[:16]]
+    if node.keywords:
+        record["kwargs"] = [[(x.arg or "**")[:96], argument(x.value)] for x in node.keywords[:16]]
+    if len(node.args) > 16 or len(node.keywords) > 16:
+        record["truncated"] = True
+    return record
+
+
+def _distinct(rows, other):
+    def key(row):
+        return tuple((k, repr(v)) for k, v in row.items() if k != "line")
+
+    left = Counter(map(key, other))
+    for row in rows:
+        token = key(row)
+        if left[token]:
+            left[token] -= 1
+        else:
+            yield row
 
 
 def hazard(call):
@@ -87,6 +174,8 @@ _COMPARISONS = {
 
 class _Operations(ast.NodeVisitor):
     def __init__(self, contiguous_is_noop, trace):
+        self.calls = []
+        self.bindings = {}
         self.ops = Counter()
         self.required = defaultdict(list)
         self.conditional = Counter()
@@ -100,7 +189,7 @@ class _Operations(ast.NodeVisitor):
         func = call.func
         name = getattr(func, "attr", getattr(func, "id", ""))
         if name not in ("add", "mul"):
-            return name in _COSTS
+            return name in _OPS
         # Collections and other Python objects also implement add().
         if isinstance(func, ast.Attribute):
             receiver = func.value
@@ -113,6 +202,17 @@ class _Operations(ast.NodeVisitor):
         return isinstance(receiver, ast.Call) and self._tensor_call(receiver)
 
     def analyze(self, node):
+        for decorator in node.decorator_list:
+            if len(self.calls) > 512:
+                break
+            if isinstance(decorator, ast.Call):
+                self.calls.append(dict(_call(decorator, (), self.bindings), unmodeled=True))
+            else:
+                name = _value(decorator, self.bindings)
+                self.calls.append(dict(call=name if isinstance(name, str) else "?",
+                                       line=decorator.lineno, unmodeled=True))
+        names = {n.arg for n in ast.walk(node.args) if isinstance(n, ast.arg)}
+        self.bindings = {k: v for k, v in self.bindings.items() if k not in names}
         self.tensors = {
             a.arg for a in node.args.args if a.annotation and "Tensor" in ast.unparse(a.annotation)
         }
@@ -181,6 +281,14 @@ class _Operations(ast.NodeVisitor):
     visit_AsyncFunctionDef = visit_FunctionDef
     visit_Lambda = visit_FunctionDef
 
+    def visit_Return(self, node):
+        if len(self.calls) <= 512 and isinstance(
+            node.value, (ast.BoolOp, ast.Compare, ast.UnaryOp)
+        ):
+            self.calls.append(_event(node, self.path, self.bindings,
+                                     predicate=_value(node.value, self.bindings), unmodeled=True))
+        self.generic_visit(node)
+
     def visit_If(self, node):
         self.visit(node.test)
         if isinstance(node.test, ast.Constant):
@@ -198,7 +306,11 @@ class _Operations(ast.NodeVisitor):
         guards = []
         for value in node.values:
             if guards:
-                self._branches(ast.BoolOp(node.op, guards), [value], [])
+                guard = ast.BoolOp(node.op, guards)
+                if isinstance(node.op, ast.Or):
+                    self._branches(guard, [], [value])
+                else:
+                    self._branches(guard, [value], [])
             else:
                 self.visit(value)
             if isinstance(value, ast.Constant):
@@ -295,6 +407,13 @@ class _Operations(ast.NodeVisitor):
             if isinstance(node.value, ast.BinOp):
                 node.value.tensor_result = True
         self.visit(node.value)
+        value = _value(node.value, self.bindings)
+        for target in node.targets:
+            if isinstance(target, ast.Name):
+                if self.path or not isinstance(value, (int, str)) or value == "?":
+                    self.bindings.pop(target.id, None)
+                else:
+                    self.bindings[target.id] = value
 
     def visit_BinOp(self, node):
         if getattr(node, "tensor_result", False) or any(
@@ -311,7 +430,13 @@ class _Operations(ast.NodeVisitor):
     def visit_Call(self, node):
         self.generic_visit(node)
         name = getattr(node.func, "attr", getattr(node.func, "id", ""))
-        if self._tensor_call(node):
+        known = self._tensor_call(node)
+        if len(self.calls) <= 512:
+            record = _call(node, self.path, self.bindings)
+            if not known and not hazard(node):
+                record["unmodeled"] = True
+            self.calls.append(record)
+        if known:
             if name == "contiguous":
                 self.traceable = True
                 skipped = self.contiguous_is_noop or self.trace.get("__complete__")
@@ -323,34 +448,78 @@ class _Operations(ast.NodeVisitor):
             self.required[name].append({site(node)})
 
 
+def _index(source, entrypoint):
+    tree = ast.parse(source)
+    functions = _functions(tree, entrypoint)
+    module = [s for s in tree.body if not isinstance(
+        s, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+    )]
+    if entrypoint is None:
+        functions["<module>"] = ast.Module(body=module, type_ignores=[])
+    return functions, _bindings(module)
+
+
 def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop, traces=None):
     try:
         label = "parent"
-        old = _functions(parent_source, entrypoint)
+        old, left = _index(parent_source, entrypoint)
         label = "candidate"
-        new = _functions(candidate_source, entrypoint)
+        new, right = _index(candidate_source, entrypoint)
     except (SyntaxError, ValueError, RecursionError):
         return {"error": label + "_syntax_error"}
     delta, risks, targets = Counter(), set(), set()
+    rebound = {k for k in left.keys() | right.keys() if left.get(k) != right.get(k)}
+    facts, truncated, remaining = [], False, 32768
     for name in sorted(old.keys() | new.keys()):
-        if name in old and name in new and ast.dump(old[name]) == ast.dump(new[name]):
+        same = name in old and name in new and ast.dump(old[name]) == ast.dump(new[name])
+        if same and not (rebound and any(
+            isinstance(n, ast.Name) and n.id in rebound for n in ast.walk(old[name])
+        )):
             continue
-        # Conditional sites in different methods have unrelated execution frequencies.
         conditional = Counter()
-        for functions, sign, trace in zip((old, new), (-1, 1), traces or ({}, {})):
-            if name in functions:
-                visitor = _Operations(contiguous_is_noop, trace)
-                visitor.analyze(functions[name])
-                if visitor.traceable:
-                    targets.add(name)
-                for counts, total in ((visitor.ops, delta), (visitor.conditional, conditional)):
-                    total.update({op: sign * n for op, n in counts.items()})
+        pair = []
+        for functions, scope, sign, trace in zip(
+            (old, new), (left, right), (-1, 1), traces or ({}, {})
+        ):
+            visitor = _Operations(contiguous_is_noop, trace)
+            pair.append(visitor.calls)
+            if name not in functions:
+                continue
+            fn = functions[name]
+            visitor.bindings = scope.copy()
+            if name == "<module>":
+                visitor._block(fn.body)
+                continue
+            visitor.analyze(fn)
+            if same:
+                continue
+            if visitor.traceable:
+                targets.add(name)
+            for counts, total in ((visitor.ops, delta), (visitor.conditional, conditional)):
+                total.update({op: sign * n for op, n in counts.items()})
         risks.update(op for (op, _), n in conditional.items() if n > 0)
+        before, after = pair
+        if not truncated:
+            row = {"symbol": name[:192]}
+            for key, items, other in (("parent", before, after), ("candidate", after, before)):
+                row[key] = []
+                for item in _distinct(items, other):
+                    remaining -= len(json.dumps(item))
+                    if remaining < 0 or len(row[key]) >= 64:
+                        truncated = True
+                        break
+                    row[key].append(item)
+            if row["parent"] or row["candidate"] or not same:
+                facts.append(row)
+            truncated |= len(facts) >= 64 or max(len(before), len(after)) > 512
     target = next(iter(targets)) if len(targets) == 1 else None
     return {
         "delta": {op: n for op, n in delta.items() if n},
         "risks": sorted(risks),
         "trace_entry": target if target in old and target in new else None,
+        "symbols": facts,
+        "truncated": truncated or any(c.get("truncated") for row in facts
+                                      for side in ("parent", "candidate") for c in row[side]),
     }
 
 

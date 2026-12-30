@@ -5,13 +5,73 @@ import socket
 import subprocess
 import tempfile
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 
+from ....records import service_io as io
 from ... import artifact_sandbox
 from ...local_process import _stop_tree
+from ._screening_window import window_ms
 
 _MAX_LINE = 65536
+
+
+class WindowError(ValueError):
+    def __init__(self, side, reason):
+        super().__init__(reason)
+        self.side = side
+        self.reason = reason
+
+
+@dataclass
+class Window:
+    parent_ms: float
+    candidate_ms: float
+    batches: list
+    parent_events: list
+    candidate_events: list
+
+
+def window(spec, table, candidate, *, parent=None, parent_table=None, parent_ms=None, deadline):
+    def measure(side, directory, costs):
+        try:
+            if directory is None:
+                batches = spec["parent_batches"]
+            else:
+                path = io.safe_path(directory, spec["entry"])
+                source = artifact_sandbox.read_regular(path, _MAX_LINE)
+                args = [spec["requests"], costs]
+                if len(json.dumps(args).encode()) > _MAX_LINE:
+                    raise WindowError(side, "request_too_large")
+                batches, = artifact_sandbox.replay(source, [args], deadline=deadline, diagnose=True)
+        except artifact_sandbox.SandboxUnavailable as exc:
+            raise WindowError(side, "cpu_isolation_unavailable") from exc
+        except artifact_sandbox.ReplayFailure as exc:
+            raise WindowError(side, str(exc)) from exc
+        except WindowError:
+            raise
+        except (OSError, ValueError) as exc:
+            raise WindowError(side, "unavailable_input") from exc
+        if not isinstance(batches, list):
+            raise WindowError(side, "missing_decisions")
+        events = []
+        try:
+            ms = window_ms(spec, costs, batches, timeline=events)
+        except ValueError as exc:
+            raise WindowError(side, "invalid_decisions") from exc
+        if ms is None:
+            raise WindowError(side, "uncovered_window")
+        return ms, batches, events
+
+    current, batches, events = measure("candidate", candidate, table)
+    previous_events = []
+    if parent_ms is None:
+        costs = table if parent_table is None else parent_table
+        parent_ms, _, previous_events = measure("parent", parent, costs)
+    if not io.positive_number(parent_ms):
+        raise WindowError("parent", "uncovered_window")
+    return Window(parent_ms, current, batches, previous_events, events)
 
 
 class DriverError(ValueError):
@@ -125,14 +185,15 @@ class _Endpoint:
 
 
 @contextmanager
-def endpoint(deadline, *, site=None, shape=None, driver="_sched_worker.py", helpers=()):
+def endpoint(deadline, *, driver, site=None, shape=None, helpers=()):
     """Use a fresh namespace per endpoint. No candidate state survives the comparison."""
     with tempfile.TemporaryDirectory(prefix="s1-step-") as directory:
         work = Path(directory)
-        for name, target in (("_isolated_worker.py", "runner.py"), (driver, "driver.py")):
-            (work / target).write_bytes(Path(__file__).with_name(name).read_bytes())
-        for name in helpers:
-            (work / name).write_bytes(Path(__file__).with_name(name).read_bytes())
+        runner = Path(__file__).with_name("_isolated_worker.py")
+        (work / "runner.py").write_bytes(runner.read_bytes())
+        (work / "driver.py").write_bytes(driver.read_bytes())
+        for helper in helpers:
+            (work / helper.name).write_bytes(helper.read_bytes())
         command = _command(work, site)
         _timeout(deadline)
         host, child = socket.socketpair()

@@ -72,7 +72,26 @@ evidence, a failed sandbox preflight or an exhausted budget cannot reject a
 candidate. Hot switches always skip S1, including when legacy settings specify
 `skip_hot_switch: false`. A cold retry replaces the hot record and charges its elapsed time.
 
+Online rounds match the committed admission and L0 snapshot to the attempt and
+its retained parent. Both manifests contribute paths. When the retained parent
+lacks a manifest, S1 scans both trees within the same deadline. An added or
+deleted graph file is recorded as `one_sided_source`. A missing snapshot or a
+changed reference scope prevents a round estimate. Offline replay can still
+supply two explicit roots.
+
+For a legacy `evaluate(requests, table)` window, the baseline uses the frozen
+`parent_batches`. A promoted policy runs in its own sandbox with the same
+requests as the candidate. Each deployment supplies its own cost table.
+Window errors identify the failing side in `failure_side`.
+
 ## C3 control flow and optional FakeTensor tracing
+
+The private `graph_diff.files` record includes changed symbols, call sites,
+predicates and unresolved calls. A changed constant or branch can change a
+call's guard even when operation counts agree. If a numerical estimate covers
+only recognized operations, S1 records `scope="recognized_ops"` and
+`modeled_relative_change`, withholds the round prediction and leaves advice
+unknown. The accounting report keeps this value separate from forecast scores.
 
 L0 can assign `R3_model_graph` to a deployment JSON file. A matrix round with
 only deployment changes uses Mode 0 and the M0 physical forecast. A changed

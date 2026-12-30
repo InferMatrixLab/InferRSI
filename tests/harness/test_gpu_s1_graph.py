@@ -7,10 +7,14 @@ import time
 import pytest
 
 from inferrsi.harness.executor.serving.gpu_s1 import diff_graph_sources, graph_diff
-from inferrsi.harness.executor.serving.gpu_s1._graph_worker import changed_ops, site
 from inferrsi.harness.executor.serving.gpu_s1.graph_diff import validate_trace
+from inferrsi.harness.executor.serving.s1_common._graph_worker import _OPS, changed_ops, site
 
 _BASE = "def forward(x, flag=False):\n    return x\n"
+
+
+def test_shared_tensor_operations_match_gpu_costs():
+    assert _OPS == graph_diff._COSTS.keys()
 
 
 def _diff(body, **kwargs):

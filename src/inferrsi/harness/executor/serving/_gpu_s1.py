@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import time
 from bisect import insort
 from contextlib import ExitStack, contextmanager, suppress
@@ -16,7 +15,6 @@ from typing import Any, NamedTuple
 from ...records import service_io as io
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from .. import artifact_sandbox
-from ._screening_window import window_ms
 from .gpu_s1 import _sched_sandbox, des_screening
 from .gpu_s1 import worker as _gpu_worker
 from .gpu_s1.adaptive import AdaptiveS1Engine, BoundAnchors
@@ -38,8 +36,10 @@ from .gpu_s1.policy import INPUT_ERRORS, resolve_paths, resolve_policy
 from .gpu_s1.specs import get_model_spec, needs_genz_hardware, needs_genz_model
 from .gpu_s1.step_oracle import StepCostOracle
 from .gpu_s1.workload import matrix_steps, scheduler_latency
+from .s1_common import analysis, replay, sources
+from .s1_common.sources import MAX_BYTES as _MAX_SOURCE_BYTES
+from .s1_common.sources import read as _read
 
-_MAX_SOURCE_BYTES = 2 << 20
 _LOG = logging.getLogger(__name__)
 
 
@@ -335,52 +335,34 @@ def _budget(
     return max(0.0, median(costs) / 10 - share)
 
 
-def _read(directory, rel, limit=_MAX_SOURCE_BYTES):
-    return artifact_sandbox.read_regular(io.safe_path(directory, rel), limit)
-
-
-def _python_files(directory, deadline):
-    for path, dirs, names in os.walk(directory, followlinks=False):
-        if time.monotonic() >= deadline:
-            raise TimeoutError
-        dirs[:] = sorted(d for d in dirs if d != "__pycache__" and not d.startswith("."))
-        for name in sorted(names):
-            if name.endswith(".py"):
-                yield (Path(path) / name).relative_to(directory).as_posix()
-
-
 def _graph_sources(parent, candidate, policy, file_buckets, deadline, *, baseline, scan):
-    """Resolve actual graph edits relative to the promoted parent, including reversions."""
     graph = policy.get("graph", {})
     explicit = [graph["entry"]] if graph.get("entry") else graph.get("entries")
-    scheduler = (policy.get("window") or {}).get("entry")
     paths = explicit or file_buckets
     if not paths and scan:
-        paths = _python_files(candidate, deadline)
-    frozen = graph.get("parent_source") if baseline and explicit and len(explicit) == 1 else None
-    for rel in paths:
-        if time.monotonic() >= deadline:
-            raise TimeoutError
-        if not explicit and (
-            not rel.endswith(".py") or rel in (scheduler, _sched_sandbox.SCHEDULER)
-        ):
-            continue
-        if frozen is None and not io.safe_path(parent, rel).is_file():
-            continue
-        if not io.safe_path(candidate, rel).is_file():
-            continue
-        before = _read(parent, rel) if frozen is None else frozen.encode()
-        after = _read(candidate, rel)
-        if before == after:
-            continue
-        if len(before) > _MAX_SOURCE_BYTES:
-            raise ValueError("Oversized parent source")
-        yield rel, before.decode(), after.decode()
+        paths = sources.scan(parent, candidate, deadline)
+    scheduler = (policy.get("window") or {}).get("entry")
+    return sources.changes(
+        parent, candidate, paths, deadline,
+        frozen=graph.get("parent_source") if baseline and explicit and len(explicit) == 1 else None,
+        exclude=() if explicit else (scheduler, _sched_sandbox.SCHEDULER),
+        explicit=bool(explicit),
+    )
 
 
-def _graph(sources, graph, deployment, model, deadline):
-    merged, reports = None, []
-    for rel, before, after in sources:
+def _graph(changes, graph, deployment, model, deadline, reports):
+    merged = None
+    for rel, before, after in changes:
+        if len(reports) == 32:
+            raise sources.Mismatch("source_limit")
+        if before is None or after is None:
+            facts = analysis.diff(before or "", after or "", graph.get("entrypoint"),
+                                  deadline=deadline)
+            reports.append(dict(file=rel, change="added" if before is None else "deleted",
+                                reason=facts.get("error", "one_sided_source"), tier="unclassified",
+                                analysis_mode="static_ast", symbols=facts.get("symbols", []),
+                                truncated=facts.get("truncated", False)))
+            continue
         diff = diff_graph_sources(
             before,
             after,
@@ -391,16 +373,23 @@ def _graph(sources, graph, deployment, model, deadline):
             deadline=deadline,
             contiguous_is_noop=graph.get("contiguous_is_noop") is True,
         )
-        if diff.tier == "unclassified":
-            raise ValueError(diff.reason)
         row = dict(file=rel, tier=diff.tier, reason=diff.reason, analysis_mode=diff.analysis_mode)
+        if diff.symbols:
+            row["symbols"] = list(diff.symbols)
+        if diff.truncated:
+            row["truncated"] = True
+        if diff.truncated or any(
+            call.get("unmodeled") or call.get("when")
+            for symbol in diff.symbols for side in ("parent", "candidate") for call in symbol[side]
+        ):
+            row["partial"] = True
         if diff.conditional_ops:
             row["conditional_ops"] = list(diff.conditional_ops)
         if diff.fallback_reason:
             row["fallback_reason"] = diff.fallback_reason
         reports.append(row)
         merged = diff.overlay if merged is None else merged.merge(diff.overlay)
-    return merged, reports
+    return merged
 
 
 def _deployment_override(directory, entry, identity):
@@ -515,12 +504,7 @@ def _relative_route(parent, candidate, files, buckets, policy, deadline):
             name.endswith(".py") and set(labels) != {"R1_kernel"}
         )
         if summary or other_source or "R1_kernel" in labels:
-            if time.monotonic() >= deadline:
-                raise TimeoutError
-            left, right = (
-                _read(d, name) if io.safe_path(d, name).is_file() else None
-                for d in (parent, candidate)
-            )
+            left, right = sources.pair(parent, candidate, name, deadline)
             if left == right:
                 # A source edit can yield identical PTXAS statistics. Prefer any actual change.
                 if summary and left is not None and (fallback is None or name == configured):
@@ -556,7 +540,7 @@ def _prediction(
     policy,
     engine,
     result,
-    file_buckets,
+    comparison,
     deadline,
     *,
     input_roots,
@@ -565,9 +549,15 @@ def _prediction(
     prewarm,
 ):
     parent = pending["parent"]
-    reference_root, candidate_root = input_roots
-    parent_dir = io.safe_path(reference_root, parent["path"])
-    candidate = io.safe_path(io.safe_path(candidate_root, pending["path"]), plan["candidate_name"])
+    reference_root = input_roots[0]
+    parent_dir, candidate = comparison.parent, comparison.candidate
+    result["comparison"] = comparison.binding
+    file_buckets = comparison.files
+    if comparison.scan:
+        suffixes = (".ptxas",) if policy.get("graph") else (".py", ".ptxas")
+        extra = sources.scan(parent_dir, candidate, deadline, suffixes)
+        file_buckets = {**dict.fromkeys(extra, ()), **file_buckets}
+        result["comparison"]["path_source"] = "scan"
     identity = policy["identity"]
     cal = engine.live_calibration
     result.update(
@@ -609,7 +599,9 @@ def _prediction(
     routed = "R2_scheduler" in buckets
     # L0 also uses R3 as a fallback for configuration files. Only changed Python selects C3.
     first_graph = None
-    if not routed or "R3_model_graph" in buckets:
+    if not routed or "R3_model_graph" in buckets or comparison.scan or (
+        isinstance(file_buckets, dict) and any("R3_model_graph" in b for b in file_buckets.values())
+    ):
         changes = _graph_sources(
             parent_dir,
             candidate,
@@ -624,12 +616,12 @@ def _prediction(
             result["track"] = "graph"
     if first_graph is None and matrix and (window or routed or entry):
         scheduler = _sched_sandbox.SCHEDULER
-        sources = {}
+        programs = {}
 
         def read_policy(path):
-            if path not in sources:
-                sources[path] = _scheduler_source(path, window["entry"], 65536)
-            return sources[path]
+            if path not in programs:
+                programs[path] = _scheduler_source(path, window["entry"], 65536)
+            return programs[path]
 
         def failure(reason):
             return dict(
@@ -644,12 +636,12 @@ def _prediction(
                 for directory in (parent_dir, candidate):
                     read_policy(directory)
             elif routed and scheduler in file_buckets:
-                sources = {
+                programs = {
                     p: _scheduler_source(p, scheduler, _MAX_SOURCE_BYTES)
                     for p in (parent_dir, candidate)
                 }
             drivers = _sched_sandbox.route(
-                window, entry, routed, file_buckets, sources, policy.get("vllm_driver"), deadline
+                window, entry, routed, file_buckets, programs, policy.get("vllm_driver"), deadline
             )
             if drivers:
                 result.update(mode=drivers.mode, track="scheduler")
@@ -723,25 +715,17 @@ def _prediction(
                 return prepared
             return price(deployment, steps)
 
-        source = _read(candidate, window["entry"], 65536)
         table = table_for(candidate_id)
         old_table = table if candidate_id == parent_id else table_for(parent_id)
-        (batches,) = artifact_sandbox.replay(
-            source, [[window["requests"], table]], deadline=deadline
-        )
-        if parent.get("kind") == "baseline":
-            previous = window["parent_batches"]
-        else:
-            # A promoted scheduler may make different decisions after recalibration.
-            source = _read(parent_dir, window["entry"], 65536)
-            (previous,) = artifact_sandbox.replay(
-                source, [[window["requests"], old_table]], deadline=deadline
+        try:
+            pair = replay.window(
+                window, table, candidate, parent_table=old_table, deadline=deadline,
+                parent=None if parent.get("kind") == "baseline" else parent_dir,
             )
-        new_events, old_events = [], []
-        current = window_ms(window, table, batches, timeline=new_events)
-        baseline = window_ms(window, old_table, previous, timeline=old_events)
-        if current is None or not io.positive_number(baseline):
-            return dict(result, reason="uncovered_window", track="scheduler")
+        except replay.WindowError as exc:
+            return dict(result, track="scheduler", status="inconclusive",
+                        reason=exc.reason, failure_side=exc.side)
+        baseline, current = pair.parent_ms, pair.candidate_ms
         result["window_ms"] = current
         config = settings.get("sampling", {}).get("s4", {})
         workload = matrix_steps(config) if window["phase"] == "prefill" else {}
@@ -757,8 +741,8 @@ def _prediction(
 
             old_decode = decode_costs(parent_id)
             new_decode = old_decode if parent_id == candidate_id else decode_costs(candidate_id)
-            a = scheduler_latency(config, window, old_events, old_decode)
-            b = scheduler_latency(config, window, new_events, new_decode)
+            a = scheduler_latency(config, window, pair.parent_events, old_decode)
+            b = scheduler_latency(config, window, pair.candidate_events, new_decode)
             if a and b:
                 baseline, current = a, b
         ap = engine.predict(phys_delta=current / baseline - 1, track="scheduler")
@@ -768,7 +752,7 @@ def _prediction(
             track="scheduler",
             tier="tier_b_coarse",
             reason="ok",
-            batches=batches,
+            batches=pair.batches,
             parent_ms=baseline,
             candidate_ms=current,
         )
@@ -788,13 +772,16 @@ def _prediction(
             ).model
         else:
             model = get_model_spec(before.model, hf_config_path=hf)
-        overlay, reports = _graph(
-            chain((first_graph,), changes), policy.get("graph", {}), before, model, deadline
+        result["graph_diff"] = {"files": reports}
+        overlay = _graph(
+            chain((first_graph,), changes), policy.get("graph", {}), before, model, deadline,
+            reports,
         )
         modes = {row["analysis_mode"] for row in reports}
-        result.update(
-            graph_diff={"files": reports}, analysis_mode=modes.pop() if len(modes) == 1 else "mixed"
-        )
+        result["analysis_mode"] = modes.pop() if len(modes) == 1 else "mixed"
+        for row in reports:
+            if row["tier"] == "unclassified":
+                return _inconclusive(result, row["reason"])
     elif before == after:
         return dict(result, track="config", tier="unclassified", reason="no_comparable_change")
 
@@ -834,6 +821,9 @@ def _prediction(
     )
     if report.relative_change is None:
         return result
+    if any(row.get("partial") for row in reports):
+        return dict(result, scope="recognized_ops", advice="unknown",
+                    reason="incomplete_coverage", modeled_relative_change=report.relative_change)
     result.update(report.details.get("adaptive", {}))
     result.update(
         parent_ms=report.parent_ms,
@@ -870,48 +860,30 @@ def predict(
         admission = _l1_timing.read_evidence(root, aid, "admission", optional=True) or {}
         if not admission and plan.get("candidate_pre_check") == "multistage":
             return
-        receipt = _l1_timing.read_evidence(root, aid, "l0", optional=True) or {}
-        handoff = receipt.get("handoff", {})
-        if handoff and (
-            handoff["attempt_id"] != aid or handoff["snapshot_id"] != admission.get("snapshot_id")
-        ):
-            raise ValueError("GPU screening receipt mismatch")
         if admission.get("snapshot_id") and not pending.get("pre_check"):
             pending = dict(pending, pre_check={"snapshot_id": admission["snapshot_id"]})
-        files = handoff.get("route", {}).get("file_buckets")
         buckets = admission.get("l1_plan", {}).get("matched_buckets", [])
-        parent = pending.get("parent") or {}
-        if isinstance(files, dict) and parent.get("kind") != "baseline":
-            # The union includes edits reverted to baseline since the parent was promoted.
-            prior = _l1_timing.read_evidence(root, parent["attempt_id"], "l0", optional=True) or {}
-            old = prior.get("handoff", {})
-            prior_files = old.get("route", {}).get("file_buckets")
-            if (
-                old.get("attempt_id") == parent["attempt_id"]
-                and handoff.get("baseline_id")
-                and old.get("baseline_id") == handoff.get("baseline_id")
-                and isinstance(prior_files, dict)
-            ):
-                inherited = {
-                    p: v
-                    for p, v in prior_files.items()
-                    if p.endswith((".py", ".ptxas")) or "R1_kernel" in v
-                }
-                files = {**inherited, **files}
-                if "R2_scheduler" not in buckets and any(
-                    "R2_scheduler" in labels for labels in inherited.values()
-                ):
-                    buckets = [*buckets, "R2_scheduler"]
-            elif not any(p.endswith(".ptxas") for p in files):
-                # Without a compatible parent route, C3 must scan for reverted Python edits.
-                files = None
+        roots = (source, source) if source else (root, root)
+        comparison = problem = None
+        if admission:
+            try:
+                comparison = sources.compare(root, plan, pending, admission, roots=roots)
+            except sources.Mismatch as exc:
+                problem = str(exc)
+            except INPUT_ERRORS:
+                problem = "unavailable_input"
+        files = comparison.files if comparison else {}
+        if "R2_scheduler" not in buckets and any("R2_scheduler" in b for b in files.values()):
+            buckets = [*buckets, "R2_scheduler"]
         begin(
             root,
             plan,
             pending,
             buckets,
             file_buckets=files,
-            input_roots=(source, source) if source else None,
+            input_roots=roots,
+            comparison=comparison,
+            problem=problem,
             deadline=deadline,
             box=box,
             hot=hot,
@@ -933,6 +905,8 @@ def begin(
     *,
     file_buckets=None,
     input_roots=None,
+    comparison=None,
+    problem=None,
     deadline=None,
     box=False,
     hot=False,
@@ -1007,6 +981,11 @@ def begin(
                 engine = _load_or_create_engine(checkpoint, pending, policy)
                 if _fit_anchors(root, pending, policy, engine, stop, cache_only=False):
                     _publish_anchors(root, checkpoint, pending, engine, stop)
+                if problem:
+                    raise sources.Mismatch(problem)
+                comparison = comparison or sources.compare(
+                    root, plan, pending, None, roots=input_roots, paths=file_buckets
+                )
                 result = _prediction(
                     root,
                     plan,
@@ -1014,7 +993,7 @@ def begin(
                     policy,
                     engine,
                     result,
-                    file_buckets or {},
+                    comparison,
                     stop,
                     input_roots=input_roots or (root, root),
                     prepared=prepared,
@@ -1031,6 +1010,8 @@ def begin(
             result = _inconclusive(result, "cpu_isolation_unavailable")
         except TimeoutError:
             result = _inconclusive(result, "deadline")
+        except sources.Mismatch as exc:
+            result = _inconclusive(result, str(exc))
         except INPUT_ERRORS as exc:
             result = _inconclusive(result, "unavailable_input", error=type(exc).__name__)
     if result["status"] == "skipped" and (
@@ -1081,7 +1062,7 @@ def begin(
 
 def _inconclusive(partial, reason, **details):
     """Keep auditable evidence without publishing a stale estimate or action."""
-    keys = ("track", "mode", "graph_diff", "analysis_mode", "buckets")
+    keys = ("track", "mode", "graph_diff", "analysis_mode", "buckets", "comparison")
     evidence = {key: partial[key] for key in keys if key in partial}
     return dict(status="inconclusive", reason=reason, advice="unknown", **evidence, **details)
 

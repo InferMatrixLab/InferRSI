@@ -90,6 +90,8 @@ def initialize(root: Path, plan: dict) -> dict:
         if service_io.is_service_record(plan):
             settings = plan["evaluation_settings"]
             plan["mindie_history_by_epoch"] = True
+            if settings.get("mindie_screening"):
+                plan["mindie_source_comparison"] = True
             if (settings.get("verify_cold_operator") is True
                     and settings["protocol_id"] == "ascend-hotspot-cold-v2"):
                 config["s2"] = "cold_operator"

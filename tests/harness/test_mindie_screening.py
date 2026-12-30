@@ -44,13 +44,28 @@ def task(tmp_path, monkeypatch):
                "pre_check": {"snapshot_id": "snapshot"}, "conditions": conditions,
                "evaluation_deadline": time.time() + 30}
     plan = {"candidate_name": "candidate", "evaluation_settings": settings,
-            "mindie_history_by_epoch": True}
+            "mindie_history_by_epoch": True, "mindie_source_comparison": True}
     candidate = tmp_path / "attempt/candidate"
     candidate.mkdir(parents=True)
     (candidate / "scheduler.py").write_text(
         "def evaluate(requests, table):\n    return [list(range(len(requests)))]\n"
     )
     return plan, pending, policy, case
+
+
+def _admit(root, pending, paths, checks=None):
+    from inferrsi.harness.evaluator import _l1_timing
+
+    aid = pending["attempt_id"]
+    parent = pending["parent"]
+    (root / parent.setdefault("path", "baseline/candidate")).mkdir(parents=True, exist_ok=True)
+    keys = dict(attempt_id=aid, snapshot_id=pending["pre_check"]["snapshot_id"])
+    handoff = dict(keys, baseline_id="initial", route={"file_buckets": paths})
+    buckets = sorted({bucket for values in paths.values() for bucket in values})
+    admission = dict(keys, l1_plan={"matched_buckets": buckets, "task_checks": checks})
+    (root / ".private").mkdir(exist_ok=True)
+    _l1_timing.evidence_path(root, aid, "l0").write_text(json.dumps({"handoff": handoff}))
+    _l1_timing.evidence_path(root, aid, "admission").write_text(json.dumps(admission))
 
 
 def read(root, name):
@@ -236,6 +251,66 @@ def test_graph_coverage_and_legacy_step(task, tmp_path):
     policy["identity"].pop("launch")
     legacy = screening._prediction(tmp_path, plan, pending, policy, buckets, time.monotonic() + 1)
     assert legacy["step"] == policy["table"][0] and legacy["reason"] == "no_comparable_change"
+
+
+@pytest.mark.parametrize("name", ['"fast"', "fast"])
+def test_transitive_scheduler_keeps_checks_without_replay(task, tmp_path, monkeypatch, name):
+    plan, pending, policy, _ = task
+    policy["table"].insert(0, dict(phase="prefill", lengths=[4096], prefix=0, ms=20))
+    checks = ["L0_offline_sim", "cold_load_acceptance", "cold_load_allocation_recovery"]
+    labels = ["R2_scheduler", "R3_model_graph", "R4_loader_infra"]
+    _admit(tmp_path, pending, {"model.py": labels}, checks)
+    scheduler = (tmp_path / "attempt/candidate/scheduler.py").read_bytes()
+    (tmp_path / "baseline/candidate/scheduler.py").write_bytes(scheduler)
+    (tmp_path / "attempt/candidate/model.py").write_text(
+        f"direct_register_custom_op(op_name={name}, op_func=_fast)\n"
+        "def forward(x):\n"
+        "    if x.shape[0] >= 2048 and x.dtype == torch.bfloat16:\n"
+        "        return torch.ops.vllm.fast(x)\n"
+        "    return x\n"
+    )
+    monkeypatch.setattr(artifact_sandbox, "replay", lambda *a, **k: pytest.fail("unrelated R2"))
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    assert result["buckets"] == labels and result["required_task_checks"] == checks
+    assert "scheduler_entry_unchanged" in result["gaps"] and not result["comparable"]
+    row, = result["source_diff"]
+    assert row["change"] == "added"
+    call, = row["symbols"][-1]["candidate"]
+    assert call.get("implementation") == ("_fast" if name == '"fast"' else None)
+    assert call["step_guards"] == ["unknown", "excluded", "excluded"]
+    assert account.costs(tmp_path)[0]["s1_changed_files"] == 1
+
+
+@pytest.mark.parametrize("mode", ["fresh", "frozen", "legacy", "other_epoch"])
+def test_promoted_scheduler_replay_and_frozen_windows(task, tmp_path, monkeypatch, mode):
+    plan, pending, policy, _ = task
+    if mode == "frozen":
+        del plan["mindie_source_comparison"]
+    if mode == "legacy":
+        policy["identity"]["schema"] = 2
+        policy["identity"].pop("launch")
+    parent = pending["parent"]
+    parent.update(kind="round", path="kept/candidate", attempt_id="kept")
+    if mode == "other_epoch":
+        parent["reference_epoch"] = 1
+    _admit(tmp_path, pending, {"scheduler.py": ["R2_scheduler"]})
+    (tmp_path / parent["path"] / "scheduler.py").write_text("prior_policy")
+    screening._write(tmp_path, parent, "s1", {"s1": {"window_ms": 99}})
+    replay = Mock(side_effect=[[[[0, 1]]], [[[0], [1]]]])
+    monkeypatch.setattr(artifact_sandbox, "replay", replay)
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    if mode == "other_epoch":
+        assert result["reason"] == "parent_scope_changed" and "relative_change" not in result
+        replay.assert_not_called()
+    elif mode == "fresh":
+        assert replay.call_count == 2 and replay.call_args.args[0] == b"prior_policy"
+        assert result["comparison"]["path_source"] == "scan"
+        assert result["parent_ms"] == 10 and result["window_ms"] == 7
+    else:
+        replay.assert_called_once()
+        assert result["parent_ms"] == 99
 
 
 def test_mixed_change_only_prices_the_scheduler_window(task, tmp_path, monkeypatch):
@@ -571,7 +646,6 @@ def test_unnamed_profile_rejects_conflicting_launch(task, tmp_path, args):
 def test_native_box_s1_launch(task, tmp_path, monkeypatch, tp, dp, expert, engine, args, matches):
     from inferrsi.box.repos.vllm_ascend.config import VllmAscendConfig
     from inferrsi.box.repos.vllm_common import NativeHttpVllmLab
-    from inferrsi.harness.evaluator import _l1_timing
     from inferrsi.harness.executor.serving.hardware import launch_parallelism
 
     lab = NativeHttpVllmLab(VllmAscendConfig("example", engine_args=engine), "fixture", None,
@@ -611,8 +685,7 @@ def test_native_box_s1_launch(task, tmp_path, monkeypatch, tp, dp, expert, engin
     }
     settings["box_adapter"] = {"native_serve": {"engine_args": {"data_parallel_size": dp}}}
     pending["kind"] = "round"
-    admission = {"l1_plan": {"matched_buckets": ["R2_scheduler"]}}
-    monkeypatch.setattr(_l1_timing, "read_evidence", lambda *a, **kw: admission)
+    _admit(tmp_path, pending, {"scheduler.py": ["R2_scheduler"]})
     replay = Mock(return_value=[[[0, 1]]])
     monkeypatch.setattr(artifact_sandbox, "replay", replay)
     screening.Attempt(tmp_path, plan, pending, SimpleNamespace(reused=False))

@@ -136,9 +136,18 @@ def sandbox_command(work: Path, *, probe=False):
     return command
 
 
-def _invoke(work, arguments=None, *, probe=False, deadline=None):
-    if deadline is not None and time.monotonic() >= deadline:
+class ReplayFailure(ValueError):
+    pass
+
+
+def _invoke(work, arguments=None, *, probe=False, deadline=None, diagnose=False):
+    def failure(reason):
+        if diagnose:
+            raise ReplayFailure(reason)
         return None
+
+    if deadline is not None and time.monotonic() >= deadline:
+        return failure("deadline")
     # Files, not PIPE capture: child output cannot grow parent memory. Hard
     # RLIMIT_FSIZE in the trusted runner bounds each retained stream to 64 KiB.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
@@ -164,18 +173,21 @@ def _invoke(work, arguments=None, *, probe=False, deadline=None):
             if not stderr.read(128).startswith(b"INFERRSI_ARTIFACT_READY\n"):
                 raise SandboxUnavailable("Artifact worker did not establish its trusted boundary")
         if timed_out:
-            return None
+            return failure("deadline" if deadline is not None and time.monotonic() >= deadline
+                           else "worker_timeout")
         stdout.seek(0)
         raw = stdout.read(65537)
-        if process.returncode or len(raw) > 65536:
-            return None
+        if len(raw) > 65536 or (len(raw) == 65536 and process.returncode):
+            return failure("response_too_large")
+        if process.returncode:
+            return failure("execution_failed")
         try:
             return json.loads(raw)
         except (ValueError, UnicodeDecodeError, RecursionError):
-            return None
+            return failure("invalid_output")
 
 
-def replay(source: bytes, calls: list, *, deadline=None) -> list:
+def replay(source: bytes, calls: list, *, deadline=None, diagnose=False) -> list:
     """Run every call against the artifact, each in its own sandbox process.
 
     A response is the decoded JSON value; None records a crash, timeout or oversized
@@ -188,4 +200,6 @@ def replay(source: bytes, calls: list, *, deadline=None) -> list:
         limits = {} if deadline is None else {"deadline": deadline}
         if _invoke(work, probe=True, **limits) != {"ready": True}:
             raise SandboxUnavailable("Artifact sandbox preflight failed; no host fallback")
+        if diagnose:
+            limits["diagnose"] = True
         return [_invoke(work, call, **limits) for call in calls]
