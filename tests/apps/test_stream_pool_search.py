@@ -71,6 +71,23 @@ def cli(cwd, *args, error=None):
     return json.loads(result.stdout)
 
 
+def test_abandoned_search_remains_readable_without_a_plan(pair, tmp_path, monkeypatch):
+    pool, sessions = pair
+    monkeypatch.setenv("INFERRSI_POOL_ROOT", str(pool))
+    search = PairedSearch(pool, sessions, run=native)
+    search.start(devices=DEVICES, calibration=calibration(sessions))
+    search.abandon()
+    journal = pool / "control/operation.json"
+    record = json.loads(journal.read_bytes())
+    record.pop("plan")
+    journal.write_text(json.dumps(record))
+    assert cli(tmp_path, "status")["phase"] == "abandoned"
+    cli(tmp_path, "search", "--finish", error="search_abandoned")
+    with pytest.raises(ValueError, match="search_abandoned"):
+        run_search(search, devices=DEVICES, lease=DeviceLease(tmp_path / "leases"))
+    assert json.loads(journal.read_bytes()) == record
+
+
 def candidate(root, index, value, *, meet=False, quality=1):
     repo = shutil.copytree(root / "A/repo", root / f"c{index}")
     config = dict(version=repo.name, a=value, b=value, quality=quality, meet=meet)

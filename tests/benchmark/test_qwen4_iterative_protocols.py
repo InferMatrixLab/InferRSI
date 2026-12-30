@@ -575,7 +575,8 @@ server.server_close()
 
 
 def _build_ttft_fixture(
-    tmp_path: Path, monkeypatch, *, extra_repo_files: dict[str, str] | None = None
+    tmp_path: Path, monkeypatch, *, extra_repo_files: dict[str, str] | None = None,
+    profile: str = "a2",
 ) -> dict:
     model, manifest = _make_local_model(tmp_path)
     task_dir = _stage_task_copy(TTFT_TASK_DIR, tmp_path / "task-ttft", manifest)
@@ -609,7 +610,7 @@ def _build_ttft_fixture(
             "--output-dir",
             str(reference),
             "--profile",
-            "a2",
+            profile,
             "--image-digest",
             TEST_IMAGE_DIGEST,
             "--baseline-vllm-ascend-commit",
@@ -623,7 +624,7 @@ def _build_ttft_fixture(
             "--prompt-token-tolerance",
             "64",
             "--max-cached-prefix-tokens",
-            "32",
+            "0" if profile == "a2-box" else "32",
             "--tokenizer-mode",
             "whitespace",
             "--min-improvement-pct",
@@ -1451,6 +1452,16 @@ def test_ttft_request_timeout_ignores_handled_startup_error(tmp_path, monkeypatc
     assert not (output / "result.json").exists()
 
 
+def _wait_ttft_round(session, capsys):
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "submitted" and receipt["snapshot_committed"]
+    assert cli_main(["session", "wait", "--session", str(session),
+                     "--attempt", receipt["attempt_id"], "--until", "settled"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["authoritative"] and result["reached"] == "settled"
+    return result
+
+
 def _start_ttft_session(tmp_path, monkeypatch, capsys, fx, rounds):
     real_resources = registry.task_resources
     monkeypatch.setattr(
@@ -1631,7 +1642,7 @@ def test_ttft_operator_rejections_spend_one_round_and_preserve_session(
             "session", "round", "--session", str(session), "--candidate", str(candidate),
             "--hypothesis", "Change the prefill operator inputs",
         ]) == 0
-        return json.loads(capsys.readouterr().out)
+        return _wait_ttft_round(session, capsys)
 
     best = submit("PREFILL_DELAY_S = 0.04\nCHUNK_DELAY_S = 0.005\n")["best"]
     assert best["kind"] == "candidate"
@@ -1727,7 +1738,7 @@ def test_ttft_full_managed_iterative_session_and_final(
         )
         == 0
     )
-    r1_status = json.loads(capsys.readouterr().out)
+    r1_status = _wait_ttft_round(session, capsys)
     assert r1_status["state"] == "active"
     assert r1_status["best"]["kind"] == "baseline"
     if startup_error:
@@ -1761,7 +1772,7 @@ def test_ttft_full_managed_iterative_session_and_final(
         )
         == 0
     )
-    r2_status = json.loads(capsys.readouterr().out)
+    r2_status = _wait_ttft_round(session, capsys)
     assert r2_status["best"]["kind"] == "candidate"
     assert r2_status["best"]["score"] > 1.0
 
@@ -1782,7 +1793,7 @@ def test_ttft_full_managed_iterative_session_and_final(
             "session", "round", "--session", str(session), "--candidate", str(candidate),
             "--hypothesis", "Reuse the GDN decay scale during prefill",
         ]) == 0
-        failed = json.loads(capsys.readouterr().out)
+        failed = _wait_ttft_round(session, capsys)
         assert failed["state"] == "active"
         assert failed["best"]["candidate_id"] == r2_status["best"]["candidate_id"]
         assessment = failed["latest_observation"]["assessment"]
@@ -1815,7 +1826,7 @@ def test_ttft_full_managed_iterative_session_and_final(
         )
         == 0
     )
-    last_status = json.loads(capsys.readouterr().out)
+    last_status = _wait_ttft_round(session, capsys)
     assert last_status["best"]["candidate_id"] == f"candidate-{rounds:03d}"
     assert last_status["best"]["score"] > r2_status["best"]["score"]
 
@@ -1906,7 +1917,7 @@ def test_ttft_zero_improvement_session_final_replays_baseline(tmp_path, monkeypa
         )
         == 0
     )
-    r1 = json.loads(capsys.readouterr().out)
+    r1 = _wait_ttft_round(session, capsys)
     assert r1["best"]["kind"] == "baseline"
 
     assert cli_main(["session", "final", "--session", str(session)]) == 0
@@ -3190,3 +3201,211 @@ def test_harness_timeout_tears_down_detached_serving_groups_and_frees_ports(
     assert followup_verdict["status"] == "completed"
     assert followup_verdict["verdict"] == "PASS"
     assert followup_verdict["eligible"] is True
+
+
+def test_ttft_box_replays_full_sse_window_and_rejects_cross_route_receipts(tmp_path, monkeypatch):
+    """Keep the live task's PID challenge, collector, scoring and offline replay in the test."""
+    fx = _build_ttft_fixture(tmp_path, monkeypatch, profile="a2-box")
+    protocol = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+    settings = protocol["validate_arguments"]([
+        "--prepared", str(fx["prepared"]), "--repo", str(fx["repo"]),
+        "--model-path", str(fx["model"]), "--reference-trial", str(fx["base_trial"]),
+        "--reference-identity", str(fx["base_ident"]),
+    ])
+    assert "box_ineligible_reason" not in settings
+    directory = tmp_path / "session/rounds/round-01/attempt-1"
+    directory.mkdir(parents=True)
+    candidate = directory / "candidate.py"
+    patch = _make_patch_from_repo(fx["repo"], fx["commit"], {
+        "vllm_ascend/tune.py": "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.005\n",
+    })
+    candidate.write_text(repr(patch))
+    measurement = directory / "measurement"
+    launcher = runpy.run_path(str(fx["task_dir"] / "baseline.py"))
+
+    class StandIn:
+        @contextmanager
+        def open(self, *, command, env, parent, requests, tree, commit, **kwargs):
+            parent(tmp_path / "verified-parent")
+            assert requests == 7
+            endpoint = "http://127.0.0.1:" + command[6]
+            started = launcher["_utc_now"]()
+            # Match NativeRound's launch environment so imports cannot dirty the checkout.
+            environment = {**os.environ, **env, "PYTHONDONTWRITEBYTECODE": "1"}
+            with subprocess.Popen(command, env=environment) as proc:
+                try:
+                    limit = time.monotonic() + 10
+                    while not launcher["probe_models_endpoint"](
+                        endpoint + "/v1/models", "qwen4-35B", timeout=1,
+                    ):
+                        assert proc.poll() is None and time.monotonic() < limit
+                        time.sleep(0.02)
+                    live = {"process": proc, "endpoint": endpoint, "started_utc": started}
+                    yield live
+                finally:
+                    proc.terminate()
+                    proc.wait(timeout=10)
+            route = {
+                "mode": "warm_restart", "requested": "restart", "resident_reused": False,
+                "launch_route": {"mode": "zygote"}, "cleanup_verified": True,
+                "disposition": "absent", "evidence": {"cold_loaded": True}, "pid": proc.pid,
+                "workers": [{"rank": i, "pid": proc.pid + i + 1, "prefix_cache_enabled": False}
+                            for i in (0, 1)],
+                "audit": {"verified": True, "requests_required": requests,
+                          "completed_requests_delta": requests, "activation_id": "window"},
+            }
+            live["receipt"] = {
+                "version": 1, "adapter": "ascend_ttft", "mode": "warm_restart",
+                "cleanup_verified": True, "requests": requests, "pid": proc.pid,
+                "candidate_sha256": _sha256(candidate), "commit": commit, "tree": tree,
+                "routes": [route],
+            }
+
+    api = runpy.run_path(str(fx["task_dir"] / "benchmark.py"), init_globals={"task_box": StandIn()})
+    status = api["main"](protocol["arguments"](candidate, measurement, settings))
+    assert status == 0
+    receipt_file = measurement / "checkout-receipt.json"
+    receipt = json.loads(receipt_file.read_bytes())
+    assert receipt["schema_version"] == 2
+    assert {"launcher_exit_code", "cleanup_confirmed"}.isdisjoint(receipt)
+    proof_file = measurement / "box-receipt.json"
+    proof = json.loads(proof_file.read_bytes())
+    execution = {"status": "completed", "returncode": 0, "box_execution": proof}
+    result = protocol["assess"](directory, settings, execution)
+    assert result["status"] == "completed" and result["quality_passed"]
+    with pytest.raises(ValueError, match="Box proof"):
+        protocol["assess"](directory, settings, {**execution, "box_execution": None})
+    for key in ("worker", "requests", "route", "cleanup", "extra"):
+        altered = json.loads(json.dumps(proof))
+        route = altered["routes"][0]
+        if key == "worker":
+            route["workers"][1]["prefix_cache_enabled"] = True
+        elif key == "requests":
+            route["audit"]["completed_requests_delta"] -= 1
+        elif key == "route":
+            route["launch_route"]["mode"] = "cold_exec"
+        elif key == "cleanup":
+            route["cleanup_verified"] = False
+        else:
+            altered["routes"].append(route)
+        _write_json(proof_file, altered)
+        _write_json(receipt_file, {**receipt, "box_sha256": _sha256(proof_file)})
+        with pytest.raises(ValueError, match="Box"):
+            protocol["assess"](directory, settings, {**execution, "box_execution": altered})
+
+
+def test_ttft_hot_graph_proof_binds_every_participant_and_mtp_recapture():
+    verify = runpy.run_path(str(TTFT_TASK_DIR / "optimization.py"))["_verify_graph_workers"]
+    pids = {0: 101, 1: 202}
+    events = {}
+    for stage in ("install", "evaluation_reset", "check", "uninstall", "idle_reset"):
+        workers = {}
+        identity = {"generation": 1, "activation_id": stage, "instance_id": "resident"}
+        receipt = {"code": "ok", "phase": "observed" if stage == "check" else "committed",
+                   "operation_id": stage, "transaction_id": "tx-" + stage}
+        events[stage] = {**receipt, "identity": identity,
+                         "details": {"participants": workers, "source_hashes": {"module": stage}}}
+        for rank, pid in pids.items():
+            worker = {**receipt, **identity, "rank": rank, "pid": pid, "abstain": False,
+                      "source_hashes": {"module": stage}}
+            if stage in ("install", "uninstall"):
+                worker["graphs"] = {
+                    "release_old": True, "freed_graphs_count": 4, "captured_sizes": [4, 8],
+                    "eager_sizes": [], "managed_graphs": {
+                        name: {"captured_sizes": [1], "eager_sizes": []}
+                        for name in ("speculator_decode", "speculator_prefill")
+                    },
+                }
+            workers[f"workers/rank{rank}"] = worker
+    verify(events, pids)
+    for stage, field, value in (
+        ("install", "source_hashes", {}), ("evaluation_reset", "transaction_id", "replayed"),
+        ("check", "pid", 999), ("uninstall", "abstain", True), ("idle_reset", "generation", 3),
+        ("install", "graphs.managed_graphs", {}), ("install", "graphs.eager_sizes", [4]),
+        ("uninstall", "graphs.captured_sizes", [4]), ("uninstall", "graphs.release_old", False),
+    ):
+        changed = json.loads(json.dumps(events))
+        target = changed[stage]["details"]["participants"]["workers/rank1"]
+        for part in field.split(".")[:-1]:
+            target = target[part]
+        target[field.split(".")[-1]] = value
+        with pytest.raises(ValueError):
+            verify(changed, pids)
+
+
+def test_ttft_cold_launcher_exclusively_leases_the_physical_pair(tmp_path, monkeypatch):
+    from inferrsi.harness.executor.device_lease import DeviceLease
+    from inferrsi.harness.executor.serving.packaged_runtime import (
+        assess_packaged_task,
+        execute_ordinary,
+    )
+    from inferrsi.harness.records.artifact_primitives import digest, sha256
+
+    fx = _build_ttft_fixture(tmp_path, monkeypatch, profile="a2-box")
+    root = tmp_path / "cold"
+    locks = tmp_path / "locks"
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(locks))
+    lease = DeviceLease(locks)
+    manifest = registry.describe_task("qwen4-35b-ttft-npu")["manifest"]
+    policy = manifest["round_execution"]
+    plan = {
+        "task_source": "benchmark", "python": sys.executable, "evaluation_prefix": [],
+        "evaluation_timeout_seconds": 60, "round_execution": policy,
+        **prepare_task_protocol(fx["task_dir"], root / "frozen", [
+            "--prepared", str(fx["prepared"]), "--repo", str(fx["repo"]),
+            "--model-path", str(fx["model"]), "--reference-trial", str(fx["base_trial"]),
+            "--reference-identity", str(fx["base_ident"]),
+        ]),
+    }
+    patch = _make_patch_from_repo(fx["repo"], fx["commit"], {
+        "vllm_ascend/tune.py": "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.005\n",
+    })
+    # The stand-in itself observes both live quarantine markers before opening its port.
+    log = tmp_path / "launched"
+    _install_fake_vllm(tmp_path / "bin-ttft", f"""
+from pathlib import Path
+assert all((Path({str(locks)!r}) / f"npu-{{n}}.quarantined").exists() for n in (6, 7))
+with Path({str(log)!r}).open("a") as stream:
+    stream.write("served\\n")
+""" + _FAKE_TTFT_VLLM)
+
+    def attempt(kind, name, expected):
+        path = "final" if kind == "final" else "rounds/round-01"
+        directory = root / path / f"attempt-{name}"
+        directory.mkdir(parents=True)
+        candidate = directory / "candidate.py"
+        candidate.write_text(repr(patch))
+        pending = {
+            "kind": kind, "attempt_id": name, "candidate_sha256": sha256(candidate),
+            "path": directory.relative_to(root).as_posix(), "evaluation_deadline": time.time() + 60,
+        }
+        (root / "plan.json").write_text(json.dumps(plan))
+        state = {"pending": pending, "plan_digest": digest(plan)}
+        (root / "state.json").write_text(json.dumps(state))
+        execution = execute_ordinary(root, directory, plan, time.time() + 60)
+        if not expected:
+            assert execution["returncode"] != 0
+            assert not (directory / "measurement/server.log").exists()
+            assert not (directory / "box-execution.json").exists()
+            return
+        assert execution["returncode"] == 0
+        proof = json.loads((directory / "box-execution.json").read_bytes())
+        assert proof["lease_devices"] == ["npu-6", "npu-7"] and proof["cleanup_verified"]
+        result = assess_packaged_task(root, directory, plan, execution)
+        assert result["eligible"] and result["box_mode"] == expected
+        with lease.guard_many(("npu-6", "npu-7")) as guard:
+            guard.confirm_cleanup()
+
+    with lease.acquire("npu-7"):
+        attempt("final", "busy", None)
+    assert not log.exists()
+    with lease.acquire("npu-8"):
+        attempt("final", "free", "independent_final")
+    plan["round_execution"] = {**policy, "ineligible_reason": "ordinary_launcher"}
+    with lease.acquire("npu-6"):
+        attempt("round", "blocked", None)
+    attempt("round", "eligible", "cold")
+    lease.quarantine("npu-6", "unconfirmed cleanup")
+    attempt("final", "unsafe", None)
+    assert log.read_text().splitlines() == ["served", "served"]
+    assert (locks / "npu-6.quarantined").is_file()

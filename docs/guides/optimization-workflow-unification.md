@@ -144,7 +144,7 @@ Harness 没有常驻 Agent 驱动。Agent 逐次调用这些操作，代码在�
 | 场景 | 入口 | 候选与停止规则 |
 | --- | --- | --- |
 | 普通项目优化 | `session start project/diagnose/round/status/final/recover`，`find QUERY --session DIR` | 声明多个文件或目录；默认 `up_to` 轮次上限，final 必须说明结束原因；也支持 `exact` |
-| 题库优化 | `session start benchmark/diagnose/round/status/final/recover`，`find QUERY --session DIR` | 题包定义候选和评测；当前 Qwen 是单个 Python 文件、固定轮数 |
+| 题库优化 | `session start benchmark/diagnose/round/status/final/recover`，`find QUERY --session DIR` | 题包定义候选和评测，异步轮次用 `session wait` 等待结算 |
 | 题库默认新会话 | `agents prepare/dispatch/bind/record` + 宿主工具 | 先派发任务；新会话创建 campaign 并执行到 final，父会话回收结果 |
 | 一次测量 | 原有 `run` 或 `benchmarks run` | 保留独立使用方式；不会自动生成多轮候选 |
 | 手工证据 | `evidence init/record/decide` | 管理手工证据目录。受管会话的轮次和判定由 `session` 保存。 |
@@ -157,7 +157,7 @@ Harness 没有常驻 Agent 驱动。Agent 逐次调用这些操作，代码在�
 
 受管操作退出码 0 表示本次状态操作正常完成，包含正常记录一个 FAIL 候选；blocked 或参数错误返回 2。是否达成优化目标必须读取 assessment 的 verdict，不能把操作退出码当成验收结论。旧 `run` 的退出码约定保持不变。
 
-当前完整题库迭代适配为 Qwen。MoE/TTS 仍是自己的单候选测量入口，尚未因此自动支持 `benchmarks session`。
+十个内置题包均支持 `session start benchmark` 和原有独立测量入口。新搜索仅 Qwen4 TTFT 默认申请 Box 服务复用和异步评测。其余九题可显式启用宿主 Python 源码准备与异步评测，设备端仍按题包原协议执行。收到 `submitted` 后可在独立目录准备草稿，等待 `session wait --session DIR --attempt ID --until settled` 返回结算结果，再提交下一轮。两种对照条件共用同一份执行策略，各自独立冷启动 Final，详见[题包执行范围](../benchmarks/optimization-benchmarks.md#search-execution-by-package)。
 
 ## 普通项目怎么接入
 

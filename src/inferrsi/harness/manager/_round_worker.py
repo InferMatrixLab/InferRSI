@@ -159,7 +159,11 @@ def _execute(root, directory, plan, state, pending, deadline):
         elif sequential:
             result = execute_project_single_side(root, directory, plan, deadline, pending)
         else:
-            result = execute_ordinary(root, directory, plan, deadline)
+            from ..executor.serving import packaged_runtime
+
+            result = packaged_runtime.execute_ordinary(
+                root, directory, plan, deadline, execute_ordinary,
+            )
     except (Exception, SystemExit) as error:
         if receipt.is_file():
             result = json.loads(receipt.read_text(encoding="utf-8"))

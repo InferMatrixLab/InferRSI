@@ -29,19 +29,26 @@ def validate_frozen_files(frozen, expected):
         raise ValueError("Frozen task resources changed (content or file set)")
 
 
-def benchmark_command(entry, arguments, *, python=None, prefix=(), launch_directory=None):
+def benchmark_command(entry, arguments, *, python=None, prefix=(), launch_directory=None,
+                      boxed_child=None):
     """Build argv for the installed child, including its optional launch-receipt directory."""
+    runner = boxed_child or _benchmark_child
     command = [*prefix, sys.executable if python is None else python,
-               str(Path(_benchmark_child.__file__).resolve())]
+               str(Path(runner.__file__).resolve())]
     if launch_directory is not None:
         command.extend(("--session-launch-directory", str(launch_directory)))
     return [*command, str(entry), *arguments]
 
 
-def execute_ordinary(root, directory, plan, deadline):
+def execute_ordinary(root, directory, plan, deadline, *, boxed_child=None):
     from inferrsi.harness.executor import run_task_protocol
     from inferrsi.harness.executor.trials.external import execute_trial
 
+    boxed = plan.get("round_execution", {}).get("box", "off") != "off"
+    if (boxed != (boxed_child is not None)
+            or (boxed and Path(boxed_child.__file__).resolve()
+                != Path(_benchmark_child.__file__).resolve().with_name("_packaged_child.py"))):
+        raise ValueError("Packaged Box policy does not match the selected benchmark launcher")
     if plan["task_source"] == "project":
         return _project_execute(root, directory, plan, deadline)
     task = root / "frozen"
@@ -52,7 +59,8 @@ def execute_ordinary(root, directory, plan, deadline):
     )
     execution = directory / "execution"
     command = benchmark_command(task / "benchmark.py", arguments, python=plan["python"],
-                                prefix=plan["evaluation_prefix"], launch_directory=execution)
+                                prefix=plan["evaluation_prefix"], launch_directory=execution,
+                                boxed_child=boxed_child)
     timeout = min(plan["evaluation_timeout_seconds"], max(0, deadline - time.time()))
     environment = dict(os.environ)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"

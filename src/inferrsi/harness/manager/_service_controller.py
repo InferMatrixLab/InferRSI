@@ -179,7 +179,9 @@ def measure_service_control(root, devices, lease):
         held = None
 
         def before_launch(launch, child):
-            if launch not in control["launches"]:
+            if launch in control["launches"]:
+                return
+            try:
                 request = service_io.read(child / "request.json")
                 control["launches"] = {**control["launches"], launch: _launch_identity(request)}
                 durable_write_json(directory / "control.json", {**control, "binding": launch})
@@ -187,6 +189,9 @@ def measure_service_control(root, devices, lease):
                 if held:
                     held.bind_launch(control["launches"])
                 durable_write_json(directory / "control.json", control)
+            except OSError as exc:
+                # The command runner would turn an OSError into a precheck receipt.
+                raise LeaseError("Cannot record calibration launch") from exc
 
         with ExitStack() as locks:
             durable_write_json(marker, control, exclusive=True)

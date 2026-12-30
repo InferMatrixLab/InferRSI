@@ -27,15 +27,69 @@ only observes and collects its results. Benchmark supplies task resources and
 task-specific rules. Harness freezes those inputs, runs the checks, assesses
 retained outputs and manages the lifecycle; it does not invent project acceptance.
 
-Before starting a session, use `inferrsi benchmarks list --iterative` to list
-installed tasks with an `optimization.py` file at the task package root.
-The current list contains `minimax-h3-t2va`
-([`run example`](minimax-h3-t2va-benchmark.md)), `moe-forward-npu`, `qwen21-denoise-npu`,
-[`qwen4-35b-pd-decode-npu`](qwen4-35b-pd-decode-benchmark.md),
-[`qwen4-35b-ttft-npu`](qwen4-35b-ttft-benchmark.md),
-[`vllm-omni-minicpmo-duplex-npu`](engineering-benchmarks.md#minicpm-o-45-full-duplex-speech), and
-[`vllm-omni-qwen-image-npu`](engineering-benchmarks.md#qwen-image-21-turbo-http).
-TTS currently exposes its single-candidate task entry.
+## Search execution by package
+
+Run `inferrsi benchmarks list --iterative` to discover installed protocols.
+Use `inferrsi benchmarks show <task>` to inspect each package's
+`round_execution` declaration. The following defaults apply to new sessions.
+The session keeps its frozen policy through recovery.
+
+| Task | Box scope during search | Box default | Async overlap default |
+| --- | --- | --- | --- |
+| [`minimax-h3-t2va`](minimax-h3-t2va-benchmark.md) | Host preparation of edited Python modules | off | off |
+| [`moe-forward-npu`](moe-forward-benchmark.md) | Host preparation of `candidate.py` | off | off |
+| [`omni-http-e2e`](../../src/inferrsi/benchmark/tasks/omni-http-e2e/TASK.md) | Host preparation of edited Python modules | off | off |
+| [`qwen21-denoise-npu`](qwen21-denoise-benchmark.md) | Host preparation of `candidate.py` | off | off |
+| [`qwen3-tts-npu`](../../src/inferrsi/benchmark/tasks/qwen3-tts-npu/TASK.md) | Host preparation of edited Python modules | off | off |
+| [`qwen4-35b-pd-decode-npu`](qwen4-35b-pd-decode-benchmark.md) | Host preparation of edited Python modules | off | off |
+| [`qwen4-35b-ttft-npu`](qwen4-35b-ttft-benchmark.md) | Managed Ascend service, subject to admission | auto | on |
+| [`vllm-gr-onerec-npu`](../../src/inferrsi/benchmark/tasks/vllm-gr-onerec-npu/TASK.md) | Host preparation of edited Python modules | off | off |
+| [`vllm-omni-minicpmo-duplex-npu`](engineering-benchmarks.md#minicpm-o-45-full-duplex-speech) | Host preparation of edited Python modules | off | off |
+| [`vllm-omni-qwen-image-npu`](engineering-benchmarks.md#qwen-image-21-turbo-http) | Host preparation of edited Python modules | off | off |
+
+Pass overrides directly to `session start benchmark` or `benchmarks compare`
+when preparing the experiment. Keep task inputs inside `--evaluation-args`.
+
+- `--box auto` prefers the adapter when available. `--box on` requires the
+  adapter. A particular edit may still require a restart. `--box off` disables
+  reuse independently of the async setting.
+- `--async-overlap on` allows work on a separate draft while the sealed
+  candidate is evaluated. `--async-overlap off` waits for the round to settle
+  before returning. Use `off` with standalone L0 or L1 candidate pre-checks.
+- `--box-zygote auto` prefers managed Ascend preloading where supported.
+  `--box-zygote on` requires the enabled Qwen4 TTFT service adapter and an
+  eligible setup. `--box-zygote off` disables Zygote. For a fully synchronous,
+  cold search use `--box off --async-overlap off`.
+
+On Qwen4 TTFT, use a compatible prepared profile and shared host device
+lease directory. A safe refusal before measurement tries an eligible warm
+restart first. A cold restart requires verified cleanup. An unresolved
+transaction or unconfirmed cleanup blocks the next launch. The ordinary
+launcher for a managed fallback or Final also acquires the physical devices
+as a group. Both remain protected until the launcher confirms cleanup.
+A fallback stays
+inside the same attempt. Retain every measured failure and its original score.
+
+For a managed Ascend round, retain the complete per-rank graph and execution
+evidence in both Box reports. The grader compares each successful install,
+reset, execution check and uninstall against the worker response digests in
+`box-transactions/`. The supervising process binds the boot workers and
+measurement instrumentation in `box-witness.json` before sampling. Keep
+these files together with the attempt for replay.
+
+For the other nine tasks the session owns an isolated Python interpreter on
+the host. The worker checks the effective source and live callable identities,
+reverses the edit and verifies reset. A safe reload can reuse the interpreter
+when an edit requires a fresh module. Unsupported imports or initialization
+can require cold execution. Device processes, external services and all
+quality checks still follow the original task protocol. A receipt with
+`scope=host_source_preparation` and `device_hot_update=false` establishes
+only host preparation. Inspect the attempt's `box-execution.json` for the
+actual mode, reason, candidate identity and cleanup. Record service startup
+cost separately from request latency.
+
+The baseline and independent Final stay cold. Each Final retests the selected
+candidate outside the search budget after retiring any resident worker.
 
 For paired knowledge on/off experiments over the default MoE and denoising tasks, use the Apps
 [`benchmarks compare` workflow](benchmark-comparison.md). It reuses this session
@@ -139,8 +193,26 @@ inferrsi session round --session ./outputs/qwen-rsi \
 The controller freezes the candidate and hypothesis before executing the
 task-owned evaluator through the existing Harness executor. The task protocol
 checks candidate binding, complete case coverage, source identities, raw timing
-samples and aggregation. The response includes the assessment, previous/best
-candidate and next action. Read it before the next change.
+samples and aggregation. Synchronous execution returns the assessment,
+previous and best candidates, and next action.
+
+With `--async-overlap on`, the same `session round` command returns
+`status=submitted` and an `attempt_id` after sealing the submission.
+Use the returned ID to wait for the authoritative result.
+
+```bash
+inferrsi session wait --session ./outputs/qwen-rsi \
+  --attempt "$attempt_id" --until settled
+```
+
+While waiting, work in a separate draft using earlier feedback. Keep the
+submitted bytes fixed and avoid additional device work. A session admits one
+evaluation at a time. A timeout or `--until measured` gives a provisional
+observation. Continue waiting for the same attempt, inspect the settled
+selection and reconcile the draft with the selected parent before the next
+submission or Final. To establish actual overlap, retain the draft's work
+interval and the evaluation interval for that attempt. A submitted
+acknowledgement alone shows only that evaluation was accepted.
 
 Incorrect candidates consume a round and remain in the history. Only valid
 performance scores can select a successor. Infrastructure failure blocks the
@@ -149,7 +221,7 @@ attempt prevents a second launch after an interrupted coordinator.
 
 Repeat this operation until the declared round budget is consumed. Use
 `session status --session ./outputs/qwen-rsi` to inspect progress. Each call
-evaluates a newly retained candidate snapshot and returns independent feedback.
+evaluates a newly retained candidate snapshot and records independent feedback at settlement.
 Refresh the diagnosis when new measurements identify a different bottleneck.
 
 ### Hand later rounds to a direction policy

@@ -149,8 +149,9 @@ def _guidance(root: Path, action: str, receipt: dict, plan: dict,
             and (receipt.get("diagnosis") or not plan.get("diagnosis_required"))):
         view["before_wait"] = _before_wait(plan)
         check = plan.get("candidate_pre_check") or plan.get("candidate_static_check")
-        async_ok = (receipt.get("evaluation_mode") == "service_reuse" and plan.get("box_round")
-                    and (not check or check == "multistage"))
+        async_ok = (plan.get("round_execution", {}).get("async_overlap")
+                    or (receipt.get("evaluation_mode") == "service_reuse" and plan.get("box_round")
+                        and (not check or check == "multistage")))
         view["round"] = "session round --async" if async_ok else "session round"
         if async_ok and check == "multistage":
             view["before_wait"]["multistage"] = (

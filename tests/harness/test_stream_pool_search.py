@@ -24,6 +24,7 @@ from tests.harness.test_screening_replay import (
     _make_manifest,
     _make_service_campaign,
 )
+from tests.harness.test_stream_pool_settlement import _state, _store
 
 DEVICES = {"A": "cpu-a", "B": "cpu-b"}
 
@@ -483,6 +484,54 @@ def test_lost_first_reply_and_missing_evidence_do_not_unlock_a_rescore(pair):
     closed = search.settle(end_search=True)
     assert "B-1" not in closed["operations"]
     assert closed["best"] is None and closed["final"]["reason"] == "no_candidate"
+
+
+@pytest.mark.parametrize("latency", [70, 105])
+def test_samples_without_aggregates_preserve_snapshot_but_cannot_win(pair, latency):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    search.start(devices=DEVICES, calibration=calibration(sessions))
+    job = submit(search, "A", 1, latency)
+    state = _state(sessions["A"])
+    del state["attempts"][-1]["execution"]["measurements"]["values"]
+    _store(sessions["A"], state)
+    closed = search.settle(end_search=True)
+    row = closed["operations"]["A-1"]
+    assert row["snapshot_id"] == job["snapshot_id"] and "values" not in row
+    assert closed["best"] is None and closed["final"]["reason"] == "no_candidate"
+
+
+@pytest.mark.parametrize("latency,later,blocked", [
+    (70, None, True), (70, ("A", 3, 60), True),
+    (70, ("B", 1, 78), False), (105, ("A", 3, 60), False),
+])
+def test_missing_aggregates_only_delay_a_dependent_winner(pair, latency, later, blocked):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    search.start(devices=DEVICES, calibration=calibration(sessions))
+    submit(search, "A", 1, 86)
+    search.settle()
+    best = submit(search, "A", 2, latency)
+    if later:
+        best = submit(search, *later)
+    state = _state(sessions["A"])
+    measurements = state["attempts"][2]["execution"]["measurements"]
+    values = measurements.pop("values")
+    _store(sessions["A"], state, index=2)
+
+    if blocked:
+        with pytest.raises(Conflict, match="final_blocked"):
+            search.settle(end_search=True)
+        search = PairedSearch(pool, sessions, run=native)
+        assert search.start(devices=DEVICES)["phase"] == "draining"
+        measurements["values"] = values
+        _store(sessions["A"], state, index=2)
+        closed = search.settle()
+        assert closed["operations"]["A-2"]["values"] == values
+    else:
+        closed = search.settle(end_search=True)
+    assert closed["best"]["attempt_id"] == best["attempt_id"]
+    assert search.finalize(best["slot_id"])["source_attempt_id"] == best["attempt_id"]
 
 
 def test_snapshot_binding_checks_retained_input_and_replay(pair):

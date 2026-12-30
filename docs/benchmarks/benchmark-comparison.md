@@ -34,6 +34,15 @@ budget. The default is one pair with two candidate submissions per arm.
 `--rounds` sets submissions per arm and `--repeats` sets independent pairs.
 Each repeat starts from the original baseline and reverses the previous order.
 
+At preparation, `--box auto|on|off`, `--async-overlap on|off` and
+`--box-zygote auto|on|off` apply to both arms. By default each selected task
+uses its own [frozen search policy](optimization-benchmarks.md#search-execution-by-package).
+The managed arm and the plain arm's host grader apply the same policy,
+candidate limits and independent cold Final. The plain agent works from its
+own inputs and feedback without InferRSI's retrieval or optimization workflow.
+Keep the two workspaces, sessions, logs, drafts and measurement records
+isolated. Concurrent device measurements require disjoint allocations.
+
 For the [Qwen HTTP task](engineering-benchmarks.md#qwen-image-21-turbo-http),
 prepare the clean reference and open the container shell as described there.
 Run the coordinator in that environment so both arms resolve the same paths.
@@ -83,7 +92,22 @@ reports a busy lock, check the original job before resubmitting.
     --step "$step" --description "$description"
 ```
 
-Only relay `feedback` to that agent. Both arms retain the best eligible
+With async overlap enabled, leave the original `grade` command running.
+The host can check the same submission from another shell.
+
+```bash
+"${compare[@]}" --action grade-status --trial "$task-r001-plain" --step "$step"
+```
+
+A `submitted` response allows the host to acknowledge receipt to the plain
+agent. It may then prepare a separate draft without touching the submitted
+file or starting another measurement. Wait through `await_submission` or
+`await_grade_feedback`. The original grading call owns the reservation,
+settlement and any final retest. Do not issue a second grade for that step.
+On the managed side use `session wait --attempt ID --until settled` with
+the corresponding `--session` before using the next candidate.
+
+Relay only that agent's `feedback` after grading. Both arms retain the best eligible
 candidate under the frozen selection rule. The last submission triggers
 the plain arm's independent retest of that selection, even if an earlier
 step won. If no candidate improves on the baseline, the host retests the

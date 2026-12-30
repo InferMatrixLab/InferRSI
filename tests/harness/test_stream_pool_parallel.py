@@ -735,7 +735,9 @@ def _interrupt_unlink(patch, target):
 
 @pytest.mark.parametrize("pair", ["cold"], indirect=True)
 @pytest.mark.parametrize("launch", ["a1", "a2"])
-@pytest.mark.parametrize("when", ["before_pending", "before_bind", "after_bind", "after_callback"])
+@pytest.mark.parametrize("when", [
+    "before_pending", "pending_locked", "before_bind", "after_bind", "after_callback",
+])
 def test_native_calibration_interrupted_at_precheck(driver, monkeypatch, launch, when):
     from inferrsi.harness.executor import device_lease
     from inferrsi.harness.executor.trials import external
@@ -753,8 +755,11 @@ def test_native_calibration_interrupted_at_precheck(driver, monkeypatch, launch,
     trial = external.execute_trial
 
     def publish(path, data, **kwargs):
-        if when == "before_pending" and path == marker and launch in data["launches"]:
-            raise Interrupted
+        if path == marker and launch in data["launches"]:
+            if when == "before_pending":
+                raise Interrupted
+            if when == "pending_locked":
+                raise PermissionError("pending.json is in use")
         write(path, data, **kwargs)
 
     def interrupt(held, launches):
@@ -771,13 +776,17 @@ def test_native_calibration_interrupted_at_precheck(driver, monkeypatch, launch,
             raise Interrupted
         return trial(command, cwd, path, *args, **kwargs)
 
-    with monkeypatch.context() as patch, pytest.raises(Interrupted):
+    error = LeaseError if when == "pending_locked" else Interrupted
+    with monkeypatch.context() as patch, pytest.raises(error):
         patch.setattr(_service_controller, "durable_write_json", publish)
         patch.setattr(device_lease._Held, "bind_launch", interrupt)
         patch.setattr(external, "execute_trial", precheck)
         manager.measure_service_control(root, ("cpu-a",), leases)
     control = json.loads(marker.read_text())
-    assert (launch in control["launches"]) == (when != "before_pending")
+    assert (launch in control["launches"]) == (when not in ("before_pending", "pending_locked"))
+    if when == "pending_locked":
+        child = root / control["path"] / ("a2" if launch == "a2" else "")
+        assert not (child / "execution/precheck/execution.json").exists()
     with pytest.raises(LeaseError, match="quarantined"):
         leases.acquire("cpu-a")
     if when == "after_callback":

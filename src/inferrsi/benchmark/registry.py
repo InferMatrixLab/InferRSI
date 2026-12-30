@@ -38,13 +38,23 @@ def task_resources(name: str):
 
 def protocol_resources(name: str, *, benchmark_root: Path | None = None) -> tuple[Path, ...]:
     """Shared files needed by isolated replay, relative to the selected runtime."""
-    if name == "vllm-gr-onerec-npu":
-        root = benchmark_root or Path(__file__).parent
-        return tuple(root / f"{part}.py" for part in ("artifacts", "metrics", "summary"))
-    if name not in {"vllm-omni-qwen-image-npu", "qwen4-35b-ttft-npu"}:
-        return ()
     root = benchmark_root or Path(__file__).parent
-    return (root / "candidate_errors.py",)
+    manifest = root / "tasks" / name / "task.json"
+    resources = []
+    if manifest.is_file():
+        policy = json.loads(manifest.read_bytes()).get("round_execution") or {}
+        if policy.get("adapter") == "python_sources":
+            resources.append(root / "box_sources.py")
+    if name in {"omni-http-e2e", "qwen3-tts-npu"}:
+        resources.append(root / "iteration_sources.py")
+        if name == "omni-http-e2e":
+            resources.extend(root / "omni_http" / f"{part}.py"
+                             for part in ("trial", "upstream_omni", "omni_server_logs"))
+    elif name == "vllm-gr-onerec-npu":
+        resources.extend(root / f"{part}.py" for part in ("artifacts", "metrics", "summary"))
+    elif name in {"vllm-omni-qwen-image-npu", "qwen4-35b-ttft-npu"}:
+        resources.append(root / "candidate_errors.py")
+    return tuple(resources)
 
 
 def has_iterative_protocol(name: str) -> bool:
