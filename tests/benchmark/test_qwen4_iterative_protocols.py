@@ -3290,3 +3290,42 @@ def test_ttft_box_replays_full_sse_window_and_rejects_cross_route_receipts(tmp_p
         _write_json(receipt_file, {**receipt, "box_sha256": _sha256(proof_file)})
         with pytest.raises(ValueError, match="Box"):
             protocol["assess"](directory, settings, {**execution, "box_execution": altered})
+
+
+def test_ttft_hot_graph_proof_binds_every_participant_and_mtp_recapture():
+    verify = runpy.run_path(str(TTFT_TASK_DIR / "optimization.py"))["_verify_graph_workers"]
+    pids = {0: 101, 1: 202}
+    events = {}
+    for stage in ("install", "evaluation_reset", "check", "uninstall", "idle_reset"):
+        workers = {}
+        identity = {"generation": 1, "activation_id": stage, "instance_id": "resident"}
+        receipt = {"code": "ok", "phase": "observed" if stage == "check" else "committed",
+                   "operation_id": stage, "transaction_id": "tx-" + stage}
+        events[stage] = {**receipt, "identity": identity,
+                         "details": {"participants": workers, "source_hashes": {"module": stage}}}
+        for rank, pid in pids.items():
+            worker = {**receipt, **identity, "rank": rank, "pid": pid, "abstain": False,
+                      "source_hashes": {"module": stage}}
+            if stage in ("install", "uninstall"):
+                worker["graphs"] = {
+                    "release_old": True, "freed_graphs_count": 4, "captured_sizes": [4, 8],
+                    "eager_sizes": [], "managed_graphs": {
+                        name: {"captured_sizes": [1], "eager_sizes": []}
+                        for name in ("speculator_decode", "speculator_prefill")
+                    },
+                }
+            workers[f"workers/rank{rank}"] = worker
+    verify(events, pids)
+    for stage, field, value in (
+        ("install", "source_hashes", {}), ("evaluation_reset", "transaction_id", "replayed"),
+        ("check", "pid", 999), ("uninstall", "abstain", True), ("idle_reset", "generation", 3),
+        ("install", "graphs.managed_graphs", {}), ("install", "graphs.eager_sizes", [4]),
+        ("uninstall", "graphs.captured_sizes", [4]), ("uninstall", "graphs.release_old", False),
+    ):
+        changed = json.loads(json.dumps(events))
+        target = changed[stage]["details"]["participants"]["workers/rank1"]
+        for part in field.split(".")[:-1]:
+            target = target[part]
+        target[field.split(".")[-1]] = value
+        with pytest.raises(ValueError):
+            verify(changed, pids)

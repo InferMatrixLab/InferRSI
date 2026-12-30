@@ -526,6 +526,40 @@ def _check_inputs(output: Path, candidate: Path, settings: dict) -> bytes:
     return patch
 
 
+def _verify_graph_workers(evidence, pids):
+    """Bind each mutation, all-rank check and graph recapture to the serving workers."""
+    shapes = {}
+    for stage in ("install", "evaluation_reset", "check", "uninstall", "idle_reset"):
+        event = evidence[stage]
+        phase = "observed" if stage == "check" else "committed"
+        participants = event["details"]["participants"]
+        if (event["code"] != "ok" or event["phase"] != phase or not event["transaction_id"]
+                or set(participants) != {f"workers/rank{rank}" for rank in pids}):
+            raise ValueError("Box patch transaction or worker group did not settle")
+        for rank, pid in pids.items():
+            worker = participants[f"workers/rank{rank}"]
+            if (worker["rank"] != rank or worker["pid"] != pid or worker["code"] != "ok"
+                    or worker["phase"] != phase
+                    or any(worker[k] != event[k] for k in ("operation_id", "transaction_id"))
+                    or any(worker[k] != event["identity"][k]
+                           for k in ("instance_id", "generation", "activation_id"))):
+                raise ValueError("Box participant differs from the serving worker or operation")
+            if stage not in ("install", "uninstall"):
+                continue
+            graphs = worker["graphs"]
+            buckets = {"target": graphs, **graphs["managed_graphs"]}
+            if (worker["abstain"] is not False
+                    or worker["source_hashes"] != event["details"]["source_hashes"]
+                    or graphs["release_old"] is not True or graphs["freed_graphs_count"] <= 0
+                    or set(buckets) != {"target", "speculator_prefill", "speculator_decode"}
+                    or any(not g["captured_sizes"] or g["eager_sizes"] for g in buckets.values())):
+                raise ValueError("Incomplete target or MTP graph recapture")
+            for name, group in buckets.items():
+                sizes = group["captured_sizes"]
+                if shapes.setdefault(name, sizes) != sizes:
+                    raise ValueError("Inconsistent graph sizes across workers or rollback")
+
+
 def _verify_box(output, proof, receipt, candidate, identity, policy, tree):
     """Only the managed search executor can admit version-two checkout evidence."""
     path = output / "box-receipt.json"
@@ -568,9 +602,7 @@ def _verify_box(output, proof, receipt, candidate, identity, policy, tree):
                 or route["disposition"] != "absent" or evidence.get("cold_loaded") is not True):
             raise ValueError("Box restart lacks independent launch and retirement evidence")
         return
-    for key in ("install", "evaluation_reset", "check", "uninstall", "idle_reset"):
-        if evidence[key]["code"] != "ok" or not evidence[key]["transaction_id"]:
-            raise ValueError("Box patch transaction did not settle")
+    _verify_graph_workers(evidence, pids)
     check = evidence["check"]["details"]
     witnesses = check["witnesses"]
     active = evidence["activation"]
@@ -581,12 +613,16 @@ def _verify_box(output, proof, receipt, candidate, identity, policy, tree):
             or active["modules"] != evidence["install"]["details"]["source_hashes"]
             or not evidence["install"]["details"].get("graphs")
             or check["witness_policy"] != "all_ranks" or not evidence["runtime_targets"]
-            or any(check["participants"][f"workers/rank{rank}"]["pid"] != pid
-                   for rank, pid in pids.items())
+            or evidence["evaluation_reset"]["identity"] != active["identity"]
+            or evidence["check"]["identity"] != active["identity"]
+            or evidence["idle_reset"]["identity"] != evidence["handoff"]["identity"]
+            or evidence["source_before"] != evidence["source_after"]
             or any(not (witnesses[f"{name}:{target}"].get("hit") is True
-                        and witnesses[f"{name}:{target}"].get("policy_satisfied") is True)
+                        and witnesses[f"{name}:{target}"].get("policy_satisfied") is True
+                        and witnesses[f"{name}:{target}"]["ranks_hit"] == sorted(pids)
+                        and witnesses[f"{name}:{target}"]["expected_ranks"] == sorted(pids))
                    for name, targets in evidence["runtime_targets"].items() for target in targets)
-            or {w["rank"]: w["pid"] for w in disabled} != pids
+            or len(disabled) != len(pids) or {w["rank"]: w["pid"] for w in disabled} != pids
             or any(w["enabled"] is not False or w["identity"] != active["identity"]
                    for w in disabled)
             or evidence["handoff"]["retained"] is not False
