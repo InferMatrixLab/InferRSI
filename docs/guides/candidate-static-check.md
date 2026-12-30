@@ -165,9 +165,13 @@ Each round matches the S0 route to this policy. A candidate cannot request a
 skip. Hot switches, warm starts and cold starts use the same policy.
 
 The private settlement's `device_checks` lists each unperformed probe.
-A specialized probe inherits a frozen gap only when all its findings map
-exclusively to that gap. Unscoped probes and findings on other workloads
-still require evidence. Starting a workload alone does not establish coverage.
+The session also freezes which specialized probes run on these workloads.
+A probe covers the routes of all its findings, or the whole change when S0
+requests the probe without a finding. It inherits a gap only if every route
+in its scope has the same confirmed gap. For example, a stream check on an
+R1/R3-only change can inherit `no_adapter` for both workloads. An active
+workload or an R2/R4 route in scope prevents that skip. Starting a workload
+alone does not establish coverage.
 
 For example, a frozen quantization gap produces the following record.
 

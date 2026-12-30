@@ -4,6 +4,11 @@ from ._diagnostics import validate_rel_candidate_path
 
 VERSION = "s2-capability-v1"
 WORKLOADS = {"R1_kernel": "L1_A", "R3_model_graph": "L1_B"}
+WORKLOAD_PROBES = (
+    "cache_content_aliasing", "env_invariance", "graph_and_trace_attribution",
+    "lookup_neighbor_pair", "multistream_fork_join", "precision_reference", "scope_attribution",
+    "shape_domain_sweep", "stream_resource_50x",
+)
 _UNKNOWN = "applicability_unknown"
 GAPS = ("no_adapter", "unsupported_model", "unsupported_quantization", "unsupported_topology")
 
@@ -87,7 +92,13 @@ def freeze(settings=None, adapter=None, probes=()):
             checks[key] = "no_adapter"
         else:
             checks[key] = "required"
-    return {"rule_version": VERSION, "checks": checks}
+    return {"rule_version": VERSION, "checks": checks, "workload_probes": list(WORKLOAD_PROBES)}
+
+
+def shared_gap(checks, roles):
+    reasons = {checks.get(WORKLOADS.get(role)) for role in roles}
+    reason = reasons.pop() if len(reasons) == 1 else None
+    return reason if reason in GAPS else None
 
 
 def for_attempt(policy, matched):

@@ -119,6 +119,39 @@ def test_s2_only_skips_probes_bound_to_a_frozen_gap(tmp_path, source, active):
                            "reason": "no_adapter" if source == op else "missing_required_evidence"}
 
 
+@pytest.mark.parametrize("case", [
+    "kernel", "graph", "both", "shared_file", "partial", "unknown", "unmapped", "unfrozen", "bad",
+])
+def test_s2_specialized_probe_scope(tmp_path, case):
+    op, layer = "kernels/op.py", "models/layer.py"
+    paths = {"kernel": [op], "graph": [layer]}.get(case, [op, layer])
+    policy = _s2_policy.freeze()
+    if case in ("partial", "unknown"):
+        policy["checks"]["L1_B"] = "required" if case == "partial" else "applicability_unknown"
+    if case == "unfrozen":
+        policy.pop("workload_probes")
+    if case == "bad":
+        policy["workload_probes"] = "multistream_fork_join"
+
+    def suggest(handoff):
+        handoff["suggested_checks"].append("immediate_stream_consumer")
+        if case == "shared_file":
+            handoff["route"]["file_buckets"][op] = handoff["route"]["matched_buckets"]
+            handoff["warn_count"] = 1
+            handoff["findings"] = [
+                {"severity": "WARN", "rule_id": "PY_STREAM_MISSING_JOIN", "file": op}
+            ]
+        if case == "unmapped":
+            handoff["suggested_checks"].append("unknown_check")
+
+    plan = admit(tmp_path, paths, edit=suggest, s2_policy=policy)["l1_plan"]
+    result = _screening.evaluate(plan, {"host": "passed", "status": "completed",
+                                        "device_executed": False}, candidate_files=set(paths))
+    skipped = case not in ("partial", "unknown", "unfrozen", "bad")
+    assert ("multistream_fork_join" not in plan["required_probes"]) == skipped
+    assert (result["verdict"] == "PASS") == (skipped and case != "unmapped")
+
+
 @pytest.mark.parametrize("missing", ["file_buckets", "candidate_files", "roles", "device"])
 def test_s2_incomplete_route_settles_without_dispatch(tmp_path, missing):
     policy = _s2_policy.freeze()
@@ -173,8 +206,9 @@ def test_s2_uses_frozen_deployment_for_device_coverage(conditions, reason):
     adapter = {"schema_version": 1, "model": "qwen2", "graph_required": False,
                "entries": {"L1_A": "kernels/op.py", "L1_B": "models/layer.py"}}
     policy = _s2_policy.freeze({"conditions": conditions}, adapter, ["L1_A", "L1_B"])
-    assert policy == {"rule_version": "s2-capability-v1",
-                      "checks": {"L1_A": reason, "L1_B": reason}}
+    assert policy["rule_version"] == "s2-capability-v1"
+    assert policy["checks"] == {"L1_A": reason, "L1_B": reason}
+    assert "multistream_fork_join" in policy["workload_probes"]
 
 
 def test_sequential_multistage_rejects_async_before_admission(tmp_path):
@@ -253,10 +287,14 @@ def test_service_missing_adapter_follows_frozen_policy(tmp_path, capsys, monkeyp
 
         monkeypatch.setattr(_session, "configuration", old_configuration)
     campaign = _make_service_campaign(tmp_path, capsys, "svc", multistage=True)
+    config = json.loads(campaign["config"].read_bytes())
+    config["conditions"]["effective_config"].update(tensor_parallel_size=8, quantization="w4a8")
+    campaign["config"].write_text(json.dumps(config))
     begin(campaign)
     root = campaign["root"]
     before = json.loads((root / "state.json").read_bytes())
     (campaign["repo"] / "models/layer.py").write_text(
+        "def move(x):\n    return x.to('npu', non_blocking=True)\n"
         "CONFIG = {'version': 'candidate', 'a': 60, 'b': 60, 'quality': 1}\n"
     )
     result = call(campaign, "round", "--candidate", campaign["repo"], "--hypothesis",
@@ -272,6 +310,10 @@ def test_service_missing_adapter_follows_frozen_policy(tmp_path, capsys, monkeyp
         checked = replay(root, attempt["path"])
         assert checked["status"] == "verified" and not checked["device_executed"]
         assert checked["device_checks"][1]["reason"] == "no_adapter"
+        assert checked["device_checks"][2] == {
+            "rule_version": "s2-capability-v1", "check": "multistream_fork_join",
+            "status": "not_performed", "reason": "no_adapter",
+        }
         settlement = root / ".private" / f"precheck-settlement-{attempt['attempt_id']}.json"
         facts = json.loads(settlement.read_bytes())
         facts["device_checks"][1]["passed"] = True

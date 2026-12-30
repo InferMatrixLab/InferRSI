@@ -133,18 +133,18 @@ def admit(config, handoff, **bindings):
         active = [key for key in base if checks[key] == "required"]
         if active and config.get("s2") != "device":
             return gate._inconclusive_decision("missing_s2_device")
-        excluded = {
-            name: checks[key] for role, key in _s2_policy.WORKLOADS.items()
-            if checks[key] in _s2_policy.GAPS
-            for name, roles in files.items() if roles == [role]
-        }
+        excluded = {name for name, roles in files.items() if _s2_policy.shared_gap(checks, roles)}
         if active and excluded:
-            plan["task_files"] = sorted(set(excluded).union(plan.get("task_files", [])))
-        # Only findings tied exclusively to a confirmed gap inherit its reason.
+            plan["task_files"] = sorted(excluded.union(plan.get("task_files", [])))
         findings = plan["finding_probe_map"]
+        # S0 may request a probe without a warning. Its scope is then the whole route.
+        scoped = config["s2_policy"].get("workload_probes")
         for key in specific:
-            reasons = {excluded.get(f["file"]) for f in findings if f["probe"] == key}
-            checks[key] = reasons.pop() if len(reasons) == 1 and None not in reasons else "required"
+            sources = [f["file"] for f in findings if f["probe"] == key]
+            roles = [r for name in sources for r in files.get(name, [None])] if sources else buckets
+            frozen = isinstance(scoped, list) and key in scoped
+            gap = _s2_policy.shared_gap(checks, roles) if frozen else None
+            checks[key] = gap or "required"
         plan["finding_probe_map"] = [f for f in findings if f["file"] not in excluded]
         plan["base_probes"] = active
         plan["required_probes"] = active + [key for key in specific if checks[key] == "required"]
