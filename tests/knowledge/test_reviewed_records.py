@@ -317,3 +317,5 @@ def test_ready_actions_follow_the_reviewed_device_and_task():
     mechanism, items = _read(identity, "mechanism", backend="cuda")
     assert "no-state-control-absent-in-repo" in items
     assert all(token not in mechanism for token in paper)
+    summary = json.loads((RECORDS / (identity + ".json")).read_text(encoding="utf-8"))["summary"]
+    assert all(token.decode() not in summary for token in paper)
