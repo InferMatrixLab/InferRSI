@@ -851,7 +851,7 @@ def _run_golden_n40_workload():
     )
 
 
-def _run_golden_search_configs(monkeypatch):
+def _memory_control():
     class MemControl:
         def __init__(self):
             self.docs = {}
@@ -905,7 +905,7 @@ def _run_golden_search_configs(monkeypatch):
                 "cap_ms": cap_ms,
                 "binding": binding,
                 "status": "claimed",
-                "deadline": 1e18,
+                "deadline": min(doc["deadline"], vats.time.time() + cap_ms / 1000),
             }
             if transition is not None:
                 doc["state"] = transition(doc["state"])
@@ -914,7 +914,7 @@ def _run_golden_search_configs(monkeypatch):
         def launch(self, campaign, operation):
             op = self.docs[campaign]["operations"][operation]
             op["status"] = "launched"
-            op["started_at"] = 1.0
+            op["started_at"] = vats.time.time()
             return copy.deepcopy(op)
 
         def settle(
@@ -923,14 +923,58 @@ def _run_golden_search_configs(monkeypatch):
         ):
             doc = self.docs[campaign]
             op = doc["operations"][operation]
+            if op["status"] == "settled":
+                return self.read(campaign)
+            if vats.time.time() >= op["deadline"]:
+                op["expired"] = True
+            if actual_ms is not None and actual_ms > op["cap_ms"]:
+                doc["blocked"] = True
+            if actual_ms is None or cleanup_verified is not True:
+                op["status"] = "unknown"
+                doc["revision"] += 1
+                return self.read(campaign)
             op["status"] = "settled"
             op["actual_ms"] = actual_ms
             op["receipt"] = receipt
             doc["spent_ms"] += actual_ms
-            if transition is not None:
+            if op.get("expired") and on_expired is not None:
+                transition = on_expired
+            if transition is not None and not doc["blocked"]:
                 doc["state"] = transition(doc["state"])
             doc["revision"] += 1
+            return self.read(campaign)
 
+    return MemControl()
+
+
+@pytest.mark.parametrize("use_handler", [False, True])
+def test_parity_control_keeps_expiry_across_unknown_and_replay(monkeypatch, use_handler):
+    now = 1000.0
+    monkeypatch.setattr(vats, "time", types.SimpleNamespace(time=lambda: now))
+    control = _memory_control()
+    control.create("camp", {"events": []})
+    control.claim("camp", 0, "op", category="verify", cap_ms=1000, binding={})
+    ticket = control.launch("camp", "op")
+    now = ticket["deadline"]
+    control.settle("camp", "op", {}, actual_ms=None, cleanup_verified=False)
+    assert control.read("camp")["operations"]["op"]["status"] == "unknown"
+    now -= 0.5
+
+    def archive(state):
+        return {"events": state["events"] + ["expired"]}
+
+    for _ in range(2):
+        control.settle(
+            "camp", "op", {}, actual_ms=50, cleanup_verified=True,
+            transition=lambda state: {"events": state["events"] + ["transition"]},
+            on_expired=archive if use_handler else None,
+        )
+    doc = control.read("camp")
+    assert doc["state"]["events"] == ["expired" if use_handler else "transition"]
+    assert doc["spent_ms"] == 50
+
+
+def _run_golden_search_configs(monkeypatch):
     class DetAdapter:
         identity = "golden-adapter-v1"
 
@@ -1027,7 +1071,7 @@ def _run_golden_search_configs(monkeypatch):
                 tree.Receipt(a1, Verdict.PASS, _sha("r1"), 5.0),
             ),
         )
-        ctrl = MemControl()
+        ctrl = _memory_control()
         ctrl.create("camp", {"searches": {}})
         settings = vats.Settings(
             8,

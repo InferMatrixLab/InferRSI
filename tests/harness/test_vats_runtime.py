@@ -84,6 +84,55 @@ pathlib.Path(sys.argv[3]).write_text(json.dumps(out))
     return control, adapter, snapshot, settings, initial
 
 
+def expire_at_settlement(control, monkeypatch):
+    from inferrsi.harness.manager.search import gvo, vats, work_control
+
+    settle = control.settle
+
+    def expire(campaign, operation, receipt, **kwargs):
+        deadline = control.read(campaign)["operations"][operation]["deadline"]
+        clock = SimpleNamespace(time=lambda: deadline, monotonic=time.monotonic)
+        for module in (work_control, vats, gvo):
+            monkeypatch.setattr(module, "time", clock)
+        return settle(campaign, operation, receipt, **kwargs)
+
+    monkeypatch.setattr(control, "settle", expire)
+
+
+def test_expired_preparation_retains_paid_decision(runtime, monkeypatch):
+    control, *_ = runtime
+    search = start_search_for_final(runtime)
+    expire_at_settlement(control, monkeypatch)
+    with pytest.raises(ValueError, match="Preparation deadline exceeded"):
+        search.run()
+    doc, record, _ = search.read()
+    ticket, = (op for op in doc["operations"].values() if op["category"] == "preparation")
+    assert ticket["status"] == "settled" and ticket["expired"] and not doc["blocked"]
+    assert record["spent_ms"] == ticket["actual_ms"] > 0
+    step, = record["trace"]
+    assert step["menu"] == ticket["receipt"]["menu"]
+    assert record["active_action"]["action"] == step["action"]
+
+
+def test_expired_training_retains_paid_checkpoint(runtime, monkeypatch):
+    control, adapter, snapshot, settings, root = runtime
+    records = collect_group(
+        control, "campaign", adapter, root, snapshot, settings, group_id="first", size=2, seed=12
+    )
+    expire_at_settlement(control, monkeypatch)
+    with pytest.raises(ValueError, match="Training exceeded its frozen budget"):
+        train_group(
+            control, "campaign", records, snapshot, snapshot, cap_ms=5000, learning_rate=0.01
+        )
+    doc = control.read("campaign")
+    entry, = doc["state"]["training"]
+    ticket = doc["operations"][entry["operation"]]
+    assert ticket["status"] == "settled" and ticket["expired"] and not doc["blocked"]
+    checkpoint = ticket["receipt"]["checkpoint"]
+    assert doc["state"]["checkpoint"] == checkpoint != snapshot.document()
+    assert entry["checkpoint"] == digest(checkpoint)
+
+
 def test_real_process_search_group_training_checkpoint_and_fresh_search(runtime):
     control, adapter, snapshot, settings, root = runtime
     records = collect_group(
@@ -1294,7 +1343,8 @@ def test_late_continuation_preserves_the_consumed_step_budget(runtime):
     assert control.read("campaign") == before
 
 
-def test_forced_accept_recovers_after_copy_without_dispatch(runtime, monkeypatch):
+@pytest.mark.parametrize("expired", [False, True])
+def test_forced_accept_recovers_after_copy_without_dispatch(runtime, monkeypatch, expired):
     from inferrsi.harness.manager.search.search_continuations import continue_from
     from inferrsi.harness.manager.search.vats import Action
 
@@ -1310,9 +1360,14 @@ def test_forced_accept_recovers_after_copy_without_dispatch(runtime, monkeypatch
             raise RuntimeError("crash after continuation copy")
 
         patch.setattr(Search, "finish", crash)
+        if expired:
+            expire_at_settlement(control, patch)
         with pytest.raises(RuntimeError, match="continuation copy"):
             continue_from(*args, copy_cap_ms=3000, seed=91)
     before = control.read("campaign")
+    ticket = before["operations"]["copy-accept-suffix"]
+    assert ticket.get("expired", False) is expired
+    assert before["state"]["searches"]["accept-suffix"] == ticket["receipt"]["record"]
     record = continue_from(*args, copy_cap_ms=3000, seed=91)
     assert record["stop_reason"] == "forced_accept" and record["selected"] == root.root_id
     assert len(record["trace"]) == 1

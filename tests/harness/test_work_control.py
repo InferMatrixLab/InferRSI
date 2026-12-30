@@ -82,8 +82,9 @@ def test_expired_unknown_usage_cannot_be_admitted_after_clock_rollback(control, 
         doc = reopened.settle(
             "campaign", "work", {"proof": "bound"}, actual_ms=50, cleanup_verified=True,
             transition=lambda _: pytest.fail("Expired work was admitted"),
+            on_expired=lambda state: state | {"archived": state.get("archived", 0) + 1},
         )
-    assert doc["state"]["incumbent"] == "root"
+    assert doc["state"] == {"incumbent": "root", "archived": 1}
     assert doc["spent_ms"] == 50 and not doc["blocked"]
     assert doc["operations"]["work"]["receipt"] == {"proof": "bound"}
     claim(reopened, "next")

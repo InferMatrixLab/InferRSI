@@ -307,9 +307,10 @@ class WorkControl:
                     body["spent_ms"] += actual_ms
                     if body["spent_ms"] > body["cap_ms"]:
                         body["blocked"] = True
-                    apply = on_expired if op.get("expired") else transition
-                    if apply is not None and not body["blocked"]:
-                        body["state"] = apply(body["state"])
+                    if op.get("expired") and on_expired is not None:
+                        transition = on_expired
+                    if transition is not None and not body["blocked"]:
+                        body["state"] = transition(body["state"])
                     db.execute(
                         "DELETE FROM work_domains WHERE campaign=? AND operation=?",
                         (campaign, operation),
