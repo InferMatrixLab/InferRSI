@@ -302,6 +302,9 @@ class IndependentNumeric:
         try:
             if self.reference.resolve().is_relative_to(candidate.resolve()):
                 return Verdict.INCONCLUSIVE
+        except (OSError, RuntimeError, ValueError):
+            return Verdict.INCONCLUSIVE
+        try:
             data = self.reference.read_bytes()
             if hashlib.sha256(data).hexdigest() != self.reference_sha256:
                 return Verdict.INCONCLUSIVE

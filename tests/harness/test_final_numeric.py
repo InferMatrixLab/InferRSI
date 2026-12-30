@@ -101,24 +101,29 @@ def test_development_numeric_objective(tmp_path, reverse, emit, verdict, score):
         assert saved["objective"] == receipt.objective == score
 
 
-@pytest.mark.parametrize("emit, verdict", [(True, "FAIL"), (False, "INCONCLUSIVE")])
-def test_recover_saved_nonpass_numeric_score(tmp_path, monkeypatch, emit, verdict):
-    search, _ = start_search(tmp_path, reverse=True, emit=emit, numeric_check="objective")
-    evaluate = search.adapter.evaluator.evaluate
-    settle = search.control.settle
-
-    def legacy(*args):
-        result = evaluate(*args)
-        return result | {"objective": 2} if result["verdict"] == verdict else result
+def interrupt_settlement(monkeypatch, control, verdict):
+    settle = control.settle
 
     def stop(campaign, operation, receipt, **kwargs):
         if receipt.get("verdict") == verdict:
             raise InterruptedError("before settlement")
         return settle(campaign, operation, receipt, **kwargs)
 
+    monkeypatch.setattr(control, "settle", stop)
+
+
+@pytest.mark.parametrize("emit, verdict", [(True, "FAIL"), (False, "INCONCLUSIVE")])
+def test_recover_saved_nonpass_numeric_score(tmp_path, monkeypatch, emit, verdict):
+    search, _ = start_search(tmp_path, reverse=True, emit=emit, numeric_check="objective")
+    evaluate = search.adapter.evaluator.evaluate
+
+    def legacy(*args):
+        result = evaluate(*args)
+        return result | {"objective": 2} if result["verdict"] == verdict else result
+
     with monkeypatch.context() as patch:
         patch.setattr(search.adapter.evaluator, "evaluate", legacy)
-        patch.setattr(search.control, "settle", stop)
+        interrupt_settlement(patch, search.control, verdict)
         with pytest.raises(InterruptedError, match="before settlement"):
             search.run()
     pending = search.read()[1]["pending"]
@@ -181,6 +186,34 @@ def test_final_requires_frozen_numeric_evidence(tmp_path, missing):
     assert result["verdict"] == "INCONCLUSIVE" and not result["promoted"]
     assert "stable" not in control.read("case")["state"]
     assert finalize(control, "case", adapter, selected, holdout_scope="cpu") == result
+
+
+def test_final_reference_loop_recovers_without_repeating_check(tmp_path, monkeypatch):
+    control, adapter, selected, reference = deploy(tmp_path)
+    reference.unlink()
+    try:
+        reference.symlink_to(reference.name)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        pytest.skip("Creating symlinks requires Windows privileges")
+    interrupt_settlement(monkeypatch, control, "INCONCLUSIVE")
+    with pytest.raises(InterruptedError, match="before settlement"):
+        finalize(control, "case", adapter, selected, holdout_scope="cpu",
+                 acceptance=FinalAcceptance(2))
+    ops = control.read("case")["operations"]
+    operation, = [key for key, op in ops.items() if op["status"] == "launched"]
+    assert ops[operation]["binding"]["check"] == "vector"
+    monkeypatch.setattr(adapter, "verify", lambda *a: pytest.fail("Replayed a paid check"))
+    reopened = WorkControl(RunStore(tmp_path / "store", "cpu-test"))
+    result = finalize(reopened, "case", adapter, selected, holdout_scope="cpu")
+    assert result["verdict"] == "INCONCLUSIVE" and not result["promoted"]
+    doc = reopened.read("case")
+    assert "stable" not in doc["state"]
+    assert doc["operations"][operation]["status"] == "settled"
+    assert doc["operations"][operation]["receipt"]["verdict"] == "INCONCLUSIVE"
+    assert finalize(reopened, "case", adapter, selected, holdout_scope="cpu") == result
+    assert reopened.read("case") == doc
 
 
 def test_recovery_cannot_promote_a_plain_pass_for_a_numeric_claim(tmp_path, monkeypatch):
