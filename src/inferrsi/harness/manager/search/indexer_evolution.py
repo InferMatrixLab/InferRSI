@@ -1170,7 +1170,10 @@ class IndexerEvolutionController:
                 }
             state["rounds"].append(restored_round)
             saved_budget = frozen_dict.get("budget_snapshot")
-            if isinstance(saved_budget, Mapping):
+            active = state["budget"]["active_reservations"]
+            if isinstance(saved_budget, Mapping) and (
+                not active or saved_budget.get("active_reservations") == active
+            ):
                 state["budget"] = json.loads(json.dumps(saved_budget))
             changed = True
         if (
@@ -1691,7 +1694,7 @@ class IndexerEvolutionController:
 
             config = plan["config"]
             budget = state["budget"]
-            if state["current_round"] >= config["max_rounds"]:
+            if not budget["active_reservations"] and state["current_round"] >= config["max_rounds"]:
                 state["status"] = "completed_h0_retained"
                 state["stop_reason"] = "max_rounds_exhausted"
                 self._save_state(state)
@@ -1715,7 +1718,7 @@ class IndexerEvolutionController:
                 }
             reserve_units = float(reserve_units)
             effective_remaining = self._effective_remaining(budget)
-            if effective_remaining + 1e-12 < reserve_units:
+            if budget["active_reservations"] or effective_remaining + 1e-12 < reserve_units:
                 reason = (
                     "budget_reservation_held"
                     if budget["active_reservations"]
@@ -2001,6 +2004,8 @@ class IndexerEvolutionController:
             frozen = state["frozen_candidate"]
             if frozen is None or not self._frozen_candidate_path.is_file():
                 raise ValueError("No frozen candidate is ready for the held-out gate")
+            if state["budget"]["active_reservations"]:
+                raise ValueError("Cannot start held-out evaluation with unresolved calls")
 
             # Consume the single-use claim atomically BEFORE calling held-out evaluation.
             claim = {
