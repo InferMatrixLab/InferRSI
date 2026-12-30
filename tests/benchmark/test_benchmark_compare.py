@@ -2860,7 +2860,7 @@ def test_managed_async_profile_arrives_at_settlement_and_excludes_final(experime
     assert arm["final"]["speedup"] == 3
 
 
-def test_plain_each_profiles_after_async_settlement_on_retained_best(experiment, fake_msprof):
+def test_plain_each_profiles_after_cold_settlement_on_retained_best(experiment, fake_msprof):
     task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
     policy = {"box": "off", "adapter": "python_worker", "async_overlap": False}
     (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
@@ -2869,6 +2869,9 @@ def test_plain_each_profiles_after_async_settlement_on_retained_best(experiment,
     plain = pair[1]["trials"][1]["id"]
     agent = _plain_job(pair, plain, parallel=True)
     (agent / "candidate.py").write_text("FACTOR = 2\n")
+    plan, _, _ = manager.read_session_records(agent.parent / "campaign")
+    assert not plan["round_execution"]["async_overlap"] and plan["round_execution"]["box"] == "off"
+    assert plan["search_profiling"]["mode"] == "each"
     first = operation(pair, "grade", plain, "--step", "1", "--description", "Double")
     next_profile = first["feedback"]["profiling"]
     assert next_profile["available"] and next_profile["trigger"] == "each", next_profile
@@ -2952,6 +2955,9 @@ def test_inferrsi_excludes_numeric_final_that_fails_quality(experiment):
 
 
 def test_inferrsi_plain_steps_are_ordered_and_not_replayed(experiment):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"box": "auto", "adapter": "python_worker", "async_overlap": True}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
     pair = _optimizer_pair(experiment, "--rounds", "2", "--repeats", "2")
     assert [t["condition"] for t in pair[1]["trials"]] == [
         "inferrsi", "plain", "plain", "inferrsi"]
@@ -2987,6 +2993,8 @@ def test_inferrsi_plain_steps_are_ordered_and_not_replayed(experiment):
     assert [row["adopted"] for row in result["trace"]] == [True, False]
     operation(pair, "retry", plain)
     retry = operation(pair, "dispatch", plain, "--parallel")
+    assert "before drafting or editing" in retry["handoff"]["prompt"]
+    assert "separate draft" not in retry["handoff"]["prompt"]
     new = Path(retry["handoff"]["workspace"])
     assert new != agent
     assert (new / "candidate.py").read_bytes() == (agent / "baseline.py").read_bytes()
@@ -3116,7 +3124,107 @@ def test_inferrsi_grade_withholds_feedback_if_binding_changes(experiment, monkey
     assert not output.out and "binding changed during evaluation" in output.err
 
 
-def test_plain_async_submission_is_scoped_and_keeps_grading_reservation(experiment):
+@pytest.mark.parametrize("overrides", [False, True])
+def test_inferrsi_freezes_execution_by_condition_across_reversed_pairs(experiment, overrides):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    default = {"adapter": "ascend_ttft", "box": "auto", "async_overlap": True}
+    (task / "task.json").write_text(json.dumps({"devices": 2, "round_execution": default}))
+    flags = ["--box", "on", "--box-zygote", "on", "--async-overlap", "on"] if overrides else []
+    pair = _optimizer_pair(experiment, "--evaluation-prefix", "runner", "--repeats", "2", *flags)
+    plan = json.loads((pair[0] / "experiment.json").read_bytes())
+    managed = {**default, "box": "on", "box_zygote": "on"} if overrides else default
+    plain = {**default, "box": "off", "box_zygote": "off", "async_overlap": False}
+    for trial in pair[1]["trials"]:
+        expected, other = (plain, managed) if trial["condition"] == "plain" else (managed, plain)
+        campaign = compare._campaign_settings(plan, trial, "host")
+        assert campaign["round_execution"] == trial["round_execution"] == expected
+        campaign["round_execution"] = other
+        assert not compare._matches_campaign(plan, trial, campaign, {"job_id": "host"})
+    prompt = operation(pair, "dispatch", pair[1]["trials"][0]["id"])["handoff"]["prompt"]
+    assert "session wait" in prompt
+    if overrides:
+        argv = json.loads(re.search(r"Start argv .*?: (\[.*\])\n", prompt).group(1))
+        for flag in flags[::2]:
+            assert argv[argv.index(flag) + 1] == "on"
+
+
+def test_project_execution_overrides_remain_shared_outside_inferrsi_focus(experiment):
+    root, _, capture = experiment
+    task = root.parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"adapter": "python_worker", "box": "off", "async_overlap": False}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
+    config = root.parent / "config.json"
+    config.write_text(json.dumps({**json.loads(config.read_bytes()), "box": "auto",
+                                  "async_overlap": "on", "evaluation_prefix": "runner"}))
+    shared = root.parent / "knowledge"
+    assert main(["benchmarks", "compare", "--config", str(config), "--output", str(shared)]) == 0
+    capture.readouterr()
+    plan, _ = compare._load(shared)
+    requested = {**policy, "box": "auto", "async_overlap": True}
+    for trial in plan["trials"]:
+        assert compare._campaign_settings(plan, trial, "host")["round_execution"] == requested
+    managed, plain = _optimizer_pair(experiment, "--async-overlap", "off")[1]["trials"]
+    assert managed["round_execution"] == {**requested, "async_overlap": False}
+    assert plain["round_execution"] == {**policy, "box_zygote": "off"}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Box source worker requires a Unix socket")
+def test_inferrsi_managed_overlap_and_plain_cold_grade_remain_comparable(experiment):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"adapter": "python_worker", "box": "off", "async_overlap": False}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
+    pair = _optimizer_pair(experiment, "--box", "auto", "--async-overlap", "on")
+    managed, plain = [row["id"] for row in pair[1]["trials"]]
+
+    def submit(args):
+        assert main(args) == 0
+        response = json.loads(pair[2].readouterr().out)
+        receipt = response.get("receipt", response)
+        assert receipt["status"] == "submitted"
+        return main(["session", "wait", "--session", args[args.index("--session") + 1],
+                     "--attempt", receipt["attempt_id"], "--until", "settled"])
+
+    _, treatment = finish(pair, managed, knowledge=True, round_submit=submit)
+    assert treatment["eligible"], treatment["gaps"]
+    assert treatment["round_execution"] == {**policy, "box": "auto", "async_overlap": True}
+    assert "box_execution" in treatment["trace"][0]
+    agent = _plain_job(pair, plain)
+    campaign = agent.parent / "campaign"
+    cold = {**policy, "box_zygote": "off"}
+    assert manager.read_session_records(campaign)[0]["round_execution"] == cold
+    assert "grade-status" not in operation(pair, "status")["next_action"]["grading"]
+    with pytest.raises(SystemExit):
+        operation(pair, "grade-status", plain, "--step", "1")
+    assert "requires an asynchronous plain submission" in pair[2].readouterr().err
+    (agent / "candidate.py").write_text("FACTOR = 2\n")
+    grade = operation(pair, "grade", plain, "--step", "1", "--description", "Double")
+    assert grade["feedback"]["score"] == grade["final"]["score"] == 2
+    state = manager.read_session_records(campaign)[1]
+    assert not state["rounds"][0].get("async_round") and not state["final"].get("async_round")
+    assert not list(campaign.rglob("box-execution.json"))
+    control = _plain_record(pair, plain)
+    assert control["eligible"] and control["round_execution"] == cold
+    report = operation(pair, "report")
+    assert report["assessment"]["counts"]["eligible_pairs"] == 1
+    assert _document(report)["trials"][1]["round_execution"] == cold
+    for key in ("markdown", "html"):
+        text = Path(report["reports"][key]).read_text(encoding="utf-8")
+        assert "Box off · Zygote off · Async overlap off" in text
+        assert "Box auto · Async overlap on" in text
+
+
+def _shared_execution_pair(experiment, *extras):
+    """Recreate the pre-split plan format before dispatching either arm."""
+    pair = _optimizer_pair(experiment, *extras)
+    root = pair[0]
+    settings = json.loads((root / "experiment.json").read_bytes())["task_settings"]
+    task = settings["test-work"]
+    task["round_execution"] = task.pop("round_execution_by_arm")["inferrsi"]
+    _replace_plan_field(root, "task_settings", {"task_settings": settings})
+    return root, operation(pair, "status"), pair[2]
+
+
+def test_legacy_plain_async_submission_is_scoped_and_keeps_grading_reservation(experiment):
     task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
     policy = {"box": "off", "adapter": "python_worker", "async_overlap": False}
     (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
@@ -3125,7 +3233,7 @@ def test_plain_async_submission_is_scoped_and_keeps_grading_reservation(experime
         "import time\nfrom pathlib import Path\nPath('entered').touch()\n"
         "while not Path('continue').exists(): time.sleep(0.02)\n" + entry.read_text()
     )
-    pair = _optimizer_pair(experiment, "--async-overlap", "on", "--box", "off")
+    pair = _shared_execution_pair(experiment, "--async-overlap", "on", "--box", "off")
     root, _, _ = pair
     plan = json.loads((root / "experiment.json").read_bytes())
     managed, plain = plan["trials"]
@@ -3164,11 +3272,11 @@ def test_plain_async_submission_is_scoped_and_keeps_grading_reservation(experime
         assert len(state["rounds"]) == 1 and not state["final"].get("async_round")
 
 
-def test_plain_grade_status_rejects_exchanged_ledgers_and_host_jobs(experiment):
+def test_legacy_plain_grade_status_rejects_exchanged_ledgers_and_host_jobs(experiment):
     task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
     policy = {"box": "off", "adapter": "python_worker", "async_overlap": True}
     (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
-    pair = _optimizer_pair(experiment, "--repeats", "2")
+    pair = _shared_execution_pair(experiment, "--repeats", "2")
     root, initial, capture = pair
     a, b = [t["id"] for t in initial["trials"] if t["condition"] == "plain"]
     first = _plain_job(pair, a, parallel=True)

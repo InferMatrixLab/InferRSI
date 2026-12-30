@@ -53,7 +53,11 @@ benchmark sessions can select `--profiling auto` or `--profiling each` at start.
 Diagnostics run separately from formal timing and never replace Final.
 
 Pass overrides directly to `session start benchmark` or `benchmarks compare`
-when preparing the experiment. Keep task inputs inside `--evaluation-args`.
+when preparing the experiment. In a new
+[`--focus inferrsi` comparison](benchmark-comparison.md#compare-the-same-agent-with-and-without-inferrsi)
+the Box, Zygote and async overrides apply only to the InferRSI arm.
+Both arms use the same profiling mode. The plain host
+uses synchronous cold evaluations. Keep task inputs inside `--evaluation-args`.
 
 - `--box auto` prefers the adapter when available. `--box on` requires the
   adapter. A particular edit may still require a restart. `--box off` disables

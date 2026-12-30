@@ -34,12 +34,20 @@ budget. The default is one pair with two candidate submissions per arm.
 `--rounds` sets submissions per arm and `--repeats` sets independent pairs.
 Each repeat starts from the original baseline and reverses the previous order.
 
-At preparation, `--box auto|on|off`, `--async-overlap on|off` and
-`--box-zygote auto|on|off` apply to both arms. By default each selected task
-uses its own [frozen search policy](optimization-benchmarks.md#search-execution-by-package).
-The managed arm and the plain arm's host grader apply the same policy,
-candidate limits and independent cold Final. The plain agent works from its
-own inputs and feedback without InferRSI's retrieval or optimization workflow.
+For new `--focus inferrsi` comparisons, only the InferRSI arm uses the
+[task defaults](optimization-benchmarks.md#search-execution-by-package)
+and any project or CLI overrides for `--box`, `--box-zygote` and
+`--async-overlap`. Qwen4 TTFT defaults to Box `auto` and overlap `on`.
+The plain host grades synchronously with all three options off, even when
+the managed arm explicitly requests them. Other focuses keep a shared policy.
+Check each trial's frozen `round_execution` in status and the JSON report.
+Use the evaluation receipts to check actual reuse and trace timings to check overlap.
+
+Campaign time compares the full workflows, including search execution.
+Both arms keep the same candidate limits and selection rule. Independent
+cold finals measure the selected candidates separately from search time.
+The plain agent works from its own inputs and feedback without InferRSI's
+retrieval or optimization workflow.
 Keep the two workspaces, sessions, logs, drafts and measurement records
 isolated. Concurrent device measurements require disjoint allocations.
 
@@ -47,7 +55,9 @@ For the [Qwen HTTP task](engineering-benchmarks.md#qwen-image-21-turbo-http),
 prepare the clean reference and open the container shell as described there.
 Run the coordinator in that environment so both arms resolve the same paths.
 The following example requests the task maximum of eight submissions per arm.
-Allow time for nine allocations per arm including the independent final.
+Allow time per arm for eight formal evaluations, the independent Final and
+separate diagnostic replays. With `--profiling each` this adds eight cold
+replays when the collector is available.
 
 ```bash
 pair=/work/result/compare
@@ -96,10 +106,12 @@ for an on-demand replay before submission N with the following command.
 "${compare[@]}" --action profile --trial "$task-r001-plain" --step "$N"
 ```
 
-An async acknowledgement carries no diagnostics. Wait for settlement before
-requesting another replay. A diagnostic uses a cold workload. On Qwen4 TTFT
-the resident service and Zygote must retire first, which can increase startup
-cost on the next round. The host keeps separate evidence under each campaign
+The same profiling policy applies when the managed search overlaps work
+and plain uses synchronous cold grading. A submission acknowledgement carries
+no diagnostics. Wait for settlement before requesting another replay. On
+Qwen4 TTFT a managed resident service and Zygote must retire before the cold
+diagnostic, which can increase startup cost on the next round. The host keeps
+separate evidence under each campaign
 and exposes receipts on the corresponding comparison trace rows. At shared
 capture boundaries, differing collector availability or backends make the
 pair ineligible for aggregate comparison. Individual formal scores remain
@@ -117,20 +129,16 @@ reports a busy lock, check the original job before resubmitting.
     --step "$step" --description "$description"
 ```
 
-With async overlap enabled, leave the original `grade` command running.
-The host can check the same submission from another shell.
+Wait for `grade` to return feedback before the plain agent drafts its next
+candidate. When the managed arm receives `submitted`, it may work on a
+separate draft. Run `session wait --attempt ID --until settled` with the
+corresponding `--session` before using the next candidate.
 
-```bash
-"${compare[@]}" --action grade-status --trial "$task-r001-plain" --step "$step"
-```
-
-A `submitted` response allows the host to acknowledge receipt to the plain
-agent. It may then prepare a separate draft without touching the submitted
-file or starting another measurement. Wait through `await_submission` or
-`await_grade_feedback`. The original grading call owns the reservation,
-settlement and any final retest. Do not issue a second grade for that step.
-On the managed side use `session wait --attempt ID --until settled` with
-the corresponding `--session` before using the next candidate.
+Earlier experiments retain their shared policy on resume and retry.
+Only for a frozen asynchronous plain arm, keep the original `grade` running
+and poll `--action grade-status --trial "$task-r001-plain" --step "$step"`
+from another shell. Acknowledge only `submitted` to allow a separate draft.
+The original call owns settlement and any final retest.
 
 Relay only that agent's `feedback` after grading. Both arms retain the best eligible
 candidate under the frozen selection rule. The last submission triggers
@@ -465,6 +473,64 @@ paired conclusions. Keep the views private and use them only for review.
 The option requires `--action report` and `--output` alone. The report uses
 the frozen focus and includes all trials. Without `--case-trace`, the usual
 JSON, Markdown and HTML outputs are unchanged.
+
+### Inspect paired final measurements offline
+
+Use the two files from the same authorized report directory. The Python
+reader works on the exported bytes alone. It never opens a session or starts
+an evaluation.
+
+```python
+from pathlib import Path
+from inferrsi.apps.views.comparison_findings import comparison_findings
+
+directory = Path("reports") / "<export-id>"
+review = comparison_findings(
+    (directory / "comparison-result.json").read_bytes(),
+    (directory / "trace.json").read_bytes(),
+)
+for finding in review["findings"]:
+    print(finding["task"], finding["repeat"], finding["gaps"])
+    for metric in finding["metrics"]:
+        print(metric["name"], metric["delta"], metric["unit"], metric["gaps"])
+```
+
+Each delta subtracts the reference from the treatment in that repeat.
+For MiniCPM-o duplex, a negative first-packet delta means an earlier response.
+Check sustained RTF separately. A later first packet can shorten its measurement
+window while the last packet arrives at the same time. Packet timings and
+per-round RTF are unavailable in a comparison summary. Inspect the original
+authorized packet evidence before attributing a change to buffering.
+
+Follow the JSON pointers in each finding back to the report. The round index
+pairs submission numbers for navigation only. Consecutive completed rounds
+without adoption can flag a useful review interval. A rejected candidate
+may still have improved a local metric. Never infer parentage from row order.
+
+A missing or incompatible binding leaves the affected delta null. Older
+reports without explicit attempt ownership can still supply individual
+observations. A matching digest checks consistency, not the authenticity of
+the experiment. Keep the output private and use the Benchmark report for
+formal decisions, including eligibility and cost comparisons.
+
+For a single managed session, read its automatic trace directly. Its
+selection reason can be generic even when the assessor identifies a missed
+RTF gate. Keep both reasons next to the exact attempt.
+
+```python
+from pathlib import Path
+from inferrsi.apps.views.comparison_findings import managed_round_findings
+
+trace = Path("<session>/trace/trace.json").read_bytes()
+for row in managed_round_findings(trace)["rounds"]:
+    print(row["attempt_ref"], row["task_score"], row["verdict"],
+          row["selection_reason"], row["assessment_reason"])
+```
+
+A task score alone does not establish eligibility. A null reason means the
+reader lacks a recognized diagnostic for that observation. Use the returned
+pointers to inspect the private source. A single session cannot supply a
+paired difference.
 
 ### Try a two-repeat CPU example
 
