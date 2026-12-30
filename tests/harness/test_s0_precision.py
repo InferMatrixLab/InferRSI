@@ -47,7 +47,7 @@ def test_ascend_triton_classification_keeps_old_routes_and_reverse_checks(tmp_pa
         assert "direct_buckets" not in route
         assert path in route["unclassified_files"] and helper in route["unclassified_files"]
         return
-    assert route["unclassified_files"] == ["uncategorized.py"]
+    assert route["unclassified_files"] == ["uncategorized.py", path]
     assert set(route["fallback_files"]) == {path, helper, "uncategorized.py"}
     assert route["direct_buckets"][path] == ["R1_kernel", "R3_model_graph"]
     assert route["direct_buckets"][helper] == ["R3_model_graph"]
@@ -61,7 +61,13 @@ def test_ascend_triton_classification_keeps_old_routes_and_reverse_checks(tmp_pa
 
 @pytest.mark.parametrize("source, roles", [
     ("@triton.jit\ndef op(x): return x", {"R1_kernel"}),
-    ("def launch(x): return op[grid](x)", {"R3_model_graph"}),
+    ("def launch(x): return op[grid](x)", set()),
+    ("from .ops import op\ndef launch(x): return op[(1,)](x)", set()),
+    ("@triton.jit\ndef op(x): return x\ndef launch(x): return op(x)",
+     {"R1_kernel", "R3_model_graph"}),
+    ("from triton import jit as kernel\n@kernel\ndef op(x): return x\n"
+     "def launch(x): return op[grid](x)", {"R1_kernel", "R3_model_graph"}),
+    ("@triton.jit\ndef op(x): return x\ndef dispatch(x): return registry[grid](x)", {"R1_kernel"}),
     ("from .ops import launch", {"R3_model_graph"}),
     ("from .ops import launch\n__all__ = ['launch']", {"R3_model_graph"}),
     ("from .ops import launch\n__all__ = get_names()", set()),
@@ -71,6 +77,8 @@ def test_ascend_triton_classification_keeps_old_routes_and_reverse_checks(tmp_pa
     ("import numba as triton\n@triton.jit\ndef op(x): return x", set()),
     ("def dispatch(x): return handlers[x]()", set()),
     ("def dispatch(x): return handlers[(x,)]()", set()),
+    ("def dispatch(x): return handlers[(1,)]()", set()),
+    ("def dispatch(x): return handlers[grid]()", set()),
     ("", set()),
     ("def unrelated(x): return x", set()),
     ("register_dynamic_ops()", set()),
@@ -79,17 +87,19 @@ def test_ascend_triton_roles(source, roles):
     assert _s0_worker._triton_roles(ast.parse(source)) == roles
 
 
-@pytest.mark.parametrize("old", ["", "from .ops import launch\n",
-                                  "@triton.jit\ndef op(x): return x\n"])
-def test_unknown_replacement_keeps_old_checks_without_inheriting_coverage(tmp_path, old):
+@pytest.mark.parametrize("old, new", [
+    ("", "register_dynamic_ops()\n"),
+    ("from .ops import launch\n", "register_dynamic_ops()\n"),
+    ("@triton.jit\ndef op(x): return x\n", "register_dynamic_ops()\n"),
+    ("from .ops import launch\n", "def dispatch(x): return registry[(1,)](x)\n"),
+    ("from .ops import launch\n", "def dispatch(x): return registry[grid](x)\n"),
+])
+def test_unknown_replacement_keeps_old_checks_without_inheriting_coverage(tmp_path, old, new):
     path = "vllm_ascend/ops/triton/dispatch.py"
-    handoff, base, candidate, _ = _inspect_handoff(
-        tmp_path, {path: old}, {path: "register_dynamic_ops()\n"},
-    )
+    handoff, base, candidate, _ = _inspect_handoff(tmp_path, {path: old}, {path: new})
     version = handoff["rules_version"] = _s0_precision.rules_version()
     _s0_worker._extend(tmp_path / "scan.git", handoff, {"version": 1, "allow": []})
     route = handoff["route"]
-    assert route["unclassified_files"] == [path]
     if "jit" in old:
         assert "R1_kernel" in route["matched_buckets"]
     decision = _screening.admit(
@@ -98,7 +108,8 @@ def test_unknown_replacement_keeps_old_checks_without_inheriting_coverage(tmp_pa
         now=handoff["completed_at"], deadline=handoff["deadline"],
     )
     assert decision["private_reason"] == "unclassified_route"
-    assert not decision["allow_downstream"]
+    assert decision["allow_downstream"] is False
+    assert route["unclassified_files"] == [path]
 
 
 def test_ascend_triton_parses_each_revision_once_and_keeps_deletions(tmp_path, monkeypatch):
@@ -132,7 +143,7 @@ def test_multistage_ascend_kernel_retains_host_check_and_replays(tmp_path):
         _static_round.require_version(plan)
     c.run(manager.BaselineSession)
     c.diagnose()
-    c.write(path, "@triton.jit\ndef op(x):\n    return x\ndef launch(x):\n    return op(x)\n")
+    c.write(path, "@triton.jit\ndef op(x):\n    return x\ndef launch(x):\n    return op[(1,)](x)\n")
     c.submit("Dispatch through a kernel")
     attempt = c.latest_attempt()
     receipt = _static_round.private_l0_handoff_path(c.root, attempt["attempt_id"])

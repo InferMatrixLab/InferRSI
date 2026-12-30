@@ -1142,7 +1142,6 @@ class _HttpWorkerGroup:
 
 
 def native_engine_argv(config) -> list[str]:
-    """Render engine options in the order used by the native HTTP service."""
     engine_args = config.effective_engine_args()
     extension = engine_args.pop("worker_extension_cls")
     for key in ("model", "distributed_executor_backend", "enable_prefix_caching"):

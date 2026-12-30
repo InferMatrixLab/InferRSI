@@ -89,8 +89,8 @@ Use `--additional-config.tag=demo` for a dotted option before a parallel
 switch. With a separate value, vLLM can consume the switch as data. An
 ambiguous pair prevents preparation and cache reuse. Frozen rounds skip
 prediction with `deployment_changed` when the launch cannot be verified.
-A native round checks the frozen adapter or registered profile again. An ambiguous
-launch or a mismatch in TP, DP, PP or EP skips S1 with `deployment_changed`.
+Plan validation checks the frozen inputs. S1 checks the active Box adapter
+or registered profile before preparing or using a row.
 
 Without a named profile, use `tensor_parallel_size`, `data_parallel_size`
 and `enable_expert_parallel` in `conditions.effective_config`. The defaults
@@ -114,14 +114,19 @@ parses the reviewed launch with MindIE's `from_launch`. It uses model and
 batch limits, prefix caching, graph mode, speculative method and proposal
 count, shared expert DP and overlap, sequence parallelism, HCCL settings,
 task queue and allocator configuration. JSON and dotted options map to the
-same supported fields. An explicit `additional_config.enable_sequence_parallel`
+same supported fields. Dotted options accept unquoted method and graph
+names. An explicit `additional_config.enable_sequence_parallel`
 is checked against the resolved `parallel.sp`. MindIE interprets the model
 length `128K` as 131072 tokens and `128k` as 128000.
-Native Box settings must agree with the declared profile. Eager mode implies
-disabled graph capture even when Box derives the adapter later. To force
-chunked prefill or asynchronous scheduling off in an explicit native adapter,
-pass `--no-enable-chunked-prefill` or `--no-async-scheduling` in `serve_args`.
-Box omits false engine values for these switches.
+The native Box launch must include every modeled option declared by the
+profile with the same effective value. For example, if the profile sets
+`--max-model-len=8192`, set `max_model_len` to 8192 in `engine_args` or
+pass the equivalent flag in `serve_args`. Omitting it blocks preparation
+and reuse. A frozen round skips S1 with `deployment_changed`.
+Eager mode disables graph capture even when Box derives the adapter later.
+To disable chunked prefill or asynchronous scheduling in an explicit native
+adapter, pass `--no-enable-chunked-prefill` or `--no-async-scheduling` in
+`serve_args`. Box omits false engine values for these switches.
 The task still supplies the quantization recipe, KV dtype, CANN version
 and Engram CPU offload. The launch selector `ascend` alone does not specify
 the weight recipe. The worker never runs a launch script. Existing frozen
@@ -191,7 +196,8 @@ per-layer quantization or accuracy of a mixed-precision checkpoint.
   adapter cannot import a full vLLM runtime.
 * For a kernel, omit `window`. A rewrite with unchanged shape has unknown
   benefit in S1. New receipts list coverage gaps for unmodeled changes.
-  The first row remains a reference cost and is never a candidate estimate.
+  Schema 3 omits the legacy `s1.step` field. The first row is a reference
+  cost and cannot serve as a candidate estimate.
   A scheduler delta applies only to the replayed window. Required task checks
   remain separate. If a step lacks a native vector ABI in the SDK, the
   worker records the affected shape and operator and retains other valid

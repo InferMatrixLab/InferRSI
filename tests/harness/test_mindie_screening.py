@@ -276,6 +276,24 @@ def test_native_launch_controls_participate_in_table_reuse(task, tmp_path):
     assert read(tmp_path, "s1")["s1"] == {"status": "skipped", "reason": "deployment_changed"}
 
 
+def test_native_launch_requires_profile_options(task, tmp_path):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    config = settings["conditions"]["effective_config"]
+    config["hardware_profile"] = {"serve_args": ["--max-model-len=8192"]}
+    engine = {"max_model_len": 8192}
+    adapter = settings["box_adapter"] = {"native_serve": {"engine_args": engine}}
+    plan["box_round"] = {"adapter": adapter, "native_tensor_parallel_size": 1}
+    policy = settings["mindie_screening"] = prepare.prepare(settings, case)
+    del engine["max_model_len"]
+    for cached in (None, policy):
+        with pytest.raises(ValueError, match="max_model_len"):
+            prepare.prepare(settings, case, cached=cached)
+    screening.begin(tmp_path, plan, pending, ["R2_scheduler"], box=True)
+    assert read(tmp_path, "s1")["s1"] == {"status": "skipped", "reason": "deployment_changed"}
+
+
 def test_launch_drift_rejects_conflicting_sources(task):
     plan, _, _, case = task
     settings = plan["evaluation_settings"]

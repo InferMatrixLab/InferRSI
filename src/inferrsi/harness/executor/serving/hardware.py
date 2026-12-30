@@ -109,7 +109,6 @@ def launch_parallelism(args, *, strict=False, remaining=None):
     for arg in argv:
         flag, sep, value = (arg if strict else arg.replace("_", "-")).partition("=")
         if strict:
-            # vLLM consumes a dotted option's next token even when it looks like a flag.
             if flag.startswith("--") and "." in flag and not sep:
                 value = next(argv, "")
                 if not value or (value.startswith("-") and not value[1:2].isdigit()):

@@ -123,7 +123,6 @@ def parallelism(conditions, *, adapter=None):
 
 
 def _options(args, engine=None):
-    """Keep only launch settings understood by the CPU model."""
     options = {k.replace("-", "_"): v for k, v in (engine or {}).items()}
     rest = []
     options.update(launch_options(args, remaining=rest))
@@ -139,12 +138,11 @@ def _options(args, engine=None):
             try:
                 value = json.loads(value)
             except json.JSONDecodeError:
-                pass  # vLLM also accepts unquoted method and graph names.
+                pass
             dotted.setdefault(key, {})[field] = value
             options.setdefault(key, {})
         elif not field and key == "max_model_len":
             length = raw if sep else next(argv, "")
-            # MindIE distinguishes binary K from decimal k.
             options[key] = (length if re.fullmatch(r"\d+(?:\.\d+)?[kKmMgGtT]", length)
                             else int(length))
         elif not field and key in _JSON_FIELDS:
@@ -171,7 +169,6 @@ def _normalize_eager(options):
 
 
 def launch_inputs(conditions, adapter=None):
-    """Bind the table to the reviewed launch, without copying arbitrary flags or secrets."""
     if conditions["runtime"].casefold().replace("_", "-") != "vllm-ascend":
         return {}
     config = conditions["effective_config"]
@@ -336,7 +333,6 @@ def step_key(row):
 
 
 def merge_step_gaps(result, previous, cached_rows):
-    """A retry replaces evidence for its own steps only."""
     if previous:
         gaps = {step_key(g): g for g in (*previous, *result.get("gaps", []))}
         for row in result.get("table", []):
@@ -395,7 +391,6 @@ def predict(case):
         try:
             step = sim.predict(resolved)
         except sim.ModelingError as error:
-            # A missing ABI for one shape must not discard other supported phases.
             reason, _, op = str(error).partition(":")
             if (identity.get("schema") != SCHEMA or reason != "vector_native_abi_unavailable"):
                 raise

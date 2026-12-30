@@ -197,7 +197,6 @@ def validate_mindie(settings):
         if type(schema) is not int or schema not in (1, 2, MINDIE_SCHEMA):
             raise ValueError("Invalid MindIE identity schema")
         if schema == MINDIE_SCHEMA:
-            # The active Box deployment is checked by S1 before preparing or using any row.
             launch = identity["launch"]
             ascend = conditions["runtime"].casefold().replace("_", "-") == "vllm-ascend"
             fields = {"options", "env"} if ascend else set()

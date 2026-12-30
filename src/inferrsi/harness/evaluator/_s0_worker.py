@@ -21,13 +21,6 @@ def _export_list(node):
                     for v in node.value.elts))
 
 
-def _launch_grid(node):
-    if isinstance(node, ast.Name):
-        return node.id == "grid"
-    return (isinstance(node, ast.Tuple) and 1 <= len(node.elts) <= 3
-            and all(isinstance(v, ast.Constant) and type(v.value) is int for v in node.elts))
-
-
 def _triton_roles(tree: ast.Module, *, package=False):
     body = tree.body[1:] if ast.get_docstring(tree, clean=False) is not None else tree.body
     if not body:
@@ -65,11 +58,7 @@ def _triton_roles(tree: ast.Module, *, package=False):
                 kernels.add(node.name)
                 roles.add("R1_kernel")
         elif isinstance(node, ast.Call):
-            target = node.func
-            if isinstance(target, ast.Subscript):
-                if _launch_grid(target.slice):
-                    roles.add("R3_model_graph")
-                target = target.value
+            target = node.func.value if isinstance(node.func, ast.Subscript) else node.func
             if isinstance(target, ast.Name):
                 calls.add(target.id)
     if kernels & calls:
@@ -78,7 +67,6 @@ def _triton_roles(tree: ast.Module, *, package=False):
 
 
 def _route(route, changes, revisions):
-    """Keep inherited obligations, including those from deleted kernel definitions."""
     policy = gate.DEFAULT_ROUTER_POLICY
     files = route["file_buckets"]
     direct = {p: gate.match_file_buckets(p, policy) for p in files}
@@ -88,7 +76,6 @@ def _route(route, changes, revisions):
             roles = revisions.get((path, oid))
             if not roles or path not in files:
                 continue
-            # Old roles still require checks. Only the retained revision can cover a replacement.
             if path != change.new_path or oid == change.new_oid:
                 unknown.discard(path)
             direct[path] = sorted(set(direct[path]) | roles, key=gate.BUCKET_PRIORITY.get)
