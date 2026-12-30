@@ -857,7 +857,7 @@
       "description": "Estimate optimization headroom before modifying an inference system. Produces a three-level ceiling model (analytical, empirical component, end-to-end) and a prioritized measurement plan. Use to formulate acceptance targets when the user has not supplied them, assess a requested speedup, or identify the binding bottleneck.\n"
     },
     "files": {
-      "SKILL.md": "baeab73fb1fbf09da6ae0930b380720c66d9dc8085f8ccd1fb61381bb894799f",
+      "SKILL.md": "f269217fcc4bbeea5f69d1ffceef125b1c2531f8d54eeedd72313c09f4f96821",
       "references/acceptance-criteria.md": "e96efc42005af591a87b57dd6f1e9bffa8e351bcd023bd093ac37239a0486638",
       "references/flexgen-offload-feasibility.md": "5c72ae959c6cc72aa9e96a17a2934d6bfcfb055b25fda3221c99382dc09910d9",
       "references/huggingarch-checkpoint-anchor.md": "ca03747be29a93b579849ee361b67632e541218a68310e0f3369868c6a45da7e",
@@ -879,6 +879,9 @@
       "references/papers-20261015/references/inferencebench.md": "21f47111197a0b7f8d6384ea918d139dc8318a62ca3313ce060048271f50b639",
       "references/papers-20261015/references/prior-coverage.md": "35d47ac078591221fcb666219bcd824f9400fc17aafecdc0499d8336f7178238",
       "references/papers-20261015/references/vidur.md": "d38602af5219f5feeb49e6cd6bf53d66098c77fad141dae676f1d8a6743cf25d",
+      "references/papers-20261230/README.md": "70922c48db793dcfff9a9789b3c1f75001b7a39592341e771ffeb18b41112701",
+      "references/papers-20261230/READSET.md": "816694da00ceee353718324c82c571dab9a38001b0cdd888b97c718f7dfbac07",
+      "references/papers-20261230/references/ready.md": "d547af8d17f66e2e6df40cd2c517154ff2d8d44ed29023d54be6fc354bd8d78f",
       "references/roofline-contract.md": "e3ca119fe895aa1f0911855cc7f03ebc1099be0d366f0ee75cd399d3a9da0ceb",
       "references/roofline-example.json": "597cd3205df043cff3ae9d15924c77934e8d8eb300c00c4840f6bb2921f90faf",
       "references/sm90-sm100-operator-sol.json": "eb71f9c350899124a17d7be26c96d1300371bc95fdc57b3bb79a48809644a497",
