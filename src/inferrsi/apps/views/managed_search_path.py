@@ -39,29 +39,14 @@ def _item(hit, delivered):
             "declared_used": False, "rejected_reason": None}
 
 
-def _sealed_read(root, campaign_id, ref, found, row, search):
+def _sealed_read(root, campaign_id, ref, found, row, search, search_ref):
     """A generation-pinned Read selects a Find hit and may deliver different child atoms."""
     capture = read_retained(root, ref)
     request = capture.get("request", {})
-    generation = request.get("knowledge_generation")
-    try:
-        atomic_capture.verify_stored(capture)
-        expected = ("delivered_context" if capture["selection"]["status"] == "delivered"
-                    else "knowledge_refusal")
-        valid = (
-            request.get("mode") == "pinned_selection" and ref["kind"] == expected
-            and capture["campaign_id"] == found["campaign_id"] == campaign_id
-            and capture["context_id"] == row["context_id"]
-            and found["context_id"] == search["context_id"]
-            and found["retrieval"]["entrypoint"] == "find"
-            and request["search_ref"] == ref["search_ref"]
-            and isinstance(generation, str) and generation
-            and generation == found["request"]["knowledge_generation"]
-            and sum((i["ref"], i["revision"]) == (request["ref"], request["revision"])
-                    for i in found["items"]) == 1
-        )
-    except (ValueError, TypeError, KeyError, AttributeError):
-        valid = False
+    valid = (atomic_capture.matches_scoped_read(capture, ref, found, search_ref)
+             and capture["campaign_id"] == campaign_id
+             and capture["context_id"] == row["context_id"]
+             and found["context_id"] == search["context_id"])
     if not valid:
         row.update(state="search_binding_mismatch", items=[])
     else:
@@ -156,7 +141,8 @@ def _retrievals(root, campaign_id, contexts, queries, captures, citations):
                 sealed[parent] = (found if "knowledge_generation" in request
                                   and "decision" not in request else None)
             if sealed[parent]:
-                _sealed_read(root, campaign_id, ref, sealed[parent], row, search)
+                _sealed_read(root, campaign_id, ref, sealed[parent], row, search,
+                             registered[parent])
                 continue
         if row["state"] != "verified":
             continue

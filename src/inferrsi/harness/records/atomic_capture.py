@@ -82,6 +82,33 @@ def verify_stored(document):
         raise ValueError("Atomic capture accounting differs from its request")
 
 
+def matches_scoped_read(capture, reference, found, search):
+    """Bind a sealed Read's delivered atoms to the selected, generation-pinned Find hit."""
+    try:
+        verify_stored(capture)
+        request = capture["request"]
+        generation = request["knowledge_generation"]
+        expected = ("delivered_context" if capture["selection"]["status"] == "delivered"
+                    else "knowledge_refusal")
+        return (
+            request["mode"] == "pinned_selection" and reference["kind"] == expected
+            and capture["campaign_id"] == found["campaign_id"]
+            and reference["path"] == f"knowledge/{capture['context_id']}.json"
+            and request["search_ref"] == reference["search_ref"] == search["path"]
+            and search["kind"] == "knowledge_search"
+            and all(search.get(key) == reference.get(key)
+                    for key in ("diagnosis_id", "reference_epoch", "stage_id"))
+            and reference["search_ref"] == f"knowledge/{found['context_id']}.json"
+            and found["retrieval"]["entrypoint"] == "find" and "decision" not in found["request"]
+            and isinstance(generation, str) and bool(generation)
+            and generation == found["request"]["knowledge_generation"]
+            and sum((hit["ref"], hit["revision"]) == (request["ref"], request["revision"])
+                    for hit in found["items"]) == 1
+        )
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+
 def prepare_selection(root: Path, *, reader, context_id, reference, revision, layer, max_bytes,
                       context, assemble_text, finding=None, diagnosis_binding=None,
                       ranking_policy=None, resource=None, search_ref=None,

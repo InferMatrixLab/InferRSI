@@ -1,6 +1,6 @@
 """Verify retained knowledge references in candidate rounds."""
 
-from ..records import decision_capture, knowledge_capture
+from ..records import atomic_capture, decision_capture, knowledge_capture
 
 _UNSET = object()
 
@@ -20,10 +20,19 @@ def verify_knowledge_refs(contexts, refs, *, read_retained) -> list[str]:
             raise ValueError("Cite a delivered context or external read receipt from this session")
         if reference["kind"] == "delivered_context":
             capture = read_retained(reference)
+            # Sealed Reads retain the atomic receipt instead of a retrieval display.
+            pinned = capture.get("request", {}).get("mode") == "pinned_selection"
+            if pinned:
+                search = next((entry for entry in contexts if entry["kind"] == "knowledge_search"
+                               and entry["path"] == reference.get("search_ref")), None)
+                if not search or not atomic_capture.matches_scoped_read(
+                    capture, reference, read_retained(search), search,
+                ):
+                    raise ValueError("Cite a sealed Read bound to its registered Find")
             if not any(not separator or entry["ref"] == item
                        for entry in knowledge_capture.delivered_contexts(capture)):
                 raise ValueError("Cite an item with delivered resources from this context")
-            if (
+            if not pinned and (
                 capture.get("retrieval", {}).get("entrypoint") != "read"
                 or not reference.get("search_ref")
                 or capture["request"].get("search_ref") != reference["search_ref"]
