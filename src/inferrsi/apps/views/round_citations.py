@@ -41,10 +41,11 @@ def submission_receipt(root, number, observation):
 
 
 def _with_knowledge_uses(root, state, observation, receipt):
-    from .retrieval_projection import cited_knowledge, managed_knowledge
+    from .retrieval_projection import cited_knowledge, knowledge_selection, managed_knowledge
 
     _, citations = managed_knowledge(root, state["contexts"], _round_records(state))
-    return {**receipt, "knowledge_uses": cited_knowledge(observation, citations)}
+    return {**receipt, "knowledge_selection": knowledge_selection(observation),
+            "knowledge_uses": cited_knowledge(observation, citations)}
 
 
 def _round_records(state):
@@ -78,6 +79,7 @@ def read_round_receipt(root, number, *, project=None):
 def _round_args(row, *, sequential=False):
     args = {"hypothesis": row["hypothesis"], "strategy": row.get("strategy"),
             "knowledge_ref": row.get("knowledge_refs") or None,
+            "knowledge_abstain": row.get("knowledge_selection") == "abstained",
             "alternative": row.get("alternatives") or None,
             "selection_reason": row.get("selection_reason")}
     if sequential:

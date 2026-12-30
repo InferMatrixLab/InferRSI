@@ -610,3 +610,54 @@ child.wait()
     subprocess.run(
         [sys.executable, "-c", code, str(tmp_path), worker], cwd=matrix.HERE, check=True, timeout=25
     )
+
+
+def _delivery(root, name, *, search_ref):
+    import hashlib
+
+    from inferrsi.harness.records.knowledge_capture import prepare_capture, store_capture
+    from inferrsi.knowledge.atomic.delivery import assemble_context_text
+
+    context = {"ref": f"package:{name}", "revision": "v1"}
+    resources = [{"path": "SKILL.md", "content": name,
+                  "sha256": hashlib.sha256(name.encode()).hexdigest()}]
+    assembled = [{**context, "omissions": [], "resources": resources}]
+    document = prepare_capture(
+        campaign_id=root.name, context_id=name, request={"search_ref": search_ref},
+        selection={}, retrieval={"entrypoint": "read", "schema_version": 1},
+        items=[{**context, "title": name, "body": name}], omissions=[],
+        contexts=assembled, context_omissions=[], context_budget=None,
+        context_bytes_used=len(name), assembled_text=assemble_context_text(assembled),
+    )
+    path, digest = store_capture(root, document)
+    return {"path": path.relative_to(root).as_posix(), "sha256": digest,
+            "kind": "delivered_context", "search_ref": search_ref}
+
+
+def test_knowledge_verifies_a_prior_round_citation_and_counts_new_reads(tmp_path):
+    root = tmp_path / "session"
+    root.mkdir()
+    first = {**_delivery(root, "one", search_ref="knowledge/find-one.json"), "round": 1}
+    second = {**_delivery(root, "two", search_ref="knowledge/find-two.json"), "round": 2}
+    snapshot = SimpleNamespace(root=root, path=lambda name: root / name)
+    record = {"contexts": [first, second], "knowledge_selection": "selected",
+              "knowledge_refs": [first["path"] + "#package:one"]}
+    reads, cited = matrix.knowledge(snapshot, record, 2)
+    assert reads == {"local": 1, "external": 0}
+    assert cited == {"selected": 1, "state": "selected"}
+
+    # A pre-fix record keeps its citations but does not claim a selection.
+    record.pop("knowledge_selection")
+    assert matrix.knowledge(snapshot, record, 2)[1] == {"selected": 1, "state": "unknown"}
+
+
+def test_knowledge_rejects_an_unverified_external_citation(tmp_path):
+    root = tmp_path / "session"
+    root.mkdir()
+    missing = "knowledge/external_read-" + "0" * 32 + ".json"
+    external = {"path": missing, "sha256": "0" * 64, "kind": "external_read", "round": 1}
+    snapshot = SimpleNamespace(root=root, path=lambda name: root / name)
+    record = {"contexts": [external], "knowledge_selection": "selected",
+              "knowledge_refs": [missing]}
+    with pytest.raises(ValueError, match="Unverified external citation"):
+        matrix.knowledge(snapshot, record, 1)

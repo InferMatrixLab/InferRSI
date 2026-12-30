@@ -412,7 +412,10 @@ def profile_id(directory, spec, number, retained, recorded, measurement):
 
 
 def knowledge(snapshot, record, number):
-    contexts = [r for r in record["contexts"] if r["round"] == number]
+    """Verify deliveries and explicit selection against the cumulative session contexts."""
+    from inferrsi.apps.views.retrieval_projection import knowledge_selection, managed_knowledge
+
+    contexts = record["contexts"]
     reads = {}
     for ref in contexts:
         if ref["kind"] != "delivered_context":
@@ -429,7 +432,17 @@ def knowledge(snapshot, record, number):
     refs = verify_knowledge_refs(
         contexts, record.get("knowledge_refs") or [], read_retained=lambda ref: reads[ref["path"]]
     )
-    return len(reads), len(refs)
+    # An external citation is verified through its registered search binding, not by path.
+    _, citations = managed_knowledge(snapshot.root, contexts, [record])
+    kinds = {ref["path"]: ref["kind"] for ref in contexts}
+    for ref in refs:
+        if kinds[ref.partition("#")[0]] == "external_read" and ref not in citations:
+            raise ValueError("Unverified external citation")
+    new = [ref for ref in contexts if ref.get("round") == number]
+    return {
+        "local": sum(ref["kind"] == "delivered_context" for ref in new),
+        "external": sum(ref["kind"] == "external_read" for ref in new),
+    }, {"selected": len(refs), "state": knowledge_selection(record)}
 
 
 def collect_rounds(directory, session, snapshot, state, result, spec, cached):

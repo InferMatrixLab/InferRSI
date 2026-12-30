@@ -121,6 +121,11 @@ Pass the read's `reference.path` for an external card page, or
 `<local-reference.path>#<item-ref>` for a local item with delivered resources.
 A local capture path alone cites the whole delivery. You can cite an earlier
 delivery from the same session. Search result paths are ineligible for citation.
+Pass `--no-knowledge-ref` instead to declare that no delivered receipt was
+selected; it cannot be combined with `--knowledge-ref`. Passing neither leaves
+the selection unknown. A record without that declaration, including rounds
+submitted by older drivers, is reported as unknown rather than as used or
+unused. A citation records an explicit selection and is not proof of benefit.
 
 Open **Round decisions** to see the queries and channel states before
 submitting a candidate. Completed attempts show the

@@ -829,14 +829,20 @@ def _round_submission(root, plan, state, request):
         or any(not isinstance(option, str) or not option.strip() for option in request.alternative)
     ):
         raise ValueError("Each round alternative must be a nonempty declaration")
+    if request.knowledge_ref is not None and getattr(request, "knowledge_abstain", False):
+        raise ValueError("Declare --knowledge-ref or --no-knowledge-ref, not both")
     if request.knowledge_ref is not None:
         _state._validate_knowledge_refs(root, state["contexts"], request.knowledge_ref)
     if (request.mechanism_file is not None or request.continue_after_final is not None
             or request.continuation_reason is not None):
         raise ValueError("Paired mechanism evidence and post-final continuation are not supported")
+    selection = ("abstained" if getattr(request, "knowledge_abstain", False)
+                 else "selected" if request.knowledge_ref is not None else None)
     return {**_state._diagnosis_reference(plan, state), "hypothesis": request.hypothesis,
             "strategy": request.strategy, "alternatives": request.alternative,
-            "selection_reason": request.selection_reason, "knowledge_refs": request.knowledge_ref}
+            "selection_reason": request.selection_reason,
+            "knowledge_refs": [] if selection == "abstained" else request.knowledge_ref,
+            **({"knowledge_selection": selection} if selection else {})}
 
 
 def _attempt(root, plan, state, request, kind, *, deadline, previous):

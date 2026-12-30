@@ -239,6 +239,7 @@ def test_round_receipt_confirms_the_original_submission_position(project, tmp_pa
     # Pre-cutover rollouts used the compact receipt and the project namespace.
     legacy_receipt = json.loads(receipt)
     assert legacy_receipt.pop("knowledge_uses")[0]["ref"] == REF
+    legacy_receipt.pop("knowledge_selection")
     legacy_argv, legacy_status_argv = (list(words) for words in (argv, status_argv))
     legacy_argv[legacy_argv.index("session")] = "campaign"
     legacy_status_argv[legacy_status_argv.index("session")] = "campaign"

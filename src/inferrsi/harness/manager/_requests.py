@@ -145,6 +145,7 @@ class EvaluateSessionRound(_Retryable):
     alternative: list[str] | None = None
     selection_reason: str | None = None
     knowledge_ref: list[str] | None = None
+    knowledge_abstain: bool = False
     mechanism_file: Path | None = None
     usage_export: Path | None = None
     continue_after_final: str | None = None

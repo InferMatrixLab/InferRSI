@@ -81,6 +81,8 @@ def test_h3_arms_use_identical_evidence_and_stop_safely(tmp_path, monkeypatch, s
             evidence.append(raw)
         elif action == "round":
             assert kwargs["timeout"] <= 420 * 60 - 4800
+            assert options.knowledge_abstain is (mode == "rsi")
+            assert options.knowledge_ref is None
             if state["completed_rounds"] and stop == "pending":
                 state["pending"] = {"kind": "round"}
                 raise subprocess.TimeoutExpired(argv, 1)
@@ -128,7 +130,11 @@ def test_h3_arms_use_identical_evidence_and_stop_safely(tmp_path, monkeypatch, s
             deadlines.append(deadline)
             return {"bottleneck": "analysis", "query": "cost"}
         assert deadlines[-1] == deadline and evidence[-1] in prompt.encode()
-        return {"source": repr(f"patch {n}"), "hypothesis": "reduce cost", "strategy": "fuse"}
+        reply = {"source": repr(f"patch {n}"), "hypothesis": "reduce cost", "strategy": "fuse"}
+        if "knowledge_refs" in fields:
+            assert "Session receipts available to cite:" in prompt
+            reply["knowledge_refs"] = []
+        return reply
 
     monkeypatch.setattr(driver, "_check_sandbox", lambda *args: None)
     monkeypatch.setattr(driver, "profile_retained", profile)
