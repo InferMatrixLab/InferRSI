@@ -172,7 +172,10 @@ Caller remains the director. InferRSI supplies primitives:
 
 On caller restart, adopt open tickets before new claims: cancel empty
 uncharged tickets; finish serve for charged or edited tickets. Do not settle
-`measuring` by reading a leftover metric file.
+`measuring` by reading a leftover metric file. A charged ticket whose claim
+lease is gone and whose `base_digest` was never bound is settled as failed:
+the attempt stays charged, ownership is released, and nothing is measured or
+promoted.
 
 There is no round-wide sync barrier. Completion times across lanes may skew.
 

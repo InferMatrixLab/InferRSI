@@ -204,6 +204,31 @@ def _claim_lease_live(campaign_dir: Path, ticket_id: str) -> bool:
         return False
 
 
+def _cleanup_abandoned_claim_trees(campaign_dir: Path, ticket: dict, ticket_id: str) -> None:
+    """Remove only the managed trees of an abandoned claim."""
+    managed = _managed_claim_trees(campaign_dir, ticket_id)
+    if managed is None:
+        return
+    work, base = managed
+    for key, expected in (("work_tree", work), ("base_tree", base)):
+        raw = ticket.get(key)
+        if not raw:
+            continue
+        try:
+            if Path(os.path.abspath(raw)) != expected:
+                return
+        except OSError:
+            return
+    if _path_is_dir_alias(work) or _path_is_dir_alias(base):
+        return
+    lease = _claim_lease_path(campaign_dir, ticket_id)
+    if lease.is_file():
+        lease.unlink(missing_ok=True)
+    for tree in (work, base):
+        if tree.exists() and not tree.is_symlink():
+            shutil.rmtree(tree, ignore_errors=True)
+
+
 def _managed_claim_trees(campaign_dir: Path, ticket_id: str) -> tuple[Path, Path] | None:
     """Derive lexical work/base paths from ticket_id under resolved work/."""
     if not ticket_id or ticket_id != Path(ticket_id).name or "/" in ticket_id or "\\" in ticket_id:
@@ -233,6 +258,8 @@ def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
     is owned by the live caller even with no lease. Recovery must not drop that
     ticket by age: a long edit would otherwise lose the work tree. A crash after
     ``base_digest`` is written leaves the lane busy until the caller cancels.
+    A charged ticket whose baseline was never bound is failed once its claim
+    lease is gone, so recovery can free the lane without measuring.
     """
     tickets_dir = campaign_dir / "tickets"
     if not tickets_dir.is_dir():
@@ -240,9 +267,25 @@ def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
     reclaimed = 0
     for path in list(tickets_dir.glob("*.json")):
         ticket = _read_json(path)
+        tid = str(ticket.get("ticket_id") or "")
+        if (
+            not ticket.get("base_digest")
+            and ticket.get("status") in {"claimed", "measuring"}
+            and tid
+            and not _claim_lease_live(campaign_dir, tid)
+            and _ticket_attempt_charged(campaign_dir, tid, ticket)
+        ):
+            _fail_charged_ticket(
+                path,
+                ticket,
+                "charged claim baseline was never bound",
+                attempt_charged=True,
+            )
+            _cleanup_abandoned_claim_trees(campaign_dir, ticket, tid)
+            reclaimed += 1
+            continue
         if ticket.get("status") != "claimed" or ticket.get("base_digest"):
             continue
-        tid = str(ticket.get("ticket_id") or "")
         if not tid or _claim_lease_live(campaign_dir, tid):
             continue
         expected_ticket = tickets_dir / f"{tid}.json"
@@ -1546,6 +1589,17 @@ def cancel_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
                 attempt_charged=False,
             )
         if charged:
+            if _claim_baseline_unbound(ticket) and not _claim_lease_live(
+                campaign_dir, ticket_id
+            ):
+                failed = _fail_charged_ticket(
+                    path,
+                    ticket,
+                    "charged claim baseline was never bound",
+                    attempt_charged=True,
+                )
+                _cleanup_abandoned_claim_trees(campaign_dir, ticket, ticket_id)
+                return failed
             ownership_error = _charged_ownership_error(campaign_dir, ticket)
             if ownership_error:
                 return _fail_charged_ticket(

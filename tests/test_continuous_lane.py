@@ -1143,6 +1143,61 @@ class ContinuousLaneAPITests(unittest.TestCase):
             self.assertEqual(status["status"], "measuring")
             self.assertIsNone(status.get("base_digest"))
 
+    def test_abandoned_charged_unbound_claim_is_settled_by_recovery(self) -> None:
+        """A charged claim with no lease and no baseline must not keep the lane busy."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(
+                    lanes=[
+                        {"id": "L_a", "globs": ["score.txt"]},
+                        {"id": "L_b", "globs": ["lane_a/x.txt"]},
+                    ]
+                ),
+                seed,
+                camp,
+            )
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            ticket_id = claimed["ticket"]["ticket_id"]
+            ticket_path = camp / "tickets" / f"{ticket_id}.json"
+            ticket = json.loads(ticket_path.read_text())
+            ticket["base_digest"] = None
+            ticket["status"] = "measuring"
+            ticket["measure_budget_started"] = True
+            ticket["globs"] = ["score.txt"]
+            ticket["globs_narrowed"] = True
+            ticket["globs_frozen"] = True
+            write_json(ticket_path, ticket)
+            budget_path = camp / "budget.json"
+            budget = json.loads(budget_path.read_text())
+            budget["attempts"][ticket_id] = {"charged_at": time.time()}
+            budget["attempt_count"] = 1
+            write_json(budget_path, budget)
+
+            first = recover_continuous_lane_head(camp)
+            self.assertTrue(first["ok"], first)
+            second = recover_continuous_lane_head(camp)
+            self.assertTrue(second["ok"], second)
+            settled = continuous_lane_ticket_status(camp, ticket_id)["ticket"]
+            self.assertEqual(settled["status"], "failed")
+            self.assertEqual(settled.get("error"), "charged claim baseline was never bound")
+            budget = json.loads(budget_path.read_text())
+            self.assertEqual(budget["attempt_count"], 1)
+            self.assertEqual(list(budget.get("attempts", {})), [ticket_id])
+
+            next_a = claim_continuous_lane_ticket(camp, "L_a")
+            self.assertTrue(next_a["ok"], next_a)
+            claimed_b = claim_continuous_lane_ticket(camp, "L_b")
+            self.assertTrue(claimed_b["ok"], claimed_b)
+            work_b = Path(claimed_b["ticket"]["work_tree"])
+            (work_b / "lane_a" / "x.txt").write_text("changed\n")
+            charged_b = mark_measure_budget_started(camp, claimed_b["ticket"]["ticket_id"])
+            self.assertTrue(charged_b["ok"], charged_b)
+            budget = json.loads(budget_path.read_text())
+            self.assertEqual(budget["attempt_count"], 2)
+
     def test_legacy_narrowed_paths_stay_literal_before_charge(self) -> None:
         """A pre-allowlist narrowed snapshot must not be re-read as fnmatch."""
         with tempfile.TemporaryDirectory() as tmp:
