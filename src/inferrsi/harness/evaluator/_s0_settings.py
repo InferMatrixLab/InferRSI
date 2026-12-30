@@ -287,9 +287,8 @@ def _python_context(tree):
     return sources_for, paths
 
 
-def _python(source: bytes):
+def python_settings(tree: ast.Module):
     """Keep dynamic expressions distinct so an unchanged binding remains neutral."""
-    tree = ast.parse(source)
     result = []
     sources_for, paths = _python_context(tree)
 
@@ -510,7 +509,7 @@ def extract(path: str, source: bytes) -> list[Setting]:
 
     suffix = Path(path).suffix.lower()
     if suffix == ".py":
-        return _python(source)
+        return python_settings(ast.parse(source))
     if suffix == ".json":
         return list(_config(json.loads(source)))
     if suffix == ".toml":

@@ -1,6 +1,8 @@
 """Regression cases for task-authorized S0 controls and the retained decision path."""
 
+import ast
 import json
+from unittest.mock import Mock
 
 import pytest
 
@@ -61,11 +63,57 @@ def test_ascend_triton_classification_keeps_old_routes_and_reverse_checks(tmp_pa
     ("@triton.jit\ndef op(x): return x", {"R1_kernel"}),
     ("def launch(x): return op[grid](x)", {"R3_model_graph"}),
     ("from .ops import launch", {"R3_model_graph"}),
+    ("from .ops import launch\n__all__ = ['launch']", {"R3_model_graph"}),
+    ("from .ops import launch\n__all__ = get_names()", set()),
+    ("from triton import jit as kernel\n@kernel\ndef op(x): return x", {"R1_kernel"}),
+    ("import triton as tr\n@tr.jit\ndef op(x): return x", {"R1_kernel"}),
+    ("@numba.jit\ndef op(x): return x", set()),
+    ("import numba as triton\n@triton.jit\ndef op(x): return x", set()),
+    ("def dispatch(x): return handlers[x]()", set()),
+    ("def dispatch(x): return handlers[(x,)]()", set()),
+    ("", set()),
     ("def unrelated(x): return x", set()),
     ("register_dynamic_ops()", set()),
 ])
 def test_ascend_triton_roles(source, roles):
-    assert _s0_worker._triton_roles(source) == roles
+    assert _s0_worker._triton_roles(ast.parse(source)) == roles
+
+
+@pytest.mark.parametrize("old", ["", "from .ops import launch\n",
+                                  "@triton.jit\ndef op(x): return x\n"])
+def test_unknown_replacement_keeps_old_checks_without_inheriting_coverage(tmp_path, old):
+    path = "vllm_ascend/ops/triton/dispatch.py"
+    handoff, base, candidate, _ = _inspect_handoff(
+        tmp_path, {path: old}, {path: "register_dynamic_ops()\n"},
+    )
+    version = handoff["rules_version"] = _s0_precision.rules_version()
+    _s0_worker._extend(tmp_path / "scan.git", handoff, {"version": 1, "allow": []})
+    route = handoff["route"]
+    assert route["unclassified_files"] == [path]
+    if "jit" in old:
+        assert "R1_kernel" in route["matched_buckets"]
+    decision = _screening.admit(
+        {"level": _screening.LEVEL, "s2": "host"}, handoff, attempt_id="att-1",
+        baseline_id=base, snapshot_id=candidate, workload_id="wl-1", rules_version=version,
+        now=handoff["completed_at"], deadline=handoff["deadline"],
+    )
+    assert decision["private_reason"] == "unclassified_route"
+    assert not decision["allow_downstream"]
+
+
+def test_ascend_triton_parses_each_revision_once_and_keeps_deletions(tmp_path, monkeypatch):
+    path = "vllm_ascend/ops/triton/dispatch.py"
+    deleted = "vllm_ascend/ops/triton/old.py"
+    base = {path: "from .ops import launch\n", deleted: "@triton.jit\ndef op(x): return x\n"}
+    candidate = {path: "from .ops import launch, other\n"}
+    handoff, *_ = _inspect_handoff(tmp_path, base, candidate)
+    handoff["rules_version"] = _s0_precision.rules_version()
+    parse = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parse)
+    _s0_worker._extend(tmp_path / "scan.git", handoff, {"version": 1, "allow": []})
+    assert parse.call_count == 3
+    assert not handoff["route"]["unclassified_files"]
+    assert "R1_kernel" in handoff["route"]["file_buckets"][deleted]
 
 
 def test_multistage_ascend_kernel_retains_host_check_and_replays(tmp_path):

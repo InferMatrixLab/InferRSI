@@ -1,6 +1,7 @@
 """CPU-only MindIE SDK entry point, invoked in the reviewed interpreter."""
 
 import json
+import re
 import sys
 import time
 from dataclasses import replace
@@ -33,7 +34,8 @@ _LAUNCH_ENV = {
 }
 _JSON_FIELDS = {
     "compilation_config": ("cudagraph_mode", "cudagraph_capture_sizes"),
-    "additional_config": ("enable_shared_expert_dp", "multistream_overlap_shared_expert"),
+    "additional_config": ("enable_shared_expert_dp", "multistream_overlap_shared_expert",
+                          "enable_sequence_parallel"),
     "speculative_config": ("method", "num_speculative_tokens"),
     "engram_config": ("cpu_offload",),
 }
@@ -63,6 +65,8 @@ def _canonical_engine_args(engine):
     for key, value in engine.items():
         if not isinstance(key, str):
             return False
+        if key in _PARALLEL_FIELDS and type(value) is not type(_PARALLEL_FIELDS[key][1]):
+            return False
         field = key.replace("-", "_").removeprefix("no_")
         if key not in _PARALLEL_FIELDS and strict_parallel_flag("--" + field):
             return False
@@ -72,7 +76,17 @@ def _canonical_engine_args(engine):
     return True
 
 
-def parallelism(config, *, adapter=None):
+def _native_engine_argv(native, conditions):
+    from inferrsi.box.repos.vllm_ascend.config import VllmAscendConfig
+    from inferrsi.box.repos.vllm_common.http_lab import native_engine_argv
+
+    box = VllmAscendConfig(native.get("model", conditions["model"]),
+                          engine_args=native.get("engine_args", {}))
+    return native_engine_argv(box)
+
+
+def parallelism(conditions, *, adapter=None):
+    config = conditions["effective_config"]
     profile = config.get("hardware_profile", {})
     if not isinstance(profile, dict) or "prefill" in profile or "decode" in profile:
         return None
@@ -87,11 +101,12 @@ def parallelism(config, *, adapter=None):
         if native is not None:
             if not isinstance(native, dict) or "pd" in native:
                 return None
-            engine = native.get("engine_args", {})
-            if not _canonical_engine_args(engine):
+            tail = native.get("serve_args", [])
+            if (not isinstance(tail, list)
+                    or not _canonical_engine_args(native.get("engine_args", {}))):
                 return None
-            launches.append({**engine, **_launch(native.get("serve_args", []))})
-    except ValueError:
+            launches.append(_launch(_native_engine_argv(native, conditions) + tail))
+    except (TypeError, ValueError):
         return None
     result = {}
     for field, (key, default) in _PARALLEL_FIELDS.items():
@@ -128,7 +143,10 @@ def _options(args, engine=None):
             dotted.setdefault(key, {})[field] = value
             options.setdefault(key, {})
         elif not field and key == "max_model_len":
-            options[key] = int(raw if sep else next(argv, ""))
+            length = raw if sep else next(argv, "")
+            # MindIE distinguishes binary K from decimal k.
+            options[key] = (length if re.fullmatch(r"\d+(?:\.\d+)?[kKmMgGtT]", length)
+                            else int(length))
         elif not field and key in _JSON_FIELDS:
             options[key] = raw if sep else next(argv, "")
     result = {}
@@ -147,6 +165,11 @@ def _options(args, engine=None):
     return result
 
 
+def _normalize_eager(options):
+    if options.get("enforce_eager") is True:
+        options["compilation_config"] = {"cudagraph_mode": "NONE"}
+
+
 def launch_inputs(conditions, adapter=None):
     """Bind the table to the reviewed launch, without copying arbitrary flags or secrets."""
     if conditions["runtime"].casefold().replace("_", "-") != "vllm-ascend":
@@ -155,14 +178,20 @@ def launch_inputs(conditions, adapter=None):
     profile = config.get("hardware_profile", {})
     options = _options(profile.get("serve_args", config.get("serve_args", [])),
                        config.get("engine_args"))
+    for key in _SERVICE_FIELDS:
+        if key in config and not same_json(options.setdefault(key, config[key]), config[key]):
+            raise ValueError(f"MindIE launch mismatch: {key}")
+    _normalize_eager(options)
     env = {**config.get("env", {}), **profile.get("env", {})}
     native = adapter.get("native_serve") if isinstance(adapter, dict) else None
     if native is not None:
-        from inferrsi.box.repos.vllm_ascend.config import VllmAscendConfig
-
-        box = VllmAscendConfig(native.get("model", conditions["model"]),
-                              engine_args=native.get("engine_args", {}))
-        active = _options(native.get("serve_args", []), box.effective_engine_args())
+        model = config.get("model_path", profile.get("model", conditions["model"]))
+        if native.get("model", model) != model:
+            raise ValueError("MindIE native launch mismatch: model")
+        engine = _options(_native_engine_argv(native, conditions))
+        active = _options(native.get("serve_args", []), engine)
+        active.setdefault("enforce_eager", False)
+        _normalize_eager(active)
         for key, value in options.items():
             if not same_json(active.get(key), value):
                 raise ValueError(f"MindIE native launch mismatch: {key}")
@@ -175,9 +204,6 @@ def launch_inputs(conditions, adapter=None):
         env.setdefault("CANN_VERSION", config["cann"])
         if env["CANN_VERSION"] != config["cann"]:
             raise ValueError("MindIE launch mismatch: CANN_VERSION")
-    for key in _SERVICE_FIELDS:
-        if key in config and not same_json(options.setdefault(key, config[key]), config[key]):
-            raise ValueError(f"MindIE launch mismatch: {key}")
     if engram := options.pop("engram_config", None):
         if engram["cpu_offload"] is not config.get("engram_cpu_offload"):
             raise ValueError("MindIE launch mismatch: engram_cpu_offload")
@@ -188,7 +214,7 @@ def _deployment(conditions, identity, *, adapter=None):
     config = conditions["effective_config"]
     expected = {"tp": identity["tp"], "dp": identity.get("dp", 1),
                 "expert_parallel": identity.get("expert_parallel", False)}
-    if not same_json(parallelism(config, adapter=adapter), expected):
+    if not same_json(parallelism(conditions, adapter=adapter), expected):
         return None
     profile = config.get("hardware_profile", {})
     runtime = conditions["runtime"].casefold()
@@ -275,8 +301,11 @@ def resolve(sim, identity):
     if "engram_cpu_offload" in config:
         options["engram_cpu_offload"] = config["engram_cpu_offload"]
     hardware = sim.HardwareTarget(sku=identity["sku"], num_devices=devices)
+    sp = None
     if identity.get("schema") == SCHEMA and identity.get("launch"):
         spec = _launch_spec(sim, identity, hardware, options)
+        additional = identity["launch"]["options"].get("additional_config", {})
+        sp = additional.get("enable_sequence_parallel")
     else:
         spec = sim.SimulationSpec(
             model=identity["model"], admission_tier="structural_probe", env=env,
@@ -290,6 +319,7 @@ def resolve(sim, identity):
             or scenario.hardware.sku != identity["sku"] or scenario.hardware.num_devices != devices
             or scenario.parallel.tp != tp or scenario.parallel.world_size != devices
             or scenario.parallel.dp != dp or scenario.parallel.ep != ep or scenario.parallel.pp != 1
+            or (sp is not None and scenario.parallel.sp is not sp)
             or quant.quant_method != method or quant.weight_dtype != weight
             or quant.activation_dtype != dtype or quant.kv_cache_dtype != kv
             or (method in _A8_WEIGHTS and (quant.quant_activation_dtype != "int8"
@@ -299,6 +329,21 @@ def resolve(sim, identity):
             or (config.get("cann") and scenario.spec.env.cann_version != config["cann"])):
         raise ValueError("MindIE resolved a different deployment")
     return scenario
+
+
+def step_key(row):
+    return row["phase"], tuple(row["lengths"]), row.get("prefix", 0)
+
+
+def merge_step_gaps(result, previous, cached_rows):
+    """A retry replaces evidence for its own steps only."""
+    if previous:
+        gaps = {step_key(g): g for g in (*previous, *result.get("gaps", []))}
+        for row in result.get("table", []):
+            gaps.pop(step_key(row), None)
+        result["gaps"] = list(gaps.values())
+    if cached_rows and result.get("unavailable") == "unsupported_steps":
+        del result["unavailable"]
 
 
 def predict(case):
@@ -315,7 +360,7 @@ def predict(case):
         fields = {
             "workload": ("max_model_len", "max_num_seqs", "max_num_batched_tokens", "prefix_cache",
                          "block_size", "chunked_prefill", "async_scheduling"),
-            "parallel": ("tp", "dp", "pp", "ep", "shared_expert_dp"),
+            "parallel": ("tp", "dp", "pp", "ep", "shared_expert_dp", "sp"),
             "opt": ("graph_capture", "multistream_shared_expert", "engram_cpu_offload",
                     "quant", "kv_cache_dtype"),
             "speculation": ("method", "proposal_tokens"),

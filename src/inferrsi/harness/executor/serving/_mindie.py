@@ -133,6 +133,7 @@ def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None
             start = time.monotonic()
             try:
                 prepared = _prepare_missing(root, pending, policy, seconds, deadline)
+                _mindie_sim.merge_step_gaps(prepared, policy.get("gaps"), policy["table"])
             except (OSError, ValueError):
                 prepared = {"unavailable": "preparation_error"}
             group["preparation_seconds"] += time.monotonic() - start
@@ -251,7 +252,7 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False, task_checks=Non
             _, _, group = _series(root, plan, pending)
             prepared = group.get("prepared", {})
             policy = dict(policy, table=policy["table"] + prepared.get("table", []),
-                          gaps=policy.get("gaps", []) + prepared.get("gaps", []),
+                          gaps=prepared.get("gaps", policy.get("gaps", [])),
                           preparation_seconds=group.get("preparation_seconds",
                                                         policy["preparation_seconds"]))
             budget = _budget(group, policy, mode)

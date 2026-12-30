@@ -73,8 +73,10 @@ same SDK identifier.
 When a profile includes `serve_args`, its effective launch settings must
 match the declared parallelism, even for unnamed profiles. Omitted size
 flags default to 1 and omitted EP defaults to off.
-For native Box, preparation and cache reuse also check the adapter's
-`native_serve.engine_args` with its trailing `serve_args` overrides. Use
+For native Box, preparation and cache reuse check the engine arguments
+in the order Box emits them, including the boundary with trailing
+`serve_args`. The native model must match the reviewed `model_path` when
+set, otherwise the declared model. Use
 `tensor_parallel_size`, `data_parallel_size`, `pipeline_parallel_size` and
 `enable_expert_parallel` in `engine_args`. S1 rejects aliases even when their
 values agree because the launcher can emit duplicate flags alongside its defaults.
@@ -110,9 +112,16 @@ round-robin placement within each batch.
 New preparations use identity schema 3. For vLLM-Ascend, the CPU worker
 parses the reviewed launch with MindIE's `from_launch`. It uses model and
 batch limits, prefix caching, graph mode, speculative method and proposal
-count, shared expert DP and overlap, HCCL settings, task queue and allocator
-configuration. JSON and dotted options map to the same supported fields.
-Native Box settings must agree with the declared profile.
+count, shared expert DP and overlap, sequence parallelism, HCCL settings,
+task queue and allocator configuration. JSON and dotted options map to the
+same supported fields. An explicit `additional_config.enable_sequence_parallel`
+is checked against the resolved `parallel.sp`. MindIE interprets the model
+length `128K` as 131072 tokens and `128k` as 128000.
+Native Box settings must agree with the declared profile. Eager mode implies
+disabled graph capture even when Box derives the adapter later. To force
+chunked prefill or asynchronous scheduling off in an explicit native adapter,
+pass `--no-enable-chunked-prefill` or `--no-async-scheduling` in `serve_args`.
+Box omits false engine values for these switches.
 The task still supplies the quantization recipe, KV dtype, CANN version
 and Engram CPU offload. The launch selector `ascend` alone does not specify
 the weight recipe. The worker never runs a launch script. Existing frozen
@@ -164,7 +173,10 @@ per-layer quantization or accuracy of a mixed-precision checkpoint.
   evaluation. Matching covers the SDK version, deployment conditions, protocol,
   model, SKU, TP, DP, EP, phase, ordered lengths and optional `prefix`. A
   legacy table without DP and EP means DP=1 and EP off. One SDK scenario
-  supplies missing rows. Reuse never copies a previous device authorization.
+  supplies missing rows. A missing operator ABI is recorded per step.
+  Reuse keeps gaps for requested steps outside the retry budget and removes
+  a gap when its row succeeds. A partial table remains usable. Reuse never
+  copies a previous device authorization.
 * The optional scheduler window supports a standalone Python candidate file
   exposing `evaluate(requests, table)`. It returns batches of request indices
   such as `[[0, 1]]`. The existing bubblewrap sandbox exposes system Python

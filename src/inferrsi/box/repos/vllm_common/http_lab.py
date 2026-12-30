@@ -1141,6 +1141,35 @@ class _HttpWorkerGroup:
         return frames
 
 
+def native_engine_argv(config) -> list[str]:
+    """Render engine options in the order used by the native HTTP service."""
+    engine_args = config.effective_engine_args()
+    extension = engine_args.pop("worker_extension_cls")
+    for key in ("model", "distributed_executor_backend", "enable_prefix_caching"):
+        engine_args.pop(key)
+    cache = (
+        "--enable-prefix-caching"
+        if config.prefix_caching_enabled
+        else "--disable-prefix-caching"
+    )
+    argv = ["--worker-extension-cls", extension, cache]
+    for key, value in engine_args.items():
+        flag = "--" + key.replace("_", "-")
+        if flag in _MANAGED_OPTIONS:
+            raise ValueError(f"engine_args overrides Box-managed option {flag}")
+        if value is True:
+            argv.append(flag)
+        elif value is not False and value is not None:
+            argv.append(flag)
+            if isinstance(value, dict):
+                argv.append(json.dumps(value))
+            elif isinstance(value, (list, tuple)):
+                argv.extend(map(str, value))
+            else:
+                argv.append(str(value))
+    return argv
+
+
 class NativeHttpVllmLab(OwnedLab):
     """Manage one native ``vllm serve`` domain using only vLLM public HTTP control endpoints.
 
@@ -1236,15 +1265,6 @@ class NativeHttpVllmLab(OwnedLab):
         return world_size
 
     def _argv(self, env_path: Path, uds_path: Path) -> list[str]:
-        engine_args = self.config.effective_engine_args()
-        extension = engine_args.pop("worker_extension_cls")
-        for key in ("model", "distributed_executor_backend", "enable_prefix_caching"):
-            engine_args.pop(key)
-        cache = (
-            "--enable-prefix-caching"
-            if self.config.prefix_caching_enabled
-            else "--disable-prefix-caching"
-        )
         argv = [
             sys.executable,
             "-m",
@@ -1259,25 +1279,8 @@ class NativeHttpVllmLab(OwnedLab):
             "1",
             "--distributed-executor-backend",
             "mp",
-            "--worker-extension-cls",
-            extension,
-            cache,
         ]
-        for key, value in engine_args.items():
-            flag = "--" + key.replace("_", "-")
-            if flag in _MANAGED_OPTIONS:
-                raise ValueError(f"engine_args overrides Box-managed option {flag}")
-            if value is True:
-                argv.append(flag)
-            elif value is not False and value is not None:
-                argv.append(flag)
-                if isinstance(value, dict):
-                    argv.append(json.dumps(value))
-                elif isinstance(value, (list, tuple)):
-                    argv.extend(map(str, value))
-                else:
-                    argv.append(str(value))
-        return argv + list(self.serve_args)
+        return argv + native_engine_argv(self.config) + list(self.serve_args)
 
     def _verify_http_domain(self, pids: tuple[int, ...]) -> bool:
         group = self._owner.get("process_group_id")

@@ -56,10 +56,12 @@ launching the candidate or allocating a device.
 New multistage plans also freeze `ascend-triton-v1`. For Python sources
 under `vllm_ascend/ops/triton/`, S0 checks both retained revisions. It
 records Triton JIT definitions as R1 and dispatch wrappers or plain exports
-as R3. The private handoff records direct matches and the original path
-fallbacks separately. Existing graph, reverse-import and cache obligations still
-apply. S1 cannot remove a check. Plans frozen before this extension keep
-their original routes.
+as R3. Re-exports may include a literal `__all__` list. Both revisions
+contribute required checks, including a deleted kernel. A replacement must
+qualify on its own to clear an unknown path. The private handoff records
+direct matches and original path fallbacks separately. Graph, reverse-import
+and cache obligations still apply. S1 cannot remove a check. Plans frozen
+before this extension keep their original routes.
 
 The default policy preserves the baseline. The task maintainer can authorize
 specific exceptions in `s0-precision.json` in the project or service protocol

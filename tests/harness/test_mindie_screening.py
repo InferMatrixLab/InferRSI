@@ -295,6 +295,142 @@ def test_launch_drift_rejects_conflicting_sources(task):
         prepare.prepare(settings, case)
 
 
+@pytest.mark.parametrize("path", ["example", "/models/example-W4A8"])
+def test_native_checkpoint_drift_rejects_table_and_round(task, tmp_path, path):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    if path != "example":
+        settings["conditions"]["effective_config"]["model_path"] = path
+    native = {"model": path}
+    adapter = settings["box_adapter"] = {"native_serve": native}
+    plan["box_round"] = {"adapter": adapter, "native_tensor_parallel_size": 1}
+    policy = settings["mindie_screening"] = prepare.prepare(settings, case)
+    native["model"] = "/other/" + path.split("/")[-1]
+    for cached in (None, policy):
+        with pytest.raises(ValueError, match="model"):
+            prepare.prepare(settings, case, cached=cached)
+    screening.begin(tmp_path, plan, pending, ["R2_scheduler"], box=True)
+    assert read(tmp_path, "s1")["s1"]["reason"] == "deployment_changed"
+
+
+@pytest.mark.parametrize("flag", ["async_scheduling", "enable_chunked_prefill"])
+def test_native_omitted_switch_is_distinct_from_explicit_off(task, flag):
+    plan, _, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    native = {"engine_args": {flag: False}}
+    settings["box_adapter"] = {"native_serve": native}
+    policy = prepare.prepare(settings, case)
+    assert flag not in policy["identity"]["launch"]["options"]
+    native["serve_args"] = ["--no-" + flag.replace("_", "-")]
+    case.pop("history")
+    explicit = prepare.prepare(settings, case, cached=policy)
+    assert not explicit["table"] and explicit["identity"]["launch"]["options"][flag] is False
+
+
+@pytest.mark.parametrize("box", [True, False])
+def test_automatic_eager_adapter_matches_cold_deployment(task, tmp_path, monkeypatch, box):
+    from inferrsi.harness.executor.serving import _local_box
+
+    plan, pending, original, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"].update(runtime="vllm-ascend", topology="single-service")
+    settings["conditions"]["effective_config"]["serve_args"] = [
+        "--enforce-eager", "--enable-prefix-caching", "--tensor-parallel-size", "1",
+    ]
+    plan.update(baseline_path="baseline", evaluation_prefix=[])
+    (tmp_path / "baseline").mkdir()
+    monkeypatch.setattr(_local_box, "native_device_assignment", lambda _: (["0"], ["0"]))
+    adapter = _local_box.derive_round_adapter(tmp_path, plan)
+    case.pop("history")
+    if not box:
+        settings["box_adapter"] = adapter
+    settings["mindie_screening"] = policy = prepare.prepare(settings, case)
+    plan["box_round"] = {"adapter": adapter, "native_tensor_parallel_size": 1}
+    worker = Mock(return_value={"table": original["table"]})
+    monkeypatch.setattr(screening, "_prepare_missing", worker)
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 20, 10,
+                              deadline=time.time() + 30)
+    worker.assert_called_once()
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"], box=box)
+    assert read(tmp_path, "s1")["s1"]["status"] == "completed"
+    adapter["native_serve"]["engine_args"]["enable_prefix_caching"] = False
+    assert not _mindie_sim.compatible(settings["conditions"], policy["identity"], adapter=adapter)
+
+
+def test_sequence_parallel_is_frozen_and_checked(task):
+    plan, _, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    native = {"serve_args": []}
+    adapter = settings["box_adapter"] = {"native_serve": native}
+    policy = prepare.prepare(settings, case)
+    case.pop("history")
+    for flag in (True, False):
+        additional = {"enable_sequence_parallel": flag}
+        native["serve_args"] = ["--additional-config.enable_sequence_parallel", json.dumps(flag)]
+        updated = prepare.prepare(settings, case, cached=policy)
+        assert not updated["table"]
+        previous = policy["identity"]
+        assert not _mindie_sim.compatible(settings["conditions"], previous, adapter=adapter)
+        identity = updated["identity"]
+        assert identity["launch"]["options"]["additional_config"] == additional
+        native["serve_args"] = ["--additional-config", json.dumps(additional)]
+        assert _mindie_sim.compatible(settings["conditions"], identity, adapter=adapter)
+        policy = dict(updated, table=policy["table"])
+
+
+@pytest.mark.parametrize("length,expected", [("128K", "128K"), ("128k", "128k"), ("512", 512)])
+def test_model_length_preserves_sdk_units(task, length, expected):
+    plan, _, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    config = settings["conditions"]["effective_config"]
+    config["serve_args"] = ["--max-model-len", length]
+    policy = prepare.prepare(settings, case)
+    assert policy["identity"]["launch"]["options"]["max_model_len"] == expected
+    config["serve_args"] = ["--max-model-len=invalid"]
+    with pytest.raises(ValueError):
+        prepare.prepare(settings, case)
+
+
+def test_gaps_follow_requested_steps_across_partial_reuse(task, tmp_path, monkeypatch):
+    plan, pending, policy, case = task
+    settings = plan["evaluation_settings"]
+    first, second = policy["table"]
+    gap = {**case["steps"][1], "prefix": 0, "reason": "vector_native_abi_unavailable",
+           "operator": "aclnnArgMax"}
+    cached = dict(policy, table=[first], gaps=[gap, dict(gap, prefix=8)])
+
+    def unsupported(job):
+        job.update(gaps=[gap], unavailable="unsupported_steps")
+        return []
+
+    monkeypatch.setattr(prepare, "predict", unsupported)
+    partial = prepare.prepare(settings, case, cached=cached)
+    assert partial["table"] == [first] and partial["gaps"] == [gap]
+    assert "unavailable" not in partial
+    skipped = prepare.prepare(settings, dict(case, estimate_seconds=1000), cached=cached)
+    assert skipped["gaps"] == [gap]
+    missing = dict(case, steps=case["steps"][1:])
+    empty = prepare.prepare(settings, missing, cached=cached)
+    assert empty["unavailable"] == "unsupported_steps" and not empty["table"]
+    no_retry = prepare.prepare(settings, dict(missing, estimate_seconds=1000), cached=empty)
+    assert no_retry["unavailable"] == "unsupported_steps" and no_retry["gaps"] == [gap]
+    monkeypatch.setattr(prepare, "predict", lambda job: [second])
+    full = prepare.prepare(settings, case, cached=cached)
+    assert full["table"] == [first, second] and not full.get("gaps")
+
+    case.pop("history")
+    settings["mindie_screening"] = deferred = prepare.prepare(settings, case, cached=cached)
+    assert deferred["gaps"] == [gap] and deferred["deferred"]["steps"] == case["steps"][1:]
+    monkeypatch.setattr(screening, "_prepare_missing", lambda *args: {"table": [second]})
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 20, 10)
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
+    assert "unmodeled_steps" not in read(tmp_path, "s1")["s1"]
+
+
 def test_missing_abi_only_excludes_that_step(task, monkeypatch):
     _, _, policy, _ = task
     sim = Mock(ModelingError=ValueError)
@@ -510,7 +646,7 @@ def test_native_box_s1_trailing_args(task, flags, expert):
     assert prepare.prepare(settings, case)["identity"]["expert_parallel"] is expert
 
 
-@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("native", [True, False, "split"])
 @pytest.mark.parametrize("tag, matches", [("--additional-config.tag", False),
                                           ("--additional-config.tag=demo", True)])
 def test_dotted_option_before_ep_override(task, tmp_path, monkeypatch, native, tag, matches):
@@ -528,9 +664,20 @@ def test_dotted_option_before_ep_override(task, tmp_path, monkeypatch, native, t
         }}
         args = adapter["native_serve"]["serve_args"]
         plan["box_round"] = {"adapter": adapter, "native_tensor_parallel_size": 2}
-    args.extend(["-ep", "--additional-config.tag=demo", "--no-enable-expert-parallel"])
+    if native == "split":
+        names = ["example", "--additional-config.tag=demo"]
+        adapter["native_serve"]["engine_args"].update(
+            enable_expert_parallel=True, compilation_config={}, additional_config={},
+            served_model_name=names,
+        )
+        args.append("--no-enable-expert-parallel")
+    else:
+        args.extend(["-ep", "--additional-config.tag=demo", "--no-enable-expert-parallel"])
     policy = settings["mindie_screening"] = prepare.prepare(settings, case)
-    args[-2] = tag
+    if native == "split":
+        names[-1] = tag
+    else:
+        args[-2] = tag
     replay = Mock(return_value=[[[0, 1]]])
     monkeypatch.setattr(artifact_sandbox, "replay", replay)
     for cached in (None, policy):
@@ -539,7 +686,7 @@ def test_dotted_option_before_ep_override(task, tmp_path, monkeypatch, native, t
         else:
             with pytest.raises(ValueError, match="parallel"):
                 prepare.prepare(settings, case, cached=cached)
-    screening.begin(tmp_path, plan, pending, ["R2_scheduler"], box=native)
+    screening.begin(tmp_path, plan, pending, ["R2_scheduler"], box=bool(native))
     result = read(tmp_path, "s1")["s1"]
     if matches:
         assert result["status"] == "completed" and result["advice"] == "improvement"
