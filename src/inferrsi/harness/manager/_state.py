@@ -2167,7 +2167,7 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
         if knowledge_abstain:
             knowledge_refs, selection = [], "abstained"
         elif knowledge_refs is not None:
-            selection = "selected"
+            selection = "selected" if knowledge_refs else "abstained"
         if knowledge_refs is not None:
             _validate_knowledge_refs(root, state["contexts"], knowledge_refs)
         # An opt-in direction policy binds the submission before anything is retained or run.
@@ -4280,7 +4280,7 @@ def service_command(root, request, *, ranking_policy_for=None):
             pending["selected_at_final"] = selected
         if refs is not None:
             pending["knowledge_refs"] = refs
-            pending["knowledge_selection"] = "selected"
+            pending["knowledge_selection"] = "selected" if refs else "abstained"
         elif abstain:
             pending["knowledge_refs"] = []
             pending["knowledge_selection"] = "abstained"

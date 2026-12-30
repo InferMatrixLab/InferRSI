@@ -106,6 +106,22 @@ def test_round_receipt_marks_a_pre_fix_round_unknown(session, capsys, monkeypatc
     assert receipt["knowledge_uses"] == []
 
 
+def test_typed_empty_selection_is_an_abstention(session, capsys):
+    from inferrsi.harness import executor, manager
+    from inferrsi.knowledge.ranking_policy import managed_ranking_policy
+
+    candidate = session / "work/candidate.py"
+    candidate.write_text("FACTOR = 2\n", encoding="utf-8")
+    manager.run_session(
+        manager.EvaluateSessionRound(session=session, candidate=candidate,
+                                     hypothesis="Test factor 2", knowledge_ref=[]),
+        ranking_policy_for=managed_ranking_policy, assess_packaged=executor.assess_packaged_task,
+    )
+    state = json.loads((session / "state.json").read_bytes())
+    assert state["rounds"][-1]["knowledge_selection"] == "abstained"
+    assert state["rounds"][-1]["knowledge_refs"] == []
+
+
 def strip_selection(session):
     """Make a round look like a pre-fix record that never declared a selection."""
     import hashlib

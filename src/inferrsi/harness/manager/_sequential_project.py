@@ -836,8 +836,9 @@ def _round_submission(root, plan, state, request):
     if (request.mechanism_file is not None or request.continue_after_final is not None
             or request.continuation_reason is not None):
         raise ValueError("Paired mechanism evidence and post-final continuation are not supported")
-    selection = ("abstained" if getattr(request, "knowledge_abstain", False)
-                 else "selected" if request.knowledge_ref is not None else None)
+    selection = None
+    if request.knowledge_ref is not None or getattr(request, "knowledge_abstain", False):
+        selection = "selected" if request.knowledge_ref else "abstained"
     return {**_state._diagnosis_reference(plan, state), "hypothesis": request.hypothesis,
             "strategy": request.strategy, "alternatives": request.alternative,
             "selection_reason": request.selection_reason,

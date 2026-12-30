@@ -644,11 +644,34 @@ def test_knowledge_verifies_a_prior_round_citation_and_counts_new_reads(tmp_path
               "knowledge_refs": [first["path"] + "#package:one"]}
     reads, cited = matrix.knowledge(snapshot, record, 2)
     assert reads == {"local": 1, "external": 0}
-    assert cited == {"selected": 1, "state": "selected"}
+    assert cited == {"selected": 1, "references": 1, "state": "selected"}
 
-    # A pre-fix record keeps its citations but does not claim a selection.
+    # A pre-fix record keeps its references for provenance without a selected count.
     record.pop("knowledge_selection")
-    assert matrix.knowledge(snapshot, record, 2)[1] == {"selected": 1, "state": "unknown"}
+    assert matrix.knowledge(snapshot, record, 2)[1] == {
+        "selected": None, "references": 1, "state": "unknown"}
+    record["knowledge_selection"], record["knowledge_refs"] = "abstained", []
+    assert matrix.knowledge(snapshot, record, 2)[1] == {
+        "selected": 0, "references": 0, "state": "abstained"}
+
+
+def test_knowledge_bounds_citations_to_the_submitted_round(tmp_path):
+    root = tmp_path / "session"
+    root.mkdir()
+    first = {**_delivery(root, "one", search_ref="knowledge/find-one.json"), "round": 1}
+    second = {**_delivery(root, "two", search_ref="knowledge/find-two.json"), "round": 2}
+    legacy = {**_delivery(root, "old", search_ref="knowledge/find-old.json")}
+    snapshot = SimpleNamespace(root=root, path=lambda name: root / name)
+    record = {"contexts": [first, second, legacy], "knowledge_selection": "selected",
+              "knowledge_refs": [second["path"] + "#package:two"]}
+    with pytest.raises(ValueError):
+        matrix.knowledge(snapshot, record, 1)
+    record["knowledge_refs"] = [legacy["path"] + "#package:old"]
+    with pytest.raises(ValueError):
+        matrix.knowledge(snapshot, record, 2)
+    record["knowledge_refs"] = [first["path"] + "#package:one"]
+    assert matrix.knowledge(snapshot, record, 2)[1] == {
+        "selected": 1, "references": 1, "state": "selected"}
 
 
 def test_knowledge_rejects_an_unverified_external_citation(tmp_path):

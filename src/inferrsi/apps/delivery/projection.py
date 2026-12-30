@@ -760,6 +760,10 @@ def iterative(snapshot, result):
                     "hypothesis": record.get("hypothesis"),
                     "strategy": record.get("strategy"),
                     "knowledge_refs": record.get("knowledge_refs"),
+                    "knowledge_selection": (
+                        record["knowledge_selection"]
+                        if record.get("knowledge_selection") in ("selected", "abstained")
+                        else "unknown"),
                     "knowledge_attribution": (
                         "agent_declared"
                         if record.get("knowledge_selection") in ("selected", "abstained")
