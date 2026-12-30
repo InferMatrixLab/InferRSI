@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from inferrsi.harness import manager
-from inferrsi.harness.evaluator import _l1_gate, _s2_policy, _screening
+from inferrsi.harness.evaluator import _l1_gate, _s0_worker, _s2_policy, _screening
 from inferrsi.harness.evaluator.project_replay import replay_project_attempt_evidence
 from inferrsi.harness.evaluator.screening_replay import (
     replay_multistage_project_attempt_evidence as replay_project,
@@ -35,6 +35,7 @@ def admit(tmp_path, paths, *, mode="device", edit=None, **policy):
     handoff, baseline, candidate, version = _inspect_handoff(
         tmp_path, {p: "x = 1\n" for p in paths}, {p: "x = 2\n" for p in paths},
     )
+    _s0_worker._extend(tmp_path / "scan.git", handoff, {"version": 1, "allow": []})
     if edit:
         edit(handoff)
     return _screening.admit(
@@ -152,7 +153,9 @@ def test_s2_specialized_probe_scope(tmp_path, case):
     assert (result["verdict"] == "PASS") == (skipped and case != "unmapped")
 
 
-@pytest.mark.parametrize("missing", ["file_buckets", "candidate_files", "roles", "device"])
+@pytest.mark.parametrize("missing", [
+    "file_buckets", "candidate_files", "changed_files", "roles", "device",
+])
 def test_s2_incomplete_route_settles_without_dispatch(tmp_path, missing):
     policy = _s2_policy.freeze()
     policy["checks"]["L1_B"] = "required"
@@ -160,7 +163,7 @@ def test_s2_incomplete_route_settles_without_dispatch(tmp_path, missing):
     def omit(handoff):
         if missing == "file_buckets":
             del handoff["route"][missing]
-        elif missing == "candidate_files":
+        elif missing in ("candidate_files", "changed_files"):
             del handoff[missing]
         elif missing == "roles":
             handoff["route"]["file_buckets"]["kernels/op.py"] = []
@@ -172,18 +175,12 @@ def test_s2_incomplete_route_settles_without_dispatch(tmp_path, missing):
 
 
 def test_only_the_frozen_policy_can_release_a_device_check(tmp_path):
-    op = "kernels/op.py"
-    handoff, baseline, candidate, version = _inspect_handoff(
-        tmp_path, {op: "x = 1\n"}, {op: "x = 2\n"},
-    )
-    handoff["s2_policy"] = _s2_policy.freeze()
+    def forge(handoff):
+        handoff["s2_policy"] = _s2_policy.freeze()
+
     policy = _s2_policy.freeze()
     policy["checks"]["L1_A"] = "required"
-    result = _screening.admit(
-        {"level": "multistage", "s2": "device", "s2_policy": policy}, handoff,
-        attempt_id="att-1", baseline_id=baseline, snapshot_id=candidate, workload_id="wl-1",
-        rules_version=version, now=10.0, deadline=9999999999.0,
-    )
+    result = admit(tmp_path, ["kernels/op.py"], edit=forge, s2_policy=policy)
     assert result["l1_plan"]["required_probes"] == ["L1_A"]
     with pytest.raises(ValueError, match="Unsupported S2"):
         _s2_policy.for_attempt({**policy, "rule_version": "unknown"}, ["L1_A"])
@@ -630,7 +627,7 @@ def test_frozen_required_adapter_cannot_disappear_into_a_skip(tmp_path):
     assert not list(c.root.glob(".private/l1-device-*/started.json"))
 
 
-@pytest.mark.parametrize("omit", [False, True])
+@pytest.mark.parametrize("omit", [None, "candidate", "route"])
 def test_s2_rejects_invalid_python_scope_without_device_adapter(tmp_path, monkeypatch, omit):
     from inferrsi.harness.manager import _static_round
 
@@ -639,12 +636,16 @@ def test_s2_rejects_invalid_python_scope_without_device_adapter(tmp_path, monkey
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write("kernels/op.py", "return 42\n")
+    c.write("kernels/other.py", "x = 1\n")
     if omit:
         scan = _static_round.scan_handoff
 
         def incomplete(*args, **kwargs):
             handoff = scan(*args, **kwargs)
-            handoff["candidate_files"].remove("kernels/op.py")
+            if omit == "candidate":
+                handoff["candidate_files"].remove("kernels/op.py")
+            else:
+                del handoff["route"]["file_buckets"]["kernels/op.py"]
             return handoff
 
         monkeypatch.setattr(_static_round, "scan_handoff", incomplete)
@@ -663,7 +664,8 @@ def test_s2_rejects_invalid_python_scope_without_device_adapter(tmp_path, monkey
     assert checked["basis"] == ("untrusted_handoff" if omit else "s2_host")
 
 
-def test_s2_allows_a_real_deletion_without_device_adapter(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rename", [False, True])
+def test_s2_allows_a_real_deletion_without_device_adapter(tmp_path, monkeypatch, rename):
     from inferrsi.harness.evaluator import screening_replay
 
     c = _make_harness(tmp_path, sequential=True)
@@ -671,12 +673,19 @@ def test_s2_allows_a_real_deletion_without_device_adapter(tmp_path, monkeypatch)
     c.start(multistage=True)
     c.run(manager.BaselineSession)
     c.diagnose()
-    (c.repo / "kernels/old.py").unlink()
-    c.submit("Remove an unused module")
+    old = c.repo / "kernels/old.py"
+    if rename:
+        old.rename(c.repo / "kernels/new.py")
+    else:
+        old.unlink()
+    c.submit("Retire the old module path")
     record = c.latest_attempt()
     assert record["assessment"]["verdict"] == "PASS"
     checked = replay(c.root, record["path"])
     assert checked["status"] == "verified" and checked["basis"] == "s2_host"
+    audit = c.root / ".private" / f"precheck-{record['attempt_id']}.json"
+    plan = json.loads(audit.read_bytes())["l1_plan"]
+    assert plan["host_files"] == (["kernels/new.py"] if rename else [])
 
     inventory = screening_replay._candidate_files_for
     monkeypatch.setattr(screening_replay, "_candidate_files_for",

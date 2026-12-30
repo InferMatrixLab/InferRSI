@@ -107,15 +107,16 @@ def admit(config, handoff, *, retained_files=None, **bindings):
     files = handoff["route"].get("file_buckets")
     if "s2_policy" in config:
         candidates = gate._valid_candidate_files(handoff.get("candidate_files"))
+        changed = gate._valid_candidate_files(handoff.get("changed_files"))
         if (candidates is None or not isinstance(files, dict)
                 or (retained_files is not None and candidates != retained_files)
-                or not gate._valid_candidate_files(list(files))
+                or not changed or changed != files.keys()
                 or any(not isinstance(roles, list) or not roles for roles in files.values())
                 or any(not isinstance(r, str) for roles in files.values() for r in roles)
                 or {r for roles in files.values() for r in roles} != set(buckets)
                 or any(not isinstance(f["file"], str) for f in plan["finding_probe_map"])):
             return gate._inconclusive_decision("invalid_s2_files")
-        plan["host_files"] = sorted(candidates.intersection(files))
+        plan["host_files"] = sorted(candidates & changed)
     if base and config.get("s2") == "device":
         files = files or {}
         if len(base) > 1:
