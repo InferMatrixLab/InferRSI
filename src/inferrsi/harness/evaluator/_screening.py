@@ -1,4 +1,5 @@
 from . import _l1_gate as gate
+from . import _s2_policy
 from ._screening_evidence import LEVEL, incomplete
 
 
@@ -40,7 +41,7 @@ def _precision_probe_plan(config, handoff):
     return {**plan, "s0_precision_unresolved": True}
 
 
-def admit(config, handoff, **bindings):
+def admit(config, handoff, *, retained_files=None, **bindings):
     if config.get("level") != LEVEL:
         return gate.admit_handoff(handoff, **bindings)
 
@@ -93,8 +94,7 @@ def admit(config, handoff, **bindings):
 
     plan = decision["l1_plan"]
     buckets = plan["matched_buckets"]
-    base = [probe for bucket, probe in (("R1_kernel", "L1_A"), ("R3_model_graph", "L1_B"))
-            if bucket in buckets]
+    base = [probe for bucket, probe in _s2_policy.WORKLOADS.items() if bucket in buckets]
     specific = [p for p in plan["required_probes"] if p not in plan["base_probes"]]
     plan.update(base_probes=base, required_probes=base + specific, stage="S2")
     if len(buckets) > 1:
@@ -104,18 +104,54 @@ def admit(config, handoff, **bindings):
             checks.append("cold_load_allocation_recovery")
         if checks:
             plan["task_checks"] = checks
+    files = handoff["route"].get("file_buckets")
+    if "s2_policy" in config:
+        candidates = gate._valid_candidate_files(handoff.get("candidate_files"))
+        changed = gate._valid_candidate_files(handoff.get("changed_files"))
+        if (candidates is None or not isinstance(files, dict)
+                or (retained_files is not None and candidates != retained_files)
+                or not changed or changed != files.keys()
+                or any(not isinstance(roles, list) or not roles for roles in files.values())
+                or any(not isinstance(r, str) for roles in files.values() for r in roles)
+                or {r for roles in files.values() for r in roles} != set(buckets)
+                or any(not isinstance(f["file"], str) for f in plan["finding_probe_map"])):
+            return gate._inconclusive_decision("invalid_s2_files")
+        plan["host_files"] = sorted(candidates & changed)
     if base and config.get("s2") == "device":
-        files = route.get("file_buckets") or {}
+        files = files or {}
         if len(base) > 1:
             plan["entry_files"] = {
                 probe: sorted(name for name, roles in files.items() if roles == [role])
-                for role, probe in (("R1_kernel", "L1_A"), ("R3_model_graph", "L1_B"))
+                for role, probe in _s2_policy.WORKLOADS.items()
             }
         if len(buckets) > len(base):
             plan["task_files"] = sorted(
                 name for name, roles in files.items()
                 if roles and all(role in ("R2_scheduler", "R4_loader_infra") for role in roles)
             )
+    if "s2_policy" in config:
+        plan["s2_policy"] = _s2_policy.for_attempt(config["s2_policy"], [] if cold else base)
+        checks = plan["s2_policy"]["checks"]
+        active = [key for key in base if checks[key] == "required"]
+        if active and config.get("s2") != "device":
+            return gate._inconclusive_decision("missing_s2_device")
+        excluded = {name for name, roles in files.items() if _s2_policy.shared_gap(checks, roles)}
+        if active and excluded:
+            plan["task_files"] = sorted(excluded.union(plan.get("task_files", [])))
+        findings = plan["finding_probe_map"]
+        # S0 may request a probe without a warning. Its scope is then the whole route.
+        scoped = config["s2_policy"].get("workload_probes")
+        for key in specific:
+            sources = [f["file"] for f in findings if f["probe"] == key]
+            roles = [r for name in sources for r in files.get(name, [None])] if sources else buckets
+            frozen = isinstance(scoped, list) and key in scoped
+            gap = _s2_policy.shared_gap(checks, roles) if frozen else None
+            checks[key] = gap or "required"
+        plan["finding_probe_map"] = [f for f in findings if f["file"] not in excluded]
+        plan["base_probes"] = active
+        plan["required_probes"] = active + [key for key in specific if checks[key] == "required"]
+        return {"l1_plan": plan, "action": "run_probes", "completed_at": decision["completed_at"]}
+    if base and config.get("s2") == "device":
         return {**decision, "action": "run_probes"}
     missing = bool(plan["unmapped_warns"] or plan["unmapped_checks"] or specific)
     if base and not cold:
@@ -188,10 +224,19 @@ def evaluate(plan, evidence, **inputs):
         return gate.evaluate_probe_evidence(plan, evidence, **inputs)
     evidence = dict(evidence)
     evidence.pop("timing", None)
+    if ("host_files" in plan and evidence.get("host") == "failed"
+            and evidence.get("status") == "failed"):
+        return {"verdict": "FAIL", "feedback": gate.static_check.rejection_feedback(["syntax"]),
+                "basis": "s2_host", "private_reason": "python_compile_error",
+                "allow_downstream": False, "device_executed": False}
     gaps = evidence.get("coverage_gaps", [])
     if not isinstance(gaps, list) or not all(isinstance(gap, str) for gap in gaps):
         gaps = ["invalid_coverage_gaps"]
     gaps = list(dict.fromkeys(gaps))
+    if "host_files" in plan and evidence.get("host") != "passed":
+        gaps.append("missing_host_checks")
+    if "applicability_unknown" in plan.get("s2_policy", {}).get("checks", {}).values():
+        gaps.append("applicability_unknown")
     if plan.get("s0_precision_unresolved") and "s0_precision_unresolved" not in gaps:
         gaps.append("s0_precision_unresolved")
     if not _trace_covered(plan, evidence) and "unverified_execution_path" not in gaps:
@@ -209,6 +254,11 @@ def evaluate(plan, evidence, **inputs):
         result.update(verdict="INCONCLUSIVE", feedback=gate.L1_FEEDBACK["INCONCLUSIVE"],
                       basis="isolation_unverified", private_reason="isolation_unverified",
                       allow_downstream=False)
+    elif ("host_files" in plan and not plan["required_probes"]
+          and result["basis"] == "incomplete_probe_coverage"
+          and evidence.get("status") == "completed" and evidence.get("device_executed") is False):
+        result.update(verdict="PASS", feedback=gate.L1_FEEDBACK["PASS"],
+                      basis="s2_host", private_reason=None)
     if result["verdict"] == "PASS" and plan.get("task_checks"):
         return _pending_task(result)
     return result

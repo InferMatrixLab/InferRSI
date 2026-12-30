@@ -234,7 +234,7 @@ def test_benchmark_cli_uses_frozen_python_in_device_allocation(
     assert result["pre_check"]["verdict"] == "INCONCLUSIVE"
 
 
-def test_multistage_benchmark_gap_consumes_one_round_without_adoption(
+def test_multistage_benchmark_without_adapter_uses_task_score(
     tmp_path, capsys, monkeypatch,
 ):
     from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
@@ -260,7 +260,7 @@ def test_multistage_benchmark_gap_consumes_one_round_without_adoption(
     state = json.loads((root / "state.json").read_bytes())
     record, = state["rounds"]
     assert scans == [1] and record["execution"]["status"] == "completed"
-    assert record["assessment"]["verdict"] == "INCONCLUSIVE"
-    assert record["assessment"]["score"] is None and state["best"]["kind"] == "baseline"
+    assert record["assessment"]["verdict"] == "PASS"
+    assert record["assessment"]["score"] == 2 and state["best"]["kind"] == "candidate"
     assert not (root / record["path"] / "pre_check_report.json").exists()
     assert replay_screening_attempt_evidence(root, record["path"])["status"] == "verified"

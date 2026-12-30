@@ -255,9 +255,15 @@ def _multistage_pass(root: Path, row: dict) -> dict | None:
     from ...evaluator.screening_replay import replay_screening_attempt_evidence
 
     verified = replay_screening_attempt_evidence(root, row["path"])
-    if (verified.get("status") == "verified" and verified.get("level") == "multistage"
-            and verified.get("attempt_id") == row["attempt_id"]
-            and verified.get("verdict") == "PASS"):
+    if (verified.get("status") != "verified" or verified.get("level") != "multistage"
+            or verified.get("attempt_id") != row["attempt_id"]):
+        return None
+    if verified["verdict"] == "PASS":
+        return verified
+    # Replay verifies the attempt-bound quality receipt that can settle R2/R4 after S2.
+    if ("s2_policy" in (verified.get("l1_plan") or {})
+            and verified["basis"] == "task_checks_pending" and verified["allow_downstream"]
+            and verified["recorded_verdict"] == "PASS"):
         return verified
     return None
 

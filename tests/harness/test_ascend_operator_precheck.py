@@ -756,7 +756,7 @@ def test_mindie_cannot_delay_admission_under_session_lock_contention(cold, monke
     from inferrsi.harness.evaluator import _l1_timing
     from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
     from inferrsi.harness.executor.serving import _mindie
-    from inferrsi.harness.manager import _state, _static_round
+    from inferrsi.harness.manager import _l1_round, _l1_worker, _state, _static_round
 
     root = cold["root"]
     enabled = request.node.callspec.params["cold"] == "contended_on"
@@ -778,10 +778,18 @@ def test_mindie_cannot_delay_admission_under_session_lock_contention(cold, monke
         clock.now += 0.9
         return begin_prediction(*args, **kwargs)
 
+    def run_host(root, pending, *_):
+        # Keep the S2 worker on the simulated admission clock.
+        with monkeypatch.context() as hook:
+            hook.setattr(time, "time", clock.time)
+            _l1_worker.accept(root, root / pending["path"], pending["path"])
+
     commit(cold["repo"], "candidate")
     with ExitStack() as owner:
         clock.sleep = release_lock
         monkeypatch.setattr(_state, "time", clock)
+        monkeypatch.setattr(_l1_round, "time", clock)
+        monkeypatch.setattr(_l1_worker, "dispatch", run_host)
         monkeypatch.setattr(_static_round, "scan_handoff", hold_lock)
         monkeypatch.setattr(_mindie, "begin", predict)
         result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "Lock contention")
@@ -793,6 +801,29 @@ def test_mindie_cannot_delay_admission_under_session_lock_contention(cold, monke
     assert (root / ".private/mindie" / aid / "s1.json").exists() == enabled
     assert result["completed_rounds"] == 1 and row["assessment"]["verdict"] == "PASS"
     assert replay_screening_attempt_evidence(root, row["path"])["status"] == "verified"
+
+
+@pytest.mark.parametrize("cold", ["cpu_only"], indirect=True)
+def test_completed_mindie_prediction_cannot_bypass_failed_s2(cold, monkeypatch):
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+    from inferrsi.harness.manager import _l1_worker, _s2_host, _state
+
+    def run_host(root, pending, *_):
+        private = root / ".private/mindie" / pending["attempt_id"]
+        assert json.loads((private / "s1.json").read_bytes())["s1"]["status"] == "completed"
+        _l1_worker.accept(root, root / pending["path"], pending["path"])
+
+    commit(cold["repo"], "candidate")
+    monkeypatch.setattr(_l1_worker, "dispatch", run_host)
+    monkeypatch.setattr(_s2_host, "_check_sources", Mock(side_effect=SyntaxError))
+    with patch.object(_state, "_dispatch_downstream_after_precheck") as dispatch:
+        result = call(cold, "round", "--candidate", cold["repo"], "--hypothesis", "S2 rejection")
+        dispatch.assert_not_called()
+    row = result["latest_observation"]
+    assert row["execution"]["status"] == "not_started"
+    checked = replay_screening_attempt_evidence(cold["root"], row["path"])
+    assert checked["status"] == "verified" and checked["verdict"] == "FAIL"
+    assert checked["basis"] == "s2_host"
 
 
 @pytest.mark.parametrize("cold", ["cpu_only"], indirect=True)
@@ -918,7 +949,9 @@ def test_cold_round(cold, fault, verdict):
         if fault == "candidate":
             _check_classification(cold["root"], row)
         assert row["pre_check"]["candidate_pre_check"] == "multistage"
-        assert not (attempt / "l1-accepted.json").exists()
+        work = cold["root"] / f".private/l1-device-{row['attempt_id']}"
+        assert json.loads((work / "result.json").read_bytes())["evidence"]["host"] == "passed"
+        assert not (work / "started.json").exists()
         assert not (attempt / "pre_check_report.json").exists()
     precheck = json.loads((attempt / "precheck-operator.json").read_text())
     probe_failure = fault in ("warmup", "measure", "quality", "quality-guard")

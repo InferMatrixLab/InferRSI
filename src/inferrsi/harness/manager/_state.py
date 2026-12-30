@@ -1645,6 +1645,7 @@ def _advance_pre_check(
     if plan.get(static_round.LEVEL_KEY) == _screening.LEVEL and (
         not modern or pc.get("candidate_pre_check") != _screening.LEVEL
         or config["level"] != _screening.LEVEL or pc.get("s2") != config["s2"]
+        or pc.get("s2_policy") != config.get("s2_policy")
     ):
         raise timing.Refusal("conflicting_screening_plan")
     frozen = l1_round.load(root, plan, pending) if modern else None
@@ -1702,7 +1703,9 @@ def _advance_pre_check(
         if handoff is not None:
             if not owns_scan_lock:
                 static_round.persist_l0_handoff(root, pending, handoff)
-            admitted = static_round.admit_handoff(pending, handoff, now=now)
+            admitted = static_round.admit_handoff(
+                pending, handoff, now=now, retained_files=cand_files,
+            )
             completed_at = admitted.get("completed_at")
         handoff_audit = {}
         if handoff is not None:
@@ -1900,13 +1903,17 @@ def _advance_pre_check(
         return _settle_pre_check_rejection(root, plan, state, pending, assess, pc["feedback"])
     if not pc["allow_downstream"]:
         return _stop_static_round(root, plan, state, pending)
-    if (owns_scan_lock and frozen and pc.get("candidate_pre_check") == _screening.LEVEL
-            and "mindie_screening" in plan.get("evaluation_settings", {})
-            and not plan.get("box_round") and pc.get("s2") != "device"):
+    if owns_scan_lock and frozen and _predict_after_scan(plan, pc):
         return None
     return _dispatch_downstream_after_precheck(
         root, plan, state, pending, assess, outer_deadline
     )
+
+
+def _predict_after_scan(plan, pc):
+    return (pc.get("candidate_pre_check") == _screening.LEVEL
+            and "mindie_screening" in plan.get("evaluation_settings", {})
+            and not plan.get("box_round") and pc.get("s2") != "device")
 
 
 def _wait_for_l1_static_deadline(root, relative, deadline, lock_deadline, assess):
@@ -1995,7 +2002,7 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                         pc["l1_deadline"],
                         min(pc["evaluation_deadline"], pc["search_deadline"]),
                     )
-            if pc["phase"] == "settled":
+            if pc["phase"] in ("settled", "l1_running") and _predict_after_scan(plan, pc):
                 from ..executor.serving import _mindie
 
                 _mindie.predict(root, plan, pending)

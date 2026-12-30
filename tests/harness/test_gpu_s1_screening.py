@@ -525,21 +525,19 @@ def test_real_session_only_screens_multistage_model_changes(tmp_path, capsys, mo
         repo,
         "--hypothesis",
         "Remove clone",
-        expected=2 if mode == "multistage" else 0,
     )
     root = task["root"]
     record = json.loads((root / "state.json").read_bytes())["attempts"][-1]
+    assert record["assessment"]["verdict"] == "PASS"
     if mode != "multistage":
-        assert record["assessment"]["verdict"] == "PASS"
         assert not (root / ".private/gpu_s1").exists()
         return
     aid = record["attempt_id"]
     pred = _read_private(root, aid, "s1")["s1"]
     assert pred["track"] == "graph" and pred["layer_edits"] == {"clone": -1}
-    # The CPU fixture supplies no S2 measurement. An inconclusive round has no feedback.
     assert pred["buckets"] == ["R3_model_graph"]
-    assert record["assessment"]["verdict"] == "INCONCLUSIVE"
-    assert not screening._path(root, record, "feedback").exists()
+    assert record["pre_check"]["verdict"] == "PASS" and record["selected"]
+    assert screening._path(root, record, "feedback").exists()
 
 
 def _configure_gpu_transition(campaign, config, policy):
