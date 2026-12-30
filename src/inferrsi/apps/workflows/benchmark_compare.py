@@ -39,6 +39,7 @@ from inferrsi.harness import manager
 from inferrsi.harness.executor import run_task_protocol
 from inferrsi.harness.executor.serving.packaged_runtime import resolve_round_execution
 from inferrsi.harness.manager import benchmark_grading, session_runtime_identity
+from inferrsi.harness.profiler import search as profiling
 from inferrsi.harness.records.artifact_primitives import digest, file_lock, sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json
 from inferrsi.harness.records.knowledge_capture import verify_capture
@@ -98,6 +99,7 @@ def resolve_config(args):
     config = deepcopy(DEFAULT_CONFIG)
     if getattr(args, "focus", None) == "inferrsi":
         config["rounds"] = 2
+        config["profiling"] = profiling.DEFAULT_MODE
     sources = {key: "default" for key in config}
     path = args.config or (CONFIG_NAME if CONFIG_NAME.is_file() else None)
     if path is not None:
@@ -126,6 +128,10 @@ def resolve_config(args):
             raise ValueError("--evaluation-args requires selected TASK=ARGUMENTS")
         config["task_arguments"][task] = arguments
         sources["task_arguments"] = "cli"
+    if getattr(args, "profiling", None) is not None and "profiling" not in config:
+        raise ValueError("--profiling requires --focus inferrsi")
+    if "profiling" in config and config["profiling"] not in profiling.MODES:
+        raise ValueError("Invalid profiling mode")
     _validate_config(config)
     return config, sources
 
@@ -511,6 +517,7 @@ def prepare(args, *, bundled_seal=None):
             box_zygote=config["box_zygote"], settings=settings,
             local_target=not shlex.split(task_settings[name]["evaluation_prefix"]),
         ))
+        task_settings[name].update(profiling.freeze(config.get("profiling")))
         requirement = _freeze_knowledge_delivery(manifest, name, bundled_seal=bundled_seal)
         if requirement is not None:
             task_settings[name]["knowledge_delivery"] = requirement
@@ -876,6 +883,13 @@ def _plain_handoff(plan, trial, workspace):
         f"and a short description of your change. {wait}"
         "The host independently retests the best valid submission after the last step."
     )
+    if profiling.enabled(config.get("profiling")):
+        prompt += (
+            " The host supplies your own separate diagnostic evidence when available. "
+            "Operator durations can overlap and include setup. They are not scores."
+        )
+        if profiling.allows_request(config["profiling"]):
+            prompt += " You may ask the host for a diagnostic before the next submission."
     return agent, prompt
 
 
@@ -896,7 +910,8 @@ def _start_grading(plan, trial, workspace, job_id):
     )
 
 
-def _grade(root, plan, progress, trial_id, step, description, *, status_only=False):
+def _grade(root, plan, progress, trial_id, step, description, *, status_only=False,
+           profile_only=False):
     trial = _select(plan, trial_id)
     if plan["focus"] != "inferrsi" or trial["condition"] != "plain":
         raise ValueError("Grade requires a running, bound plain trial")
@@ -924,7 +939,9 @@ def _grade(root, plan, progress, trial_id, step, description, *, status_only=Fal
             check_attempt()
         return {"trial": trial_id, "step": step, **result}
 
-    if not description or not description.strip():
+    if profile_only and (type(step) is not int or step < 1):
+        raise ValueError("Specify the next submission number with --step")
+    if not profile_only and (not description or not description.strip()):
         raise ValueError("Grade requires the agent's --description")
     agent = workspace / "agent"
     if agent.is_symlink() or (agent / "candidate.py").is_symlink():
@@ -938,9 +955,14 @@ def _grade(root, plan, progress, trial_id, step, description, *, status_only=Fal
             job_id = reservation.enter_context(benchmark_grading.reserve(job, reference))
         if _runtime_error(root, plan, trial, number) is not None:
             raise ValueError(f"Frozen comparison runtime changed: {trial_id}")
+        settings = _campaign_settings(plan, trial, job_id, number=number)
+        if profile_only:
+            reply = benchmark_grading.profile(campaign, settings=settings, step=step)
+            check_attempt()
+            return {"trial": trial_id, "step": step, **reply}
         state = benchmark_grading.grade(
             campaign, candidate=agent / "candidate.py", description=description,
-            settings=_campaign_settings(plan, trial, job_id, number=number), step=step,
+            settings=settings, step=step,
         )
         check_attempt()
     # Keep the execution and grading ledger on the host.
@@ -949,7 +971,7 @@ def _grade(root, plan, progress, trial_id, step, description, *, status_only=Fal
                 if k not in ("box_mode", "box_execution", "evidence_files")}
 
     return {"trial": trial["id"], "step": step, "state": state["state"],
-            "feedback": feedback(state["rounds"][-1]),
+            "feedback": {**feedback(state["rounds"][-1]), **profiling.feedback(state)},
             "final": feedback(state["final"]) if state["final"] else None}
 
 
@@ -983,7 +1005,7 @@ def _prompt(root, plan, trial, workspace, *, number=1):
         else:
             start.extend(("--analysis-policy", arm_policy["receipt"]["id"]))
     overlap = ""
-    for key in ("box", "async_overlap", "box_zygote"):
+    for key in ("box", "async_overlap", "box_zygote", "profiling"):
         if config.get(key) is not None:
             start.extend(("--" + key.replace("_", "-"), config[key]))
     if plan["task_settings"][trial["task"]].get("round_execution", {}).get("async_overlap"):
@@ -1004,6 +1026,17 @@ def _prompt(root, plan, trial, workspace, *, number=1):
             f"observed measurements with {' '.join(session)} diagnose --session <campaign> "
             "--bottleneck <description> --evidence <UTF-8-measurement-summary>. "
         )
+    if profiling.enabled(config.get("profiling")):
+        diagnosis += (
+            "Inspect the profiling receipt on start and after settlement. The separate "
+            "replay can include setup and overlapping work. Cite its capture_id when used. "
+            "If unavailable use measurements, never infer operator timings. "
+        )
+        if profiling.allows_request(config["profiling"]):
+            diagnosis += (
+                "Request a fresh retained-input replay with session profile --session "
+                "<campaign> --round N after N settled rounds when needed. "
+            )
     retrieval = ""
     requirement = _knowledge_requirement(plan, trial)
     # Dispatch and retry also operate on experiments that froze an older runtime.
@@ -1176,6 +1209,13 @@ def _status(root, plan, state, *, host_views=None):
                 + " --step N --description TEXT. Return only feedback to the same agent. "
                 "The last submission triggers an independent final before terminal record."
             )
+            if profiling.enabled(plan["config"].get("profiling")):
+                action["grading"] += " Relay only this job's profiling receipt from bind and grade."
+                if profiling.allows_request(plan["config"]["profiling"]):
+                    action["grading"] += (
+                        " For a requested replay use --action profile --trial " + active["id"]
+                        + " --step N before submission N."
+                    )
             policy = plan["task_settings"][active["task"]].get("round_execution", {})
             if policy.get("async_overlap"):
                 action["grading"] += (
@@ -1450,8 +1490,9 @@ def _campaign_settings(plan, trial, job_id, *, number=1):
               "evaluation_settings": settings["settings"],
               "evaluation_prefix": shlex.split(settings["evaluation_prefix"]),
               "frozen_files": settings["files"]}
-    if "round_execution" in settings:
-        wanted["round_execution"] = settings["round_execution"]
+    for key in ("round_execution", "search_profiling"):
+        if key in settings:
+            wanted[key] = settings[key]
     if "metrics_policy" in plan:
         wanted["report_metadata"] = {"benchmark_metrics": plan["metrics_policy"]}
     if plan.get("focus") == "inferrsi":
@@ -1469,7 +1510,8 @@ def _campaign_settings(plan, trial, job_id, *, number=1):
 
 def _matches_campaign(plan, trial, campaign_plan, host, *, number=1):
     wanted = _campaign_settings(plan, trial, host["job_id"], number=number)
-    return all(campaign_plan.get(key) == value for key, value in wanted.items())
+    return (campaign_plan.get("search_profiling") == wanted.get("search_profiling")
+            and all(campaign_plan.get(key) == value for key, value in wanted.items()))
 
 
 def _linked_read(snapshot, campaign_id, references):
@@ -1698,6 +1740,11 @@ def _trial_result(root, plan, trial, host, payload, *, number, workspace, host_e
                            "binding": (delivery["final"] or {}).get("binding"),
                            "selected_candidate": control["best"],
                            "delivery_accepted": delivery["acceptance"]["delivery_accepted"]}
+        if not profiling.verified_schedule(campaign_plan, control):
+            result["gaps"].append("Diagnostic receipts differ from the frozen profiling policy")
+            result["metrics_comparable"] = False
+        profiles = {item["binding"]["before_round"]: item
+                    for item in control.get("search_profiles", ())}
         for index, record in enumerate(control["rounds"], 1):
             assessment = record["assessment"]
             execution_policy = campaign_plan.get("round_execution", {})
@@ -1709,6 +1756,7 @@ def _trial_result(root, plan, trial, host, payload, *, number, workspace, host_e
                 result["metrics_comparable"] = False
             result["trace"].append({
                 **({"box_execution": box_outcome} if box_outcome else {}),
+                **({"profiling": profiles[index]} if index in profiles else {}),
                 "round": index, "strategy": record.get("strategy") or record["hypothesis"],
                 "diagnosis_id": record.get("diagnosis_id"),
                 "hypothesis": record["hypothesis"],
@@ -2007,6 +2055,17 @@ def report(root, *, case_trace=False):
     for task in plan["config"]["tasks"]:
         for repeat in range(1, plan["config"]["repeats"] + 1):
             pair = [t for t in trials if t["task"] == task and t["repeat"] == repeat]
+            if len(pair) == 2 and all(t["eligible"] for t in pair):
+                # Adaptive schedules can diverge. Compare actual collector availability
+                # only at shared diagnostic boundaries.
+                for left, right in zip(pair[0]["trace"], pair[1]["trace"]):
+                    a, b = left.get("profiling"), right.get("profiling")
+                    if a and b and (a["available"], a.get("backend")) != (
+                            b["available"], b.get("backend")):
+                        for trial in pair:
+                            trial.update(eligible=False, metrics_comparable=False)
+                            trial["gaps"].append("Paired diagnostic availability differs")
+                        break
             if (all(t["eligible"] for t in pair) and len(pair) == 2
                     and any(pair[0]["observed_settings"].get(key)
                             != pair[1]["observed_settings"].get(key) for key in OBSERVED_FIELDS)):
@@ -2065,10 +2124,12 @@ def compare_command(args, *, bundled_seal=None):
                 raise ValueError(f"--case-trace cannot be combined with --{key.replace('_', '-')}")
     if (args.action != "grade" and (getattr(args, "description", None) is not None
                                     or (getattr(args, "step", None) is not None
-                                        and args.action != "grade-status"))):
-        raise ValueError("--step and --description require --action grade")
+                                        and args.action not in ("grade-status", "profile")))):
+        raise ValueError("Use --description for grade, --step for grade, grade-status or profile")
     if args.action == "prepare":
         return prepare(args, bundled_seal=bundled_seal)
+    if getattr(args, "profiling", None) is not None:
+        raise ValueError("Profiling mode is frozen at prepare")
     if args.output is None:
         raise ValueError("Existing comparison operations require --output")
     root = args.output.resolve()
@@ -2077,6 +2138,8 @@ def compare_command(args, *, bundled_seal=None):
     # Reject a changed runtime before opening a lock. Grading reserves its own
     # job and never writes shared comparison state.
     plan, state = _load(root)
+    if args.action == "profile":
+        return _grade(root, plan, state, args.trial, args.step, None, profile_only=True)
     if args.action == "grade-status":
         return _grade(root, plan, state, args.trial, args.step, None, status_only=True)
     if args.action == "grade":
@@ -2115,7 +2178,17 @@ def compare_command(args, *, bundled_seal=None):
             if trial["condition"] == "plain" and host["state"] == "running":
                 workspace = _workspace(root, trial, _attempt_number(state, trial))
                 _start_grading(plan, trial, workspace, host["job_id"])
-            return host
-        if args.observation is None:
-            raise ValueError("record requires --observation")
-        return manager.record_agent_session(job, observation=args.observation)
+            else:
+                return host
+        else:
+            if args.observation is None:
+                raise ValueError("record requires --observation")
+            return manager.record_agent_session(job, observation=args.observation)
+    # The plain baseline runs under its own native job reservation. Never hold
+    # the global comparison lock across an allocation or a diagnostic.
+    if profiling.enabled(plan["config"].get("profiling")):
+        ledger = _object(workspace / "campaign/state.json")
+        if not ledger["rounds"] and not ledger["pending"]:
+            reply = _grade(root, plan, state, args.trial, 1, None, profile_only=True)
+            host["profiling"] = reply["profiling"]
+    return host

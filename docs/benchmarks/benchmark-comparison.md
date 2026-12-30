@@ -80,6 +80,31 @@ Use separate clean checkouts. Only supply shared setup instructions in
   runtime. Grading requires a running job bound to that ledger.
   The plain agent has no managed diagnosis, retrieval or strategy prompts.
 
+All ten built-in tasks use the [Harness search profiler](../guides/profiler.md#search-diagnostics)
+in this focus. Both arms freeze the same mode and use their own retained
+candidate and history. The default is `--profiling auto`. Select
+`--profiling each` at preparation to replay before every proposal, `first`
+for the baseline, or `off` for no diagnostic replay. The same field is
+available as `profiling` in the comparison JSON for this focus only.
+
+The managed agent receives evidence at session start and settlement. For
+plain, relay only that job's `profiling` field from bind and subsequent
+`feedback` from grade. The grading host can handle a plain agent's request
+for an on-demand replay before submission N with the following command.
+
+```bash
+"${compare[@]}" --action profile --trial "$task-r001-plain" --step "$N"
+```
+
+An async acknowledgement carries no diagnostics. Wait for settlement before
+requesting another replay. A diagnostic uses a cold workload. On Qwen4 TTFT
+the resident service and Zygote must retire first, which can increase startup
+cost on the next round. The host keeps separate evidence under each campaign
+and exposes receipts on the corresponding comparison trace rows. At shared
+capture boundaries, differing collector availability or backends make the
+pair ineligible for aggregate comparison. Individual formal scores remain
+available. Independent Finals run without profiling.
+
 For each plain submission, leave the candidate unchanged until grading returns.
 The host supplies the one-based step and the agent's own description.
 During grading and the independent retest, the host reserves that attempt.

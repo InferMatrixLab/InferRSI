@@ -47,6 +47,11 @@ The session keeps its frozen policy through recovery.
 | [`vllm-omni-minicpmo-duplex-npu`](engineering-benchmarks.md#minicpm-o-45-full-duplex-speech) | Host preparation of edited Python modules | off | off |
 | [`vllm-omni-qwen-image-npu`](engineering-benchmarks.md#qwen-image-21-turbo-http) | Host preparation of edited Python modules | off | off |
 
+All tasks above support [search profiling](../guides/profiler.md#search-diagnostics).
+Only `benchmarks compare --focus inferrsi` opts in by default. Standalone
+benchmark sessions can select `--profiling auto` or `--profiling each` at start.
+Diagnostics run separately from formal timing and never replace Final.
+
 Pass overrides directly to `session start benchmark` or `benchmarks compare`
 when preparing the experiment. Keep task inputs inside `--evaluation-args`.
 

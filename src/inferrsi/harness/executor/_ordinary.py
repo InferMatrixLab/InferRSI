@@ -117,9 +117,7 @@ def _project_execute(root, directory, plan, deadline):
     return record
 
 
-def _project_step(root, output, plan, end, step, source, baseline, *, sequential=False):
-    from inferrsi.harness.executor.trials.external import execute_trial
-
+def project_invocation(root, output, plan, step, source, baseline, *, sequential=False):
     values = {"candidate": str(source), "baseline": str(baseline),
               "protocol": str(root / "frozen/protocol"), "python": plan["python"],
               "session": str(root), "attempt_dir": str(output.parent),
@@ -139,6 +137,15 @@ def _project_step(root, output, plan, end, step, source, baseline, *, sequential
         os.pathsep.join((str(source), inherited)) if inherited else str(source)
     )
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    return command, environment
+
+
+def _project_step(root, output, plan, end, step, source, baseline, *, sequential=False):
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    command, environment = project_invocation(
+        root, output, plan, step, source, baseline, sequential=sequential,
+    )
     return execute_trial((*plan["evaluation_prefix"], *command), source,
                          output / step["id"], end, None, environment=environment,
                          include_cleanup=sequential,

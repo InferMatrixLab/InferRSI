@@ -1,5 +1,64 @@
 # Diagnostic profiling
 
+## Search diagnostics
+
+Command-based projects and packaged tasks share the Harness search policy,
+retained-source replay and receipt format. `benchmarks compare --focus inferrsi`
+selects that policy by default on both arms. New preparations inherit the
+Harness default. Existing sessions keep their frozen settings and runtime
+identity. Other comparison focuses keep their existing behavior.
+
+| `--profiling` | When the next proposal receives a new diagnostic |
+| --- | --- |
+| `auto` | Before the first proposal, on a material advance, after three settled rounds without an advance, or on request |
+| `each` | Before every proposal, even when the same source remains best |
+| `first` | Before the first proposal in a reference epoch |
+| `off` | No search replay |
+
+The first adoption counts as a material advance. Subsequent advances trigger
+when the cumulative gain from the initial score doubles relative to the last
+capture. The stall count resets at an adoption, capture or new reference epoch.
+These decisions use each session's own selection history. They never change
+the quality gates, ranking or round budget. The common implementation lives
+in [Harness](../../src/inferrsi/harness/profiler/search.py).
+
+For standalone sessions, opt in at `session start project` or
+`session start benchmark`. A command-based project requires profiling in
+the approved intake. A preview does no measurement. Paired AB/BA starts
+profile the published baseline. Sequential projects profile after establishing
+the reference. To request evidence for the next proposal in an active
+session with N completed rounds, run the following command.
+
+```bash
+inferrsi session profile --session "$session" --round "$N"
+```
+
+Use zero for the initial source. A repeated request at the same boundary
+returns the existing receipt. Pending evaluations, exhausted round budgets
+and Finals do not admit new diagnostics. The replay runs on a disposable
+copy of the retained best source with the frozen evaluation prefix. It uses
+the project measurement command or the packaged task's own arguments and
+offline verifier. Search wall time includes replay and export. The profiler
+respects the evaluation timeout and reserves the independent Final window.
+Allow enough budget for one full cold workload per requested capture.
+
+Install `msprof` in the Ascend evaluation environment. For CUDA-only visible
+devices, install `nsys`. The shared vendor decoders read Ascend timelines
+and Nsight Systems SQLite exports. Ascend operator-summary CSV is also
+supported. Local `search-profiles/<capture-id>/` directories contain the
+disposable work, private exports and receipt. Feedback identifies the source,
+reference epoch, next round, trigger and availability. It includes up to 16
+device operators ranked by summed duration. The window can include setup,
+warmups, multiple devices and overlapping work. Summed operator time cannot
+be interpreted as a fraction of a single request's TTFT.
+
+A missing collector, unusable export or verified failed replay yields an
+unavailable receipt. Preserve the formal score and use measured evidence
+that exists. If termination cannot be confirmed, the retained launch marker
+blocks further work on that allocation. Verify cleanup before recovery.
+
+## Managed service captures
+
 Service campaigns can freeze a dedicated capture in their evaluation JSON. The
 manager copies the profiler block into both plan.json and campaign.json before
 search. Inline capture runs after the candidate checkpoint. A settled round can

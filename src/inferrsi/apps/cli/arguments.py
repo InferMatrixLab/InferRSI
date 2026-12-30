@@ -201,6 +201,14 @@ def _search_arguments(commands) -> None:
             read.add_argument("--output", type=Path, required=True)
 
 
+def _profiling(parser):
+    from ...harness.profiler.search import MODES
+
+    parser.add_argument("--profiling", choices=MODES,
+                        help="Separate retained-source diagnostics before proposals. "
+                             "Default auto for --focus inferrsi, opt-in for command projects.")
+
+
 def _benchmark_execution(parser):
     parser.add_argument("--box", choices=("auto", "on", "off"),
                         help="Search only. Use task defaults unless overridden. "
@@ -215,6 +223,7 @@ def _benchmark_execution(parser):
 
 def _optimization_start(start, *, project):
     start.set_defaults(session_action="start", project_task=project)
+    _profiling(start)
     if project:
         start.add_argument("--comparison", choices=("reference_then_candidate", "abba"),
                            help="Sequential reference then candidate (default), or paired AB/BA")
@@ -431,7 +440,8 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                                help="Read the verified submission receipt for completed round N")
         if name == "profile":
             stage.add_argument("--round", type=int, required=True,
-                               help="Capture profiling for the last settled attempt of this round")
+                               help="Profile a settled service round or request a retained-source "
+                                    "diagnostic after N settled rounds (0 for the baseline)")
         if name == "diagnose":
             stage.add_argument("--bottleneck", required=True)
             stage.add_argument("--evidence", type=Path, required=True,
@@ -1030,7 +1040,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         ),
     )
     compare.add_argument("--action", choices=("prepare", "status", "dispatch", "bind", "record",
-                                             "grade", "grade-status", "collect", "retry",
+                                             "grade", "grade-status", "profile", "collect", "retry",
                                              "report"),
                          default="prepare",
                          help="Prepare a new experiment; use its --output for later operations")
@@ -1085,6 +1095,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     compare.add_argument("--config", type=Path, help="Non-secret project configuration JSON")
     compare.add_argument("--output", type=Path,
                          help="New comparison directory, or existing to resume")
+    _profiling(compare)
     _benchmark_execution(compare)
     compare.add_argument("--task", action="append", help="Override default task set; repeatable")
     for name in ("rounds", "repeats"):

@@ -14,6 +14,7 @@ from inferrsi.apps.views.dashboard import dashboard_snapshot, render_dashboard
 from inferrsi.harness.manager import read_session_records
 from tests.fixtures.campaign_intake import approved_start, preparation_arguments
 from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.search_profiler import fake_msprof as fake_msprof
 from tests.fixtures.session_process import kill_controller, target_python
 from tests.fixtures.target_review import calibrated_start
 
@@ -1266,6 +1267,29 @@ def test_sequential_project_dashboard_receipts_and_delivery(project, capsys, end
     assert malformed["completion"]["status"] == "incomplete"
     assert malformed["final_attempts"][0]["assessment_provenance"] is None
     assert any(gap["code"] == "ASSESSMENT_UNAVAILABLE" for gap in malformed["gaps"])
+
+
+def test_sequential_search_profiles_established_reference_and_honors_requests(
+        project, capsys, fake_msprof):
+    root = project[-1]
+    guard = root.with_name("guard.json")
+    guard.write_text(json.dumps({"max_rounds_without_refresh": 2}), encoding="utf-8")
+    args = start_arguments(project, comparison=None,
+                           extra=["--reference-guard", str(guard), "--profiling", "auto"])
+    assert main(approved_start(args, overrides={"protocol.profiling": "yes"})) == 0
+    assert "profiling" not in json.loads(capsys.readouterr().out)
+    assert not (root / "search-profiles").exists()
+    assert main(["session", "baseline", "--session", str(root)]) == 0
+    receipt = json.loads(capsys.readouterr().out)["profiling"]
+    assert receipt["available"] and receipt["trigger"] == "baseline"
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    code, first = submit(project, capsys, 9)
+    assert code == 0 and "profiling" not in first
+    assert main(["session", "profile", "--session", str(root), "--round", "1"]) == 0
+    requested = json.loads(capsys.readouterr().out)["profiling"]
+    assert requested["trigger"] == "requested" and requested["binding"]["before_round"] == 2
+    assert requested["binding"]["source_sha256"] == receipt["binding"]["source_sha256"]
 
 
 def test_sequential_dashboard_binds_round_usage_to_export(project, capsys, monkeypatch):

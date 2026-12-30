@@ -10,7 +10,7 @@ from .. import evaluator, executor
 from ..executor import candidates
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json
-from . import _agent_sessions, _state
+from . import _agent_sessions, _search_profile, _state
 from ._runtime import session_runtime_identity
 
 SOURCE = "harness/manager/benchmark_grading.py"
@@ -96,9 +96,18 @@ def bound_job(job: Path, reference: dict):
 
 def _verify_inputs(plan, state, settings):
     if (not settings.get("grading_job") or plan["runtime_identity"] != runtime_identity()
+            or plan.get("search_profiling") != settings.get("search_profiling")
             or any(plan.get(key) != value for key, value in settings.items())
             or state["contexts"] or state.get("diagnoses")):
         raise ValueError("Plain grading inputs differ from the frozen comparison")
+
+
+def profile(root: Path, *, settings: dict, step: int):
+    """Called with the job reservation, never while holding the comparison lock."""
+    with _state._locked(root):
+        plan, state = _state._load(root)
+        _verify_inputs(plan, state, settings)
+        return _search_profile.request(root, plan, state, completed=step - 1)
 
 
 def submission_status(root: Path, *, settings: dict, step: int):

@@ -149,6 +149,8 @@ def run_session(
     """Run one typed session operation with dependencies supplied by the host."""
     from .. import evaluator, executor
     from ..indexer import ranking as indexer_ranking
+    from ..profiler import search as profiling
+    from . import _search_profile
     from . import _state as state
     from ._runtime import session_runtime_digest, session_runtime_identity
 
@@ -157,6 +159,8 @@ def run_session(
     root = request.session.resolve()
     if isinstance(request, (StartProjectSession, StartBenchmarkSession)):
         project = isinstance(request, StartProjectSession)
+        if project and request.evaluation_config is not None and request.profiling is not None:
+            raise ValueError("Use the managed service protocol's own profiler settings")
         if not project:
             for field in ("research_subagents", "candidate_subagents"):
                 if type(getattr(request, field)) is not bool:
@@ -414,6 +418,7 @@ def run_session(
                 "evaluation_prefix": evaluation_prefix, "python": request.python,
                 "runtime_identity": session_runtime_identity(), **candidate, **settings,
                 **static_settings}
+        plan.update(profiling.freeze(request.profiling))
         plan["comparison"] = {"protocol": comparison}
         if not project and request.research_subagents:
             plan["research_subagents"] = True
@@ -437,6 +442,14 @@ def run_session(
         if report_metadata is not None:
             plan["report_metadata"] = report_metadata
         result = initialize(root, plan)
+        if guard is None and profiling.enabled(request.profiling) and result.get("session"):
+            # Intake previews do not publish a session. Only the approved destination
+            # can run a diagnostic, after the plan and baseline have been frozen.
+            published = Path(result["session"])
+            with state._locked(published):
+                frozen, control = state._load(published)
+                _search_profile.request(published, frozen, control, completed=0)
+                result.update(state._ordinary_status(published, frozen, control))
         if project:
             result["target_review"] = plan["target_review"]
         result["instructions"] = (
@@ -479,6 +492,12 @@ def run_session(
 
     plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
     manifest = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
+    if request.action == "profile" and "search_profiling" in plan:
+        with state._locked(root):
+            frozen, control = state._load(root)
+            if frozen["runtime_identity"] != session_runtime_identity():
+                raise ValueError("Use the frozen profiling runtime")
+            return _search_profile.request(root, frozen, control, completed=request.round)
     if plan.get("task_source") != "benchmark" and (
             getattr(request, "mechanism_id", None) is not None
             or getattr(request, "direction_receipt", None) is not None):
