@@ -3230,7 +3230,9 @@ def test_ttft_box_replays_full_sse_window_and_rejects_cross_route_receipts(tmp_p
             assert requests == 7
             endpoint = "http://127.0.0.1:" + command[6]
             started = launcher["_utc_now"]()
-            with subprocess.Popen(command, env={**os.environ, **env}) as proc:
+            # Match NativeRound's launch environment so imports cannot dirty the checkout.
+            environment = {**os.environ, **env, "PYTHONDONTWRITEBYTECODE": "1"}
+            with subprocess.Popen(command, env=environment) as proc:
                 try:
                     limit = time.monotonic() + 10
                     while not launcher["probe_models_endpoint"](

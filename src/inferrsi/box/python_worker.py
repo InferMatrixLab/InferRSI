@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import io
 import sys
 import tempfile
@@ -11,10 +12,10 @@ import tokenize
 from pathlib import Path
 from uuid import uuid4
 
-from inferrsi.box.endpoint import Endpoint
-from inferrsi.box.kernel.swap import ManagedModule, discover_targets
-from inferrsi.box.patch import PatchSpec
-from inferrsi.box.protocol import BoxError, Command, Identity, decode, source_hash
+from .endpoint import Endpoint
+from .kernel.swap import ManagedModule, discover_targets
+from .patch import PatchSpec
+from .protocol import BoxError, Command, Identity, decode, source_hash
 
 _MODULE = "_inferrsi_box_target"
 _IMPORTS = frozenset({
@@ -148,11 +149,12 @@ class Interpreter:
         root = Path(self.temporary.name).resolve()
         path = root / (_MODULE + ".py")
         path.write_bytes(source.encode())
-        sys.path.insert(0, str(root))
-        try:
-            import _inferrsi_box_target as module
-        finally:
-            sys.path.pop(0)
+        spec = importlib.util.spec_from_file_location(_MODULE, path)
+        if spec is None or spec.loader is None:
+            raise RuntimeError("Cannot load the staged Box module")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[_MODULE] = module
+        spec.loader.exec_module(module)
         if Path(module.__file__).resolve() != path:
             raise RuntimeError("Source module origin mismatch")
         try:
