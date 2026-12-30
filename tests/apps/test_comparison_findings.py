@@ -25,6 +25,12 @@ def _snapshot(focus="knowledge", *, duplex=False, missing_tokens=False):
         doc["policy"] = {**doc["policy"], "metrics": ["speedup", "tokens"]}
     for side, trial in enumerate(doc["trials"]):
         speedup = trial["metrics"]["speedup"]
+        trial["observed_settings"] = {
+            "model": "test-model", "effort": "high", "environment_id": "cpu",
+            "environment_fingerprint": "a" * 64, "knowledge_policy_violation": False,
+        }
+        if focus == "inferrsi":
+            trial["observed_settings"]["optimizer"] = arms[side]
         owner = "grading_job" if arms[side] == "plain" else "attempt"
         trial.update(id=f"{task}-r001-{arms[side]}", condition=arms[side], task=task,
                      metrics_comparable=True, benchmark_metrics=summary(speedup=speedup),
@@ -241,8 +247,7 @@ def test_matching_projection_does_not_validate_inconsistent_source(damage):
     elif damage == "attempt_eligibility":
         left["attempts"][0]["eligible"] = False
     elif damage == "settings":
-        left["observed_settings"] = {"model": "a"}
-        right["observed_settings"] = {"model": "b"}
+        left["observed_settings"]["model"] = "different"
     elif damage == "conflicting_summary":
         scores = doc["benchmark_metrics"]["tasks"][0]["metrics"]
         scores["performance_benefit_ratio"].update(eligible_pairs=0, value=None)
@@ -255,3 +260,22 @@ def test_matching_projection_does_not_validate_inconsistent_source(damage):
     pair = _finding(doc)
     assert pair["gaps"] and all(metric["delta"] is None for metric in pair["metrics"])
     assert pair["sides"][0]["final"]["status"] == "completed"
+
+@pytest.mark.parametrize("field", ["model", "effort", "environment_id", "environment_fingerprint"])
+@pytest.mark.parametrize("missing", [None, "", "  ", False])
+def test_identical_missing_observations_are_not_a_match(field, missing):
+    doc = _snapshot("inferrsi", duplex=True)
+    for trial in doc["trials"]:
+        trial["observed_settings"][field] = missing
+    finding = _finding(doc)
+    assert "missing_or_invalid_observed_settings" in finding["gaps"]
+    assert not finding["aligned_rounds"]
+    assert all(m["delta"] is None for m in finding["metrics"])
+    assert finding["sides"][0]["duplex"]["candidate_ms"] == 900
+
+
+def test_absent_host_observations_leave_both_sides_unpaired():
+    doc = _snapshot()
+    for trial in doc["trials"]:
+        del trial["observed_settings"]
+    assert _finding(doc)["metrics"][0]["delta"] is None

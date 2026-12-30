@@ -74,6 +74,7 @@ def test_managed_trace_preserves_the_gate_under_a_generic_rejection(
     tmp_path, capsys, task, monkeypatch,
 ):
     from inferrsi.apps.cli import main
+    from inferrsi.apps.views.case_trace import from_search
     from inferrsi.apps.views.comparison_findings import managed_round_findings
     from tests.apps.test_optimization_session import round_arguments, start_args
     from tests.fixtures.diagnosis import diagnosis_args
@@ -107,5 +108,16 @@ def test_managed_trace_preserves_the_gate_under_a_generic_rejection(
     for key, replacement in (("attempt_id", "other"), ("verdict", "PASS"), ("metrics", [])):
         changed = deepcopy(doc)
         changed["cases"][0]["attempts"][0][key] = replacement
+        with pytest.raises(ValueError, match="Conflicting"):
+            managed_round_findings(json.dumps(changed).encode())
+
+    # Re-render for each mutation. The generic viewer permits a display ID
+    # synthesized from the round and candidate, which is not a real binding.
+    for missing in (None, "", "   "):
+        changed = deepcopy(doc)
+        case = changed["cases"][0]
+        step = case["search_path"]["iterations"][0]
+        step["attempt_id"] = step["decision"]["attempt_id"] = missing
+        case["attempts"] = from_search(case["search_path"])["attempts"]
         with pytest.raises(ValueError, match="Conflicting"):
             managed_round_findings(json.dumps(changed).encode())

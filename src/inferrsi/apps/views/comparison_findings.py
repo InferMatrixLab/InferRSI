@@ -18,6 +18,7 @@ _ARMS = {
     "indexer": ("candidate", "baseline"), "analyzer": ("candidate", "baseline"),
 }
 _DUPLEX = "vllm-omni-minicpmo-duplex-npu"
+_OBSERVED = ("model", "effort", "environment_id", "environment_fingerprint")
 
 
 def _unique(pairs):
@@ -103,6 +104,14 @@ def _side(trial, case, matches, unique_id):
             or (check and check["eligible"] != source["eligible"])
             or current["campaign_ownership"] != ownership):
         gaps.append("current_attempt_unverified")
+    observed = trial.get("observed_settings")
+    if (not isinstance(observed, dict)
+            or any(not isinstance(observed.get(k), str) or not observed[k].strip()
+                   for k in _OBSERVED)
+            or observed.get("knowledge_policy_violation") is not False
+            or (source["focus"] == "inferrsi"
+                and observed.get("optimizer") != source["condition"])):
+        gaps.append("missing_or_invalid_observed_settings")
     if source["metrics_comparable"] is not True:
         gaps.append("metrics_incomparable")
     if source["focus"] == "inferrsi" and source["eligible"] is not True:
@@ -190,10 +199,9 @@ def _finding(key, sides, arms, pairs, report, common, settings):
             or any(pair.get(s["condition"]) != s["trial_id"] for s in sides)):
         gaps.append("pair_binding_unavailable")
     gaps.extend(sorted({gap for s in sides for gap in s["gaps"]}))
-    if len(sides) == 2:
-        if any(settings[0].get(k) != settings[1].get(k)
-               for k in ("model", "effort", "environment_id", "environment_fingerprint")):
-            gaps.append("observed_settings_mismatch")
+    if (len(sides) == 2 and "missing_or_invalid_observed_settings" not in gaps
+            and any(settings[0][k] != settings[1][k] for k in _OBSERVED)):
+        gaps.append("observed_settings_mismatch")
     performance = (report.get("final_performance") or {}).get("tasks", [])
     rows = [(i, row) for i, row in enumerate(performance) if row.get("task") == task]
     perf_index, perf = rows[0] if len(rows) == 1 else (None, {})
@@ -340,7 +348,9 @@ def managed_round_findings(trace_bytes: bytes) -> dict:
                 case["attempts"], path["iterations"], strict=True)):
             decision = step["decision"]
             n = step["round"]
-            if (type(n) is not int or n < 1 or step["attempt_id"] != decision["attempt_id"]
+            key = step.get("attempt_id")
+            if (type(n) is not int or n < 1 or not isinstance(key, str) or not key.strip()
+                    or key != decision.get("attempt_id") or key != attempt["attempt_id"]
                     or attempt["candidate_id"] != decision["candidate_id"]):
                 raise ValueError("Conflicting managed attempt")
             completed = decision["status"] == "completed"
