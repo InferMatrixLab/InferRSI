@@ -38,6 +38,7 @@ def open_generator(source):
             if config.get('raise_at')==request['ordinal']:raise RuntimeError('generation failed')
             if config.get('sleep'):time.sleep(config['sleep'])
             value=dict(config)
+            if value.pop('wrong_attempt',False):request['identity']['attempt']='other'
             if config.get('black_request')==request['ordinal']:value['black']=True
             if config.get('defect_at')==request['ordinal']:value['style']=1
             Path(request['output']).write_text(json.dumps(value))
@@ -319,11 +320,12 @@ def test_new_cli_requires_lifecycle_declaration_before_qualification(tmp_path, m
         prepare(args)
 
 
-def test_shared_generator_wrong_device_stops_before_pixel_or_vbench_acceptance(shared_fixture):
-    write_json(shared_fixture[2] / "config.json",
-               {"quality": 1, "latency": 5, "inference_device": "npu:0"})
+@pytest.mark.parametrize("invalid", [{"inference_device": "npu:0"}, {"wrong_attempt": True}])
+def test_shared_generator_rejects_invalid_receipt_before_screening(shared_fixture, invalid):
+    write_json(shared_fixture[2] / "config.json", {"quality": 1, "latency": 5, **invalid})
     with pytest.raises(ValueError, match="Quality worker did not complete"):
         run_fixture(shared_fixture)
     recorded = events(shared_fixture[2])
     assert [r["event"] for r in recorded] == ["open", "generate", "close"]
+    assert not list(shared_fixture[4].rglob("steps/screen-*"))
     assert not list(shared_fixture[4].rglob("steps/score"))

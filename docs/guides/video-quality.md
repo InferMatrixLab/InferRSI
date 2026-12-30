@@ -258,7 +258,13 @@ Provide an adapter directory with these trusted, task-specific scripts
   only on completion. Runtime dependencies belong in the declared project
   inputs or the qualified task environment.
 
-In gates mode, its result must include the request's `identity` and
+Every generator result must return the request's `identity` unchanged.
+Before scoring and during offline replay, the evaluator compares it with the
+expected protocol, source, phase and attempt for that baseline or candidate.
+Missing or mismatched identities invalidate the evidence even when the device
+and file digests match.
+
+In gates mode, the result must also include
 `output_observation = observe_output(actual_rgb_frames)`, using
 `inferrsi.benchmark.validators.video_rules.observe_output` **before** any encoding
 or cast that could hide NaNs or change dtype. Supply a CPU NumPy array with layout

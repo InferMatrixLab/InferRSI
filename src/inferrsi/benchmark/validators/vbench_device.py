@@ -26,7 +26,10 @@ def from_profile(profile):
     return device
 
 
-def validate_generation(plan, result):
+def validate_generation(plan, result, binding):
+    """Check the generator's execution identity and the protocol's device policy."""
+    if not isinstance(result, dict) or result.get("identity") != binding:
+        raise ValueError("Generated output identity differs from the frozen execution")
     if plan.get("scoring_device_policy") == POLICY:
         if canonical(result.get("inference_device")) != plan["device"]:
             raise ValueError("Generated output inference_device differs from the frozen device")

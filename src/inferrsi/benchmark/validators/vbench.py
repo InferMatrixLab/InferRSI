@@ -332,7 +332,7 @@ def inspect_run(plan, directory, identity):
         result_path = "steps/generate-" + request["id"] + "/result.json"
         if result_path not in expected_files:
             raise ValueError("Missing retained generation result")
-        validate_generation(plan, read_object(directory / result_path))
+        validate_generation(plan, read_object(directory / result_path), identity)
         media = request["media"]
         if (media not in expected_files
                 or "generate-" + request["id"] + ".json" not in expected_files):

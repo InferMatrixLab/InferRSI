@@ -11,7 +11,8 @@ OUTPUT_THRESHOLDS = ("min_psnr_db", "min_ssim", "min_sharpness_ratio", "max_styl
 MIGRATION = (
     "For the previous full or sequential CLI, use --quality-mode full "
     "--generation-mode per_request, declare generation.device and validation_budget "
-    "in the profile, and return inference_device from generate.py."
+    "in the profile, and return inference_device and the unchanged request identity "
+    "from generate.py."
 )
 
 

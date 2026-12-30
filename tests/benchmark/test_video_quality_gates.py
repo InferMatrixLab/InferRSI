@@ -31,6 +31,7 @@ def gates_fixture(quality_fixture, monkeypatch, request):  # noqa: F811
         "for n in ('candidate','request','result'): p.add_argument('--'+n,required=True)\n"
         "a=p.parse_args(); r=json.loads(Path(a.request).read_text())\n"
         "c=json.loads((Path(a.candidate)/'config.json').read_text())\n"
+        "if c.pop('wrong_attempt',False): r['identity']['attempt']='other'\n"
         "if not c.get('no_media'): Path(r['output']).write_text(json.dumps(c))\n"
         "o={'version':'video-output-gates-v1','shape':c.get('shape',[8,8,8,3]),"
         "'dtype':c.get('dtype','uint8'),'nonfinite_count':c.get('nonfinite',0)}\n"
@@ -269,8 +270,18 @@ def test_fallback_with_uncovered_dimensions_has_a_valid_subset_total(gates_fixtu
                                       folder, result["candidate_identity"])
 
 
+def test_wrong_attempt_stops_before_pixel_screening(gates_fixture):
+    write_json(gates_fixture[2] / "config.json",
+               {"quality": 1, "latency": 5, "wrong_attempt": True})
+    with pytest.raises(ValueError, match="identity"):
+        run_fixture(gates_fixture)
+    steps = gates_fixture[4] / "candidate-quality/steps"
+    assert not list(steps.glob("screen-*"))
+    assert not (steps / "score").exists()
+
+
 @pytest.mark.parametrize("change", [
-    "media", "observation", "missing_hash", "route", "manifest",
+    "media", "observation", "identity", "missing_hash", "route", "manifest",
     "steps/generate-000000/result.json", "steps/screen-000000/result.json",
     "steps/screen-000000/execution.json",
 ])
@@ -293,7 +304,10 @@ def test_malformed_retained_gates_cannot_accept(gates_fixture, change):
         next(root.rglob("*.mp4")).write_text("corrupt")
     else:
         value = vbench.read(root / observation)
-        value["output_observation"]["nonfinite_count"] = 1
+        if change == "identity":
+            value["identity"]["attempt"] = "other"
+        else:
+            value["output_observation"]["nonfinite_count"] = 1
         write_json(root / observation, value)
         manifest["evidence"][observation] = sha256(root / observation)
     write_json(root / "completed.json", manifest)

@@ -67,9 +67,7 @@ def inspect(plan, directory, binding, ids):
         }:
             raise ValueError("Shared generation request differs from frozen target")
         output_result = _object(directory / "steps" / name / "result.json")
-        vbench_device.validate_generation(plan, output_result)
-        if output_result.get("identity") != binding:
-            raise ValueError("Shared generation output identity differs")
+        vbench_device.validate_generation(plan, output_result, binding)
         if (directory / request["media"]).is_file():
             required.add(request["media"])
     files = result.get("files", {})
@@ -204,9 +202,7 @@ def run(session_path, source, factory, *, launch):
                 raise ValueError("Frozen generation request changed")
             payload = _object(path)
             result = generate(payload)
-            if not isinstance(result, dict) or result.get("identity") != binding:
-                raise ValueError("Generator must return its frozen output identity")
-            vbench_device.validate_generation(plan, result)
+            vbench_device.validate_generation(plan, result, binding)
             relative = "steps/" + name + "/result.json"
             (directory / relative).parent.mkdir(parents=True, exist_ok=True)
             write_json(directory / relative, result)

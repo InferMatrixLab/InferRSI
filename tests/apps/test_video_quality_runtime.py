@@ -89,7 +89,7 @@ def test_legacy_prepare_cli_requires_explicit_migration(runtime_fixture, capsys,
         assert all(token in message for token in expected), message
 
     rejected(command, "--quality-mode full", "--generation-mode per_request",
-             "generation.device", "validation_budget", "inference_device")
+             "generation.device", "validation_budget", "inference_device", "identity")
     if risk:
         rejected([*command, "--quality-mode", "gates"], "do not use --risk-pct")
     migrated = [*command, "--quality-mode", "full", "--generation-mode", "per_request"]

@@ -65,7 +65,7 @@ def observe_block(plan, directory, binding, scope, index):
             raise ValueError("Missing, duplicated or changed sequential generation input")
         _receipt(directory, stage)
         result = vbench.read_object(directory / "steps" / stage / "result.json")
-        vbench_device.validate_generation(plan, result)
+        vbench_device.validate_generation(plan, result, binding)
         outputs[output] = request["id"]
         by_prompt.setdefault(request["prompt"], []).append(output)
     metadata = [{**e, "video_list": by_prompt[e["prompt_en"]]} for e in plan["metadata"]

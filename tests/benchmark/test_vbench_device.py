@@ -38,11 +38,24 @@ def plan(value):
 
 
 def test_generator_device_receipt_is_required_and_matches_frozen_device():
-    device.validate_generation(plan("npu"), {"inference_device": "npu:0"})
+    binding = {"phase": "final", "attempt": "r1"}
+    device.validate_generation(plan("npu"), {"identity": binding, "inference_device": "npu:0"},
+                               binding)
     for result in ({}, {"inference_device": "cpu"}, {"inference_device": "npu:1"}):
-        with pytest.raises(ValueError):
-            device.validate_generation(plan("npu"), result)
-    device.validate_generation({"device": "cpu"}, {})
+        with pytest.raises(ValueError, match="device"):
+            device.validate_generation(plan("npu"), {"identity": binding, **result}, binding)
+    device.validate_generation({"device": "cpu"}, {"identity": binding}, binding)
+
+
+def test_generator_must_return_the_exact_execution_identity_even_without_device_policy():
+    binding = {"protocol_sha256": "p", "source_sha256": "s", "phase": "final", "attempt": "r1"}
+    for field in binding:
+        result = {"identity": {**binding, field: "other"}, "inference_device": "cpu"}
+        with pytest.raises(ValueError, match="identity"):
+            device.validate_generation(plan("cpu"), result, binding)
+    for result in (None, {}, {"identity": None}, {"identity": {"attempt": "r1"}}):
+        with pytest.raises(ValueError, match="identity"):
+            device.validate_generation({"device": "cpu"}, result, binding)
 
 
 def fake_torch(monkeypatch, *, available=True, count=2, actual=None):

@@ -72,11 +72,11 @@ def _generated(plan, directory, binding, ids):
             _receipt(directory, stage)
         payload = vbench.read_object(directory / (stage + ".json"))
         result = vbench.read_object(directory / "steps" / stage / "result.json")
-        vbench_device.validate_generation(plan, result)
+        vbench_device.validate_generation(plan, result, binding)
         if (payload != {**request, "identity": binding, "generation": plan["generation"],
                         "output": payload.get("output")}
                 or not isinstance(payload["output"], str)
-                or not payload["output"] or result.get("identity") != binding):
+                or not payload["output"]):
             raise ValueError("Missing or changed frozen generation request")
 
 

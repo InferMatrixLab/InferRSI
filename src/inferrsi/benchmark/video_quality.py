@@ -84,8 +84,8 @@ def generate_request(plan, protocol, source, directory, binding, request, *, lau
               protocol=protocol, launch=launch, deadline=deadline,
               environment={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
 
-    vbench_device.validate_generation(
-        plan, vbench.read_object(directory / "steps" / stage / "result.json"))
+    result = vbench.read_object(directory / "steps" / stage / "result.json")
+    vbench_device.validate_generation(plan, result, binding)
 
 
 def execute(plan, protocol, source, directory, binding, *, launch, deadline, python=None,
@@ -145,8 +145,8 @@ def execute(plan, protocol, source, directory, binding, *, launch, deadline, pyt
                   environment=(vbench_context.worker_environment(plan, score_scratch)
                                if stage == "score" else environment))
         if stage.startswith("generate-"):
-            vbench_device.validate_generation(
-                plan, vbench.read_object(directory / "steps" / stage / "result.json"))
+            result = vbench.read_object(directory / "steps" / stage / "result.json")
+            vbench_device.validate_generation(plan, result, binding)
     write_json(directory / "observations.json",
                vbench.canonical_observations(plan, directory, binding))
     evidence = vbench.files_identity(directory)
