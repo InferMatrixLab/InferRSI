@@ -1,0 +1,252 @@
+"""Real Box transactions around the nine isolated, device-independent preparation paths."""
+
+import json
+import os
+import runpy
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from inferrsi.benchmark.registry import builtin_tasks, task_resources
+from inferrsi.harness.executor._task_protocol import assess_packaged_task, prepare_task_protocol
+from inferrsi.harness.executor.serving import packaged_python as box
+from inferrsi.harness.executor.serving._packaged_python_worker import Interpreter
+from inferrsi.harness.records.artifact_primitives import sha256
+from tests.benchmark.test_http_iteration import (
+    OMNI,
+    SYNTHESIS,
+    TTS,
+    _omni_inputs,
+    _patch,
+    _tts_inputs,
+    _write,
+)
+
+WORKERS = {"moe-forward-npu", "qwen21-denoise-npu"}
+TASKS = [n for n in builtin_tasks() if n != "qwen4-35b-ttft-npu"]
+SOURCE = "def compute():\n    return 10\n"
+EDIT = SOURCE.replace("10", "8")
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="Private resident Unix socket")
+
+
+def _read(path):
+    return json.loads(path.read_bytes())
+
+
+def _shared(source):
+    shared = Path(str(task_resources(OMNI))).parents[1] / "box_sources.py"
+    shutil.copyfile(shared, source / "box_sources.py")
+
+
+def _policy(adapter):
+    return {"round_execution": {"box": "on", "async_overlap": False, "adapter": adapter},
+            "evaluation_timeout_seconds": 60}
+
+
+def _cpu_case(root, name):
+    frozen = root / "frozen"
+    shutil.copytree(Path(str(task_resources(name))), frozen)
+    settings = {}
+    if name in WORKERS:
+        _write(frozen / "baseline.py", SOURCE)
+        candidate = EDIT
+    else:
+        _shared(frozen)
+        project = root / "reference"
+        if name == "vllm-gr-onerec-npu":
+            module = "vllm_gr/platforms/npu/model.py"
+            _write(project / "vllm_gr/__init__.py", "")
+            _write(project / module, SOURCE)
+            tree = runpy.run_path(str(frozen / "optimization.py"))["_tree"]
+            identity = runpy.run_path(str(frozen / "baseline.py"))["_digest"]
+            settings = {"args": {"baseline": str(project)},
+                        "source": identity(tree(project / "vllm_gr"))}
+        else:
+            pd = name == "qwen4-35b-pd-decode-npu"
+            module = ("vllm_ascend/" if pd else "vllm_omni/") + "model.py"
+            _write(project / module, SOURCE)
+            subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+            subprocess.run(["git", "add", module], cwd=project, check=True)
+            tree = subprocess.check_output(["git", "write-tree"], cwd=project).decode().strip()
+            settings = {"repo": str(project)}
+            if pd:
+                settings["baseline_vllm_ascend_commit"] = tree
+            else:
+                metadata = frozen / "task.json"
+                _write(metadata, {**_read(metadata), "revision": tree})
+        candidate = _patch(module, SOURCE, EDIT)
+    files = {p.name: sha256(p) for p in frozen.iterdir() if p.is_file()}
+    adapter = "python_worker" if name in WORKERS else "python_sources"
+    return {**_policy(adapter), "evaluation_settings": settings, "frozen_files": files}, candidate
+
+
+def _launch(root, plan, candidate, number):
+    attempt = root / f"attempt-{number}"
+    path = attempt / "candidate.py"
+    _write(path, candidate)
+    pending = {"candidate_sha256": sha256(path), "attempt_id": str(number)}
+    box.run_entry(root / "frozen/benchmark.py", ["--candidate", str(path)], attempt / "execution",
+                  None, plan, pending)
+    return _read(attempt / "box-execution.json")
+
+
+@pytest.mark.parametrize("name", [n for n in TASKS if n not in (TTS, OMNI)])
+def test_box_materializes_real_code_for_original_evaluator(tmp_path, name, monkeypatch):
+    plan, candidate = _cpu_case(tmp_path, name)
+    launched = []
+
+    def measure(entry, args, execute_trial):
+        prepared = Path(args[1])
+        assert prepared.parent.name == "box-prepared"
+        assert prepared.read_text() == candidate
+        launched.append(entry)
+
+    monkeypatch.setattr(box, "_measure", measure)
+    try:
+        receipt = _launch(tmp_path, plan, candidate, 1)
+        assert receipt["mode"] == "hot_patch"
+        assert receipt["scope"] == "host_source_preparation"
+        assert receipt["device_hot_update"] is False
+        assert receipt["cleanup_verified"] is True
+        target = receipt["modules"][0]["bindings"]["compute"]
+        assert target["active_code"] != target["baseline_code"]
+        assert launched == [tmp_path / "frozen/benchmark.py"]
+    finally:
+        assert box.retire(tmp_path)
+
+
+@pytest.mark.parametrize("name", [TTS, OMNI])
+def test_box_preserves_actual_http_evaluation_and_assessment(tmp_path, monkeypatch, name):
+    if name == TTS:
+        monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0")
+        source, args = _tts_inputs(tmp_path)
+        edit = SYNTHESIS.replace("sleep(0.01)", "sleep(0)")
+        patch = _patch("inference.py", SYNTHESIS, edit)
+    else:
+        source, args = _omni_inputs(tmp_path)
+        engine = tmp_path / "snapshot/vllm_omni"
+        _write(engine / "__init__.py", SOURCE)
+        _write(engine / "entrypoints/cli/main.py", "import vllm_omni\nprint(vllm_omni.compute())\n")
+        patch = _patch("vllm_omni/__init__.py", SOURCE, EDIT)
+    _shared(source)
+    plan = {**_policy("python_sources"), **prepare_task_protocol(source, tmp_path / "frozen", args)}
+    directory = tmp_path / "attempt-1"
+    path = directory / "candidate.py"
+    _write(path, patch)
+    arguments = ["iterate", str(path), str(directory / "measurement"),
+                 json.dumps(plan["evaluation_settings"])]
+    try:
+        with pytest.raises(SystemExit) as completed:
+            box.run_entry(tmp_path / "frozen/benchmark.py", arguments, directory / "execution",
+                          None, plan, {"candidate_sha256": sha256(path)})
+        assert completed.value.code == 0
+        receipt = _read(directory / "box-execution.json")
+        assert receipt["mode"] == "hot_patch" and receipt["attempt_id"] == "1"
+        result = assess_packaged_task(
+            tmp_path, directory, plan, {"status": "completed", "returncode": 0},
+        )
+        assert result["changed"] and result["quality_passed"]
+    finally:
+        assert box.retire(tmp_path)
+
+
+def test_reuse_reload_refusal_and_cold_cleanup(tmp_path, monkeypatch):
+    plan, _ = _cpu_case(tmp_path, "moe-forward-npu")
+    attempts = []
+    monkeypatch.setattr(box, "_measure", lambda _e, args, _t: attempts.append(Path(args[1])))
+    try:
+        first = _launch(tmp_path, plan, EDIT, 1)
+        second = _launch(tmp_path, plan, EDIT.replace("8", "7"), 2)
+        assert first["worker_pid"] == second["worker_pid"]
+        assert first["instance_id"] == second["instance_id"]
+        assert not first["worker_reused"] and second["worker_reused"]
+        assert second["modules"][0]["generation"] > first["modules"][0]["generation"]
+        bindings = [item["modules"][0]["bindings"]["compute"] for item in (first, second)]
+        assert bindings[0]["baseline_code"] == bindings[1]["baseline_code"]
+        assert bindings[0]["active_code"] != bindings[1]["active_code"]
+        assert bindings[0]["binding_id"] == bindings[1]["binding_id"]
+        warm = _launch(tmp_path, plan, EDIT.replace("compute()", "compute(x=1)"), 3)
+        assert warm["mode"] == "warm_restart" and warm["worker_reused"]
+        assert warm["reason"] == "requires_module_reload"
+        cold = _launch(tmp_path, plan, "raise RuntimeError()\n" + EDIT, 4)
+        assert cold["mode"] == "cold" and cold["reason"] == "unsupported_module_initialization"
+        assert attempts[-1].parent == tmp_path / "attempt-4"
+        assert len(attempts) == 4
+        with box._lease(tmp_path):
+            with pytest.raises(BlockingIOError):
+                _launch(tmp_path, plan, EDIT, 5)
+            assert not box.retire(tmp_path)
+        with pytest.raises(RuntimeError, match="Foreign"):
+            _launch(tmp_path, {**plan, "evaluation_settings": {"new": True}}, EDIT, 6)
+        assert len(attempts) == 4
+    finally:
+        assert box.retire(tmp_path)
+    assert not box._alive(first["worker_pid"])
+    assert not (tmp_path / ".python-box/owner.json").exists()
+
+
+def test_unknown_source_reset_aborts_without_relaunch(tmp_path, monkeypatch):
+    plan, candidate = _cpu_case(tmp_path, "moe-forward-npu")
+    original = box._call
+
+    def corrupt(owner, action, **kwargs):
+        response = original(owner, action, **kwargs)
+        if action == "prepare":
+            response["result"]["reset_verified"] = False
+        return response
+
+    monkeypatch.setattr(box, "_call", corrupt)
+    monkeypatch.setattr(box, "_measure", lambda *_: pytest.fail("unexpected cold attempt"))
+    try:
+        with pytest.raises(RuntimeError, match="reset unverified"):
+            _launch(tmp_path, plan, candidate, 1)
+        assert not _read(tmp_path / "attempt-1/box-execution.json")["cleanup_verified"]
+    finally:
+        assert box.retire(tmp_path)
+
+
+@pytest.mark.parametrize(("name", "before", "after", "function"), [
+    ("moe-forward-npu", "if x.shape[0] == 0:", "if not x.shape[0]:", "_mlp"),
+    ("qwen21-denoise-npu", "value = x.float()", "value = x.float().contiguous()", "_rms"),
+])
+def test_real_packaged_torch_module(name, before, after, function):
+    pytest.importorskip("torch")
+    original = task_resources(name).joinpath("baseline.py").read_bytes().decode()
+    edited = original.replace(before, after)
+    worker = Interpreter("cpu")
+    try:
+        result = worker.prepare(original, edited)
+        assert result["mode"] == "hot_patch"
+        assert result["effective"] == edited
+        assert function in result["bindings"]
+        assert result["reset_verified"]
+    finally:
+        worker.close()
+
+
+def test_missing_transport_only_auto_can_use_cold(tmp_path, monkeypatch):
+    plan, candidate = _cpu_case(tmp_path, "moe-forward-npu")
+    measured = []
+    monkeypatch.setattr(box, "_measure", lambda *_: measured.append(True))
+    monkeypatch.delattr(box.socket, "AF_UNIX")
+    with pytest.raises(RuntimeError, match="Unix socket"):
+        _launch(tmp_path, plan, candidate, 1)
+    assert not measured
+    plan["round_execution"]["box"] = "auto"
+    result = _launch(tmp_path, plan, candidate, 2)
+    assert result["mode"] == "cold" and result["reason"] == "unsupported_source_worker_platform"
+    assert measured == [True]
+
+
+def test_rejected_source_never_executes_top_level_statements(tmp_path):
+    marker = tmp_path / "candidate-ran"
+    worker = Interpreter("cpu")
+    try:
+        for prefix in (f"open({str(marker)!r}, 'w').close()\n", "# coding: utf-7\n"):
+            result = worker.prepare(SOURCE, prefix + EDIT)
+            assert result["mode"] == "cold" and result["reset_verified"]
+            assert not marker.exists()
+    finally:
+        worker.close()
