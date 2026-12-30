@@ -17,7 +17,7 @@
     "cache_negotiation",
     "quality_gate"
   ],
-  "summary": "edge-dit.cpp plans device memory in three steps: fit components against min(--max-vram, live free VRAM) in DiT, text-encoder, VAE order, give the leftover budget to graph segmentation for whatever was offloaded, and under --auto-fit also lower quantization until the DiT fits. The double-buffered weight prefetch is compiled in but off by default and has three levels, of which only the third overlaps compute. The cache engine disables an unsupported method with a warning instead of silently degrading. Upstream reports that the auto-fit tier of Qwen-Image-Edit fits 24 GB but drops edit adherence (dir-CLIP 0.031 and 0.019 against 0.133-0.144 for the other rows), so a memory fit is not a quality result.",
+  "summary": "edge-dit.cpp plans device memory in three steps: fit components against min(--max-vram, live free VRAM) in DiT, text-encoder, VAE order, give the leftover budget to graph segmentation for whatever was offloaded, and under --auto-fit also lower quantization until the DiT fits. The double-buffered weight prefetch is compiled in but off by default and has three levels, of which only the third overlaps compute. The cache engine disables an unsupported method with a warning instead of silently degrading. Upstream reports that the auto-fit tier of Qwen-Image-Edit fits 24 GB but drops edit adherence: dir-CLIP 0.031 against 0.133 for q4_K resident and 0.144 for q8_0 with auto-allocate, and 0.019 on Qwen-Image-Edit-Lightning against 0.144 for bf16 full offload and 0.063 for q4_K resident, so a memory fit is not a quality result.",
   "status": "imported",
   "verification": {
     "locally_verified": false,
