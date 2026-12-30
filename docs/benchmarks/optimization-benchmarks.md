@@ -87,12 +87,14 @@ can require cold execution. Device processes, external services and all
 quality checks still follow the original task protocol. A receipt with
 `scope=host_source_preparation` and `device_hot_update=false` establishes
 only host preparation. Inspect the attempt's `box-execution.json` for the
-actual mode, reason, candidate identity and cleanup. When the worker handles
-modules it writes `box-source-witness.json` before returning the final reply.
-Keep that file with the attempt. The evaluator checks the worker identity,
-module records and response digests before measuring and again at replay.
-A cold path that bypasses the worker needs no worker witness. Record service
-startup cost separately from request latency.
+actual mode, reason, candidate identity and cleanup. Keep
+`box-source-witness.json` for every such attempt, including cold execution.
+The worker writes this file before its final reply, even if it rejects the
+source. If the launcher skips acquisition, it records `worker_acquired=false`
+and the reason in that file before measurement. The evaluator checks the
+decision, attempt identity and any worker, module and response digests before
+measuring and again at replay. A missing witness invalidates either path.
+Record service startup cost separately from request latency.
 
 The baseline and independent Final stay cold. Each Final retests the selected
 candidate outside the search budget after retiring any resident worker.

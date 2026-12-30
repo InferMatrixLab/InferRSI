@@ -358,13 +358,74 @@ def test_source_worker_seals_all_modules_before_the_trial(tmp_path, monkeypatch)
         box.verify_preparation(tmp_path, directory, receipt, plan)
 
 
+def test_rejected_worker_cannot_disappear_from_cold_assessment(tmp_path, monkeypatch):
+    plan, _ = _cpu_case(tmp_path, "moe-forward-npu")
+    candidate = (SOURCE + "\ndef helper(x): return x\n").replace("\n", "\r\n")
+    monkeypatch.setattr(box, "_measure", lambda *_: None)
+    try:
+        receipt = _launch(tmp_path, plan, candidate, 1)
+    finally:
+        assert box.retire(tmp_path)
+    directory = tmp_path / "attempt-1"
+    assert receipt["mode"] == "cold" and receipt["reason"] == "source_newline_translation"
+    assert receipt["worker_pid"] and receipt["modules"][0]["reset_verified"]
+    assert not (directory / "box-prepared").exists()
+    witness = directory / "box-source-witness.json"
+    assert box.verify_preparation(tmp_path, directory, receipt, plan) == {
+        witness.name: sha256(witness),
+    }
+    for key in ("worker_pid", "instance_id", "worker_reused", "binding", "modules"):
+        del receipt[key]
+    witness.unlink()
+    monkeypatch.setattr("inferrsi.harness.executor.serving.packaged_runtime.run_task_protocol",
+                        lambda *a, **kw: pytest.fail("unexpected assessment"))
+    for reason in ("source_newline_translation", "unchanged_baseline"):
+        _write(directory / "box-execution.json", {**receipt, "reason": reason})
+        with pytest.raises(ValueError, match="worker witness"):
+            assess_packaged_task(tmp_path, directory, plan, {"returncode": 0})
+
+
 def test_unchanged_submission_does_not_claim_a_worker(tmp_path, monkeypatch):
     plan, _ = _cpu_case(tmp_path, "moe-forward-npu")
-    monkeypatch.setattr(box, "_measure", lambda *_: None)
+    directory = tmp_path / "attempt-1"
+    witness = directory / "box-source-witness.json"
+    measured = []
+    monkeypatch.setattr(box, "_acquire", lambda *_: pytest.fail("unexpected worker"))
+    monkeypatch.setattr(box, "_measure", lambda *_: measured.append(sha256(witness)))
     receipt = _launch(tmp_path, plan, SOURCE, 1)
     assert receipt["mode"] == "cold" and receipt["reason"] == "unchanged_baseline"
-    assert box.verify_preparation(tmp_path, tmp_path / "attempt-1", receipt, plan) == {}
-    assert not (tmp_path / "attempt-1/box-source-witness.json").exists()
+    assert measured == [sha256(witness)] and _read(witness)["worker_acquired"] is False
+    assert box.verify_preparation(tmp_path, directory, receipt, plan) == {
+        witness.name: sha256(witness),
+    }
+    for fields in ({"reason": "source_newline_translation"}, {"worker_reused": False},
+                   {"attempt_id": "other"}, {"candidate_sha256": "a" * 64}):
+        with pytest.raises(ValueError, match="worker witness"):
+            box.verify_preparation(tmp_path, directory, {**receipt, **fields}, plan)
+    witness.unlink()
+    with pytest.raises(ValueError, match="worker witness"):
+        box.verify_preparation(tmp_path, directory, receipt, plan)
+
+
+def test_worker_and_bypass_witnesses_are_not_interchangeable(tmp_path, monkeypatch):
+    plan, _ = _cpu_case(tmp_path, "moe-forward-npu")
+    monkeypatch.setattr(box, "_measure", lambda *_: None)
+    try:
+        first = _launch(tmp_path, plan, "raise RuntimeError()\n" + EDIT, 1)
+        second = _launch(tmp_path, plan, SOURCE, 2)
+    finally:
+        assert box.retire(tmp_path)
+    assert first["mode"] == second["mode"] == "cold"
+    a, b = (tmp_path / f"attempt-{n}" for n in (1, 2))
+    left, right = (d / "box-source-witness.json" for d in (a, b))
+    assert _read(left)["worker_acquired"] is True
+    assert _read(right)["worker_acquired"] is False
+    saved = left.read_bytes()
+    left.write_bytes(right.read_bytes())
+    right.write_bytes(saved)
+    for directory, receipt in ((a, first), (b, second)):
+        with pytest.raises(ValueError, match="worker witness"):
+            box.verify_preparation(tmp_path, directory, receipt, plan)
 
 
 def test_unknown_source_reset_aborts_without_relaunch(tmp_path, monkeypatch):
@@ -418,6 +479,7 @@ def test_missing_transport_only_auto_can_use_cold(tmp_path, monkeypatch):
     result = _launch(tmp_path, plan, candidate, 2)
     assert result["mode"] == "cold" and result["reason"] == "unsupported_source_worker_platform"
     assert measured == [True]
+    assert box.verify_preparation(tmp_path, tmp_path / "attempt-2", result, plan)
 
 
 def test_rejected_source_never_executes_top_level_statements(tmp_path):

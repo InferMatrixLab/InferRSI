@@ -31,6 +31,7 @@ from .box_resident import _MAX_RPC_BYTES, _pid_is_alive, _reap_child_nonblocking
 
 _OWNER = "owner.json"
 _WITNESS = "box-source-witness.json"
+_WORKER_FIELDS = {"worker_pid", "instance_id", "binding", "modules", "worker_reused"}
 _BOOT = (
     "import sys; sys.path.insert(0, sys.argv[1]); "
     "from inferrsi.harness.executor.serving.packaged_python import _serve; _serve()"
@@ -49,32 +50,58 @@ def _module_receipt(module, reply):
 def _context(root, directory, receipt):
     return {
         "session": root.name, "attempt": directory.relative_to(root).as_posix(),
-        **{k: receipt[k] for k in ("attempt_id", "candidate_sha256", "policy", "worker_reused")},
+        **{k: receipt[k] for k in ("attempt_id", "candidate_sha256", "policy")},
+        "worker_reused": receipt.get("worker_reused"),
     }
 
 
 def _witness(context, modules, pid, instance, binding):
     return {
-        "schema_version": 1, "context_sha256": digest(context), "worker_pid": pid,
+        "schema_version": 1, "worker_acquired": True,
+        "context_sha256": digest(context), "worker_pid": pid,
         "instance_id": instance, "binding": binding, "modules_sha256": digest(modules),
         "responses_sha256": digest([m["response_sha256"] for m in modules]),
     }
 
 
+def _bypass_witness(root, directory, receipt):
+    return {
+        "schema_version": 1, "worker_acquired": False, "reason": receipt["reason"],
+        "context_sha256": digest(_context(root, directory, receipt)),
+    }
+
+
+def _bypass(root, directory, receipt, reason):
+    # Only an explicit pre-acquisition decision can produce a worker-free cold path.
+    receipt["reason"] = reason
+    durable_write_json(directory / _WITNESS, _bypass_witness(root, directory, receipt),
+                       exclusive=True)
+
+
 def _verify_worker(root, directory, receipt):
     path = directory.relative_to(root) / _WITNESS
-    raw, status = bounded_record_bytes(root, path.as_posix(), 4096)
-    modules = receipt.get("modules")
-    if not modules:
-        if (receipt["mode"] == "cold" and status == "file_absent"
-                and "worker_pid" not in receipt and not (directory / "box-prepared").exists()):
-            return {}  # The task took an independent path before acquiring a worker.
-        raise ValueError("Missing source worker witness or module records")
-    last = next((m for m in reversed(modules) if m["mode"] != "hot_patch"), modules[-1])
-    expected = _witness(_context(root, directory, receipt), modules, receipt["worker_pid"],
-                        receipt["instance_id"], receipt["binding"])
-    if (not raw or json.loads(raw) != expected or last["mode"] != receipt["mode"]
-            or last.get("reason") != receipt.get("reason")):
+    raw, _ = bounded_record_bytes(root, path.as_posix(), 4096)
+    if not raw:
+        raise ValueError("Missing source worker witness")
+    record = json.loads(raw)
+    if not isinstance(record, dict) or type(record.get("worker_acquired")) is not bool:
+        raise ValueError("Invalid source worker witness")
+    if not record["worker_acquired"]:
+        staged = directory / "box-prepared"
+        if (receipt["mode"] != "cold" or _WORKER_FIELDS.intersection(receipt)
+                or not receipt.get("reason") or staged.exists() or staged.is_symlink()):
+            raise ValueError("Unexpected source worker witness for a bypass")
+        expected = _bypass_witness(root, directory, receipt)
+    else:
+        modules = receipt.get("modules")
+        if not modules or not _WORKER_FIELDS.issubset(receipt):
+            raise ValueError("Missing source worker witness or module records")
+        last = next((m for m in reversed(modules) if m["mode"] != "hot_patch"), modules[-1])
+        if last["mode"] != receipt["mode"] or last.get("reason") != receipt.get("reason"):
+            raise ValueError("Source preparation differs from the worker witness")
+        expected = _witness(_context(root, directory, receipt), modules, receipt["worker_pid"],
+                            receipt["instance_id"], receipt["binding"])
+    if record != expected:
         raise ValueError("Source preparation differs from the worker witness")
     return {_WITNESS: hashlib.sha256(raw).hexdigest()}
 
@@ -300,13 +327,13 @@ def _prepare(root, control, candidate, plan, evidence):
         modules = _modules(root / "frozen", candidate, plan)
     except (ValueError, OSError, subprocess.SubprocessError, SyntaxError, RecursionError):
         # Only the original task has authority to classify a bad submission.
-        evidence["reason"] = "source_preparation_unavailable"
+        _bypass(root, candidate.parent, evidence, "source_preparation_unavailable")
         return None
     if not modules:
-        evidence["reason"] = "unchanged_baseline"
+        _bypass(root, candidate.parent, evidence, "unchanged_baseline")
         return None
     if any(len(m[k].encode()) > MAX_SOURCE_BYTES for m in modules for k in ("before", "after")):
-        evidence["reason"] = "restart_required_source_size"
+        _bypass(root, candidate.parent, evidence, "restart_required_source_size")
         return None
     binding = digest({
         "session": str(root.resolve()), "python": sys.executable,
@@ -429,7 +456,8 @@ def run_entry(entry: Path, arguments: list[str], launch_directory: Path, execute
                 "scope": "host_source_preparation", "device_hot_update": False,
                 "cleanup_verified": False}
     if os.name != "posix" or not hasattr(socket, "AF_UNIX"):
-        evidence["reason"] = "unsupported_source_worker_platform"
+        _bypass(root, directory, evidence, "unsupported_source_worker_platform")
+        _verify_worker(root, directory, evidence)
         evidence["cleanup_verified"] = True
         evidence["finished_at"] = time.time()
         durable_write_json(receipt, evidence, exclusive=True)
