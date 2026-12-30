@@ -96,15 +96,6 @@ def benchmark_jobs(group, environment, presets):
 def pipeline_for(environment):
     config = yaml.safe_load((PIPELINE_DIR / "test-nightly.yml").read_text(encoding="utf-8"))
     steps = config["steps"]
-    if environment.get("QWEN3_OMNI_CI") == "1":
-        # Temporary isolated validation. Skip unrelated groups before expanding benchmarks.
-        experiment = "qwen3-omni-agent-a2"
-        omni, = (group for group in steps
-                 if any(job.get("key") == experiment for job in group.get("steps", [])))
-        jobs = {job["key"]: job for job in omni["steps"]}
-        build = jobs[experiment]["depends_on"]
-        omni["steps"] = [jobs[build], jobs[experiment], jobs[experiment + "-publish"]]
-        steps = [omni]
     presets_path = PIPELINE_DIR / "common" / "ci_mirror_hardwares.yml"
     presets = yaml.safe_load(presets_path.read_text(encoding="utf-8"))
     expand(steps, presets)

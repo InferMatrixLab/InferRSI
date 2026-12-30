@@ -203,11 +203,6 @@ manifest and patch and publishes a draft independently of Qwen-Image.
 
 ### Qwen3-Omni 30B A3B on four Ascend 910B2 devices
 
-During manual validation, set both `NIGHTLY=1` and `QWEN3_OMNI_CI=1` on a new
-Buildkite build. With the temporary switch enabled, the uploader selects only
-the shared image build, the Qwen3-Omni experiment and its conditional publication
-step. It skips other models and the RSI Test group, regardless of `BENCHMARK_TASKS`.
-Leave `QWEN3_OMNI_CI` unset for the regular Nightly run.
 The `qwen3-omni-agent-a2` job shares the Omni image build and runs
 the upstream `test_qwen3_omni_datasets_npu_async_prefix` Seed-TTS C32 case.
 The upstream hardware label is A3. Measure the baseline and candidates on

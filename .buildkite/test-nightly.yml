@@ -42,7 +42,6 @@ steps:
       - <<: *omni_agent
         label: "Qwen3-Omni 30B A3B · Seed-TTS C32 · Ascend 910B2 × 4"
         key: &qwen3_omni_step qwen3-omni-agent-a2
-        if: build.env("QWEN3_OMNI_CI") == "1"
         mirror_hardwares: 910B2_4
         env:
           INFERRSI_TEST_AGENT_TASK: &qwen3_omni_task tests/e2e/task/qwen3-omni-agent.json
@@ -102,10 +101,6 @@ steps:
       - <<: *omni_publish
         label: "Qwen3-Omni 30B A3B · Seed-TTS C32 · Publish PR"
         key: qwen3-omni-agent-a2-publish
-        if: >-
-          build.env("QWEN3_OMNI_CI") == "1" &&
-          build.env("INFERRSI_E2E_PR_FORK") != null &&
-          build.env("INFERRSI_E2E_PR_FORK") != ""
         depends_on: *qwen3_omni_step
         env:
           INFERRSI_TEST_AGENT_TASK: *qwen3_omni_task
