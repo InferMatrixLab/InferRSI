@@ -1103,6 +1103,46 @@ class ContinuousLaneAPITests(unittest.TestCase):
             budget = json.loads((camp / "budget.json").read_text())
             self.assertEqual(budget["attempt_count"], 0)
 
+    def test_recovered_charged_unbound_claim_reports_spent_attempt(self) -> None:
+        """A durable attempt stays charged when an unbound claim is refused."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(lanes=[{"id": "L_a", "globs": ["*"]}]),
+                seed,
+                camp,
+            )
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            ticket_id = claimed["ticket"]["ticket_id"]
+            ticket_path = camp / "tickets" / f"{ticket_id}.json"
+            ticket = json.loads(ticket_path.read_text())
+            ticket["base_digest"] = None
+            ticket["status"] = "measuring"
+            ticket["measure_budget_started"] = True
+            write_json(ticket_path, ticket)
+            budget_path = camp / "budget.json"
+            budget = json.loads(budget_path.read_text())
+            budget["attempts"][ticket_id] = {"charged_at": time.time()}
+            budget["attempt_count"] = 1
+            write_json(budget_path, budget)
+
+            for action in (
+                lambda: mark_measure_budget_started(camp, ticket_id),
+                lambda: serve_continuous_lane_ticket(camp, ticket_id),
+            ):
+                refused = action()
+                self.assertFalse(refused["ok"], refused)
+                self.assertEqual(refused.get("reason"), "claim baseline not bound")
+                self.assertTrue(refused.get("attempt_charged"), refused)
+            budget = json.loads(budget_path.read_text())
+            self.assertEqual(budget["attempt_count"], 1)
+            self.assertEqual(list(budget.get("attempts", {})), [ticket_id])
+            status = continuous_lane_ticket_status(camp, ticket_id)["ticket"]
+            self.assertEqual(status["status"], "measuring")
+            self.assertIsNone(status.get("base_digest"))
+
     def test_legacy_narrowed_paths_stay_literal_before_charge(self) -> None:
         """A pre-allowlist narrowed snapshot must not be re-read as fnmatch."""
         with tempfile.TemporaryDirectory() as tmp:

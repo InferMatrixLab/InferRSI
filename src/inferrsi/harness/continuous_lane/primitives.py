@@ -687,14 +687,14 @@ def _claim_baseline_unbound(ticket: dict) -> bool:
     return not ticket.get("base_digest")
 
 
-def _unbound_claim_refusal(ticket: dict) -> dict | None:
+def _unbound_claim_refusal(ticket: dict, *, attempt_charged: bool) -> dict | None:
     """Refuse ownership changes until this ticket's own baseline is bound."""
     if not _claim_baseline_unbound(ticket):
         return None
     return _refusal(
         reason="claim baseline not bound",
         ticket=ticket,
-        attempt_charged=False,
+        attempt_charged=attempt_charged,
     )
 
 
@@ -1201,7 +1201,10 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
                 ticket=ticket,
                 attempt_charged=attempt_charged,
             )
-        unbound = _unbound_claim_refusal(ticket)
+        unbound = _unbound_claim_refusal(
+            ticket,
+            attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, ticket),
+        )
         if unbound is not None:
             return unbound
         charged = bool(ticket.get("measure_budget_started") or attempt_charged)
@@ -1296,7 +1299,7 @@ def narrow_continuous_lane_ticket_globs(
                 ticket=ticket,
                 attempt_charged=charged,
             )
-        unbound = _unbound_claim_refusal(ticket)
+        unbound = _unbound_claim_refusal(ticket, attempt_charged=charged)
         if unbound is not None:
             return unbound
         work = Path(ticket["work_tree"])
@@ -1338,7 +1341,10 @@ def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
                 ticket=ticket,
                 attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, ticket),
             )
-        unbound = _unbound_claim_refusal(ticket)
+        unbound = _unbound_claim_refusal(
+            ticket,
+            attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, ticket),
+        )
         if unbound is not None:
             return unbound
         budget = _load_budget(campaign_dir)
