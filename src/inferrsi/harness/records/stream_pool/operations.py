@@ -35,6 +35,19 @@ def check_operation_files(directory: Path) -> None:
             raise ValueError("Unsafe submission control entry")
 
 
+def read_operation(pool: Path, chains: list | None = None) -> dict | None:
+    """Read the last atomic publication without acquiring a writer lock."""
+    path = safe_path(pool, "control/operation.json")
+    if not path.exists():
+        return None
+    record = read(path)
+    if chains is None:
+        chains = root_chains(pool, ())
+    if content(record.get("roots")) != content(chains):
+        raise ValueError("Changed submission identity")
+    return record
+
+
 @contextmanager
 def operation(pool: Path, excluded: tuple[Path, ...]):
     """Serialize the complete native operation, including the quiescent readback.
@@ -73,7 +86,4 @@ def operation(pool: Path, excluded: tuple[Path, ...]):
     with file_lock(lock):
         locked = lock.lstat()
         check()
-        record = read(path) if path.exists() else None
-        if record is not None and content(record["roots"]) != content(chains):
-            raise ValueError("Changed submission identity")
-        yield chains, record, check, save
+        yield chains, read_operation(base, chains), check, save

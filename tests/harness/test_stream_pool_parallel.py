@@ -1,6 +1,7 @@
 """CPU service processes with synthetic measurements and S2 probe results."""
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,7 @@ import pytest
 from inferrsi.harness import manager
 from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
 from inferrsi.harness.manager import _state
-from inferrsi.harness.manager.stream_pool import comparison
+from inferrsi.harness.manager.stream_pool import comparison, parallel
 from inferrsi.harness.manager.stream_pool import search as paired
 from inferrsi.harness.manager.stream_pool.parallel import run_search
 from inferrsi.harness.manager.stream_pool.search import PairedSearch
@@ -105,8 +106,12 @@ def test_parallel_lost_admission_and_final_recover_original_attempts(pair):
     with pytest.raises(TimeoutError, match="Lost final"):
         run_search(search, [batch], devices=DEVICES, lease=lease, calibration=calibration(sessions))
     reopened = PairedSearch(pool, sessions, run=lose)
+
+    def remaining():
+        yield pytest.fail("A closed search must not request another batch")
+
     with lease.acquire("cpu-a"):
-        closed = run_search(reopened, [batch], devices=DEVICES, lease=lease)
+        closed = run_search(reopened, remaining(), devices=DEVICES, lease=lease)
     assert calls == ["round", "final"]
     assert closed["final"]["status"] == "settled"
     assert closed["final"]["source_attempt_id"] == closed["operations"]["A-1"]["attempt_id"]
@@ -210,6 +215,252 @@ def driver(pair):
 
 def journal(search):
     return json.loads((search.pool / "control/operation.json").read_text())
+
+
+def snapshot(*roots):
+    return {p: p.read_bytes() for root in roots for p in root.rglob("*") if p.is_file()}
+
+
+def reject_before_recovery(search, batches, options, monkeypatch):
+    roots = (search.pool, *search.sessions.values(), options["lease"].directory)
+    before = snapshot(*roots)
+    with monkeypatch.context() as patch:
+        patch.setattr(parallel, "recover_service_control", lambda *a, **kw: pytest.fail("recovery"))
+        patch.setattr(search, "run", lambda request: pytest.fail(request.action))
+        with pytest.raises(ValueError, match="conflicting_operation"):
+            run_search(search, batches, end_search=True, **options)
+    assert snapshot(*roots) == before
+
+
+@pytest.mark.parametrize("case", ["later", "same", "first_yield"])
+def test_wrong_slot_replay_precedes_recovery_and_dispatch(driver, monkeypatch, case):
+    search, options = driver
+    original = dict(request_for(search, "B", 1, 75), strategy="fusion")
+    opened = run_search(search, [{"B": original}], end_search=False,
+                        calibration=calibration(search.sessions), **options)
+    assert opened["comparison"]["status"] == "comparable"
+    fresh = request_for(search, "A", 2, 70)
+    batches = [{"A": fresh}, {"A": original}] if case == "later" else [{"B": fresh, "A": original}]
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+    reject_before_recovery(reopened, iter(batches) if case == "first_yield" else batches,
+                           options, monkeypatch)
+    closed = run_search(reopened, [{"B": original}], **options)
+    assert closed["operations"] == opened["operations"]
+    assert closed["final"]["source_attempt_id"] == opened["operations"]["B-1"]["attempt_id"]
+
+
+def test_repeated_id_cannot_change_explicit_slot_before_dispatch(driver, monkeypatch):
+    search, options = driver
+    original = request_for(search, "A", 1, 75)
+    options["calibration"] = calibration(search.sessions)
+    with pytest.raises(ValueError, match="conflicting_operation"):
+        run_search(search, [{"A": original, "B": original}], **options)
+    assert not (search.pool / "control/operation.json").exists()
+    run_search(search, end_search=False, **options)
+    reject_before_recovery(search, [{"A": original}, {"B": original}], options, monkeypatch)
+
+
+def test_lazy_batch_checks_all_replays_before_its_first_submission(driver):
+    search, options = driver
+    original = request_for(search, "B", 1, 75)
+
+    def batches():
+        yield {"B": original}
+        assert journal(search)["settled_operations"] == ["B-1"]
+        yield {"B": request_for(search, "B", 2, 70), "A": original}
+
+    with pytest.raises(ValueError, match="conflicting_operation"):
+        run_search(search, batches(), calibration=calibration(search.sessions), **options)
+    assert list(journal(search)["operations"]) == ["B-1"]
+    assert journal(search)["final"] is None
+
+
+@pytest.mark.parametrize("change_devices", [False, True])
+def test_fallback_replay_follows_recorded_slot(driver, change_devices):
+    search, options = driver
+    original = request_for(search, "A", 1, 75)
+    if change_devices:
+        opened = run_search(search, [{"B": original}], end_search=False,
+                            calibration=calibration(search.sessions), **options)
+        assert opened["comparison"]["status"] == "comparable"
+        options["devices"] = {**DEVICES, "A": "other"}
+    else:
+        with options["lease"].acquire("cpu-a"):
+            opened = run_search(search, [{"A": original}], end_search=False, **options)
+        assert opened["comparison"]["status"] == "INCONCLUSIVE"
+    assert opened["operations"]["A-1"]["slot_id"] == "B"
+    closed = run_search(search, [{"B": original}, {"A": original}], **options)
+    assert closed["comparison"]["status"] == "INCONCLUSIVE"
+    assert closed["operations"] == opened["operations"]
+    assert closed["final"]["source_attempt_id"] == opened["operations"]["A-1"]["attempt_id"]
+
+
+def test_conflicting_replay_cannot_recover_a_pending_round(driver, monkeypatch):
+    search, options = driver
+    original = dict(request_for(search, "A", 1, 75), strategy="fusion")
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(LeaseError, match="unconfirmed"):
+        patch.setattr(search, "_bind", interrupt)
+        run_search(search, candidates=[original],
+                   calibration=calibration(search.sessions), **options)
+    pending = native(manager.SessionStatus(session=search.sessions["A"]))["pending"]
+    assert "attempt_id" not in journal(search)["operations"]["A-1"]
+    roots = (search.pool, *search.sessions.values(), options["lease"].directory)
+    before = snapshot(*roots)
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+    changed = dict(original, strategy="different")
+    reject_before_recovery(reopened, [{"B": original}], options, monkeypatch)
+    reject_before_recovery(reopened, iter([{"B": original}]), options, monkeypatch)
+    with monkeypatch.context() as patch:
+        patch.setattr(parallel, "recover_service_control", lambda *a, **kw: pytest.fail("recovery"))
+        patch.setattr(reopened, "run", lambda request: pytest.fail(request.action))
+        with pytest.raises(ValueError, match="conflicting_operation"):
+            reopened.submit("A", **changed)
+        with pytest.raises(ValueError, match="conflicting_operation"):
+            run_search(reopened, candidates=[changed], **options)
+        with pytest.raises(ValueError, match="conflicting_operation"):
+            run_search(reopened, [{"A": changed}], **options)
+    assert snapshot(*roots) == before
+    closed = run_search(reopened, candidates=[original], **options)
+    assert closed["final"]["source_attempt_id"] == pending["attempt_id"]
+
+
+def test_legacy_operation_checks_only_recorded_fields(driver, monkeypatch):
+    search, options = driver
+    original = dict(request_for(search, "A", 1, 75), strategy="fusion")
+    run_search(search, candidates=[original], end_search=False,
+               calibration=calibration(search.sessions), **options)
+    with search._operation() as (record, save):
+        job = record["operations"]["A-1"]
+        del job["round_options"]
+        save(record)
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+    reject_before_recovery(reopened, [{"B": original}], options, monkeypatch)
+    with pytest.raises(ValueError, match="conflicting_operation"):
+        run_search(reopened, candidates=[dict(original, hypothesis="different")], **options)
+    assert run_search(reopened, candidates=[original], end_search=False, **options) == record
+    assert journal(search) == record
+
+
+def test_conflicting_lease_cannot_recover_a_pending_round(driver, monkeypatch):
+    search, options = driver
+    lease = options["lease"]
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(LeaseError, match="unconfirmed"):
+        patch.setattr(search, "_bind", interrupt)
+        run_search(search, [{"A": request_for(search, "A", 1, 75)}],
+                   calibration=calibration(search.sessions), **options)
+    pending = native(manager.SessionStatus(session=search.sessions["A"]))["pending"]
+    record = journal(search)
+    owner = {"search_id": record["search_id"], "session_id": record["slots"]["A"]}
+    assert lease.protected_by("cpu-a", owner)
+    other = DeviceLease(search.pool.parent / "other")
+    # Even a matching owner in a different directory must never be recovered.
+    with other.acquire("cpu-a") as held:
+        held.protect(owner)
+
+    roots = (search.pool, *search.sessions.values(), lease.directory, other.directory)
+    before = snapshot(*roots)
+    reopened = PairedSearch(search.pool, search.sessions, run=native)
+    with monkeypatch.context() as patch:
+        patch.setattr(parallel, "recover_service_control", lambda *a, **kw: pytest.fail("recovery"))
+        patch.setattr(reopened, "run", lambda request: pytest.fail(request.action))
+        with pytest.raises(ValueError, match="bound lease directory"):
+            run_search(reopened, devices=DEVICES, lease=other)
+    assert snapshot(*roots) == before
+    closed = run_search(reopened, **options)
+    assert closed["final"]["source_attempt_id"] == pending["attempt_id"]
+    assert other.protected_by("cpu-a", owner)
+    with lease.acquire("cpu-a"), lease.acquire("cpu-b"):
+        pass
+
+
+@pytest.mark.parametrize("replace_in_place", [False, True])
+def test_unused_slot_cannot_recover_foreign_control(driver, monkeypatch, replace_in_place):
+    from inferrsi.harness.manager import _service_stages
+
+    search, options = driver
+    lease = options["lease"]
+    other = shutil.copytree(search.sessions["B"], search.pool.parent / "other")
+    opened = run_search(search, candidates=[request_for(search, "A", 1, 75)],
+                        end_search=False, **options)
+    assert list(opened["operations"]) == ["A-1"]
+    original = search.sessions["B"]
+    if replace_in_place:
+        original = original.rename(search.pool.parent / "original")
+        other = other.rename(search.sessions["B"])
+
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch, pytest.raises(KeyboardInterrupt):
+        patch.setattr(_service_stages, "execute_attempt", interrupt)
+        manager.measure_service_control(other, ("cpu-b",), lease)
+    assert (other / "calibration/pending.json").is_file()
+    assert (lease.directory / "cpu-b.quarantined").is_file()
+    roots = (search.pool, search.sessions["A"], original, other, lease.directory)
+    before = snapshot(*roots)
+    recovered = []
+
+    def recover(root, lease):
+        recovered.append(root)
+        manager.recover_service_control(root, lease)
+
+    monkeypatch.setattr(parallel, "recover_service_control", recover)
+    reopened = PairedSearch(search.pool, {**search.sessions, "B": other}, run=native)
+    with pytest.raises(ValueError, match="wrong_session"):
+        run_search(reopened, end_search=False, **options)
+    assert not recovered
+    assert snapshot(*roots) == before
+
+
+def test_missing_unused_slot_still_allows_fallback(driver):
+    search, options = driver
+    run_search(search, end_search=False, **options)
+    search.sessions["B"].rename(search.pool.parent / "offline")
+    closed = run_search(search, candidates=[request_for(search, "A", 1, 75)], **options)
+    assert closed["final"]["slot_id"] == "A"
+
+
+def test_finish_closes_the_last_candidate_batch_in_one_settlement(driver, monkeypatch):
+    search, options = driver
+    settle = search.settle
+    calls = []
+
+    def observe(*, end_search):
+        calls.append(end_search)
+        return settle(end_search=end_search)
+
+    monkeypatch.setattr(search, "settle", observe)
+    closed = run_search(search, candidates=[request_for(search, "A", 1, 75)],
+                        calibration=calibration(search.sessions), **options)
+    assert calls == [True]
+    assert closed["final"]["verdict"] == "PASS"
+
+
+@pytest.mark.parametrize("pair", ["retry"], indirect=True)
+def test_new_round_uses_other_slot_while_retry_stays_bound(driver):
+    search, options = driver
+    first = request_for(search, "A", 1, 72)
+    opened = run_search(search, candidates=[first, request_for(search, "B", 2, 80)],
+                        calibration=calibration(search.sessions), end_search=False, **options)
+    failed = opened["operations"]["A-1"]
+    assert failed["verdict"] == "INCONCLUSIVE"
+    current = run_search(search, candidates=[request_for(search, "B", 3, 70)],
+                         end_search=False, **options)
+    assert current["operations"]["B-3"]["slot_id"] == "B"
+    retry = dict(first, operation_id="retry", retry_of=failed["attempt_id"],
+                 repair_reason="Recovered missing metric")
+    closed = run_search(search, candidates=[retry], **options)
+    job = closed["operations"]["retry"]
+    assert job["slot_id"] == "A" and job["round_number"] == 1 and job["verdict"] == "PASS"
+    assert closed["final"]["source_attempt_id"] == current["operations"]["B-3"]["attempt_id"]
 
 
 @pytest.mark.parametrize("failure", ["busy", "interrupted"])
@@ -372,11 +623,13 @@ def test_pending_recovery_uses_original_devices(driver, monkeypatch):
 
 def test_parallel_reopens_existing_search_without_top_level_devices(driver):
     search, options = driver
-    search.start(devices=DEVICES, calibration=calibration(search.sessions))
+    legacy = search.start(devices=DEVICES, calibration=calibration(search.sessions))
+    assert "lease_dir" not in legacy
     with search._operation() as (record, save):
         record.pop("devices", None)
         save(record)
     closed = run_search(search, [{"A": request_for(search, "A", 1, 74)}], **options)
+    assert journal(search)["lease_dir"] == str(options["lease"].directory.resolve())
     assert closed["final"]["verdict"] == "PASS"
 
 
