@@ -109,3 +109,41 @@ def test_omni_cache_tracks_main_without_using_stale_commits(tmp_path):
     (cache / "main.pack").write_bytes(b"broken")
     fetch("recovered", second)
     assert git(tmp_path / "advanced", "fsck", "--connectivity-only", "--no-dangling") == ""
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Buildkite CPU jobs use Bash")
+@pytest.mark.parametrize("mirror", [True, False], ids=["second-mirror", "origin-fallback"])
+def test_turbo_snapshot_is_reusable_offline(tmp_path, mirror):
+    script = ROOT / "tests/e2e/fetch-omni-main.sh"
+    url = "https://github.com/Bounty-hunter/vllm-omni"
+    repo = tmp_path / "repo"
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    subprocess.run(["git", "init", "-q", repo], check=True)
+    entry = "tests/e2e/accuracy/qwen_image_21/run_accuracy.py"
+    (repo / entry).parent.mkdir(parents=True)
+    (repo / entry).write_text("# fixture")
+    subprocess.run(["git", "add", "tests"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                    "commit", "-qm", "suite"], cwd=repo, check=True)
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+
+    # Route only the selected transport to a local repository. Never contact a real proxy.
+    route = "https://gh-proxy.org/" + url if mirror else url
+    env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_COUNT": "1",
+           "GIT_CONFIG_KEY_0": f"url.{repo.as_uri()}.insteadOf", "GIT_CONFIG_VALUE_0": route}
+    for name in ("cold", "offline"):
+        checkout = tmp_path / name
+        subprocess.run(["git", "init", "-q", checkout], check=True)
+        subprocess.run(["git", "remote", "add", "origin", url], cwd=checkout, check=True)
+        result = subprocess.run(["sh", script, checkout, sha, cache], env=env, check=True,
+                                text=True, capture_output=True)
+        if name == "cold":
+            assert "Fetching Omni snapshot" in result.stdout
+            assert ("falling back to origin" in result.stderr) == (not mirror)
+            repo.rename(tmp_path / "unavailable")
+        else:
+            assert "Using cached Omni objects" in result.stdout
+            assert "Fetching Omni snapshot" not in result.stdout
+        content = subprocess.check_output(["git", "show", f"{sha}:{entry}"], cwd=checkout)
+        assert content == b"# fixture"
