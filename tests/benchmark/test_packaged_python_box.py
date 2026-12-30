@@ -234,6 +234,37 @@ def test_reuse_reload_refusal_and_cold_cleanup(tmp_path, monkeypatch):
     assert not (tmp_path / ".python-box/owner.json").exists()
 
 
+@pytest.mark.parametrize("name", [None, *sorted(WORKERS)])
+@pytest.mark.parametrize(("newline", "mode"), [("\n", "warm_restart"), ("\r\n", "cold")])
+def test_worker_reload_preserves_sealed_newlines(tmp_path, monkeypatch, name, newline, mode):
+    plan, _ = _cpu_case(tmp_path, name or "moe-forward-npu")
+    plan["round_execution"]["box"] = "auto"
+    baseline = tmp_path / "frozen/baseline.py"
+    if name:
+        pytest.importorskip("torch")
+        shutil.copyfile(task_resources(name).joinpath("baseline.py"), baseline)
+        plan["frozen_files"]["baseline.py"] = sha256(baseline)
+    candidate = (baseline.read_text() + "\ndef helper(x): return x\n").replace("\n", newline)
+    measured = []
+
+    def measure(entry, args, execute_trial):
+        measured.append(Path(args[1]).read_bytes())
+
+    monkeypatch.setattr(box, "_measure", measure)
+    try:
+        receipt = _launch(tmp_path, plan, candidate, 1)
+        assert measured == [candidate.encode()]
+        assert receipt["mode"] == mode
+        if mode == "cold":
+            assert receipt["reason"] == "source_newline_translation"
+        assert receipt["cleanup_verified"] is True
+        assert receipt["modules"][0]["reset_verified"] is True
+        assert receipt["candidate_sha256"] == sha256(tmp_path / "attempt-1/candidate.py")
+        box.verify_preparation(tmp_path, tmp_path / "attempt-1", receipt, plan)
+    finally:
+        assert box.retire(tmp_path)
+
+
 def test_unknown_source_reset_aborts_without_relaunch(tmp_path, monkeypatch):
     plan, candidate = _cpu_case(tmp_path, "moe-forward-npu")
     original = box._call

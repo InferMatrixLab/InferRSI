@@ -151,6 +151,10 @@ class Interpreter:
         _targets(source)
         if _MODULE in sys.modules:
             raise RuntimeError("Source worker module name is already in use")
+        # ManagedModule reads files with tokenize.open, which translates CR and
+        # CRLF to LF. Keep the sealed bytes for independent evaluation instead.
+        if "\r" in source:
+            raise RestartRequired("source_newline_translation")
         self.temporary = tempfile.TemporaryDirectory(prefix="box-source-")
         try:
             self._bind(source)
@@ -248,7 +252,9 @@ class Interpreter:
             return {"mode": "warm_restart", "reason": reason, "effective": effective,
                     "activation_id": self.endpoint.identity.activation_id,
                     "reset_verified": self.state.staged is None}
-        except (RestartRequired, ImportError, NameError, SyntaxError):
+        except (RestartRequired, ImportError, NameError, SyntaxError) as exc:
+            if isinstance(exc, RestartRequired):
+                reason = str(exc)
             return {"mode": "cold", "reason": reason, "reset_verified": True}
         finally:
             self.close()
