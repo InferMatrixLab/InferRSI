@@ -100,7 +100,6 @@ def _assess(objective, goal, calibration, *, defer=False, baseline=None, advisor
         try:
             headroom = float(estimate)
         except OverflowError:
-            # A valid estimate can exceed the float range without affecting admission.
             headroom = str(estimate)
         if not relative:
             threshold = Fraction(str(target))
