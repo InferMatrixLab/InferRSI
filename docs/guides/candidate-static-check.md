@@ -157,14 +157,32 @@ compiles changed Python files without running them and runs any registered
 standalone C++17 syntax check. A confirmed compilation error rejects the
 candidate before measurement.
 
-The harness determines device coverage from the frozen deployment, probe
-manifest and S0 route. The built-in adapter supports unquantized Qwen2 on
-one device. If an affected workload has no adapter, or the model, quantization
-or parallel configuration is unsupported, the private S2 plan records the
-workload and reason in `device_skips`. The worker requests a device only for
-the remaining supported workloads. A skip leaves scoring and selection
-unchanged. S4 and the task's own quality requirements decide final accuracy.
-Existing sessions retain their frozen rules.
+At session creation the harness freezes `s2-capability-v1` and the device
+requirements for R1 (`L1_A`) and R3 (`L1_B`) in `candidate_static_check.s2_policy`.
+It uses the task's model, quantization, parallel topology and registered
+probe manifest. The built-in adapter covers unquantized Qwen2 on one device.
+Each round matches the S0 route to this policy. A candidate cannot request a
+skip. Hot switches, warm starts and cold starts use the same policy.
+
+The private settlement's `device_checks` lists each unperformed workload.
+For example, a frozen quantization gap produces the following record.
+
+```json
+{"rule_version":"s2-capability-v1","check":"L1_A","status":"not_performed","reason":"unsupported_quantization"}
+```
+
+- `not_applicable` means that the change did not require this device check.
+- `no_adapter`, `unsupported_model`, `unsupported_quantization` and
+  `unsupported_topology` identify gaps confirmed at session creation.
+  They do not block scoring or selection. Other matching checks remain required.
+- `applicability_unknown` and `missing_required_evidence` leave the check
+  unresolved and prevent selection. Losing an adapter or damaging its inputs
+  at runtime cannot create a skip.
+
+An unperformed check carries no passing result. S4 and task quality checks
+verify end-to-end accuracy and cannot replace a required device check.
+Session settlement, pool projection and offline replay use the same retained
+policy and evidence. Plans without this policy keep their original rules.
 
 | Verified impact | Checks on the same attempt |
 | --- | --- |

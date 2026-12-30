@@ -138,10 +138,11 @@ def pair(tmp_path, capsys, monkeypatch, request):
             ))
     begin(first)
     begin(second)
-    _install_device_probe_dispatch(monkeypatch, {
-        "stage": "S2", "status": "completed", "device_executed": True, "host": "passed",
-        "executed_probes": ["L1_B"], "probe_results": {"L1_B": {"status": "passed"}},
-    })
+    if mode != "policy":
+        _install_device_probe_dispatch(monkeypatch, {
+            "stage": "S2", "status": "completed", "device_executed": True, "host": "passed",
+            "executed_probes": ["L1_B"], "probe_results": {"L1_B": {"status": "passed"}},
+        })
     pool = tmp_path / "pool"
     pool.mkdir()
     return pool, {"A": first["root"], "B": second["root"]}

@@ -10,7 +10,7 @@ from ..executor.protocol_child import loads_strict
 from ..records import service_io
 from ..records.artifact_primitives import digest
 from . import _l1_gate as gate
-from . import _screening
+from . import _s2_policy, _screening
 
 ORPHAN = "l1_plan_without_admission"
 
@@ -392,6 +392,8 @@ def resolve(admitted, record, raw, *, manager_at, observed_at, cancellation, cle
         raise Refusal("missing_l1_cleanup")
     facts = raw.facts(record, manager_at=manager_at, observed_at=observed_at,
                       cancellation=cancellation, cleanup=cleanup)
+    if "s2_policy" in record["l1_plan"]:
+        facts["device_checks"] = _s2_policy.unperformed(record["l1_plan"]["s2_policy"], receipt)
     if probes and (manifest_error or (receipt and receipt["status"] == "input_changed")):
         return facts, {
             "verdict": "INCONCLUSIVE", "feedback": gate.L1_FEEDBACK["INCONCLUSIVE"],

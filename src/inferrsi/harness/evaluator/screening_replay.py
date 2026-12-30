@@ -867,7 +867,10 @@ def _replay_settlement(
         raise timing.Refusal("conflicting_l1_settlement_id")
     if digest(audit["probe_receipt"]) != digest(receipt):
         raise timing.Refusal("conflicting_l1_probe_receipt")
+    if "device_checks" in computed:
+        result["device_checks"] = computed["device_checks"]
     return result
+
 
 def _replay_l1(
     root: Path,
@@ -884,7 +887,6 @@ def _replay_l1(
 ) -> dict:
     if "static_check" in record:
         raise ValueError("L1 session attempt unexpectedly carries L0 static_check data")
-    config = {**config, **_screening.device_policy(plan)}
     pc = record.get("pre_check")
     if not isinstance(pc, dict):
         raise ValueError("L1 attempt is missing pre_check record")
@@ -1313,6 +1315,7 @@ def _replay_l1(
         "recorded_verdict": recorded_assessment.get("verdict"),
         "hard_gate_reasons": recomputed.get("hard_gate_reasons"),
         "l1_plan": recomputed_l1_plan,
+        **({"device_checks": recomputed["device_checks"]} if "device_checks" in recomputed else {}),
     }
 
 

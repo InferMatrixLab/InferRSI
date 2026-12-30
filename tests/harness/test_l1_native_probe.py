@@ -142,7 +142,7 @@ def test_multistage_runs_registered_native_check_without_device_entry(
                "cxx17_syntax_entry": ENTRY}
     asset = tmp_path / "adapter.json"
     asset.write_text(json.dumps(adapter))
-    config = {"probe_thresholds": {}, "s2_device_skips": {}}
+    config = {"probe_thresholds": {}, "s2_policy": {}}
     plan = {"candidate_kind": "file", "candidate_target_path": ENTRY,
             "baseline_path": baseline.name, "candidate_name": candidate.name,
             "candidate_pre_check": "multistage", "candidate_static_check": config}
@@ -151,7 +151,7 @@ def test_multistage_runs_registered_native_check_without_device_entry(
     pending = {"path": "attempt", "pre_check": {"baseline_id": candidates.identity(baseline),
                                                 "snapshot_id": candidates.identity(candidate)}}
     checks = {"stage": "S2", "base_probes": [], "required_probes": [], "host_files": [ENTRY],
-              "device_skips": {"L1_A": config["s2_device_skips"]["L1_A"]}}
+              "s2_policy": config["s2_policy"]}
     evidence = _s2_host._prepare(tmp_path, plan, pending, manifest, checks, time.time() + 10)
     verdict = _screening.evaluate(checks, dict(evidence, device_executed=False),
                                   candidate_files={ENTRY}, candidate_root=candidate)

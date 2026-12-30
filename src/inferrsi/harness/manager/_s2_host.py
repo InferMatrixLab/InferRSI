@@ -38,9 +38,9 @@ def _prepare(root, plan, pending, manifest, checks, deadline):
         host_only = "host_files" in checks and not checks["base_probes"]
         _check_sources(roots[1], logical, checks.get("host_files", ()), deadline)
         if host_only:
-            passed = {"stage": "S2", "host": "passed", "status": "completed",
-                      "device_skips": checks["device_skips"]}
-            if manifest is None or not checks["device_skips"]:
+            passed = {"stage": "S2", "host": "passed", "status": "completed"}
+            scope = checks["s2_policy"]["checks"].values()
+            if manifest is None or all(value == "not_applicable" for value in scope):
                 return passed
             _l1_manifest.load(root, plan)
             if "adapter" not in manifest["assets"]:

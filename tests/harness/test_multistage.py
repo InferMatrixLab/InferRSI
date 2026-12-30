@@ -8,12 +8,16 @@ from pathlib import Path
 import pytest
 
 from inferrsi.harness import manager
-from inferrsi.harness.evaluator import _l1_gate, _screening
+from inferrsi.harness.evaluator import _l1_gate, _s2_policy, _screening
 from inferrsi.harness.evaluator.project_replay import replay_project_attempt_evidence
 from inferrsi.harness.evaluator.screening_replay import (
     replay_multistage_project_attempt_evidence as replay_project,
 )
 from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence as replay
+from inferrsi.harness.manager.stream_pool.settlement import (
+    collect_settlement,
+    multistage_candidates,
+)
 from tests.harness.test_l1_pre_check import _inspect_handoff
 from tests.harness.test_screening_replay import _make_harness
 
@@ -51,7 +55,9 @@ def test_multistage_mixed_route(tmp_path, path, probes):
 
 def test_s2_mixed_route_keeps_supported_checks(tmp_path):
     op, layer = "kernels/op.py", "vllm/v1/worker/runner.py"
-    plan = admit(tmp_path, [op, layer], s2_device_skips={"L1_A": "no_adapter"})["l1_plan"]
+    policy = _s2_policy.freeze()
+    policy["checks"]["L1_B"] = "required"
+    plan = admit(tmp_path, [op, layer], s2_policy=policy)["l1_plan"]
     assert plan["host_files"] == [op, layer] and plan["task_files"] == [op]
     assert plan["base_probes"] == plan["required_probes"] == ["L1_B"]
     proof = {"host": "passed", "device_executed": True, "status": "completed",
@@ -61,11 +67,33 @@ def test_s2_mixed_route_keeps_supported_checks(tmp_path):
         result = _screening.evaluate(plan, {**proof, **changes}, candidate_files={op, layer})
         return result["verdict"]
 
+    assert _s2_policy.unperformed(plan["s2_policy"], {"evidence": proof}) == [
+        {"rule_version": "s2-capability-v1", "check": "L1_A",
+         "status": "not_performed", "reason": "no_adapter"},
+    ]
     assert verdict() == "PASS"
     assert verdict(host=None) == "INCONCLUSIVE"
     assert verdict(device_executed=False) == "INCONCLUSIVE"
     assert verdict(status="timeout") == "timeout"
     assert verdict(precision_ok=False) == "FAIL"
+
+
+def test_only_the_frozen_policy_can_release_a_device_check(tmp_path):
+    op = "kernels/op.py"
+    handoff, baseline, candidate, version = _inspect_handoff(
+        tmp_path, {op: "x = 1\n"}, {op: "x = 2\n"},
+    )
+    handoff["s2_policy"] = _s2_policy.freeze()
+    policy = _s2_policy.freeze()
+    policy["checks"]["L1_A"] = "required"
+    result = _screening.admit(
+        {"level": "multistage", "s2": "device", "s2_policy": policy}, handoff,
+        attempt_id="att-1", baseline_id=baseline, snapshot_id=candidate, workload_id="wl-1",
+        rules_version=version, now=10.0, deadline=9999999999.0,
+    )
+    assert result["l1_plan"]["required_probes"] == ["L1_A"]
+    with pytest.raises(ValueError, match="Unsupported S2"):
+        _s2_policy.for_attempt({**policy, "rule_version": "unknown"}, ["L1_A"])
 
 
 @pytest.mark.parametrize("conditions, reason", [
@@ -77,11 +105,16 @@ def test_s2_mixed_route_keeps_supported_checks(tmp_path):
     ({"effective_config": {"data_parallel_size": 2}}, "unsupported_topology"),
     ({"effective_config": {"hardware_profile": {"devices": 2}}}, "unsupported_topology"),
     ({"effective_config": {"enable_expert_parallel": True}}, "unsupported_topology"),
+    ({"effective_config": {"enable_expert_parallel": "false"}}, "applicability_unknown"),
+    ({"effective_config": {"tensor_parallel_size": 0}}, "applicability_unknown"),
+    ({"topology": "one-cpu-process"}, "required"),
 ])
 def test_s2_uses_frozen_deployment_for_device_coverage(conditions, reason):
-    plan = {"candidate_static_check": {"s2_device_skips": {}},
-            "evaluation_settings": {"conditions": conditions}}
-    assert _screening.device_policy(plan)["s2_device_skips"] == {"L1_A": reason, "L1_B": reason}
+    adapter = {"schema_version": 1, "model": "qwen2", "graph_required": False,
+               "entries": {"L1_A": "kernels/op.py", "L1_B": "models/layer.py"}}
+    policy = _s2_policy.freeze({"conditions": conditions}, adapter, ["L1_A", "L1_B"])
+    assert policy == {"rule_version": "s2-capability-v1",
+                      "checks": {"L1_A": reason, "L1_B": reason}}
 
 
 def test_sequential_multistage_rejects_async_before_admission(tmp_path):
@@ -127,7 +160,10 @@ def test_sequential_screen_once_replay_and_settle(tmp_path, path, skipped):
     recovered = replay(c.root, record["path"])
     assert recovered["status"] == "verified", recovered
     assert recovered["public_report"] is None and recovered["verdict"] == "PASS"
-    assert recovered["l1_plan"]["device_skips"] == skipped
+    assert recovered["device_checks"] == [
+        {"rule_version": "s2-capability-v1", "check": key, "status": "not_performed",
+         "reason": skipped.get(key, "not_applicable")} for key in ("L1_A", "L1_B")
+    ]
     assert replay_project(c.root, record["path"])["status"] == "verified"
     assert replay_project_attempt_evidence(c.root, record["path"])["status"] == "refused"
     original = proof.read_bytes()
@@ -152,7 +188,7 @@ def test_service_missing_adapter_follows_frozen_policy(tmp_path, capsys, monkeyp
 
         def old_configuration(*args, **kwargs):
             config = configure(*args, **kwargs)
-            config.pop("s2_device_skips", None)
+            config.pop("s2_policy", None)
             return config
 
         monkeypatch.setattr(_session, "configuration", old_configuration)
@@ -166,15 +202,24 @@ def test_service_missing_adapter_follows_frozen_policy(tmp_path, capsys, monkeyp
     result = call(campaign, "round", "--candidate", campaign["repo"], "--hypothesis",
                   "Try changing one layer", expected=2 if legacy else 0)
     after = json.loads((root / "state.json").read_bytes())
+    projected = list(multistage_candidates(root, collect_settlement(root)))
     if not legacy:
+        assert [row["attempt_id"] for row in projected] == [after["attempts"][-1]["attempt_id"]]
         assert result["completed_rounds"] == result["allocated_rounds"] == 1
         attempt = after["attempts"][-1]
         assert attempt["selected"] and attempt["assessment"]["verdict"] == "PASS"
         assert [s["id"] for s in attempt["execution"]["steps"]].count("precheck") == 1
         checked = replay(root, attempt["path"])
         assert checked["status"] == "verified" and not checked["device_executed"]
-        assert checked["l1_plan"]["device_skips"] == {"L1_B": "no_adapter"}
+        assert checked["device_checks"][1]["reason"] == "no_adapter"
+        settlement = root / ".private" / f"precheck-settlement-{attempt['attempt_id']}.json"
+        facts = json.loads(settlement.read_bytes())
+        facts["device_checks"][1]["passed"] = True
+        settlement.write_text(json.dumps(facts))
+        assert replay(root, attempt["path"])["status"] == "refused"
+        assert not list(multistage_candidates(root, collect_settlement(root)))
         return
+    assert not projected
     assert result["completed_rounds"] == 0 and result["allocated_rounds"] == 1
     assert after["comparison_parent"] == before["comparison_parent"]
     assert after["best"] == before["best"]
@@ -223,19 +268,26 @@ def test_service_mixed_checks_require_bound_quality_receipt(tmp_path, capsys, co
     begin(campaign)
     for path in paths:
         path.write_text("value = 2\n")
+    with (repo / "models/layer.py").open("a") as layer:
+        layer.write("value = 2\n")
     call(campaign, "round", "--candidate", repo, "--hypothesis", "Optimize loading and scheduling",
          expected=0 if complete else 2)
     root = campaign["root"]
     record = json.loads((root / "state.json").read_bytes())["attempts"][-1]
     assert record["assessment"]["verdict"] == ("PASS" if complete else "INCONCLUSIVE")
     assert record["selected"] is complete
-    assert replay(root, record["path"])["status"] == "verified"
+    verified = replay(root, record["path"])
+    assert verified["status"] == "verified" and verified["basis"] == "task_checks_pending"
+    assert verified["device_checks"][1]["reason"] == "no_adapter"
+    index = collect_settlement(root)
+    assert bool(list(multistage_candidates(root, index))) is complete
     if complete:
         path = root / record["path"] / "execution/quality/result.json"
         quality = json.loads(path.read_bytes())
         quality["binding"]["attempt_id"] = "another-attempt"
         path.write_text(json.dumps(quality))
         assert replay(root, record["path"])["status"] == "refused"
+        assert not list(multistage_candidates(root, index))
 
 
 @pytest.mark.parametrize("deployment, reason", [
@@ -274,11 +326,16 @@ def test_s2_requests_device_only_for_matching_deployment(tmp_path, capsys, deplo
                   "Verify the registered device scope", expected=0 if reason else 2)
     attempt = result["latest_observation"]
     assert marker.exists() is (reason is None)
+    root = campaign["root"]
+    assert bool(list(multistage_candidates(root, collect_settlement(root)))) is bool(reason)
     assert attempt["assessment"]["verdict"] == ("PASS" if reason else "INCONCLUSIVE")
     assert attempt["selected"] is bool(reason)
     checked = replay(campaign["root"], attempt["path"])
     assert checked["status"] == "verified"
-    assert checked["l1_plan"]["device_skips"] == ({"L1_B": reason} if reason else {})
+    assert checked["device_checks"][1] == {
+        "rule_version": "s2-capability-v1", "check": "L1_B", "status": "not_performed",
+        "reason": reason or "missing_required_evidence",
+    }
 
 
 def test_service_s2_manifest_and_frozen_precheck_both_required(tmp_path, capsys, monkeypatch):
@@ -418,12 +475,39 @@ def test_unsupported_bundle_never_requests_a_device(tmp_path, bundle, reason):
     evidence = json.loads(measurement.read_bytes())["evidence"]
     assert not evidence["device_executed"] and evidence["queue_seconds"] == 0
     assert not (measurement.parent / "started.json").exists()
+    checked = replay(c.root, attempt["path"])
+    assert checked["status"] == "verified"
+    assert checked["device_checks"][0]["reason"] == (reason or (
+        "applicability_unknown" if bundle == "malformed" else "missing_required_evidence"
+    ))
     if reason:
-        assert evidence["host"] == "passed" and evidence["device_skips"] == {"L1_A": reason}
+        assert evidence["host"] == "passed"
         assert attempt["assessment"]["verdict"] == "PASS"
     else:
         assert attempt["assessment"]["verdict"] == "INCONCLUSIVE"
-    assert replay(c.root, attempt["path"])["status"] == "verified"
+
+
+def test_frozen_required_adapter_cannot_disappear_into_a_skip(tmp_path):
+    from tests.harness.test_screening_replay import _make_manifest
+
+    c = _make_harness(tmp_path, sequential=True)
+    manifest = _make_manifest(c.base)
+    manifest.with_name("inputs.json").write_text(json.dumps({
+        "schema_version": 1, "model": "qwen2", "graph_required": False,
+        "entries": {"L1_A": "kernels/op.py"},
+    }))
+    c.start(multistage=True, l1_probe_manifest=manifest)
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.write("kernels/op.py", "def kernel(x):\n    return x + 1\n")
+    (c.root / ".private/l1-probes/assets/adapter").unlink()
+    c.submit("Keep the original operator obligation after losing the adapter")
+    record = c.latest_attempt()
+    checked = replay(c.root, record["path"])
+    assert checked["status"] == "verified" and checked["verdict"] == "INCONCLUSIVE"
+    assert checked["basis"] == "input_changed" and not checked["allow_downstream"]
+    assert checked["device_checks"][0]["reason"] == "missing_required_evidence"
+    assert not list(c.root.glob(".private/l1-device-*/started.json"))
 
 
 def test_s2_rejects_invalid_python_scope_without_device_adapter(tmp_path):

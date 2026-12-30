@@ -5,7 +5,7 @@ import math
 import time
 from pathlib import Path
 
-from ..evaluator import _diagnostics, _screening, _screening_evidence
+from ..evaluator import _diagnostics, _s2_policy, _screening, _screening_evidence
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _static_check as checker
 from ..executor import _git_worker, candidates
@@ -192,7 +192,7 @@ def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None, multista
         "rules_version": checker.rules_version(),
     }
     if level == _screening.LEVEL:
-        config["s2_device_skips"] = dict.fromkeys(("L1_A", "L1_B"), "no_adapter")
+        config["s2_policy"] = _s2_policy.freeze()
     if level in ("l1", _screening.LEVEL):
         config.update({
             "l1_timeout_seconds": l1_timeout or l1_gate.DEFAULT_L1_TIMEOUT,
@@ -280,7 +280,7 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
     pending[PRE_CHECK] = {
         "candidate_pre_check": level,
         **({"s2": config["s2"]} if level == _screening.LEVEL else {}),
-        **_screening.device_policy(plan),
+        **({"s2_policy": config["s2_policy"]} if "s2_policy" in config else {}),
         "phase": "l0_waiting",
         "verdict": "waiting",
         "feedback": checker.FEEDBACK["waiting"],

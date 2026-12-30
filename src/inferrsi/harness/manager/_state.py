@@ -1645,6 +1645,7 @@ def _advance_pre_check(
     if plan.get(static_round.LEVEL_KEY) == _screening.LEVEL and (
         not modern or pc.get("candidate_pre_check") != _screening.LEVEL
         or config["level"] != _screening.LEVEL or pc.get("s2") != config["s2"]
+        or pc.get("s2_policy") != config.get("s2_policy")
     ):
         raise timing.Refusal("conflicting_screening_plan")
     frozen = l1_round.load(root, plan, pending) if modern else None

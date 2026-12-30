@@ -492,9 +492,11 @@ profiling settings.
 ### S4 request matrix
 
 Start a service campaign with `session start project --multistage`. S0 and S2
-admit a candidate to S4 once. New sessions require the [S2 CPU check](candidate-static-check.md#s2-routing)
-on every route. An unsupported device check is recorded and skipped without
-affecting selection. S4 supplies the formal measurements and quality
+admit a candidate to S4 once. New sessions require the
+[S2 CPU check](candidate-static-check.md#s2-routing) on every route.
+Only device coverage gaps confirmed at session creation can be skipped
+without affecting selection. Missing mandatory evidence still blocks selection.
+S4 supplies the formal measurements and quality
 decision for that attempt. The campaign records one observation, compares the
 candidate with its parent and initial reference, and applies the usual
 selection, retry, profiling and final verification policies.
