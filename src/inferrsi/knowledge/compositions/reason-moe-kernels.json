@@ -119,9 +119,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "363c551f4922444c328b2bf4c4805b27dadd5873",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-moe-kernels/SKILL.md",
-        "sha256": "b86fd38ceaf133a169a21d3547c0ba7ed4eecadb28437dcd48668263c60902c9"
+        "sha256": "f60117c120d206cdcd33752c88498e7162cede5929567c727075977643193227"
       },
       {
         "type": "git",
@@ -199,6 +199,7 @@
       "playbooks/optimization/kernel-writing-guide/SKILL.md",
       "systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
       "systems/platforms/cuda/reason-hopper-kernels/SKILL.md",
+      "systems/platforms/cuda/reason-mla-kernels/SKILL.md",
       "systems/platforms/cuda/reason-moe-kernels/SKILL.md",
       "systems/platforms/cuda/reason-moe-kernels/references/grouped-gemm-layouts-and-scaling.md",
       "systems/platforms/cuda/reason-moe-kernels/references/moe-dispatch-and-ep-overlap.md",
@@ -216,50 +217,54 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:reason-moe-kernels.original.navigation",
-          "revision": "sha256:f6c18e1f391c03a6a53de4451609211d9072a0c4e10d50f7ca2c2f490aa9725d"
+          "revision": "sha256:fc250208a6f70ddf050284fa56f5cbb3c3fd982a5b36b8ead938bb205ab65bc3"
         },
         "decision": {
           "ref": "checkout:reason-moe-kernels.original.decision",
-          "revision": "sha256:944555ce150c3450b49332c34ae97571c2de20fc38470c5aa050aeef3a8d11bd"
+          "revision": "sha256:d7f3e3fe0b77da723327fb3d7c0827a84248940be5b2ed60bfe3ee851074ce53"
         },
         "procedure": {
           "ref": "checkout:reason-moe-kernels.original.procedure",
-          "revision": "sha256:66824c11e55113d8e75f6e24a7d66dcffb6c8e8a5ec2db33f927c6ebbdf7cf74",
+          "revision": "sha256:0ec6737d7d467437d2b867878d9937a6b831a93abc3b702df48e8bd24b6f72b5",
           "requires": [
             "decision"
           ]
         },
         "reason-hopper-kernels": {
-          "ref": "checkout:reason-hopper-kernels.363c551f.original",
-          "revision": "sha256:b0da08ac12ad8b0bff19154ebf8539798e845724aa3eb1f1d9d5a30862b06276"
+          "ref": "checkout:reason-hopper-kernels.original",
+          "revision": "sha256:ca8ed858c551c6b3acfbf91c94f5ed07b9521d1559e9c7d9af78d80e0282757c"
         },
         "reason-blackwell-kernels": {
-          "ref": "checkout:reason-blackwell-kernels.363c551f.original",
-          "revision": "sha256:04d4b4fa0a7dc5e9b9b4c899eea87a63387c095ddad1ae755d25455d26830a67"
+          "ref": "checkout:reason-blackwell-kernels.original",
+          "revision": "sha256:83b20709854cd3cb530e822d482e8f32a6df0bcb21d9e69108eef54279cde319"
         },
         "kernel-writing-guide": {
-          "ref": "checkout:kernel-writing-guide.363c551f.original",
-          "revision": "sha256:90dce77e6ee5398f2b1aed3a2e7fc24ea2bb87509e968eef2be15d06c1699622"
+          "ref": "checkout:kernel-writing-guide.original",
+          "revision": "sha256:4437f64ef47f67943e69bd0ac8f1f4333218169af28b4bfce4ada32cb7d78589"
         },
         "original": {
           "ref": "checkout:reason-moe-kernels.original",
-          "revision": "sha256:7879830fb452a074858e4e7dfcf9506dc515a5c9923d9a668ef81c6e844aa745"
+          "revision": "sha256:dec23894d2801290a20e5f0cabd342cb8e72db80ef7281cff3aaf0c9babe4584"
         },
         "grouped-gemm-layouts-and-scaling": {
           "ref": "checkout:reason-moe-kernels.grouped-gemm-layouts-and-scaling",
-          "revision": "sha256:be0016f8af120c7db624ec10495ff209d502ca612fe58269f8dda7455d7c1f2b"
+          "revision": "sha256:e41c135f7edd68aec04c2ed22b0be71328eeb9856f4fbe49169fecc6e4e812a2"
         },
         "moe-dispatch-and-ep-overlap": {
           "ref": "checkout:reason-moe-kernels.moe-dispatch-and-ep-overlap",
-          "revision": "sha256:1c30f6c22a6c0955e95004d0bea75af4be189f1be0a7c718233c4b3d1a9b8119"
+          "revision": "sha256:636097a4e4e3d2f4602caefeb84410d7fe541d9c2d54b31bc6b90f2b6366f972"
         },
         "source-inventory": {
           "ref": "checkout:reason-moe-kernels.source-inventory",
-          "revision": "sha256:493af297585ecf25de06262f0ee8de09728e407825e9af90389718c447474298"
+          "revision": "sha256:f77a47bc19aa56052488128aeb0b5f9d5668c6bba77f9784fd71b8f0bc917ec8"
         },
         "sources": {
           "ref": "checkout:reason-moe-kernels.sources",
-          "revision": "sha256:3247bc3ad920fa250fb45cab61f1499a2df80edba311db9e98c7f28fe55ca704"
+          "revision": "sha256:9327d868b2bd508bd1d9d90c5fda2eb0e8840cd7f377cb75b2c99d7b1865890a"
+        },
+        "reason-mla-kernels": {
+          "ref": "checkout:reason-mla-kernels.original",
+          "revision": "sha256:826f7959a28d3b2e7141737dc68795e516ea837c92917463bbf7e7b40842aaa8"
         }
       },
       "routes": {
@@ -281,6 +286,7 @@
             "procedure",
             "reason-hopper-kernels",
             "reason-blackwell-kernels",
+            "reason-mla-kernels",
             "kernel-writing-guide"
           ]
         },
@@ -294,7 +300,8 @@
             "grouped-gemm-layouts-and-scaling",
             "moe-dispatch-and-ep-overlap",
             "source-inventory",
-            "sources"
+            "sources",
+            "reason-mla-kernels"
           ]
         }
       }
@@ -308,6 +315,7 @@
     "systems/platforms/cuda/reason-moe-kernels/references/grouped-gemm-layouts-and-scaling.md": "grouped-gemm-layouts-and-scaling",
     "systems/platforms/cuda/reason-moe-kernels/references/moe-dispatch-and-ep-overlap.md": "moe-dispatch-and-ep-overlap",
     "systems/platforms/cuda/reason-moe-kernels/references/source-inventory.json": "source-inventory",
-    "systems/platforms/cuda/reason-moe-kernels/references/sources.md": "sources"
+    "systems/platforms/cuda/reason-moe-kernels/references/sources.md": "sources",
+    "systems/platforms/cuda/reason-mla-kernels/SKILL.md": "reason-mla-kernels"
   }
 }

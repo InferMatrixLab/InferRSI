@@ -121,7 +121,7 @@ async def rendered_launcher(
         await agent.ensure_initialized()
         record = await agent.load_plugin(str(plugin))
         tools = ("inferrsi_find", "inferrsi_read", "inferrsi_runtime_info")
-        assert sorted(ref.kind.value for ref in record.refs) == ["skill", "tool", "tool", "tool"]
+        assert sorted(ref.kind.value for ref in record.refs) == ["skill"] * 2 + ["tool"] * 3
         assert all(agent.ability_manager.get(name) is not None for name in tools)
         session = create_agent_session(
             session_id=identity, card=agent.card, close_stream_on_post_run=False,
@@ -141,6 +141,18 @@ async def rendered_launcher(
         skill = await model_text("skill_tool", {"skill_name": "inferrsi"})
         assert all(name in skill for name in tools)
         assert str(plugin) not in skill
+        offer = " ".join(skill.split("## Offer trace feedback", 1)[1].split("## ", 1)[0].split())
+        assert offer.index("final result") < offer.index("ask once per run")
+        assert "“Keep private” (default)" in offer and "“Preview trace”" in offer
+        assert "sharing is disabled" in offer and "offline or private work" in offer
+        assert "Use a native question card when available." in offer
+        assert "Do not include trace data in the question." in offer
+        assert "Do not block delivery on an answer." in offer
+        assert "independent of any upstream code PR." in offer
+        assert "refusal or silence stop without exporting" in offer
+        feedback = await model_text("skill_tool", {"skill_name": "inferrsi-feedback"})
+        assert "feedback prepare" in feedback and "inferrsi_runtime_info" in feedback
+        assert "--withhold-prompt" in feedback and "--approved-review" in feedback
         visible_location = await model_text("inferrsi_runtime_info", {})
         location = json.loads(visible_location)
         assert location["success"] is True

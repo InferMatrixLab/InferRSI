@@ -138,6 +138,7 @@ class BaselineSession(_Retryable):
 class EvaluateSessionRound(_Retryable):
     action: ClassVar[str] = "round"
     dispatch_id: str | None = None
+    defer_screening: bool = False
     candidate: Path
     hypothesis: str
     strategy: str | None = None

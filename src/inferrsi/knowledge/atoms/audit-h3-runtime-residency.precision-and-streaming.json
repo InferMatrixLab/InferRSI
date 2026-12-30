@@ -102,7 +102,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/references/precision-and-streaming.md",
         "sha256": "7e166c89193f4c7aed852ec95346a2de2b5008dac002e2e1862be1b3e57f6093"
       },

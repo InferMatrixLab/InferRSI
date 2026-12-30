@@ -102,9 +102,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/references/validation.md",
-        "sha256": "0754873a758e048480938314894e25b504ae0c269549312e7f8e6020d83fe294"
+        "sha256": "c0190b63689f6c71fb439d9ea6a0205e356dcdec1fb47b5b32d9cdb13b4b2430"
       },
       {
         "type": "git",
@@ -197,9 +197,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/h3-c/audit-h3-runtime-residency/references/validation.md",
         "byte_range": [
           0,
-          7880
+          7868
         ],
-        "sha256": "0754873a758e048480938314894e25b504ae0c269549312e7f8e6020d83fe294"
+        "sha256": "c0190b63689f6c71fb439d9ea6a0205e356dcdec1fb47b5b32d9cdb13b4b2430"
       }
     }
   },

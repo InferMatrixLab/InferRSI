@@ -24,10 +24,10 @@ from optimization import (
     SCENARIOS,
     SERVE_FLAG_KEYS,
     SPEC,
-    TASK_DIR,
-    TASK_FILES,
+    TASK_BYTES,
     InfrastructureError,
     PatchError,
+    _request_failures,
     audio_digest,
     check_inputs,
     check_reference_video,
@@ -48,6 +48,10 @@ from optimization import (
     static_patch_result,
     timing_gate,
     validate_devices,
+    verified_patch,
+    verify_reference,
+    verify_snapshot,
+    verify_task,
     workload_sha256,
 )
 
@@ -419,9 +423,11 @@ def write_snapshot(output, candidate):
     snapshot = output / "snapshot"
     snapshot.mkdir()
     shutil.copyfile(candidate, snapshot / "candidate.py")
-    for name in TASK_FILES:
-        shutil.copyfile(TASK_DIR / name, snapshot / name)
-    _write_json(output / "identity.json", collect_tree_hashes(snapshot))
+    for name, data in TASK_BYTES.items():
+        (snapshot / name).write_bytes(data)
+    identity = collect_tree_hashes(snapshot)
+    _write_json(output / "identity.json", identity)
+    return identity
 
 
 def write_reference(output, identity, serve_args, describe):
@@ -462,10 +468,30 @@ def serving(args, engine, backend, overrides, *, quality=False):
         stop_server(proc)
 
 
+def diagnostic(args, engine, backend, overrides, reference, settings):
+    # Replay the real requests in a separate process. Do not create scorable raw files.
+    output = args.output_dir
+    with serving(args, engine, backend, overrides) as (port, _):
+        for name, spec in SCENARIOS.items():
+            clip = output / "mp4" / f"diagnostic_{name}.mp4"
+            row = run_request(port, clip, spec)
+            if _request_failures([row], "diagnostic", reference["audio_sha256"][name],
+                                 reference["layouts"][name]):
+                raise InfrastructureError(f"Unusable diagnostic response for {name}")
+    candidate_sha, _ = verified_patch(output, args.candidate, expected=settings["snapshot"])
+    reference_files = settings["reference_files"]
+    verify_reference(args.reference, reference_files)
+    _write_json(output / "diagnostic.json", {
+        "candidate_sha256": candidate_sha, "scenarios": list(SCENARIOS),
+        "reference_sha256": reference_files["reference.json"],
+    })
+    return 0
+
+
 def run(args):
     output = args.output_dir = args.output_dir.resolve()
     candidate = args.candidate
-    reference = check_inputs(args)
+    reference, reference_files = check_inputs(args)
     if output.exists() and (candidate or not output.is_dir() or any(output.iterdir())):
         fail(f"output must be new (or empty for a reference): {output}")
     require_media_tools()
@@ -473,31 +499,39 @@ def run(args):
     args.model = args.model.resolve(strict=True)
     commit = SPEC["revision"]
     identity = reference_identity(args.model)
+    verify_task()
     backend = validate_devices(identity["devices"])
     if candidate:
         changed = [key for key, value in identity.items() if value != reference.get(key)]
         if changed:
             fail(f"reference provenance mismatch: {', '.join(changed)}")
-        settings = {"reference": str(args.reference.resolve()), "tier": args.tier,
-                    "reference_files": collect_tree_hashes(args.reference)}
+        verify_reference(args.reference, reference_files)
+        settings = {"reference": str(args.reference), "tier": args.tier,
+                    "target_speedup": args.target_speedup,
+                    "reference_files": reference_files}
     output.mkdir(parents=True, exist_ok=not candidate)
     with tempfile.TemporaryDirectory(prefix="h3-engine-") as temporary:
         engine = Path(temporary) / "engine"
         try:
             patch = b""
             if candidate:
-                write_snapshot(output, candidate)
-                patch = read_patch(candidate)
+                settings["snapshot"] = write_snapshot(output, candidate)
+                patch = read_patch(output / "snapshot/candidate.py")
                 (output / "engine.patch").write_bytes(patch)
             checkout_engine(repo, commit, patch, engine)
             overrides = serve_overrides(engine)
         except PatchError as error:
-            if not candidate:
+            if not candidate or args.diagnostic_only:
                 raise
-            _write_json(output / "result.json", static_patch_result(candidate, error.reason))
+            result = static_patch_result(output / "snapshot/candidate.py", error.reason)
+            verify_snapshot(output, candidate, expected=settings["snapshot"])
+            verify_reference(args.reference, reference_files)
+            _write_json(output / "result.json", result)
             print(error, file=sys.stderr)
             return 2
         (output / "mp4").mkdir()
+        if args.diagnostic_only:
+            return diagnostic(args, engine, backend, overrides, reference, settings)
         with serving(args, engine, backend, overrides) as (port, options):
             for name in SCENARIOS:
                 data = run_scenario(name, port, output / "mp4")
@@ -524,7 +558,11 @@ def main():
     cli.add_argument("--candidate", type=Path, help="Encoded cumulative patch with --reference")
     cli.add_argument("--output-dir", type=Path, required=True)
     cli.add_argument("--python", default=sys.executable)
+    cli.add_argument("--diagnostic-only", action="store_true",
+                     help="Profile one request per scenario without producing a score")
     args = cli.parse_args()
+    if args.diagnostic_only and not args.candidate:
+        cli.error("--diagnostic-only requires --candidate and --reference")
     if bool(args.candidate) != bool(args.reference):
         cli.error("Supply both --candidate and --reference, or omit both to measure a reference")
     try:

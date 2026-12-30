@@ -61,9 +61,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "7ad48dfd939de5df84430aaf3b8f09414941911e",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/reason-blackwell-kernels/SKILL.md",
-        "sha256": "3591f2b23bdb1e96fbc125b24a14702fb194ab45a44c8883bfb892e7b95072e2"
+        "sha256": "16992b486c394a48109f50925645508ada6e8828933ba045f37086946d0f7eec"
       },
       {
         "type": "document",
@@ -87,7 +87,9 @@
       "systems/platforms/cuda/reason-blackwell-kernels/references/block-scaled-fp4-fp8.md",
       "systems/platforms/cuda/reason-blackwell-kernels/references/clc-and-scheduling.md",
       "systems/platforms/cuda/reason-blackwell-kernels/references/tcgen05-and-tmem.md",
-      "systems/platforms/cuda/reason-hopper-kernels/SKILL.md"
+      "systems/platforms/cuda/reason-hopper-kernels/SKILL.md",
+      "systems/platforms/cuda/reason-mla-kernels/SKILL.md",
+      "systems/platforms/cuda/reason-moe-kernels/SKILL.md"
     ],
     "composition": {
       "when": {},
@@ -100,46 +102,54 @@
       "nodes": {
         "navigation": {
           "ref": "checkout:reason-blackwell-kernels.original.navigation",
-          "revision": "sha256:49fd14b857feca8a1a4cfcbdc33e334108e428cfd38e221f4160370df7eb52cf"
+          "revision": "sha256:e09459eed80f00946c10df903e8f4d991df6a2dc7f8237a5e9fa2b521bd8dd23"
         },
         "decision": {
           "ref": "checkout:reason-blackwell-kernels.original.decision",
-          "revision": "sha256:6425e5d795fb55d58e6bba34a584e61203a6bfe4645cab60b5013b2f1a398632"
+          "revision": "sha256:1726328dd1b1a6bba4c10838c2783e37349c74d11d9883e83f97eb610bf18b14"
         },
         "procedure": {
           "ref": "checkout:reason-blackwell-kernels.original.procedure",
-          "revision": "sha256:e6ffff388883a6e8fb27afd7e0da7cefb98ece165fba86f5778b3a83c9c7d70a",
+          "revision": "sha256:2b3d2409e791ec6e7fdf7c7b74235ad7bd428d1da3c81104a9ae1b929e04fd63",
           "requires": [
             "decision"
           ]
         },
         "reason-hopper-kernels": {
-          "ref": "checkout:reason-hopper-kernels.7ad48dfd.original",
-          "revision": "sha256:b1d678b65ba664ed1800473ea6fa7ffcdc34896a1819b4bd605390834de05893"
+          "ref": "checkout:reason-hopper-kernels.original",
+          "revision": "sha256:ca8ed858c551c6b3acfbf91c94f5ed07b9521d1559e9c7d9af78d80e0282757c"
         },
         "diagnose-attention-bottlenecks": {
-          "ref": "checkout:diagnose-attention-bottlenecks.7ad48dfd.original",
-          "revision": "sha256:c405cf111ecba0f407c3cd2582c88ac2224091cdacb167db0b4cefc9aa0ee472"
+          "ref": "checkout:diagnose-attention-bottlenecks.original",
+          "revision": "sha256:01cc3b04448683e442f92dd084f64d231d157b04e7e14185545305baf52b7d49"
         },
         "kernel-writing-guide": {
-          "ref": "checkout:kernel-writing-guide.7ad48dfd.original",
-          "revision": "sha256:6e2cf79ae67ec49933d114022cb796f11f8dca9ecb83cbfa85ff2d11a54b4562"
+          "ref": "checkout:kernel-writing-guide.original",
+          "revision": "sha256:4437f64ef47f67943e69bd0ac8f1f4333218169af28b4bfce4ada32cb7d78589"
         },
         "original": {
           "ref": "checkout:reason-blackwell-kernels.original",
-          "revision": "sha256:ba21cc321abd298231288f7dc99a24ef6f3fe9f5f04da303f6ccb3033e65c91f"
+          "revision": "sha256:83b20709854cd3cb530e822d482e8f32a6df0bcb21d9e69108eef54279cde319"
         },
         "block-scaled-fp4-fp8": {
           "ref": "checkout:reason-blackwell-kernels.block-scaled-fp4-fp8",
-          "revision": "sha256:06f9dcda70f24d0c823bc8e9ae8f4e11e25cffe7b4ae00bce8cf2ca14232f6af"
+          "revision": "sha256:b0d7d7b42a2069e998928100fb86d342ac34b1826fdb83be30bf6f2547ff3202"
         },
         "clc-and-scheduling": {
           "ref": "checkout:reason-blackwell-kernels.clc-and-scheduling",
-          "revision": "sha256:87947825e94ceafbdf30082226e10cfb3806b0ccf8c2848269c0c3231a7f4201"
+          "revision": "sha256:8560c39baa4c73c33a95a0cd4582c28f0e648b37ddb2872145efbc9e80c85bb2"
         },
         "tcgen05-and-tmem": {
           "ref": "checkout:reason-blackwell-kernels.tcgen05-and-tmem",
-          "revision": "sha256:1902f6d4225d49d787dfc96ef7700c4bfe68f9d4ad7dfce75d7387c438c2594e"
+          "revision": "sha256:b13f639698231c735ffbaaf5a3393c4e388f752733dca259b1ae8d22e5500488"
+        },
+        "reason-moe-kernels": {
+          "ref": "checkout:reason-moe-kernels.original",
+          "revision": "sha256:dec23894d2801290a20e5f0cabd342cb8e72db80ef7281cff3aaf0c9babe4584"
+        },
+        "reason-mla-kernels": {
+          "ref": "checkout:reason-mla-kernels.original",
+          "revision": "sha256:826f7959a28d3b2e7141737dc68795e516ea837c92917463bbf7e7b40842aaa8"
         }
       },
       "routes": {
@@ -160,6 +170,8 @@
           "required": [
             "procedure",
             "reason-hopper-kernels",
+            "reason-moe-kernels",
+            "reason-mla-kernels",
             "diagnose-attention-bottlenecks",
             "kernel-writing-guide"
           ]
@@ -173,7 +185,9 @@
             "block-scaled-fp4-fp8",
             "clc-and-scheduling",
             "tcgen05-and-tmem",
-            "reason-hopper-kernels"
+            "reason-hopper-kernels",
+            "reason-moe-kernels",
+            "reason-mla-kernels"
           ]
         }
       }
@@ -186,6 +200,8 @@
     "systems/platforms/cuda/reason-blackwell-kernels/references/block-scaled-fp4-fp8.md": "block-scaled-fp4-fp8",
     "systems/platforms/cuda/reason-blackwell-kernels/references/clc-and-scheduling.md": "clc-and-scheduling",
     "systems/platforms/cuda/reason-blackwell-kernels/references/tcgen05-and-tmem.md": "tcgen05-and-tmem",
-    "systems/platforms/cuda/reason-hopper-kernels/SKILL.md": "reason-hopper-kernels"
+    "systems/platforms/cuda/reason-hopper-kernels/SKILL.md": "reason-hopper-kernels",
+    "systems/platforms/cuda/reason-moe-kernels/SKILL.md": "reason-moe-kernels",
+    "systems/platforms/cuda/reason-mla-kernels/SKILL.md": "reason-mla-kernels"
   }
 }

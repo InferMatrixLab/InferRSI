@@ -4,6 +4,8 @@ import json
 import math
 import os
 import shutil
+import statistics
+import subprocess
 import time
 
 import pytest
@@ -43,7 +45,30 @@ def calibration(sessions):
 
 @pytest.fixture
 def pair(tmp_path, capsys, monkeypatch, request):
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
     first = _make_service_campaign(tmp_path, capsys, "A", multistage=True)
+    mode = getattr(request, "param", None)
+    asymmetric = mode in ("policy_exact", "policy_up_to")
+    if asymmetric:
+        first["start"].extend(["--round-mode", mode.removeprefix("policy_")])
+        mode = "policy"
+    if mode == "policy":
+        repo = first["repo"]
+        (repo / "scheduler").mkdir()
+        shutil.copyfile(repo / "models/layer.py", repo / "scheduler/policy.py")
+        (repo / "engine.py").write_text("from scheduler.policy import CONFIG\n")
+        subprocess.run(["git", "add", "engine.py", "scheduler"], cwd=repo, check=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "commit.gpgsign=false",
+                        "-c", "user.email=fixture@example.invalid", "commit", "-qm", "Add policy"],
+                       cwd=repo, check=True)
+        first["start"].extend(["--include", "scheduler"])
+        script = repo.parent / "protocol/protocol.py"
+        script.write_text(script.read_text().replace(
+            "def write(path, data):",
+            "def write(path, data):\n"
+            "    if phase == 'quality': data['screening_checks'] = {'L0_offline_sim': True}",
+        ))
     manifest = _make_manifest(tmp_path)
     manifest.with_name("inputs.json").write_text(json.dumps({
         "model": "qwen2", "schema_version": 1, "graph_required": False,
@@ -58,7 +83,20 @@ def pair(tmp_path, capsys, monkeypatch, request):
 
     second = {**first, "root": tmp_path / "B/campaign", "repo": tmp_path / "B/repo",
               "config": tmp_path / "B/evaluation.json", "start": list(map(other, first["start"]))}
-    mode = getattr(request, "param", None)
+    if asymmetric:
+        for campaign, limit in ((first, "1"), (second, "3")):
+            start = campaign["start"]
+            start[start.index("--rounds") + 1] = limit
+    if mode in ("parallel", "policy"):
+        monkeypatch.setenv("INFERRSI_TEST_PAIR", str(tmp_path))
+    if mode == "cold":
+        monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "leases"))
+        for slot, campaign in zip(DEVICES, (first, second), strict=True):
+            path = campaign["config"]
+            config = json.loads(path.read_text())
+            config.update(cold_device_lease=DEVICES[slot], box_zygote={"enabled": False},
+                          box_resident={"enabled": False})
+            path.write_text(json.dumps(config))
     if mode == "scorer":
         script = tmp_path / "B/protocol/protocol.py"
         script.write_text(script.read_text().replace(
@@ -106,12 +144,18 @@ def pair(tmp_path, capsys, monkeypatch, request):
     return pool, {"A": first["root"], "B": second["root"]}
 
 
-def submit(search, slot, number, latency, *, quality=1):
+def request_for(search, slot, number, latency, *, meet=False, quality=1):
     repo = search.sessions[slot].parent / "repo"
     config = {"version": f"trial{number}", "a": latency, "b": latency, "quality": quality}
+    if meet:
+        config["meet"] = True
     (repo / "models/layer.py").write_text(f"CONFIG = {config!r}\n")
-    return search.submit(slot, f"{slot}-{number}", candidate=repo,
-                         hypothesis=f"Trial {number} in {slot}")
+    return {"operation_id": f"{slot}-{number}", "candidate": repo,
+            "hypothesis": f"Trial {number} in {slot}"}
+
+
+def submit(search, slot, number, latency, *, quality=1):
+    return search.submit(slot, **request_for(search, slot, number, latency, quality=quality))
 
 
 def native(request):
@@ -132,6 +176,23 @@ def test_session_aliases_stay_bound_to_the_original_directories(pair, monkeypatc
     job = submit(search, "A", 1, 70)
     search.settle(end_search=True)
     assert search.finalize("A")["source_attempt_id"] == job["attempt_id"]
+
+
+def test_reopen_checks_lease_before_changing_comparison(pair):
+    pool, sessions = pair
+    search = PairedSearch(pool, sessions, run=native)
+    leases = pool.parent / "leases"
+    search.start(devices=DEVICES, calibration=calibration(sessions), lease_dir=leases)
+    journal = pool / "control/operation.json"
+    lock = journal.with_suffix(".lock")
+    lock.unlink()
+    before = journal.read_bytes()
+    with pytest.raises(Conflict, match="bound lease directory"):
+        search.start(devices={**DEVICES, "A": "other"}, lease_dir=pool.parent / "other")
+    assert not lock.exists()
+    assert journal.read_bytes() == before
+    resumed = search.start(devices=DEVICES, lease_dir=pool / "../leases")
+    assert resumed["lease_dir"] == str(leases.resolve())
 
 
 @pytest.mark.parametrize("interrupt", [False, True])
@@ -713,14 +774,52 @@ def test_decimal_latency_tie_preserves_priority_and_minimization(observed):
     assert pick(70, 112) == "B"
 
 
-def test_bias_boundary_uses_common_reference(observed):
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize(("lower", "upper", "reference"), [
+    ((89.55, 89.55), (90.45, 90.45), 90),
+    ((6.161, 6.177), (6.223, 6.239), 6.2),
+    ((6161, 6177), (6223, 6239), 6200),
+])
+def test_bias_boundary_uses_cold_samples(observed, lower, upper, reference, swap):
     freeze, _, samples = observed
-    for slot, value in (("A", 89.55), ("B", 90.45)):
-        samples[slot]["measurements"]["values"]["a"] = value
-        samples[slot]["measurements"]["samples"]["a"] = [value, value]
-    assert freeze()["status"] == "comparable"
-    samples["B"]["measurements"]["values"]["a"] = math.nextafter(90.45, math.inf)
+    low, high = ("B", "A") if swap else ("A", "B")
+
+    def assign(slot, values):
+        row = samples[slot]["measurements"]
+        row["samples"]["a"] = values
+        row["values"]["a"] = statistics.mean(values)
+
+    assign(low, lower)
+    assign(high, upper)
+    plan = freeze()
+    assert plan["status"] == "comparable"
+    assert plan["reference"]["a"] == reference
+    assert plan["metrics"]["a"]["bias"] == 1
+    assign(high, (upper[0], math.nextafter(upper[1], math.inf)))
     assert freeze()["reason"] == "slot_bias"
+
+
+def test_zero_relative_reference_stays_undefined(observed):
+    freeze, _, samples = observed
+    for sample in samples.values():
+        row = sample["measurements"]
+        row["values"]["a"] = 0
+        row["samples"]["a"] = [0, 0]
+    assert freeze()["reason"] == "undefined_relative_gain"
+
+
+def test_s4_rate_keeps_the_merged_bucket_reference(observed):
+    _, inputs, samples = observed
+    domain = settings()
+    domain["objectives"][0]["key"] = "geomean_e2e_rate"
+    for sample, latencies in zip(samples.values(), ((5, 20), (20, 5)), strict=True):
+        row = sample["measurements"]
+        row.update(s4_e2e_ms=dict(zip(("short", "long"), latencies, strict=True)))
+        row["values"]["a"] = 100
+        row["samples"]["a"] = [100, 100]
+    plan = comparison.freeze(inputs["baselines"], dict.fromkeys(samples, domain), DEVICES, inputs)
+    assert plan["status"] == "comparable"
+    assert plan["reference"]["a"] == pytest.approx(80)
 
 
 @pytest.mark.parametrize(("value", "expected"), [
@@ -741,7 +840,8 @@ def test_interference_boundary_uses_serial_control(observed, value, expected):
 
 @pytest.mark.parametrize("fault", [
     "serial_baseline", "overlap", "serial", "parallel", "different_revision", "no_overlap",
-    "devices", "same_device", "overlapping_devices", "mixed_windows", "duplicate_control",
+    "devices", "same_device", "overlapping_devices", "csv_group", "mixed_windows",
+    "duplicate_control",
     "expired", "bias", "interference", "limits",
 ])
 def test_no_cross_slot_rank_without_valid_controls(observed, fault):
@@ -757,6 +857,8 @@ def test_no_cross_slot_rank_without_valid_controls(observed, fault):
         inputs["devices"] = dict.fromkeys(DEVICES, "one-device")
     elif fault == "overlapping_devices":
         inputs["devices"] = {"A": [0, 1], "B": [1, 2]}
+    elif fault == "csv_group":
+        inputs["devices"] = {"A": "0,1", "B": "1"}
     elif fault == "duplicate_control":
         inputs["controls"]["parallel"]["B"] = inputs["controls"]["parallel"]["A"]
     elif fault in ("serial", "parallel"):
@@ -955,3 +1057,50 @@ def test_comparison_domain_tracks_scoring_commands_and_ignores_condition_label()
         assert domain(alternate) != initial
     for key, value in (("python", "other-python"), ("evaluation_prefix", ["wrapper"])):
         assert comparison.domain({"evaluation_settings": settings(), key: value}) != initial
+
+
+@pytest.mark.parametrize(("a", "b", "winner"), [
+    ((11, 12), (9, 10), "A"),   # B measures during A's downtime.
+    ((11, 12), (9, 12), "A"),   # Overlap starts after B stopped.
+    ((11, 12), (11, 12), "A"),
+    ((9, 10), (9, 10), "B"),
+])
+def test_parallel_measurements_must_overlap_within_service_lifetimes(observed, a, b, winner):
+    freeze, inputs, _ = observed
+    parallel = inputs["controls"]["parallel"]
+    parallel["A"].update(started_at=5, ended_at=12, windows=[
+        {"started_at": 5, "ended_at": 6}, {"started_at": a[0], "ended_at": a[1]},
+    ])
+    parallel["B"].update(started_at=7, ended_at=10, windows=[
+        {"started_at": 7, "ended_at": 8}, {"started_at": b[0], "ended_at": b[1]},
+    ])
+    plan = freeze()
+    candidates = {s: [{"slot_id": s, "values": {"a": value, "b": 100}}]
+                  for s, value in (("A", 105), ("B", 135))}
+    best = comparison.choose(plan, candidates, None)
+    assert best["slot_id"] == winner
+    if winner == "A":
+        assert plan["status"] == "INCONCLUSIVE" and plan["reason"] == "invalid_interference_control"
+        assert "gains" not in best
+    else:
+        assert plan["status"] == "comparable" and best["gains"]["a"] == 35
+
+
+@pytest.mark.parametrize(("mode", "slot", "start", "end"), [
+    ("parallel", "A", 4, 6),
+    ("parallel", "B", 7, 9),
+    ("parallel", "B", 7, 7),
+    ("parallel", "B", 8, 7),
+    ("parallel", "B", 7, "8"),
+    ("serial", "A", True, 2),
+    ("serial", "B", 3, math.inf),
+    ("serial", "B", 4, 6),
+])
+def test_valid_overlap_does_not_hide_an_invalid_control_window(observed, mode, slot, start, end):
+    freeze, inputs, _ = observed
+    controls = inputs["controls"]
+    for row in controls["parallel"].values():
+        row["windows"] = [{"started_at": 6, "ended_at": 7}]
+    controls[mode][slot].setdefault("windows", []).append({"started_at": start, "ended_at": end})
+    plan = freeze()
+    assert plan["status"] == "INCONCLUSIVE" and plan["fallback"] == "A"

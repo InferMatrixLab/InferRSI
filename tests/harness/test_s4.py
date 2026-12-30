@@ -473,6 +473,16 @@ def test_precision_stop_and_replay(campaign):
     assert replay(root, observed["path"])["status"] == "refused"
 
 
+def assert_no_prefix_records(root):
+    reviews = list((root / ".private/s4").rglob("review.json"))
+    assert reviews
+    retired = {
+        "prefixes", "stable_tokens", "pilot_first_difference", "prefix", "confirmed_prefixes",
+    }
+    for path in reviews:
+        assert retired.isdisjoint(json.loads(path.read_text())), path
+
+
 def test_same_private_selection_for_all_repetitions_and_final(campaign):
     config = configuration()
     task = json.loads((Path(__file__).parents[2] / "trace/s4_vllm/task.json").read_text())
@@ -484,6 +494,7 @@ def test_same_private_selection_for_all_repetitions_and_final(campaign):
     final = call(campaign, "final", "--reason", "Confirm equivalence")["final"]
     assert final["assessment"]["verdict"] == "PASS"
     root = campaign["root"]
+    assert_no_prefix_records(root)
     selections = []
     for receipt in root.glob("**/execution/measure-*/s4.json"):
         ledger = json.loads(receipt.read_text())
@@ -555,6 +566,8 @@ def test_performance_observation_requires_full_measurement_and_quality(campaign,
     execution = observed["execution"]
     assert execution["cleanup_verified"] and "s4_stop" not in execution
     assert execution["measurements"] is not None and execution["quality_score"] is not None
+    assert set(execution["s4_review"]) == {"rates"}
+    assert_no_prefix_records(campaign["root"])
     score = observed["assessment"]["performance"]["metrics"]["a"]
     assert score["parent_speedup"] < 1 and len(score["buckets"]) == 7
     assert not score["limits_passed"]
@@ -579,6 +592,7 @@ def test_refresh_comparison_uses_the_new_initial_samples(campaign):
         campaign, "refresh-references", "--reason", "Updated workload", "--conditions", changed
     )
     initial, parent = refresh["latest_observation"]["execution"]["references"]
+    assert_no_prefix_records(campaign["root"])
     ledger = campaign["root"] / ".private/s4" / parent["path"]
     anchor = json.loads((ledger.parent / "execution/measure-001/s4.json").read_text())["anchor"]
     assert anchor == initial["binding"] and anchor != parent["binding"]

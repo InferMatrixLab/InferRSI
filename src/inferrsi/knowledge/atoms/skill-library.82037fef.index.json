@@ -2,9 +2,9 @@
   "authority": "package",
   "register_skills": true,
   "metadata": {
-    "id": "skill-library.96650220.index",
+    "id": "skill-library.82037fef.index",
     "kind": "knowledge",
-    "title": "Registered InferRSI Skills at 96650220",
+    "title": "Registered InferRSI Skills at 82037fef",
     "entrypoint": "skill-index.json",
     "applicability": {
       "scope": "InferRSI registered Skill directory and backend discovery."
@@ -19,9 +19,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "96650220765251775c482c1738868994b00c2456",
+        "commit": "82037fef091822b82dd4ec69dda06f7ea71d4d5b",
         "path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
-        "sha256": "84d93aabd368b0e908b8599e8ba72c52ce291589300ae0aca0935f9f54ca922f"
+        "sha256": "6ed500e184849c0b5e70797ddfd4d7ad8188145933674376e8f58842b2054ee0"
       }
     ],
     "atom": {
@@ -38,9 +38,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/skill-index.json",
         "byte_range": [
           0,
-          12418
+          12166
         ],
-        "sha256": "84d93aabd368b0e908b8599e8ba72c52ce291589300ae0aca0935f9f54ca922f"
+        "sha256": "6ed500e184849c0b5e70797ddfd4d7ad8188145933674376e8f58842b2054ee0"
       }
     }
   },

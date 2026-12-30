@@ -62,7 +62,7 @@
       "nodes": {
         "navigation": {
           "ref": "package:task-performance-navigation",
-          "revision": "sha256:680781210be0683fd3683dc2a814002d135bb50a1543b437e55e7023f95ccbb8"
+          "revision": "sha256:1161168c09fdc9b61c622fd72e585550cc7f9a3fba960ecc08b8754e1d4f279b"
         },
         "condition": {
           "ref": "package:task-performance-condition",
@@ -70,7 +70,7 @@
         },
         "procedure": {
           "ref": "package:task-performance-release-procedure",
-          "revision": "sha256:96093df38bb656ae232bd97df7fc03ea6c3eca6b09ff39db29e50186081ae3a9",
+          "revision": "sha256:c6a674757d98e56737d22074a7a9f5231c2b1bf790b862d026f46ff9654a901b",
           "requires": [
             "condition",
             "capture"
@@ -78,11 +78,11 @@
         },
         "support": {
           "ref": "package:task-performance-support",
-          "revision": "sha256:8b7ddba83e951e083f804edd2950b0333d7c5f3438aea6cb143ff5177957e7b6"
+          "revision": "sha256:3449dced613f26010fa0274ae77fd01bc4275618fcee31bef8b9d640544e1e76"
         },
         "acceptance": {
           "ref": "package:task-performance-acceptance",
-          "revision": "sha256:f33720e95f767c80ed624ede6f5fe91c72c15ac3b2b6fc0aeb5adb962d1b5a80"
+          "revision": "sha256:462970725c9a157eb7674564038ee860971bbeb252706dc660c0184f53f06aae"
         },
         "route-card": {
           "ref": "package:task-performance-route-card",
@@ -94,7 +94,7 @@
         },
         "intake-prelude": {
           "ref": "package:task-performance-intake-prelude",
-          "revision": "sha256:d5b663837d53cb1a1f664625a3220357a012de0559bfebbbc2bdbf99b19a91c5"
+          "revision": "sha256:a3e8965567622c5efde8b2b0fc8fc1beb2a7d5d4718e32fd75048ccc4a213db9"
         },
         "intake-spec": {
           "ref": "package:task-performance-intake-schema",

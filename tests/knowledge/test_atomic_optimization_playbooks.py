@@ -40,6 +40,63 @@ METADATA_SHA256 = {
 RELEASE = json.loads((FIXTURES / "playbook-domain-v0.3.4.json").read_bytes())["refs"]
 LIBRARY = "src/inferrsi/knowledge/data/skill_library/"
 
+WEIGHTS_HISTORICAL_TITLE = (
+    'Optimize the serving-level weight load path from storage to device: judge the '
+    'load path on four dimensions (source, format, placement, duplication), account '
+    'startup fixed overhead separately from per-request cost with bytes-and-counts '
+    'lines and hit-criteria warmup validation, verify sharded weight downloads '
+    'against the safetensors index, apply device-side weight prefetch only on '
+    'profiled memory-bound hot spots, and order CPU-tier offload candidates by change '
+    'surface. Includes source-scoped disk-loading modes, pinned staging, synchronous '
+    'checkpoint save semantics and fastsafetensors broadcast/scatter/coalesced '
+    'delivery; also audit streamed expert-cache byte correctness and begin/end '
+    'overlap contracts. Use when startup/loading latency dominates or a streamed '
+    'expert-cache change needs correctness verification; route DCP asynchronous save '
+    'performance and distributed recovery validity to their separate skills.\n'
+)
+
+WEIGHTS_HISTORICAL_SCOPE = (
+    'Diagnosing the serving-level weight load path from storage to device and '
+    'choosing changes to it when startup or loading latency dominates: locating the '
+    'cost by source, format, placement and duplication, accounting once-per-process '
+    'loading and warmup apart from per-request cost, verifying sharded downloads, '
+    'restricting device-side prefetch to profiled memory-bound hot spots and ordering '
+    'CPU-tier offload; also covers source-scoped disk-loading modes, pinned staging, '
+    'synchronous checkpoint save semantics, fastsafetensors '
+    'broadcast/scatter/coalesced delivery and the separation of model preparation '
+    'from serving. Request-time host overhead belongs to host-overhead-profiling, DCP '
+    'asynchronous save performance to dcp-async-save-performance and distributed '
+    'recovery validity to checkpoint-recovery-consistency; for disk-streamed routed '
+    'experts, audit independent byte identity, resident/pending slot ownership, '
+    'ordered accumulation and actual oracle callback coverage; the DeepSeek source '
+    'slice describes POSIX storage, C/OpenMP and pthread ownership; target validation '
+    'must identify its actual direct/buffered and reader-pool paths'
+)
+
+WEIGHTS_HISTORICAL_REVISION = (
+    "sha256:bef0cadbf89563b84740b1eac940e97f35f1335f71534eb916b33165d7d3d06a"
+)
+WEIGHTS_HISTORICAL_NODES = {
+    "checkout:weight-loading-optimization.original.decision":
+        "sha256:6a6bc57fc80c405dadd4d578ccecabef84d77999e1e6c1cb36570993b653e6db",
+    "checkout:weight-loading-optimization.deepseek-expert-cache-oracles":
+        "sha256:276bdf99748b5bcee0791a2e32fe40c9d792eaa4d9cd91f7c40cca584d264735",
+    "checkout:weight-loading-optimization.deepseek-expert-cache-source":
+        "sha256:3ec493ec9c560277113fd7d80db34e7e8c935a6cf1d839da39339f99266d4631",
+    "checkout:weight-loading-optimization.fastsafetensors-transfer-readset":
+        "sha256:48073ef79f67a360301aab61abc2bfa974c6a79fb9efd723c8861b0da4fe00a7",
+    "checkout:weight-loading-optimization.flare-preparation-boundary":
+        "sha256:fa7543eb1b7d4e2f49003cd6d5c0a16cd932018b0ea30be9c1bb93f7591c64c7",
+    "checkout:weight-loading-optimization.llama-loading-readset":
+        "sha256:6cda6bd15fd3126648e6d2cb06ae6af8d738830d2d41940cdabafdbfb7e0a1ea",
+    "checkout:weight-loading-optimization.original.navigation":
+        "sha256:c288603970f02ef08ee3f3ebf5c23084eba0f2f4592807ccd4017d75baebc8c4",
+    "checkout:weight-loading-optimization.original":
+        "sha256:ff8f9b4fba69352382301af6c926c81ece62b43db05772f96c4389e48f76f730",
+    "checkout:weight-loading-optimization.original.procedure":
+        "sha256:2232542c416853be806983d9cdf1f1899cd57b0302a6c56fa3650d108f6a75a5",
+}
+
 
 @pytest.fixture(scope="module")
 def installed(tmp_path_factory):
@@ -218,3 +275,18 @@ def test_video_evaluator_accepts_the_delivered_template_and_reports_invalid_json
         )
         assert call.returncode == code and call.stderr == b""
         assert json.loads(call.stdout)["verdict"] == verdict
+
+
+def test_historical_weight_loading_metadata_and_revisions(installed):
+    assert installed.catalog[WEIGHTS]["revision"] == WEIGHTS_HISTORICAL_REVISION
+    _, bundle = installed.read_resolved(WEIGHTS, revision=WEIGHTS_HISTORICAL_REVISION)
+    nodes = bundle.metadata["composition"]["nodes"]
+    assert {
+        node["ref"]: node["revision"] for node in nodes.values()
+    } == WEIGHTS_HISTORICAL_NODES
+    for descriptor in sorted(ATOMS.glob("weight-loading-optimization*.json")):
+        ref = "checkout:" + descriptor.stem
+        _, atom = installed.read_resolved(ref, revision=WEIGHTS_HISTORICAL_NODES[ref])
+        assert atom.metadata["applicability"]["scope"] == WEIGHTS_HISTORICAL_SCOPE
+        if ref == WEIGHTS + ".original":
+            assert atom.metadata["title"] == WEIGHTS_HISTORICAL_TITLE

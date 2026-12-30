@@ -13,8 +13,8 @@ from inferrsi.knowledge.atomic.json import member_spans
 from inferrsi.knowledge.atomic.skill_directory import skill_spans
 from tests.knowledge.test_lifecycle_inputs import commit, git, put
 from tests.knowledge.test_lifecycle_inputs import repo as repo
-from tools.knowledge.lifecycle_release import ORPHAN_RETENTION
-from tools.knowledge.plan_pins import FROZEN_PINS, REPOSITORY, plan
+from tools.knowledge.lifecycle_release import FROZEN_PINS, ORPHAN_RETENTION
+from tools.knowledge.plan_pins import REPOSITORY, plan
 
 ATOMS = "src/inferrsi/knowledge/atoms/"
 COMPOSITIONS = "src/inferrsi/knowledge/compositions/"
@@ -471,6 +471,46 @@ def test_directory_entry_source_wins_over_shared_path_atom(repo, atom_id):
     assert changes["checkout:sample-skill.extra"]["source"]["commit"]["after"] == head
     comp, = report["composition_changes"]
     assert comp["sources"]["0"]["commit"]["after"] == head
+    git("update-ref", "HEAD", head)
+    assert plan(head, apply=True)["applied"] is True
+    applied = commit(head)
+    assert plan(applied)["status"] == "empty"
+
+
+def test_forced_directory_atom_does_not_rewrite_shared_path_composition(repo):
+    origin, base = setup_directory_repo()
+    reader = file_atom_descriptor("sample-reader", SKILL_SOURCE, SKILL_OLD, origin)
+    revisions = atom_revisions([reader], {SKILL_SOURCE: SKILL_OLD}, origin)
+    put(ATOMS + "sample-reader.json", reader)
+    put(COMPOSITIONS + "sample-reader-use.json", {
+        "metadata": {
+            "id": "sample-reader-use", "kind": "knowledge", "state": "candidate",
+            "applicability": {}, "limitations": [], "attribution": "fixture",
+            "sources": [{
+                "type": "git", "repo": REPOSITORY, "commit": origin,
+                "path": SKILL_SOURCE, "sha256": digest(SKILL_OLD),
+            }],
+            "composition": {
+                "when": {}, "license": "Apache-2.0",
+                "permissions": {"read": True, "retain": True, "redistribute": True},
+                "nodes": {
+                    "reader": {
+                        "ref": "checkout:sample-reader",
+                        "revision": revisions["checkout:sample-reader"],
+                    },
+                },
+                "routes": {"reader": {"layer": "L3", "required": ["reader"]}},
+            },
+        },
+    })
+    base = commit(base)
+    put(EXTRA_SOURCE, EXTRA_NEW)
+    head = commit(base)
+    report = plan(head)
+    assert report["status"] == "planned" and report["blocked"] == []
+    assert [row["ref"] for row in report["composition_changes"]] == [
+        "checkout:sample-skill",
+    ]
     git("update-ref", "HEAD", head)
     assert plan(head, apply=True)["applied"] is True
     applied = commit(head)

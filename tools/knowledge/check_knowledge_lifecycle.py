@@ -16,6 +16,7 @@ from tools.knowledge.lifecycle_records import Records
 from tools.knowledge.lifecycle_release import (
     Release,
     reconcile,
+    validate_directory_groups,
     validate_orphan_retention,
     validate_registry_marker,
 )
@@ -84,6 +85,7 @@ def _audit(args, report: dict) -> None:
     tree = Tree.load(pins.get("candidate", pins["head"]))
     registry_marker = validate_registry_marker(tree)
     orphan_retention = validate_orphan_retention(tree, registry_marker)
+    directory_groups = validate_directory_groups(tree)
     events = _events(args.events, tree.revision) if args.events else set()
     authored = Records.load(tree)
     report["authored"] = authored.inventory(as_of, changed_urls=events)
@@ -107,6 +109,7 @@ def _audit(args, report: dict) -> None:
         unmatched_events=len(events - referenced),
         registry_marker=registry_marker,
         orphan_retention=orphan_retention,
+        directory_groups=directory_groups,
         generation=release.generation, previous_generation=prior.generation if prior else None,
         catalog=release.catalog, legacy=release.legacy,
         pinned=release.records.inventory(as_of, changed_urls=events),

@@ -21,11 +21,11 @@
       "median end-to-end request latency (ms)"
     ],
     "aggregation": "geometric mean of per-concurrency baseline/candidate median TTFT ratios after all gates pass",
-    "warmups": "explicit in frozen campaign policy; retained and excluded from speed score; distinct leading prefix nonces prevent cross-request prefix-cache reuse",
+    "warmups": "retained and excluded from scoring, with prefix caching disabled and a distinct leading nonce for every warmup and measured request",
     "cohort": "closed-loop concurrency 1 (C1) cold prefill; fresh service process per arm on the same allocated NPUs with paired AB/BA repeats",
     "target_prompt_tokens": 131072,
     "prompt_token_tolerance": 512,
-    "max_cached_prefix_tokens": 64
+    "max_cached_prefix_tokens": 0
   },
   "required_quality": [
     "deterministic Needle recall at early, middle, and late 128K context depths (temperature=0)",
@@ -90,7 +90,7 @@
         "4096",
         "--gpu-memory-utilization",
         "0.90",
-        "--enable-prefix-caching",
+        "--no-enable-prefix-caching",
         "--enable-prompt-tokens-details",
         "--enable-auto-tool-choice",
         "--tool-call-parser",
@@ -166,7 +166,7 @@
         "--gpu-memory-utilization",
         "0.9",
         "--enable-chunked-prefill",
-        "--enable-prefix-caching",
+        "--no-enable-prefix-caching",
         "--enable-prompt-tokens-details",
         "--engram-config",
         "{\"cpu_offload\":true,\"dp_shared_memory\":false}",
@@ -232,7 +232,7 @@
         "{\"cpu_offload\":true}",
         "--compilation-config",
         "{\"cudagraph_mode\":\"FULL_DECODE_ONLY\"}",
-        "--enable-prefix-caching",
+        "--no-enable-prefix-caching",
         "--enable-prompt-tokens-details",
         "--speculative-config",
         "{\"method\":\"mtp\",\"num_speculative_tokens\":3}"

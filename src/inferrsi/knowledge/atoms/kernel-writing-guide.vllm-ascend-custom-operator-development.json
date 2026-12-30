@@ -22,7 +22,7 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "80d0a33f24517e0cf4ab725786d380592b758a70",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/playbooks/optimization/kernel-writing-guide/references/vllm-ascend-custom-operator-development.md",
         "sha256": "fd2d189f37b4e6c887a525b2e74b9f8e761748f5b5b963722019d5f59db674f0"
       }

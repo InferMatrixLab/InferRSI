@@ -1362,6 +1362,9 @@ def _make_service_campaign(tmp_path: Path, capsys: pytest.CaptureFixture, name: 
     repo, protocol, root = (base / part for part in ("repo", "protocol", "campaign"))
     repo.mkdir(parents=True)
     subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    # The stream pool fixture copies .git immediately after setup, so keep it idle.
+    for key, value in (("maintenance.auto", "false"), ("gc.auto", "0")):
+        subprocess.run(["git", "-C", str(repo), "config", "--local", key, value], check=True)
     commit_service_repo(repo)
     (repo / "models").mkdir(exist_ok=True)
     (repo / "models/layer.py").write_text(

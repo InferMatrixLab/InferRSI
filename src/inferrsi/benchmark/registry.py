@@ -38,6 +38,9 @@ def task_resources(name: str):
 
 def protocol_resources(name: str, *, benchmark_root: Path | None = None) -> tuple[Path, ...]:
     """Shared files needed by isolated replay, relative to the selected runtime."""
+    if name == "vllm-gr-onerec-npu":
+        root = benchmark_root or Path(__file__).parent
+        return tuple(root / f"{part}.py" for part in ("artifacts", "metrics", "summary"))
     if name not in {"vllm-omni-qwen-image-npu", "qwen4-35b-ttft-npu"}:
         return ()
     root = benchmark_root or Path(__file__).parent

@@ -16,9 +16,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "a55f2764d884439585b33de0d29b9388b63713c0",
         "path": "src/inferrsi/knowledge/data/skill_library/tasks/inference-task-router/references/routes/independent-engine.json",
-        "sha256": "f2208c40871306fe4be21f84a099c551013eda26e55bff02d95ba60739b8fade"
+        "sha256": "122c1bde4276b4838adff2a032183ba9b73820a9c797a5436b6eebf093c02967"
       }
     ],
     "attribution": "InferRSI contributors",

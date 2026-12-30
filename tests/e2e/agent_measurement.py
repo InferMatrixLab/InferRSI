@@ -5,6 +5,7 @@ import ast
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,29 @@ from importlib.machinery import PathFinder
 from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
+
+
+def run_measurement(command, *, timeout, **options):
+    """Own the Linux job's process group, including children left by a failed runner."""
+    from inferrsi.harness.executor import process_group_empty
+
+    if timeout <= 0:
+        raise subprocess.TimeoutExpired(command, timeout)
+    if os.name != "posix":
+        return subprocess.run(command, timeout=timeout, check=False, **options)
+    deadline = time.monotonic() + timeout
+    process = subprocess.Popen(command, start_new_session=True, **options)
+    try:
+        code = process.wait(timeout=max(0, deadline - time.monotonic()))
+    finally:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait(timeout=5)
+        if process_group_empty(process.pid) is not True:
+            raise OSError("Measurement process group cleanup unconfirmed")
+    return subprocess.CompletedProcess(command, code)
 
 
 def candidate_feedback(diagnostic):
@@ -98,20 +122,29 @@ def _check_vllm_imports(name, source, previous):
                 )
 
 
+def _register_block(blocks, parent, kind, lines):
+    group = (parent, kind)
+    siblings = blocks.setdefault(group, [])
+    scope = (group, len(siblings))
+    siblings.append(tuple(lines))
+    return scope
+
+
 def _python_layout(source):
-    """Collect source rows, enclosing blocks and same-line statement boundaries."""
+    """Collect source rows, enclosing blocks and same-line statement and parameter boundaries."""
     lines = source.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n").split("\n")
     rows = {row: line for row, line in enumerate(lines, 1)
             if line.strip() and not line.lstrip().startswith("#")}
     try:
         tree = ast.parse(source)
     except SyntaxError:
-        return rows, None, None
+        return rows, None, None, None
     scopes = [None] * len(lines)
     statements = {}
     blocks = {}
+    headers = {}
     for node in ast.walk(tree):
-        if isinstance(node, ast.stmt):
+        if isinstance(node, (ast.stmt, ast.arg)):
             statements.setdefault(node.lineno, []).append(node.col_offset)
         elif not isinstance(node, (ast.ExceptHandler, ast.match_case)):
             continue
@@ -132,12 +165,27 @@ def _python_layout(source):
             elif isinstance(node, ast.match_case):
                 header = ast.dump(node.pattern)
             kind = (type(node).__name__, header, field)
-            group = (scopes[start], kind)
-            siblings = blocks.setdefault(group, [])
-            scope = (group, len(siblings))
-            siblings.append(tuple(lines[start:end]))
+            parent = scopes[start]
+            scope = _register_block(blocks, parent, kind, lines[start:end])
             scopes[start:end] = [scope] * (end - start)
-    return {row: (scopes[row - 1], line) for row, line in rows.items()}, statements, blocks
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                # A default can survive a change to another parameter. Match headers
+                # by declaration in the enclosing block, independently of body signatures.
+                first = node.decorator_list[0] if node.decorator_list else node
+                body = block[0]
+                parts = {row: rows[row] for row in range(first.lineno, body.lineno) if row in rows}
+                # AST columns count UTF-8 bytes. On a shared line the suite starts here.
+                prefix = lines[start].encode("utf-8")[:body.col_offset].decode("utf-8")
+                if prefix.strip():
+                    parts[body.lineno] = prefix
+                params = ()
+                if not isinstance(node, ast.ClassDef):
+                    params = tuple(arg.arg for arg in ast.iter_child_nodes(node.args)
+                                   if isinstance(arg, ast.arg))
+                kind = (type(node).__name__, (node.name, params), "header")
+                header_scope = _register_block(blocks, parent, kind, parts.values())
+                headers[header_scope] = parts
+    return {row: (scopes[row - 1], line) for row, line in rows.items()}, statements, blocks, headers
 
 
 def _align_blocks(before, after):
@@ -164,13 +212,17 @@ def _statement_index(line, column, starts):
     return sum(start <= offset for start in starts)
 
 
+def _header_sites(headers):
+    return {row: (scope, text) for scope, parts in headers.items() for row, text in parts.items()}
+
+
 def _retained_python_issues(previous, source, issues):
     """Project each old diagnostic onto at most one corresponding candidate location."""
     if not issues:
         return set()
     try:
-        before, old_statements, old_blocks = _python_layout(previous)
-        after, new_statements, new_blocks = _python_layout(source)
+        before, old_statements, old_blocks, old_headers = _python_layout(previous)
+        after, new_statements, new_blocks, new_headers = _python_layout(source)
     except UnicodeError:
         return set()
     if old_statements is None or new_statements is None:
@@ -195,6 +247,14 @@ def _retained_python_issues(previous, source, issues):
             if tag == "equal" or (tag == "replace" and end - first == stop - start):
                 rows.update(zip(old_rows[first:end], new_rows[start:stop], strict=True))
 
+    # One file-wide alignment cannot pair both sides of a declaration swap.
+    for scope, old_header in old_headers.items():
+        new_header = new_headers.get(scopes.get(scope), ())
+        if len(old_header) == len(new_header):
+            rows.update(zip(old_header, new_header, strict=True))
+
+    old_sites = _header_sites(old_headers)
+    new_sites = _header_sites(new_headers)
     retained = set()
     for issue in issues:
         old_row = issue["location"]["row"]
@@ -203,11 +263,22 @@ def _retained_python_issues(previous, source, issues):
         new_row = rows[old_row]
         old_scope, old_line = before[old_row]
         new_scope, new_line = after[new_row]
+        column = issue["location"]["column"]
+        header_limit = 0
+        if old_row in old_sites and column <= len(old_sites[old_row][1]):
+            # Match only the header prefix, never a same-named reference in the body.
+            if new_row not in new_sites:
+                continue
+            old_scope, old_line = old_sites[old_row]
+            new_scope, new_line = new_sites[new_row]
+        elif new_row in new_sites:
+            # Conversely, a statement cannot donate a diagnostic to a new header.
+            header_limit = len(new_sites[new_row][1])
         if old_scope not in scopes or scopes[old_scope] != new_scope:
             continue
-        column = issue["location"]["column"]
         if old_line == new_line:
-            retained.add((issue["code"], issue["message"], new_row, column))
+            if column > header_limit:
+                retained.add((issue["code"], issue["message"], new_row, column))
             continue
         start = column - 1
         end = issue["end_location"]["column"] - 1
@@ -218,7 +289,7 @@ def _retained_python_issues(previous, source, issues):
                 new_column = right + start - left
                 old_index = _statement_index(old_line, start, old_statements.get(old_row, ()))
                 new_index = _statement_index(new_line, new_column, new_statements.get(new_row, ()))
-                if old_index == new_index:
+                if new_column >= header_limit and old_index == new_index:
                     retained.add((issue["code"], issue["message"], new_row, new_column + 1))
                 break
     return retained
@@ -293,7 +364,12 @@ def stream_measurement_logs(campaign, patterns, private_values, *, profile_error
                             warning = "profiler.py:" in text and (
                                 "[ERROR]" in text or "[WARNING]" in text
                             )
-                            if profile_errors and (retry or warning or "[omni-profile]" in text):
+                            worker_error = any(marker in text for marker in (
+                                "Segfault encountered", "aclshmemi_call_barrier",
+                                "Diffusion worker exit codes", "Diffusion worker(s) died",
+                            ))
+                            if profile_errors and (retry or warning or worker_error
+                                                   or "[omni-profile]" in text):
                                 with profile_errors.open("a", encoding="utf-8") as errors:
                                     errors.write(f"{label} {clean}")
                             offsets[log] = stream.tell()
@@ -438,16 +514,16 @@ def _measurement_args(request, project):
     raise ValueError("Invalid measurement action or missing declaration")
 
 
-def _ready_for_retest(status, minimum_score):
+def _ready_for_retest(status, *, search_deadline):
     if status["no_candidate_selected"]:
         return False
-    return (minimum_score is None or status["best"]["score"] >= minimum_score
-            or status["allocated_rounds"] >= status["round_limit"]
-            or status["remaining_search_seconds"] <= 0)
+    return (status["allocated_rounds"] >= status["round_limit"]
+            or status["remaining_search_seconds"] <= 0
+            or time.monotonic() >= search_deadline)
 
 
 def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, cli, campaign,
-              *, profile=None, minimum_score=None, summarize_turn=None, private_values=(),
+              *, profile=None, summarize_turn=None, private_values=(),
               stage=nullcontext, search_deadline=None):
     mailbox = campaign.parent / "agent-measurement"
     mailbox.mkdir(mode=0o700, exist_ok=True)
@@ -469,7 +545,7 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             returncode = _run_agent_turn(
                 command, prompt, output, project, environment, sandbox_env,
                 deadline, search_deadline, timeout, cli, campaign, mailbox, final_initiators,
-                history, profile, profile_evidence, minimum_score, stage,
+                history, profile, profile_evidence, stage,
             )
             status = _session_status(cli, campaign, project, environment, deadline, timeout)
             if status["state"] == "completed":
@@ -503,7 +579,9 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
             if status["remaining_seconds"] <= 0:
                 stop_reason = "session time budget exhausted"
                 break
-            if status["can_finalize"] and _ready_for_retest(status, minimum_score):
+            if status["can_finalize"] and _ready_for_retest(
+                status, search_deadline=search_deadline,
+            ):
                 with stage("final"):
                     completed = subprocess.run(
                         [*cli, "session", "final", "--directory", str(campaign),
@@ -733,7 +811,7 @@ def _profile_for_round(campaign, cache, profile, deadline):
 def _run_agent_turn(
     command, prompt, output, project, environment, sandbox_env, deadline, search_deadline, timeout,
     cli, campaign, mailbox, final_initiators, history, profile=None, profile_evidence=None,
-    minimum_score=None, stage=nullcontext,
+    stage=nullcontext,
 ):
     if time.monotonic() >= search_deadline:
         return 0
@@ -801,12 +879,12 @@ def _run_agent_turn(
                             result = {"returncode": 2, "stdout": "", "stderr": error}
                         elif action == "final" and not _ready_for_retest(
                             _session_status(cli, campaign, project, environment, deadline, timeout),
-                            minimum_score,
+                            search_deadline=search_deadline,
                         ):
                             result = {
                                 "returncode": 2, "stdout": "",
-                                "stderr": "No selected candidate has reached the target. "
-                                          "Continue searching while budget permits.",
+                                "stderr": "Final retest requires a selected candidate and "
+                                          "an exhausted round or search time budget.",
                             }
                         else:
                             if action in ("round", "resume") and profile is not None:

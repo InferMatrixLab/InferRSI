@@ -689,6 +689,17 @@ def _resign_campaign_trace(folder: Path) -> None:
     (folder / "record.json").write_bytes(records.json_bytes(manifest))
 
 
+def test_feedback_submission_is_limited_to_native_records(tmp_path, checkout):
+    multi = make_campaign_trace(tmp_path)
+    submit.git("switch", "-c", submit.branch_name(multi.name))
+    with pytest.raises(submit.SubmissionError, match="Only native v1 records"):
+        submit.stage(multi)
+    assert not submit.clean_changes()
+    shutil.copytree(multi, checkout / submit.RECORD_ROOT / multi.name)
+    with pytest.raises(submit.SubmissionError, match="Only native v1 records"):
+        submit.review(multi.name, None)
+
+
 def test_campaign_trace_record_loads_and_coexists_with_native_records(tmp_path):
     repo = tmp_path / "repo"
     records_root = repo / "trace/evidence/records"

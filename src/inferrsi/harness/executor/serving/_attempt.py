@@ -28,6 +28,7 @@ from ..candidates import members, private_git_environment, retain
 from ..launch_records import LaunchRecord, observe
 from . import s4 as s4_driver
 from ._plan import cold_device, is_private_service_snapshot, retain_service_revision
+from .hardware import service_device_environment
 from .profile_receipt import (
     freeze_profile_capture,
     retain_service_profile,
@@ -87,6 +88,8 @@ def execute_service_attempt(
         defer = device and plan.get("candidate_pre_check") == "multistage"
         if device and not defer:
             acquire()
+        elif not device and device_lease and pending.get("service_devices"):
+            proof = stack.enter_context(device_lease.guard_many(pending["service_devices"]))
         result = _execute_stages(
             root, directory, plan, pending, deadline, final_baseline=final_baseline,
             managed_search=managed_search, cancellation=cancellation, before_runtime=before_runtime,
@@ -145,6 +148,8 @@ def _execute_stages(
     receipt = managed_search.service_receipt if managed_search else directory / "service.json"
     values = service_evidence.command_values(root, directory, plan, workspace, receipt)
     environment = runtime_environment()
+    if group := pending.get("service_devices"):
+        environment.update(service_device_environment(settings, group))
     environment.pop("INFERRSI_COLD_DEVICE", None)
     if device:
         environment["INFERRSI_COLD_DEVICE"] = device
@@ -612,7 +617,7 @@ def _execute_stages(
         if private_s4 and plan.get("baseline_rule"):
             record["s4_review"] = _s4_review.evaluate(
                 root, directory, settings, pending, docs, measured, final_baseline, task,
-                replay=False,
+                baseline_rule=plan["baseline_rule"], replay=False,
             )
         if "mixed_review" in sampling:
             record["mixed_review"] = mixed_task.evaluate(

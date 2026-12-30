@@ -535,6 +535,27 @@ def _make_fake_pd_side(
     return side
 
 
+def test_pd_delta_source_checks_capabilities_and_each_side_stack():
+    from inferrsi.box.protocol import Command, Identity
+
+    mod = "vllm_ascend.s"
+    p, d = (_make_fake_pd_side(role, role, (mod,), {mod: "hash"}) for role in (P, D))
+    lab = DisaggregatedPDLab(p, d, "lease", timeout=5, cleanup_resources=None)
+    lab._identity = Identity("group", "lease", "worker", 0, "parent")
+    lab.loaded = {P: {mod}, D: {mod}}
+    lab.proxy = SimpleNamespace(epoch=0)
+    probe = Command("source", "op", "tx", monotonic() + 5, lab._identity,
+                    {"module": mod, "delta": True})
+    p.config.allow_source_deltas = True
+    assert lab._source(probe)["code"] == "restart_required" and not lab._isolated
+    d.config.allow_source_deltas = True
+    d.state["stack"] = ["unexpected"]
+    with pytest.raises(BoxError, match="stack"):
+        lab._seed_sources(probe.deadline)
+    lab.active = {"unexpected": (D,)}
+    assert lab._source(probe)["code"] == "ok"
+
+
 def test_disaggregated_pd_lab_forwards_recapture_only_to_decode_and_fails_closed():
     from inferrsi.box.patch import CompoundPatchSpec, PatchSpec
     from inferrsi.box.protocol import Command, decode, source_hash

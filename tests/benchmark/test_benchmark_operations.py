@@ -14,13 +14,14 @@ from inferrsi.benchmark import registry
 from inferrsi.harness.executor import _benchmark_child
 
 PACKAGED_WORKLOADS = {
-    "minimax-h3-t2va": "minimax-h3-t2va-v1",
+    "minimax-h3-t2va": "minimax-h3-t2va-v2",
     "moe-forward-npu": "moe-shared-ep2-npu-v1",
     "omni-http-e2e": "omni-http-e2e-v1",
     "qwen21-denoise-npu": "qwen21-denoise-npu-v1",
     "qwen3-tts-npu": "qwen3-tts-npu-v2",
     "qwen4-35b-pd-decode-npu": "qwen4-35b-pd-decode-npu-v1",
     "qwen4-35b-ttft-npu": "qwen4-35b-ttft-npu-v1",
+    "vllm-gr-onerec-npu": "vllm-gr-onerec-npu-v1",
     "vllm-omni-minicpmo-duplex-npu": "vllm-omni-minicpmo-duplex-npu-v3",
     "vllm-omni-qwen-image-npu": "vllm-omni-qwen-image-npu-v1",
 }
@@ -178,6 +179,7 @@ def test_cli_lists_packaged_iterative_workloads(capsys):
         "qwen21-denoise-npu",
         "qwen4-35b-pd-decode-npu",
         "qwen4-35b-ttft-npu",
+        "vllm-gr-onerec-npu",
         "vllm-omni-minicpmo-duplex-npu",
         "vllm-omni-qwen-image-npu",
     ]
@@ -262,6 +264,7 @@ def test_packaged_task_entry_help_needs_no_npu(name):
         "qwen4-35b-ttft-npu": (
             "prepare", "serve", "collect", "assess", "verify-baseline", "evaluate",
         ),
+        "vllm-gr-onerec-npu": ("evaluate", "assess", "iterate"),
         "vllm-omni-minicpmo-duplex-npu": ("--candidate", "--reference"),
         "vllm-omni-qwen-image-npu": ("--candidate", "--reference"),
     }

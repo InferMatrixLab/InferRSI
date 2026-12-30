@@ -49,8 +49,59 @@ use their task client. The task freezes the resulting
 no SDK or profiler calls during a candidate round. Keep the inputs outside
 candidate sources. Use an explicit Ascend runtime and set
 `conditions.effective_config.soc` to the selected SKU. The simulator checks
-the resolved hardware, model, tensor parallelism, precision, quantization
+the resolved hardware, model, parallelism, precision, quantization
 and KV cache dtype. An unsupported configuration yields no prediction.
+
+### Tensor, data and expert parallelism
+
+S1 supports a single service with tensor parallelism (TP), data parallelism
+(DP), or both, with optional expert parallelism (EP). For example, a
+four-device MoE service with two replicas and two devices per replica on
+`Ascend910_9362` uses these fields in `conditions.effective_config.hardware_profile`.
+Set both `conditions.effective_config.soc` and the window's `sku` to the exact
+same SDK identifier.
+
+```json
+{
+  "devices": 4,
+  "parallelism": {"tp": 2, "dp": 2, "pp": 1, "expert_parallel": true},
+  "serve_args": ["--tensor-parallel-size", "2", "--data-parallel-size", "2",
+                 "--enable-expert-parallel"]
+}
+```
+
+When a profile includes `serve_args`, its effective launch settings must
+match the declared parallelism, even for unnamed profiles. Omitted size
+flags default to 1 and omitted EP defaults to off.
+For native Box, preparation and cache reuse also check the adapter's
+`native_serve.engine_args` with its trailing `serve_args` overrides. Use
+`tensor_parallel_size`, `data_parallel_size`, `pipeline_parallel_size` and
+`enable_expert_parallel` in `engine_args`. S1 rejects aliases even when their
+values agree because the launcher can emit duplicate flags alongside its defaults.
+Multiple served model names are valid. The launcher passes each name as a
+separate argument, so S1 rejects scalar or list values that introduce parallel
+flags, even if a later argument reverses them. In `serve_args`, use full
+option names or the explicit short forms `-tp`, `-dp`, `-pp` and `-ep`.
+S1 cannot verify abbreviated parallel flags or settings loaded via `--config`.
+A native round checks the frozen adapter or registered profile again. An ambiguous
+launch or a mismatch in TP, DP, PP or EP skips S1 with `deployment_changed`.
+
+Without a named profile, use `tensor_parallel_size`, `data_parallel_size`
+and `enable_expert_parallel` in `conditions.effective_config`. The defaults
+are 1, 1 and false. Omit `tp`, `dp` and `expert_parallel` in `window.json`
+to inherit the deployment or set them to the same values. The example above
+uses `tp=2`, `dp=2` and an EP group spanning all four ranks. EP shares the
+TP × DP devices. Pipeline parallelism and separate prefill/decode services
+are outside this S1 path. S3 remains limited to a single device with EP off.
+
+Each step's `lengths` describes the whole batch. For DP=2, the ordered
+lengths `[128, 96, 64]` give replica 0 requests of lengths 128 and 64 and
+replica 1 a request of length 96. The SDK predicts one elapsed time for
+the whole step. The scheduler replays the service as one virtual device
+and charges that time once, even when a replica has no work. This assumes
+round-robin placement within each batch.
+
+### Precision and preparation
 
 For a W4A8 deployment with BF16 residuals, set `conditions.precision` to
 `bf16` and `conditions.effective_config.quantization` to `w4a8`. Include
@@ -95,7 +146,8 @@ per-layer quantization or accuracy of a mixed-precision checkpoint.
   commits the original baseline without rerunning it or the SDK.
 * Pass `--reuse previous.json` to reuse matching rows from an earlier prepared
   evaluation. Matching covers the SDK version, deployment conditions, protocol,
-  model, SKU, TP, phase, ordered lengths and optional `prefix`. One SDK scenario
+  model, SKU, TP, DP, EP, phase, ordered lengths and optional `prefix`. A
+  legacy table without DP and EP means DP=1 and EP off. One SDK scenario
   supplies missing rows. Reuse never copies a previous device authorization.
 * The optional scheduler window supports a standalone Python candidate file
   exposing `evaluate(requests, table)`. It returns batches of request indices
