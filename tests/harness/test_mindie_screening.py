@@ -221,6 +221,36 @@ def test_launch_mapping_cache_and_frozen_profile(task, tmp_path):
     assert read(tmp_path, "s1")["s1"] == {"status": "skipped", "reason": "deployment_changed"}
 
 
+def test_source_receipt_fits_s3_reader(task, tmp_path):
+    plan, pending, policy, _ = task
+    policy.pop("window")
+    policy["table"] = [
+        dict(phase="prefill", lengths=[i * 16], prefix=0, ms=20 + i) for i in range(1, 33)
+    ]
+    _plan.validate_mindie(plan["evaluation_settings"])
+    paths = {f"layers_{i}.py": ["R3_model_graph"] for i in range(12)}
+    checks = ["L0_offline_sim", "cold_load_acceptance", "cold_load_allocation_recovery"]
+    _admit(tmp_path, pending, paths, checks)
+    calls = "".join(f"        fn_{j}(x)\n" for j in range(28))
+    body = "".join(f"def block_{i}(x):\n    if x.shape[0] >= 128:\n{calls}" for i in range(10))
+    for name in paths:
+        (tmp_path / "attempt/candidate" / name).write_text(body)
+    screening.predict(tmp_path, plan, pending)
+    result = screening.io.read(screening._path(tmp_path, pending, "s1"))["s1"]
+    assert result["status"] == "completed" and result["advice"] == "unknown"
+    assert result["required_task_checks"] == checks and "partial_source" in result["gaps"]
+    assert "relative_change" not in result
+    files = result["source_diff"]
+    assert {row["file"] for row in files} == set(paths)
+    assert files[0]["symbols"] and files[-1]["truncated"]
+    screening.after_precheck(tmp_path, plan, pending, True, leased=False,
+                             deadline=time.monotonic() + 1, environment={}, cancellation=None)
+    assert read(tmp_path, "s3") == {
+        "attempt_id": pending["attempt_id"], "status": "skipped",
+        "reason": "short_measurement_not_authorized",
+    }
+
+
 def test_dotted_launch_fields_match_json_settings():
     flags = [
         "--compilation-config.cudagraph_mode=FULL_DECODE_ONLY",

@@ -1040,24 +1040,27 @@ def begin(
         times = result.setdefault("timings", {})
         times["import_seconds"] = times.get("import_seconds", 0) + imported
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    durable_write_json(
-        path,
-        dict(
-            attempt_id=pending["attempt_id"],
-            schema_version=SCHEMA_VERSION,
-            stage_id=pending.get("stage_id"),
-            protocol_id=settings["protocol_id"],
-            scope=_scope_dict(pending),
-            startup=mode,
-            budget_seconds=budget,
-            preparation_seconds=prep,
-            charge_seconds=charge,
-            elapsed_seconds=elapsed,
-            total_elapsed_seconds=total,
-            driver_preparation_seconds=preparation,
-            s1=result,
-        ),
+    record = dict(
+        attempt_id=pending["attempt_id"],
+        schema_version=SCHEMA_VERSION,
+        stage_id=pending.get("stage_id"),
+        protocol_id=settings["protocol_id"],
+        scope=_scope_dict(pending),
+        startup=mode,
+        budget_seconds=budget,
+        preparation_seconds=prep,
+        charge_seconds=charge,
+        elapsed_seconds=elapsed,
+        total_elapsed_seconds=total,
+        driver_preparation_seconds=preparation,
+        s1=result,
     )
+    files = result.get("graph_diff", {}).get("files")
+    if files and sources.receipt_bytes(record) > io.JSON_SIZE_LIMIT:
+        if result["status"] == "completed":
+            record["s1"] = _inconclusive(result, "incomplete_coverage")
+        sources.trim_symbols(record, files)
+    durable_write_json(path, record)
 
 
 def _inconclusive(partial, reason, **details):

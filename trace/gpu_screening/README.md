@@ -92,6 +92,9 @@ call's guard even when operation counts agree. If a numerical estimate covers
 only recognized operations, S1 records `scope="recognized_ops"` and
 `modeled_relative_change`, withholds the round prediction and leaves advice
 unknown. The accounting report keeps this value separate from forecast scores.
+S1 compares call arguments and guards before redacting unsupported values.
+If the full receipt exceeds the JSON read limit, S1 marks files with omitted
+symbols as `truncated` and withholds the round prediction and feedback update.
 
 L0 can assign `R3_model_graph` to a deployment JSON file. A matrix round with
 only deployment changes uses Mode 0 and the M0 physical forecast. A changed

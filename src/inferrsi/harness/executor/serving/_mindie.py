@@ -19,7 +19,15 @@ def _path(root, attempt, name):
 def _write(root, attempt, name, data, *, started=None):
     path = _path(root, attempt, name)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    durable_write_json(path, {"attempt_id": attempt["attempt_id"], **data}, exclusive=True)
+    record = {"attempt_id": attempt["attempt_id"], **data}
+    result = record.get("s1", {})
+    if result.get("source_diff") and sources.receipt_bytes(record) > io.JSON_SIZE_LIMIT:
+        if "partial_source" not in result["gaps"]:
+            result["gaps"].append("partial_source")
+        if result["status"] == "completed":
+            result.update(advice="unknown", reason="incomplete_coverage")
+        sources.trim_symbols(record, result["source_diff"])
+    durable_write_json(path, record, exclusive=True)
     if started is not None:
         # Measure through the durable publication, including the file and directory syncs.
         atomic_write_json(path.with_suffix(".time.json"), {"seconds": time.monotonic() - started})

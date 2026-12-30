@@ -290,6 +290,24 @@ def test_partial_graph_never_credits_an_unmodeled_call(gpu_task, tmp_path):
 
 
 @requires_genz
+def test_source_receipt_fits_feedback_reader(gpu_task, tmp_path, monkeypatch):
+    plan, _, pending, _, _ = gpu_task
+    text = "def forward(x):\n" + "    x.clone()\n" * 60 + "    return x\n"
+    (tmp_path / pending["parent"]["path"] / "model.py").write_text(text)
+    (tmp_path / pending["path"] / "candidate/model.py").write_text("def forward(x): return x")
+    monkeypatch.setattr(screening.io, "JSON_SIZE_LIMIT", 4096)
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
+    result = screening.io.read(screening._path(tmp_path, pending, "s1"))["s1"]
+    row, = result["graph_diff"]["files"]
+    assert row["file"] == "model.py" and row["truncated"]
+    assert result["advice"] == "unknown" and result["reason"] == "incomplete_coverage"
+    assert "relative_change" not in result and "phys_relative_change" not in result
+    record = _settled(pending, selected=True, measurements={"values": {"tpot_ms": 8.5}})
+    screening.record_settlement(tmp_path, plan, record)
+    assert not _read_private(tmp_path, "r01", "feedback")["updates"]
+
+
+@requires_genz
 @pytest.mark.parametrize("changed", [True, False])
 def test_unmodeled_arguments_gate_round_feedback(gpu_task, tmp_path, changed):
     plan, _, pending, _, _ = gpu_task

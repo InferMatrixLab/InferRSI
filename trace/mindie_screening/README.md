@@ -217,13 +217,16 @@ remain visible. If the parent lacks a path list, a bounded scan covers both
 trees. A mismatched baseline, snapshot or reference scope prevents comparison.
 
 `s1.source_diff` lists per-file changes, qualified symbols, calls and guards.
-Static analysis reads source without importing the model. For a directly
-registered custom operator, `implementation` identifies its local binding.
+Static analysis reads source without importing the model. A unique direct
+module-level registration supplies the custom operator's `implementation`.
 `step_guards` follows the prepared table order for up to 32 steps. With DP=1
 the row hypothesis uses uncached prompt tokens for prefill and one row per
 sequence for decode. A guard can be `excluded`, `possible` or `unknown`.
 Runtime layout, dtype and capture may still prevent execution. Source evidence
 alone supplies neither call frequencies nor a latency estimate.
+If step annotations push the receipt over the JSON read limit, S1 marks
+files with omitted symbols as `truncated` and records `partial_source`.
+Required task checks and S3 eligibility remain independent of this detail.
 
 ## Optional short measurement
 

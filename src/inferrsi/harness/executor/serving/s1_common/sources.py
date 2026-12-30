@@ -1,3 +1,4 @@
+import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -7,6 +8,27 @@ from ....records import service_io as io
 from ...artifact_sandbox import read_regular
 
 MAX_BYTES = 2 << 20
+
+
+def receipt_bytes(record):
+    """Count the bytes durable_write_json publishes, including text-mode newlines."""
+    payload = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    return len(payload.replace("\n", os.linesep).encode())
+
+
+def trim_symbols(record, files):
+    """Retain file coverage and a bounded prefix of symbol evidence."""
+    excess = receipt_bytes(record) - io.JSON_SIZE_LIMIT
+    for row in reversed(files):
+        if not row.get("symbols"):
+            continue
+        before = receipt_bytes(row)
+        row.update(symbols=[], truncated=True)
+        excess -= before - receipt_bytes(row)
+        if excess <= 0:
+            return
+    if receipt_bytes(record) > io.JSON_SIZE_LIMIT:
+        files.clear()
 
 
 class Mismatch(ValueError):
