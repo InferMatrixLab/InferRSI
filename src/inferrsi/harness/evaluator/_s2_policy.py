@@ -5,7 +5,7 @@ from ._diagnostics import validate_rel_candidate_path
 VERSION = "s2-capability-v1"
 WORKLOADS = {"R1_kernel": "L1_A", "R3_model_graph": "L1_B"}
 _UNKNOWN = "applicability_unknown"
-_GAPS = ("no_adapter", "unsupported_model", "unsupported_quantization", "unsupported_topology")
+GAPS = ("no_adapter", "unsupported_model", "unsupported_quantization", "unsupported_topology")
 
 
 def _unsupported(config):
@@ -98,7 +98,7 @@ def for_attempt(policy, matched):
         value = policy["checks"].get(key)
         if key not in matched:
             value = "not_applicable"
-        elif value != "required" and value not in _GAPS:
+        elif value != "required" and value not in GAPS:
             value = _UNKNOWN
         checks[key] = value
     return {"rule_version": VERSION, "checks": checks}
@@ -107,14 +107,11 @@ def for_attempt(policy, matched):
 def unperformed(policy, receipt):
     evidence = receipt["evidence"] if receipt else {}
     executed = evidence.get("executed_probes", [])
-    workloads = evidence.get("workloads", {})
     records = []
-    for key, reason in policy["checks"].items():
+    for key, reason in sorted(policy["checks"].items()):
         if reason == "required":
-            if evidence.get("device_executed") is True and (
-                (isinstance(executed, list) and key in executed)
-                or (isinstance(workloads, dict) and key in workloads)
-            ):
+            if (evidence.get("device_executed") is True
+                    and isinstance(executed, list) and key in executed):
                 continue
             reason = "missing_required_evidence"
         records.append({"rule_version": policy["rule_version"], "check": key,

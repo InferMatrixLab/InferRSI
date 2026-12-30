@@ -164,7 +164,11 @@ probe manifest. The built-in adapter covers unquantized Qwen2 on one device.
 Each round matches the S0 route to this policy. A candidate cannot request a
 skip. Hot switches, warm starts and cold starts use the same policy.
 
-The private settlement's `device_checks` lists each unperformed workload.
+The private settlement's `device_checks` lists each unperformed probe.
+A specialized probe inherits a frozen gap only when all its findings map
+exclusively to that gap. Unscoped probes and findings on other workloads
+still require evidence. Starting a workload alone does not establish coverage.
+
 For example, a frozen quantization gap produces the following record.
 
 ```json

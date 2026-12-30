@@ -104,8 +104,19 @@ def admit(config, handoff, **bindings):
             checks.append("cold_load_allocation_recovery")
         if checks:
             plan["task_checks"] = checks
+    files = handoff["route"].get("file_buckets")
+    if "s2_policy" in config:
+        candidates = gate._valid_candidate_files(handoff.get("candidate_files"))
+        if (candidates is None or not isinstance(files, dict)
+                or not gate._valid_candidate_files(list(files))
+                or any(not isinstance(roles, list) or not roles for roles in files.values())
+                or any(not isinstance(r, str) for roles in files.values() for r in roles)
+                or {r for roles in files.values() for r in roles} != set(buckets)
+                or any(not isinstance(f["file"], str) for f in plan["finding_probe_map"])):
+            return gate._inconclusive_decision("invalid_s2_files")
+        plan["host_files"] = sorted(candidates.intersection(files))
     if base and config.get("s2") == "device":
-        files = route.get("file_buckets") or {}
+        files = files or {}
         if len(base) > 1:
             plan["entry_files"] = {
                 probe: sorted(name for name, roles in files.items() if roles == [role])
@@ -117,21 +128,26 @@ def admit(config, handoff, **bindings):
                 if roles and all(role in ("R2_scheduler", "R4_loader_infra") for role in roles)
             )
     if "s2_policy" in config:
-        plan["host_files"] = sorted(set(route["file_buckets"]) & set(handoff["candidate_files"]))
         plan["s2_policy"] = _s2_policy.for_attempt(config["s2_policy"], [] if cold else base)
-        active = [key for key, value in plan["s2_policy"]["checks"].items() if value == "required"]
-        skipped = set(base) - set(active)
-        if active and skipped:
-            excluded = {name for key in skipped for name in plan["entry_files"][key]}
-            plan["task_files"] = sorted(excluded.union(plan.get("task_files", [])))
-            findings = plan["finding_probe_map"]
-            kept = [f for f in findings if f["file"] not in excluded]
-            plan["finding_probe_map"] = kept
-            dropped = {f["probe"] for f in findings} - {f["probe"] for f in kept}
-            specific = [key for key in specific if key not in dropped]
+        checks = plan["s2_policy"]["checks"]
+        active = [key for key in base if checks[key] == "required"]
+        if active and config.get("s2") != "device":
+            return gate._inconclusive_decision("missing_s2_device")
+        excluded = {
+            name: checks[key] for role, key in _s2_policy.WORKLOADS.items()
+            if checks[key] in _s2_policy.GAPS
+            for name, roles in files.items() if roles == [role]
+        }
+        if active and excluded:
+            plan["task_files"] = sorted(set(excluded).union(plan.get("task_files", [])))
+        # Only findings tied exclusively to a confirmed gap inherit its reason.
+        findings = plan["finding_probe_map"]
+        for key in specific:
+            reasons = {excluded.get(f["file"]) for f in findings if f["probe"] == key}
+            checks[key] = reasons.pop() if len(reasons) == 1 and None not in reasons else "required"
+        plan["finding_probe_map"] = [f for f in findings if f["file"] not in excluded]
         plan["base_probes"] = active
-        # Only a confirmed gap in a device workload can remove its specialized probes.
-        plan["required_probes"] = [] if skipped and not active and not cold else active + specific
+        plan["required_probes"] = active + [key for key in specific if checks[key] == "required"]
         return {"l1_plan": plan, "action": "run_probes", "completed_at": decision["completed_at"]}
     if base and config.get("s2") == "device":
         return {**decision, "action": "run_probes"}

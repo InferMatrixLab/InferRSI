@@ -31,10 +31,12 @@ for module in ("screening_replay", "_token_check", "_device_probes"):
 """], check=True)
 
 
-def admit(tmp_path, paths, *, mode="device", **policy):
+def admit(tmp_path, paths, *, mode="device", edit=None, **policy):
     handoff, baseline, candidate, version = _inspect_handoff(
         tmp_path, {p: "x = 1\n" for p in paths}, {p: "x = 2\n" for p in paths},
     )
+    if edit:
+        edit(handoff)
     return _screening.admit(
         {"level": "multistage", "s2": mode, **policy}, handoff, attempt_id="att-1",
         baseline_id=baseline, snapshot_id=candidate, workload_id="wl-1", rules_version=version,
@@ -76,6 +78,64 @@ def test_s2_mixed_route_keeps_supported_checks(tmp_path):
     assert verdict(device_executed=False) == "INCONCLUSIVE"
     assert verdict(status="timeout") == "timeout"
     assert verdict(precision_ok=False) == "FAIL"
+
+    started = {"device_executed": True, "workloads": {"L1_B": {"cases": []}}}
+    missing = _s2_policy.unperformed(plan["s2_policy"], {"evidence": started})
+    assert missing[1]["check"] == "L1_B" and missing[1]["reason"] == "missing_required_evidence"
+
+
+@pytest.mark.parametrize("source", ["kernels/op.py", "scheduler/policy.py", None])
+@pytest.mark.parametrize("active", [False, True])
+def test_s2_only_skips_probes_bound_to_a_frozen_gap(tmp_path, source, active):
+    op, scheduler, layer = "kernels/op.py", "scheduler/policy.py", "models/layer.py"
+    policy = _s2_policy.freeze()
+    paths = [op, scheduler]
+    if active:
+        paths.append(layer)
+        policy["checks"]["L1_B"] = "required"
+
+    def warn(handoff):
+        handoff["suggested_checks"].append("cache_content")
+        if source:
+            handoff["warn_count"] = 1
+            handoff["findings"] = [
+                {"severity": "WARN", "rule_id": "PY_HOTPATH_MEMOIZATION", "file": source}
+            ]
+
+    plan = admit(tmp_path, paths, edit=warn, s2_policy=policy)["l1_plan"]
+    probe = "cache_content_aliasing"
+    assert (probe in plan["required_probes"]) == (source != op)
+    retained = [f["file"] for f in plan["finding_probe_map"]]
+    assert retained == ([scheduler] if source == scheduler else [])
+    proof = {"host": "passed", "device_executed": active, "status": "completed",
+             "executed_probes": ["L1_B"] if active else [],
+             "probe_results": {"L1_B": {"status": "passed"}} if active else {}}
+    result = _screening.evaluate(plan, proof, candidate_files=set(paths))
+    expected = "task_checks_pending" if source == op else "incomplete_probe_coverage"
+    assert result["basis"] == expected
+    records = _s2_policy.unperformed(plan["s2_policy"], {"evidence": proof})
+    assert records[-1] == {"rule_version": "s2-capability-v1", "check": probe,
+                           "status": "not_performed",
+                           "reason": "no_adapter" if source == op else "missing_required_evidence"}
+
+
+@pytest.mark.parametrize("missing", ["file_buckets", "candidate_files", "roles", "device"])
+def test_s2_incomplete_route_settles_without_dispatch(tmp_path, missing):
+    policy = _s2_policy.freeze()
+    policy["checks"]["L1_B"] = "required"
+
+    def omit(handoff):
+        if missing == "file_buckets":
+            del handoff["route"][missing]
+        elif missing == "candidate_files":
+            del handoff[missing]
+        elif missing == "roles":
+            handoff["route"]["file_buckets"]["kernels/op.py"] = []
+
+    result = admit(tmp_path, ["kernels/op.py", "models/layer.py"], edit=omit, s2_policy=policy,
+                   mode="task" if missing == "device" else "device")
+    assert result["action"] == "settle" and result["verdict"] == "INCONCLUSIVE"
+    assert not result["allow_downstream"]
 
 
 def test_only_the_frozen_policy_can_release_a_device_check(tmp_path):
@@ -291,8 +351,9 @@ def test_service_mixed_checks_require_bound_quality_receipt(tmp_path, capsys, co
 
 
 @pytest.mark.parametrize("deployment, metadata, reason", [
-    ({"tensor_parallel_size": 2}, {}, "unsupported_topology"),
+    ({"tensor_parallel_size": 8}, {}, "unsupported_topology"),
     ({"quantization": "w4a8"}, {}, "unsupported_quantization"),
+    ({"quantization": "w8a8", "tensor_parallel_size": 8}, {}, "unsupported_quantization"),
     ({"model_type": "qwen3"}, {}, "unsupported_model"),
     ({}, {"model": "qwen3"}, "unsupported_model"),
     ({}, {"model": "qwen3", "schema_version": 99}, "applicability_unknown"),
@@ -328,6 +389,7 @@ def test_s2_requests_device_only_for_matching_deployment(
     campaign["start"].extend(["--l1-probe-manifest", str(manifest)])
     begin(campaign)
     (campaign["repo"] / "models/layer.py").write_text(
+        "from functools import lru_cache\n@lru_cache()\ndef build(x):\n    return x + 1\n"
         "CONFIG = {'version': 'candidate', 'a': 60, 'b': 60, 'quality': 1}\n"
     )
     eligible = reason not in (None, "applicability_unknown")
@@ -346,6 +408,10 @@ def test_s2_requests_device_only_for_matching_deployment(
     assert checked["device_checks"][1] == {
         "rule_version": "s2-capability-v1", "check": "L1_B", "status": "not_performed",
         "reason": reason or "missing_required_evidence",
+    }
+    assert checked["device_checks"][2] == {
+        "rule_version": "s2-capability-v1", "check": "cache_content_aliasing",
+        "status": "not_performed", "reason": reason if eligible else "missing_required_evidence",
     }
 
 
