@@ -630,17 +630,58 @@ def test_frozen_required_adapter_cannot_disappear_into_a_skip(tmp_path):
     assert not list(c.root.glob(".private/l1-device-*/started.json"))
 
 
-def test_s2_rejects_invalid_python_scope_without_device_adapter(tmp_path):
+@pytest.mark.parametrize("omit", [False, True])
+def test_s2_rejects_invalid_python_scope_without_device_adapter(tmp_path, monkeypatch, omit):
+    from inferrsi.harness.manager import _static_round
+
     c = _make_harness(tmp_path, sequential=True)
     c.start(multistage=True)
     c.run(manager.BaselineSession)
     c.diagnose()
     c.write("kernels/op.py", "return 42\n")
+    if omit:
+        scan = _static_round.scan_handoff
+
+        def incomplete(*args, **kwargs):
+            handoff = scan(*args, **kwargs)
+            handoff["candidate_files"].remove("kernels/op.py")
+            return handoff
+
+        monkeypatch.setattr(_static_round, "scan_handoff", incomplete)
     c.submit("Try an invalid module-level return")
     record = c.latest_attempt()
-    assert record["execution"] is None and record["assessment"]["verdict"] == "FAIL"
+    assert record["execution"] is None and not record.get("selected")
+    expected = "INCONCLUSIVE" if omit else "FAIL"
+    assert record["pre_check"]["verdict"] == expected
+    if omit:
+        assert record["assessment"]["status"] == "not_started"
+        assert not json.loads((c.root / "state.json").read_bytes())["accepted_attempt_ids"]
+    else:
+        assert record["assessment"]["verdict"] == "FAIL"
+    checked = replay(c.root, record["path"])
+    assert checked["status"] == "verified" and checked["verdict"] == expected
+    assert checked["basis"] == ("untrusted_handoff" if omit else "s2_host")
+
+
+def test_s2_allows_a_real_deletion_without_device_adapter(tmp_path, monkeypatch):
+    from inferrsi.harness.evaluator import screening_replay
+
+    c = _make_harness(tmp_path, sequential=True)
+    c.write("kernels/old.py", "x = 1\n")
+    c.start(multistage=True)
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    (c.repo / "kernels/old.py").unlink()
+    c.submit("Remove an unused module")
+    record = c.latest_attempt()
+    assert record["assessment"]["verdict"] == "PASS"
     checked = replay(c.root, record["path"])
     assert checked["status"] == "verified" and checked["basis"] == "s2_host"
+
+    inventory = screening_replay._candidate_files_for
+    monkeypatch.setattr(screening_replay, "_candidate_files_for",
+                        lambda *a, **kw: inventory(*a, **kw) | {"kernels/old.py"})
+    assert replay(c.root, record["path"])["reason"] == "invalid_l1_admission"
 
 
 def test_static_block_still_rejects_before_execution(tmp_path):

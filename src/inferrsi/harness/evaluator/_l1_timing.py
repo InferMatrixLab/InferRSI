@@ -43,7 +43,7 @@ def match(actual, expected, name):
 
 
 def admission(handoff, *, attempt_id, snapshot_id, baseline_id, workload_id, config,
-              started_at, outer, at):
+              started_at, outer, at, retained_files=None):
     """Reconstruct exclusively from the L0 original, frozen inputs and Manager sample."""
     if not handoff:
         raise Refusal("missing_l1_handoff")
@@ -57,7 +57,7 @@ def admission(handoff, *, attempt_id, snapshot_id, baseline_id, workload_id, con
     admitted = _screening.admit(
         config, handoff, attempt_id=attempt_id, snapshot_id=snapshot_id, baseline_id=baseline_id,
         workload_id=workload_id, rules_version=config["rules_version"], deadline=deadline,
-        started_at=started_at, now=at,
+        started_at=started_at, now=at, retained_files=retained_files,
     )
     if admitted.get("l1_plan") is None or admitted["action"] not in ("run_probes", "settle"):
         raise Refusal("invalid_l1_admission")

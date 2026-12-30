@@ -1703,7 +1703,9 @@ def _advance_pre_check(
         if handoff is not None:
             if not owns_scan_lock:
                 static_round.persist_l0_handoff(root, pending, handoff)
-            admitted = static_round.admit_handoff(pending, handoff, now=now)
+            admitted = static_round.admit_handoff(
+                pending, handoff, now=now, retained_files=cand_files,
+            )
             completed_at = admitted.get("completed_at")
         handoff_audit = {}
         if handoff is not None:

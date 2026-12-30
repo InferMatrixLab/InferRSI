@@ -137,14 +137,14 @@ def write_private_audit(root: Path, attempt_id: str, updates: dict) -> dict:
     return merged
 
 
-def admit_handoff(pending, handoff, *, now):
+def admit_handoff(pending, handoff, *, now, retained_files=None):
     check = pending[PRE_CHECK]
     return _screening.admit(
         {**check, "level": check.get("candidate_pre_check")}, handoff,
         attempt_id=pending["attempt_id"], baseline_id=check["baseline_id"],
         snapshot_id=check["snapshot_id"], workload_id=check["workload_id"],
         rules_version=check["rules_version"], deadline=check["deadline"],
-        started_at=check.get("started_at"), now=now,
+        started_at=check.get("started_at"), now=now, retained_files=retained_files,
     )
 
 

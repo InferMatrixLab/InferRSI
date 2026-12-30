@@ -998,11 +998,13 @@ def _replay_l1(
             baseline_id=expected_baseline, workload_id=workload_id, config=config,
             started_at=started_at_f, outer=outer_deadline,
             at=timing.clock(admission, "admitted_at"),
+            retained_files=None if changed else cand_files,
         )
         timing.check_admission(admission, expected, audit)
     elif handoff is not None:
         admitted = _screening.admit(
             config, handoff,
+            retained_files=None if changed else cand_files,
             attempt_id=attempt_id,
             baseline_id=expected_baseline,
             snapshot_id=expected_snapshot,

@@ -41,7 +41,7 @@ def _precision_probe_plan(config, handoff):
     return {**plan, "s0_precision_unresolved": True}
 
 
-def admit(config, handoff, **bindings):
+def admit(config, handoff, *, retained_files=None, **bindings):
     if config.get("level") != LEVEL:
         return gate.admit_handoff(handoff, **bindings)
 
@@ -108,6 +108,7 @@ def admit(config, handoff, **bindings):
     if "s2_policy" in config:
         candidates = gate._valid_candidate_files(handoff.get("candidate_files"))
         if (candidates is None or not isinstance(files, dict)
+                or (retained_files is not None and candidates != retained_files)
                 or not gate._valid_candidate_files(list(files))
                 or any(not isinstance(roles, list) or not roles for roles in files.values())
                 or any(not isinstance(r, str) for roles in files.values() for r in roles)
