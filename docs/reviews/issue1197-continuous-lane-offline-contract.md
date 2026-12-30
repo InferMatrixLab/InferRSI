@@ -57,9 +57,13 @@ These do not change:
    recommended set. Only an explicit allowlist restricts that scope. The
    first charge freezes the paths owned at that moment. The harness refuses
    an uncharged serve at 0 attempt when two live tickets own the same path.
-   An unbound in-flight claim is not live ownership. A charged ticket that
-   later sees a live overlap stays retryable; the uncharged ticket is the
-   one refused. Callers still serialize same-path edits with a file lock.
+   An unbound in-flight claim is not live ownership, including for the
+   ticket being narrowed, served, or charged. A charged ticket that later
+   sees a live overlap stays retryable; the uncharged ticket is the one
+   refused, and that uncharged lane reverts or cancels before the charged
+   ticket retries. A legacy narrowed ticket without `allowed_globs` keeps
+   its recorded paths as literals. Callers still serialize same-path edits
+   with a file lock.
 3. **Exclusive device leases** — serve + measure require a lease; no silent
    sharing across active lane work and merge work.
 4. **Promote only when beating HEAD** — a candidate (or batch) updates trunk

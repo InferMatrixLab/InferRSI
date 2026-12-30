@@ -1022,6 +1022,126 @@ class ContinuousLaneAPITests(unittest.TestCase):
             self.assertEqual(budget["attempt_count"], 1)
             self.assertEqual(list(budget.get("attempts", {})), [ticket_a])
 
+    def test_unbound_claim_refuses_its_own_narrow_serve_and_charge(self) -> None:
+        """The ticket being copied cannot narrow, serve, or charge yet."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(lanes=[{"id": "L_a", "globs": ["*"]}]),
+                seed,
+                camp,
+            )
+            saw_partial_base = threading.Event()
+            release_claim = threading.Event()
+            original_copytree = shutil.copytree
+            claim_result: dict = {}
+
+            def _partial_base_copytree(src, dst, *args, **kwargs):
+                dst_path = Path(dst)
+                if dst_path.name.endswith(".base"):
+                    dst_path.mkdir(parents=True, exist_ok=True)
+                    for item in Path(src).iterdir():
+                        if item.name == "score.txt":
+                            continue
+                        target = dst_path / item.name
+                        if item.is_dir():
+                            original_copytree(item, target, ignore=kwargs.get("ignore"))
+                        else:
+                            shutil.copy2(item, target)
+                    saw_partial_base.set()
+                    release_claim.wait(timeout=5)
+                    shutil.copy2(Path(src) / "score.txt", dst_path / "score.txt")
+                    return str(dst_path)
+                return original_copytree(src, dst, *args, **kwargs)
+
+            def run_claim() -> None:
+                claim_result.update(claim_continuous_lane_ticket(camp, "L_a"))
+
+            shutil.copytree = _partial_base_copytree  # type: ignore[assignment]
+            try:
+                thread = threading.Thread(target=run_claim)
+                thread.start()
+                self.assertTrue(saw_partial_base.wait(timeout=5))
+                tickets = [
+                    json.loads(path.read_text())
+                    for path in (camp / "tickets").glob("*.json")
+                ]
+                self.assertEqual(len(tickets), 1, tickets)
+                pending = tickets[0]
+                ticket_id = pending["ticket_id"]
+                self.assertIsNone(pending.get("base_digest"))
+                original_globs = list(pending.get("globs") or [])
+                for action in (
+                    lambda: narrow_continuous_lane_ticket_globs(camp, ticket_id),
+                    lambda: mark_measure_budget_started(camp, ticket_id),
+                    lambda: serve_continuous_lane_ticket(camp, ticket_id),
+                ):
+                    refused = action()
+                    self.assertFalse(refused["ok"], refused)
+                    self.assertEqual(refused.get("reason"), "claim baseline not bound")
+                    self.assertFalse(refused.get("attempt_charged"), refused)
+                status = continuous_lane_ticket_status(camp, ticket_id)["ticket"]
+                self.assertEqual(status["status"], "claimed")
+                self.assertEqual(status.get("globs"), original_globs)
+                self.assertFalse(status.get("globs_frozen"))
+                budget = json.loads((camp / "budget.json").read_text())
+                self.assertEqual(budget["attempt_count"], 0)
+                release_claim.set()
+                thread.join(timeout=10)
+            finally:
+                release_claim.set()
+                shutil.copytree = original_copytree
+
+            self.assertTrue(claim_result.get("ok"), claim_result)
+            finished = claim_result["ticket"]
+            self.assertTrue(finished.get("base_digest"))
+            charged = mark_measure_budget_started(camp, finished["ticket_id"])
+            self.assertFalse(charged["ok"], charged)
+            self.assertEqual(charged.get("reason"), "no_edit")
+            budget = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget["attempt_count"], 0)
+
+    def test_legacy_narrowed_paths_stay_literal_before_charge(self) -> None:
+        """A pre-allowlist narrowed snapshot must not be re-read as fnmatch."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            (seed / "score[1].txt").write_text("keep\n")
+            (seed / "score1.txt").write_text("keep\n")
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(lanes=[{"id": "L_a", "globs": ["*"]}]),
+                seed,
+                camp,
+            )
+            claimed = claim_continuous_lane_ticket(camp, "L_a")
+            ticket_id = claimed["ticket"]["ticket_id"]
+            ticket_path = camp / "tickets" / f"{ticket_id}.json"
+            ticket = json.loads(ticket_path.read_text())
+            ticket["globs"] = ["score.txt", "score[1].txt"]
+            ticket["globs_narrowed"] = True
+            ticket.pop("allowed_globs", None)
+            ticket.pop("caller_narrowed", None)
+            write_json(ticket_path, ticket)
+            work = Path(claimed["ticket"]["work_tree"])
+            (work / "score.txt").write_text("80\n")
+            (work / "score[1].txt").write_text("edited\n")
+            (work / "score1.txt").write_text("out-of-scope\n")
+            served = serve_continuous_lane_ticket(camp, ticket_id)
+            self.assertTrue(served["ok"], served)
+            self.assertEqual(served["ticket"]["status"], "queued_merge")
+            self.assertEqual(served["ticket"]["globs"], ["score.txt", "score[1].txt"])
+            drained = drain_continuous_lane_merge(camp, max_batch_size=1)
+            self.assertTrue(drained.get("promoted"), drained)
+            head = Path(drained["head"]["tree"])
+            self.assertEqual((head / "score.txt").read_text(), "80\n")
+            self.assertEqual((head / "score[1].txt").read_text(), "edited\n")
+            self.assertEqual((head / "score1.txt").read_text(), "keep\n")
+            budget = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget["attempt_count"], 1)
+
     def test_open_allows_disjoint_globs(self) -> None:
         """Directory-scoped globs sharing no path remain openable."""
         with tempfile.TemporaryDirectory() as tmp:

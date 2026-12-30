@@ -570,8 +570,8 @@ def _ticket_caller_narrowed(ticket: dict) -> bool:
     return bool(ticket.get("caller_narrowed", _ticket_globs_are_literal(ticket)))
 
 
-def _ticket_explicit_allowlist(ticket: dict) -> list[str] | None:
-    """Caller allowlist stays separate from the provisional owned-path snapshot."""
+def _ticket_pattern_allowlist(ticket: dict) -> list[str] | None:
+    """Only an explicit caller allowlist is matched as fnmatch patterns."""
     allowed = ticket.get("allowed_globs")
     if (
         isinstance(allowed, list)
@@ -579,10 +579,22 @@ def _ticket_explicit_allowlist(ticket: dict) -> list[str] | None:
         and all(type(pattern) is str and pattern for pattern in allowed)
     ):
         return list(allowed)
-    if _ticket_caller_narrowed(ticket):
-        # Older narrowed tickets stored the last owned set in ``globs``. Keep
-        # that set as the allowlist until a durable charge freezes ownership.
-        return list(ticket.get("globs") or [])
+    return None
+
+
+def _ticket_legacy_literal_paths(ticket: dict) -> list[str] | None:
+    """Older narrowed tickets stored literal owned paths, not patterns."""
+    if _ticket_pattern_allowlist(ticket) is not None:
+        return None
+    if not ticket.get("globs_narrowed") or ticket.get("caller_narrowed") is False:
+        return None
+    globs = ticket.get("globs")
+    if (
+        isinstance(globs, list)
+        and globs
+        and all(type(path) is str and path for path in globs)
+    ):
+        return list(globs)
     return None
 
 
@@ -590,14 +602,17 @@ def _uncharged_owned_relpaths(ticket: dict) -> list[str]:
     """Live ownership before a durable charge.
 
     An aborted pre-budget freeze must not hide later recommended-scope edits.
-    An explicit caller narrow stays inside that allowlist, not the last
-    provisional owned-path snapshot.
+    An explicit caller narrow stays inside that allowlist. A legacy narrowed
+    snapshot stays a literal path set.
     """
     work = Path(ticket["work_tree"])
     base = Path(ticket["base_tree"])
-    allowed = _ticket_explicit_allowlist(ticket)
+    allowed = _ticket_pattern_allowlist(ticket)
     if allowed is not None:
         return _owned_relpaths(work, base, allowed, literal=False)
+    legacy = _ticket_legacy_literal_paths(ticket)
+    if legacy is not None:
+        return _owned_relpaths(work, base, legacy, literal=True)
     return _owned_relpaths(work, base, _ticket_scope_globs(ticket), literal=False)
 
 
@@ -670,6 +685,17 @@ def _live_tickets(campaign_dir: Path) -> list[dict]:
 def _claim_baseline_unbound(ticket: dict) -> bool:
     """An in-flight claim has not bound a readable baseline yet."""
     return not ticket.get("base_digest")
+
+
+def _unbound_claim_refusal(ticket: dict) -> dict | None:
+    """Refuse ownership changes until this ticket's own baseline is bound."""
+    if not _claim_baseline_unbound(ticket):
+        return None
+    return _refusal(
+        reason="claim baseline not bound",
+        ticket=ticket,
+        attempt_charged=False,
+    )
 
 
 def _ownership_clash(campaign_dir: Path, ticket: dict, owned: list[str]) -> list[str]:
@@ -1175,6 +1201,9 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
                 ticket=ticket,
                 attempt_charged=attempt_charged,
             )
+        unbound = _unbound_claim_refusal(ticket)
+        if unbound is not None:
+            return unbound
         charged = bool(ticket.get("measure_budget_started") or attempt_charged)
         if status == "measuring" and not charged:
             return _fail_charged_ticket(
@@ -1267,6 +1296,9 @@ def narrow_continuous_lane_ticket_globs(
                 ticket=ticket,
                 attempt_charged=charged,
             )
+        unbound = _unbound_claim_refusal(ticket)
+        if unbound is not None:
+            return unbound
         work = Path(ticket["work_tree"])
         base = Path(ticket["base_tree"])
         if globs is not None:
@@ -1306,6 +1338,9 @@ def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
                 ticket=ticket,
                 attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, ticket),
             )
+        unbound = _unbound_claim_refusal(ticket)
+        if unbound is not None:
+            return unbound
         budget = _load_budget(campaign_dir)
         attempt_charged = bool(ticket.get("measure_budget_started")) or ticket_id in budget.get(
             "attempts", {}
