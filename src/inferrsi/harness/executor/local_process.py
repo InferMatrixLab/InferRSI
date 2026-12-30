@@ -437,15 +437,9 @@ def _supervise(
         "cancellation_source": None,
         "cancellation_requested_at": None,
         "domain_empty": None,
-        "termination_signal_refused": None,
         "elapsed_seconds": None,
     }
     started, process, windows_job, attached, launched = time.monotonic(), None, None, False, None
-
-    def stop_tree():
-        _, refused = _stop_tree(process, windows_job)
-        if refused is not None:
-            run["termination_signal_refused"] = refused
     spawned = False
     timeout_before_launch = ("step timeout expired before command start" if step_limited
                              else "whole-run deadline exhausted before command start")
@@ -500,7 +494,7 @@ def _supervise(
                     )
                 except subprocess.TimeoutExpired:
                     run["termination_requested"] = True
-                    stop_tree()
+                    _stop_tree(process, windows_job)
                     run.update(
                         status="timeout",
                         returncode=process.returncode,
@@ -514,7 +508,7 @@ def _supervise(
                             "caller" if isinstance(exc, _Cancelled) else "keyboard_interrupt"
                         ),
                     )
-                    stop_tree()
+                    _stop_tree(process, windows_job)
                     run.update(
                         status="cancelled",
                         returncode=process.returncode,
@@ -530,14 +524,14 @@ def _supervise(
             spawned = False
         if process is not None and process.poll() is None:
             run["termination_requested"] = True
-            stop_tree()
+            _stop_tree(process, windows_job)
         run.update(status="error", error=str(exc))
     finally:
         if windows_job is not None:
             windows_job.close()
         if process is not None and os.name != "nt":
             try:
-                stop_tree()
+                _stop_tree(process)
             except (OSError, subprocess.SubprocessError):
                 pass
         if process is not None:
@@ -610,7 +604,6 @@ def execute_command(command: tuple[str, ...], cwd: Path, trial_dir: Path, deadli
     if include_cleanup:
         record.update(cleanup_verified=(run["domain_empty"] if run["pid"] is not None else True),
                       termination_requested=run["termination_requested"],
-                      termination_signal_refused=run["termination_signal_refused"],
                       process_exited=run["returncode"] is not None,
                       process_started_at=run["started_at"], process_ended_at=run["ended_at"])
     return record

@@ -49,10 +49,13 @@ def test_stop_tree_reports_eperm_for_an_exited_leader(monkeypatch):
         assert local_process._stop_tree(Leader()) == (None, "EPERM")
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX process group")
-def test_stop_tree_stops_a_group_whose_leader_exited_unreaped():
-    leader = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
-    try:
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS zombie-only group EPERM")
+def test_service_receipt_records_the_refused_stop_of_an_exited_leader(tmp_path):
+    cmd = [sys.executable, "-c", "pass"]
+    directory = tmp_path / "svc"
+    with local_process.supervised_service(
+        cmd, tmp_path, dict(os.environ), directory, {"kind": "darwin-zombie"},
+    ) as (leader, receipt):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             state = subprocess.run(
@@ -64,11 +67,10 @@ def test_stop_tree_stops_a_group_whose_leader_exited_unreaped():
             time.sleep(0.02)
         else:
             pytest.fail("leader did not exit unreaped")
-        members, refused = local_process._stop_tree(leader)
-        assert (refused == "EPERM") is (sys.platform == "darwin")
-        assert local_process._group_empty(leader.pid, drain_seconds=1.0) is True
-    finally:
-        leader.wait(timeout=5)
+    stored = json.loads((directory / "owner.json").read_text())
+    assert stored == receipt
+    assert stored["termination_signal_refused"] == "EPERM"
+    assert stored["domain_empty"] is True
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process group")
@@ -82,46 +84,55 @@ def test_service_receipt_records_refused_stop_and_the_empty_group(tmp_path, monk
         raise ProcessLookupError(3, "No such process")
 
     monkeypatch.setattr(os, "killpg", killpg)
+    directory = tmp_path / "svc"
     cmd = [sys.executable, "-c", "pass"]
     with local_process.supervised_service(
-        cmd, tmp_path, dict(os.environ), tmp_path / "svc", {"kind": "zombie-control"},
+        cmd, tmp_path, dict(os.environ), directory, {"kind": "zombie-control"},
     ) as (process, receipt):
         process.wait(timeout=10)
-    assert receipt["termination_signal_refused"] == "EPERM"
-    assert receipt["domain_empty"] is True
+    stored = json.loads((directory / "owner.json").read_text())
+    assert stored == receipt
+    assert stored["termination_signal_refused"] == "EPERM"
+    assert stored["domain_empty"] is True
     assert signal.SIGKILL in calls and 0 in calls
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process group")
-def test_service_receipt_keeps_an_unobservable_domain_unverified(tmp_path, monkeypatch):
+def test_service_receipt_keeps_a_denied_probe_unverified(tmp_path, monkeypatch):
     def deny(group, number):
         raise PermissionError(1, "Operation not permitted")
 
     monkeypatch.setattr(os, "killpg", deny)
+    directory = tmp_path / "svc"
     cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
     with local_process.supervised_service(
-        cmd, tmp_path, dict(os.environ), tmp_path / "svc", {"kind": "live-control"},
+        cmd, tmp_path, dict(os.environ), directory, {"kind": "denied-probe"},
         drain_seconds=0.2,
     ) as (_, receipt):
         assert receipt["pid"] is not None
-    assert receipt["termination_signal_refused"] == "EPERM"
-    assert receipt["domain_empty"] is None
+    stored = json.loads((directory / "owner.json").read_text())
+    assert stored["termination_signal_refused"] == "EPERM"
+    assert stored["domain_empty"] is None
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process group")
-def test_command_cleanup_record_keeps_the_refusal(tmp_path, monkeypatch):
+def test_service_receipt_keeps_an_observable_group_unverified(tmp_path, monkeypatch):
     def killpg(group, number):
         if number == signal.SIGKILL:
             raise PermissionError(1, "Operation not permitted")
-        raise ProcessLookupError(3, "No such process")
 
     monkeypatch.setattr(os, "killpg", killpg)
-    record = local_process.execute_command(
-        (sys.executable, "-c", "pass"), tmp_path, tmp_path / "trial",
-        time.monotonic() + 10, include_cleanup=True,
-    )
-    assert record["termination_signal_refused"] == "EPERM"
-    assert record["cleanup_verified"] is True
+    monkeypatch.setattr(local_process, "_group_members", lambda group: {77: "S"})
+    directory = tmp_path / "svc"
+    cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+    with local_process.supervised_service(
+        cmd, tmp_path, dict(os.environ), directory, {"kind": "live-group"},
+        drain_seconds=0.2,
+    ) as (_, receipt):
+        assert receipt["pid"] is not None
+    stored = json.loads((directory / "owner.json").read_text())
+    assert stored["termination_signal_refused"] == "EPERM"
+    assert stored["domain_empty"] is False
 
 
 def test_supervised_service_honors_custom_drain_seconds(tmp_path, monkeypatch):
