@@ -1,0 +1,443 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "ReaDy re-reads the target's committed recurrent state into a rank-8 draft residual; the pinned repository validates equivalence, not speed",
+    "summary": "ReaDy is an inference integration for Qwen3.8-27B in which a DSpark drafter reads the target's committed recurrent state (layers 30 and 62, FP32, 48 heads of 128 x 128) before every proposal and adds a rank-8 state read as a residual at draft layer 4. The state is gathered into a fixed buffer of at most 4 requests, so the drafter keeps no state across rounds; rejection rollback is not implemented here and belongs to the pinned SGLang revision, which the launcher verifies by a 3,124-file digest. Two SGLang methods are patched (deterministic target-verify attention and stop-token precedence at the output limit), and reader installation errors terminate the worker. The Triton reader, the launcher default, fuses the gather and the pointwise steps and keeps the matrix products in PyTorch. The repository's own validation is functional equivalence between the two reader backends; the reported speedup results are the paper's, and the pinned files contain neither a throughput measurement nor a no-state fine-tuning control.",
+    "applicability": {
+      "hardware": [
+        "NVIDIA B200 with CUDA 12.9 for the recorded validation; the six reader-forward equivalence cases ran on CPU",
+        "Other hardware, batching modes and stochastic decoding are outside the validated scope"
+      ],
+      "software": [
+        "StartLuxLabs/ReaDy at 8ac61b51d529fad980566cfde7a3c41415ba93a5 (default-branch head, pushed 2026-10-15; the repository has one branch and no tags)",
+        "SGLang source at 29481685462732237d80d86076d6563e1f658102 with its 3,124 Python files matching SHA-256 2bd3879198c21a3c7448ff4e98ca35666110048c613d6a299ac83321d8edd427",
+        "Python 3.12, torch 2.13.0+cu129, triton 3.7.1, sglang-kernel 0.4.6.post1+cu129, flashinfer-python 0.6.17",
+        "No repository license is declared at the pin: the tree has no LICENSE file and GitHub reports no license"
+      ],
+      "models": [
+        "Qwen3.8-27B target, supplied separately, and the ReaDy draft checkpoint startlux-models/ReaDy-Qwen3.8-27B, which includes the reader weights (draft weight SHA-256 746f7d94f77d1d032614d2c0af805bf08cbe22b4a019b7ba84e103d36139c3ac)"
+      ],
+      "conditions": [
+        "BF16 unquantized target, draft and KV, with FP32 recurrent state",
+        "Single GPU, concurrency 1, greedy temperature 0, draft block 7, context 16,384, 1,024 new tokens by default with natural EOS",
+        "At most 4 requests per proposal in the released reader buffers"
+      ]
+    },
+    "limitations": [
+      "Source-derived candidate. Nothing was run: no GPU, model download, checkpoint or SGLang checkout. The upstream validation ran its six reader-forward cases on CPU, its 24 Triton kernel cases on one NVIDIA B200 at batch sizes 1, 2 and 4, and its three end-to-end prompts on one B200 at concurrency 1 with temperature 0. The speedup numbers are the paper's, as the README states; the README does not state the concurrency of that measurement.",
+      "The pinned tree has no LICENSE file and no license statement for the repository's own code; the README states only that third-party source and weights retain their upstream licensing requirements. The reuse terms for this code are therefore not stated in the pinned sources.",
+      "The pinned files contain no training code, no no-state fine-tuning control and no throughput measurement; the speedup numbers are the paper's, as the README states. The paper is not a source of this Record.",
+      "Rejection rollback is not implemented in this repository. The reader reads whatever the pinned SGLang revision keeps in the request pool, and that engine behavior was not inspected for this Record.",
+      "The mechanism claims describe monkeypatches of SGLang internals (DFlashDraftModel, DraftBlockProposer, TritonAttnBackend, Req.update_finish_state) at one revision; other revisions need reinspection."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "guidance"
+    },
+    "repo": "ready",
+    "backend": "cuda",
+    "scenario": "llm.speculative_decoding",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "8fd6685172a1215d746b3f2a491b5ad1c44483bb",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/ready.cuda.llm.recurrent_state_drafting.json",
+        "sha256": "d9818a851666afa75b9339a60a9eccda4ad8fde1039c130a0354854338055b13"
+      },
+      {
+        "id": "readme",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/README.md",
+        "type": "technical_document",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "c76ee3f0308f2f9d0099d701cefeb9bfb2367bf200e748e08c7da41e704cf9c3",
+        "locator": "Lines 13-15: what the reader adds. Line 23: reported results, their conditions and the attribution to the paper. Lines 31-37: the three steps and the released layers, rank and injection point. Lines 68-70: pinned SGLang revision and the separate-checkout rule. Lines 147-149: fusion scope, per-proposal committed-state read, natural-EOS precedence and fail-fast install. Lines 151-163: validated inference scope. Line 167: third-party licensing statement."
+      },
+      {
+        "id": "model-spec",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/MODEL_SPEC.txt",
+        "type": "technical_document",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "2f737a0591c4805859810fcd67d2cb446eb81bbf9155da89e946a4daaecedd17",
+        "locator": "Lines 7-11: target layers, state shape, injection point, sizes and rank. Lines 13-19: reader steps. Lines 21-25: reference and Triton backends. Lines 27-28: safetensors, five tensors, strict load and checkpoint hash check."
+      },
+      {
+        "id": "validation",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/VALIDATION.json",
+        "type": "technical_document",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "0802fad0e1fc680d808d5103739a2b15182bad827afbdfd7d896d3fa10b32f50",
+        "locator": "Lines 2-18: passed flag, draft weight digest, reader export and the six CPU reader-forward cases. Lines 20-36: the end-to-end run. Line 37: scope. Lines 38-60: Triton backend cases."
+      },
+      {
+        "id": "environment",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/environment.json",
+        "type": "technical_document",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "67fb1691d129c647beeea3afeb5999cd27c7887e7a28ee4f2a81e635cf0d98b8",
+        "locator": "Lines 2-12: Python and tested package versions. Lines 14-19: SGLang commit, CUDA, validated hardware, scope, engine source digest and file count. Lines 20-23: reader backends."
+      },
+      {
+        "id": "adapter",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/ready_inference/adapter.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "08f5308fe7faeed1b9d1e46033f21608e742783c26513d410da9ff79e7e96f9a",
+        "locator": "Lines 11-32: install, reader load, backend selection and the state buffer. Lines 34-46: the injection hook on draft layer 4. Lines 48-61: the per-proposal state read and the call into the original proposer."
+      },
+      {
+        "id": "reader",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/ready_inference/reader.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "9ffd700de324504d974315f219f5056c4811b06c665d8133ea3944d867de6906",
+        "locator": "Lines 8-16: the five parameter tensors. Lines 18-32: forward, with state normalization, the rank-8 value and query projections, the state read, the log-RMS feature and the residual."
+      },
+      {
+        "id": "kernels",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/ready_inference/kernels.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "d998fa582ea869768c5df188753950f4533972732292cb823c3c69ff0e6d4346",
+        "locator": "Lines 9-19 and 51-61: the two-layer gather kernel and its shape, stride and dtype asserts. Lines 22-32: pointwise state normalization and log-RMS. Lines 35-48: feature scaling and packing. Lines 64-86: the Triton reader forward and the unchanged matrix products."
+      },
+      {
+        "id": "patches",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/ready_inference/patches.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "0993d4933ef1be274b382e4b068476796e116c648c73b00c093ad55f51a708f3",
+        "locator": "Lines 4-21: deterministic mode for the target-verify forward. Lines 23-44: the finish-state rescan for stop tokens inside the last accepted block."
+      },
+      {
+        "id": "launcher",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/serve.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "1b73801be299cfccef8051f8227a32a29ceb55c65db2c6157b1184a8371fb3fc",
+        "locator": "Lines 20-36: checkpoint and engine source digest checks. Lines 37-44: the worker environment. Lines 45-56: the SGLang launch arguments."
+      },
+      {
+        "id": "engine-prep",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/scripts/prepare_engine.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "52fdfd3221c606259189dd860c47c789b80d2eec9465e239eb7b54aebe2ffbfe",
+        "locator": "Lines 16-19: the pinned upstream, commit, digest and file count. Lines 31-54: checkout verification. Lines 70-96: fetch, verify, and refuse to replace an existing checkout."
+      },
+      {
+        "id": "worker-hook",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/ready_inference/hooks/sitecustomize.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "61ff1db0dc71159dd73c26d07c64e43af435b67a109fc1685d449c5fb3a1d649",
+        "locator": "Lines 1-13: install the reader and the verifier patches when READY_CHECKPOINT is set; print the traceback and exit the worker on any exception."
+      }
+    ],
+    "attribution": [
+      {
+        "id": "readme",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/README.md",
+        "type": "technical_document",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "c76ee3f0308f2f9d0099d701cefeb9bfb2367bf200e748e08c7da41e704cf9c3",
+        "locator": "Lines 13-15: what the reader adds. Line 23: reported results, their conditions and the attribution to the paper. Lines 31-37: the three steps and the released layers, rank and injection point. Lines 68-70: pinned SGLang revision and the separate-checkout rule. Lines 147-149: fusion scope, per-proposal committed-state read, natural-EOS precedence and fail-fast install. Lines 151-163: validated inference scope. Line 167: third-party licensing statement."
+      },
+      {
+        "id": "model-spec",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/MODEL_SPEC.txt",
+        "type": "technical_document",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "2f737a0591c4805859810fcd67d2cb446eb81bbf9155da89e946a4daaecedd17",
+        "locator": "Lines 7-11: target layers, state shape, injection point, sizes and rank. Lines 13-19: reader steps. Lines 21-25: reference and Triton backends. Lines 27-28: safetensors, five tensors, strict load and checkpoint hash check."
+      },
+      {
+        "id": "validation",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/VALIDATION.json",
+        "type": "technical_document",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "0802fad0e1fc680d808d5103739a2b15182bad827afbdfd7d896d3fa10b32f50",
+        "locator": "Lines 2-18: passed flag, draft weight digest, reader export and the six CPU reader-forward cases. Lines 20-36: the end-to-end run. Line 37: scope. Lines 38-60: Triton backend cases."
+      },
+      {
+        "id": "environment",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/environment.json",
+        "type": "technical_document",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "67fb1691d129c647beeea3afeb5999cd27c7887e7a28ee4f2a81e635cf0d98b8",
+        "locator": "Lines 2-12: Python and tested package versions. Lines 14-19: SGLang commit, CUDA, validated hardware, scope, engine source digest and file count. Lines 20-23: reader backends."
+      },
+      {
+        "id": "adapter",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/ready_inference/adapter.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "08f5308fe7faeed1b9d1e46033f21608e742783c26513d410da9ff79e7e96f9a",
+        "locator": "Lines 11-32: install, reader load, backend selection and the state buffer. Lines 34-46: the injection hook on draft layer 4. Lines 48-61: the per-proposal state read and the call into the original proposer."
+      },
+      {
+        "id": "reader",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/ready_inference/reader.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "9ffd700de324504d974315f219f5056c4811b06c665d8133ea3944d867de6906",
+        "locator": "Lines 8-16: the five parameter tensors. Lines 18-32: forward, with state normalization, the rank-8 value and query projections, the state read, the log-RMS feature and the residual."
+      },
+      {
+        "id": "kernels",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/ready_inference/kernels.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "d998fa582ea869768c5df188753950f4533972732292cb823c3c69ff0e6d4346",
+        "locator": "Lines 9-19 and 51-61: the two-layer gather kernel and its shape, stride and dtype asserts. Lines 22-32: pointwise state normalization and log-RMS. Lines 35-48: feature scaling and packing. Lines 64-86: the Triton reader forward and the unchanged matrix products."
+      },
+      {
+        "id": "patches",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/ready_inference/patches.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "0993d4933ef1be274b382e4b068476796e116c648c73b00c093ad55f51a708f3",
+        "locator": "Lines 4-21: deterministic mode for the target-verify forward. Lines 23-44: the finish-state rescan for stop tokens inside the last accepted block."
+      },
+      {
+        "id": "launcher",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/serve.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "1b73801be299cfccef8051f8227a32a29ceb55c65db2c6157b1184a8371fb3fc",
+        "locator": "Lines 20-36: checkpoint and engine source digest checks. Lines 37-44: the worker environment. Lines 45-56: the SGLang launch arguments."
+      },
+      {
+        "id": "engine-prep",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/scripts/prepare_engine.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "52fdfd3221c606259189dd860c47c789b80d2eec9465e239eb7b54aebe2ffbfe",
+        "locator": "Lines 16-19: the pinned upstream, commit, digest and file count. Lines 31-54: checkout verification. Lines 70-96: fetch, verify, and refuse to replace an existing checkout."
+      },
+      {
+        "id": "worker-hook",
+        "url": "https://github.com/StartLuxLabs/ReaDy/blob/8ac61b51d529fad980566cfde7a3c41415ba93a5/ready_inference/hooks/sitecustomize.py",
+        "type": "source_code",
+        "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
+        "accessed_at": "2026-12-30",
+        "content_sha256": "61ff1db0dc71159dd73c26d07c64e43af435b67a109fc1685d449c5fb3a1d649",
+        "locator": "Lines 1-13: install the reader and the verifier patches when READY_CHECKPOINT is set; print the traceback and exit the worker on any exception."
+      }
+    ],
+    "id": "ready.cuda.llm.recurrent_state_drafting",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original",
+          "revision": "sha256:1e482da3163f3c4b9024c66527e7eed10b68968fcf33ad729e32e8221153ea67"
+        },
+        "identity": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.identity",
+          "revision": "sha256:1d491b1a517e68c339549c04d79f229d84e19e0d2d8a83b857cc6f17ffd94aa9"
+        },
+        "status": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.status",
+          "revision": "sha256:5f43b722302ca38c6bfcb55af6284d9edf7728e4ef46df2ce8f2ea927e738402"
+        },
+        "summary": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.summary",
+          "revision": "sha256:75554e14333bc7842019c5220ad029421c54d59b3b230cc8c6f733d21f7707b5"
+        },
+        "claim-committed-state-read-per-proposal": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.claim-committed-state-read-per-proposal",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:3db2a049fe1770375d1611bad89880b79b9911a3f569aefb55f3202585231026"
+        },
+        "claim-reader-rank-eight-residual": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.claim-reader-rank-eight-residual",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:38f2a13d67f7d1b760284328994ee8ce8d9c1f7feb07eec3556c7650f5bcf99d"
+        },
+        "claim-reader-buffer-and-block-limits": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.claim-reader-buffer-and-block-limits",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:81463693d2172da380f17c5209b96a0c84c7935b1db0b5c22787c3c3010657bd"
+        },
+        "claim-state-freshness-is-engine-owned": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.claim-state-freshness-is-engine-owned",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:0e540326da2ed6b31c4c7b62a5a86eab94b12c8ac308c46bf9f887bf302e80ce"
+        },
+        "claim-run-fails-closed-on-mismatch": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.claim-run-fails-closed-on-mismatch",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:fdf1d7c528b0403abf819ba71e008bdaa4e91fd0bf21443f0536efc5703708bb"
+        },
+        "claim-verification-patches": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.claim-verification-patches",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:785854cf2890f83e4810b035de8ddf23df4a93bc7bfac18ba4b8a58907944112"
+        },
+        "claim-triton-reader-is-partial-fusion": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.claim-triton-reader-is-partial-fusion",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:513f77b10b30fb7888634adc31f8fffb169c11e22d678252702a226636483516"
+        },
+        "claim-validation-is-functional-equivalence": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.claim-validation-is-functional-equivalence",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:58aefea13f1bb62622ae7e66294d669ee9e994f58ebe5312039023b4e3897906"
+        },
+        "claim-reported-speedup-is-paper-attributed": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.claim-reported-speedup-is-paper-attributed",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:80ac626a3e15bf9c63d32efdef4a0b29e82f9fcfca39baca9660df68d1c89f40"
+        },
+        "claim-no-state-control-absent-in-repo": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.claim-no-state-control-absent-in-repo",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:3882cc0db70342109c7c013794f98271f04864ddc5008e250502896d8ee19a2b"
+        },
+        "claim-deployment-scope-limits": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.claim-deployment-scope-limits",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:3bc040bd25cb02c68fa854709e61f463a7227967263a991471109517936d1169"
+        },
+        "transfer": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.transfer",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:ee18be97652d346373c34ad95eb826e259b7269125c5eddfdb015b0ba9e42205"
+        },
+        "actions": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:b15a64dc477da6e736b278364638125af6ea95da267a74659388da9034401223"
+        },
+        "validation": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.validation",
+          "revision": "sha256:8004545619d2497ed2228081b9d03925e52b2eaf6662976bc8b500d8851b0ac9"
+        },
+        "when": {
+          "ref": "package:ready.cuda.llm.recurrent_state_drafting.original.when",
+          "revision": "sha256:db71b83f1bf418dc6c11ca3ae624cff790973905f08db85d5bd0e3da45965889"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "status",
+            "summary"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-committed-state-read-per-proposal",
+            "claim-reader-rank-eight-residual",
+            "claim-reader-buffer-and-block-limits",
+            "claim-state-freshness-is-engine-owned",
+            "claim-run-fails-closed-on-mismatch",
+            "claim-verification-patches",
+            "claim-triton-reader-is-partial-fusion",
+            "claim-validation-is-functional-equivalence",
+            "claim-reported-speedup-is-paper-attributed",
+            "claim-no-state-control-absent-in-repo",
+            "claim-deployment-scope-limits",
+            "transfer",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}
