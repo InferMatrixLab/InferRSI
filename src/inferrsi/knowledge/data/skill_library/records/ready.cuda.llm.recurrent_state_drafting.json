@@ -209,7 +209,7 @@
       "id": "reader-buffer-and-block-limits",
       "kind": "source_inspected",
       "use": "mechanism",
-      "description": "The released reader is hard-coded to a draft block of 7 and to at most 4 requests per proposal. The hook asserts that the hidden rows are a multiple of 7 and that the batch is at most 4, and the propose wrapper asserts the same batch limit. The launcher's tested configuration is narrower: `--speculative-dspark-block-size 7`, `--max-running-requests 1` and CUDA graph batch sizes 1, 2 and 4. A batch above 4 or a row count that is not a multiple of 7 fails by assertion inside the draft forward rather than by a configuration error at startup.",
+      "description": "The released reader is hard-coded to a draft block of 7 and to at most 4 requests per proposal. The hook asserts that the hidden rows are a multiple of 7 and that the batch is at most 4, and the propose wrapper asserts the same batch limit. The launcher's tested configuration is narrower: `--speculative-dspark-block-size 7`, `--max-running-requests 1` and CUDA graph batch sizes 1, 2 and 4. The propose wrapper asserts the batch size before it calls the original proposer, so a batch above 4 fails there first; the injection hook, which runs inside the draft forward, asserts the row count and the batch again. These are Python `assert` statements, not startup validation.",
       "when": {},
       "evidence_refs": [
         "adapter",
@@ -378,7 +378,7 @@
       ],
       "limitations": [
         "The numbers are the paper's; the pinned files do not contain the per-benchmark table or the measurement method.",
-        "The comparison is against the pretrained DSpark checkpoint; the pinned files do not state how ReaDy's training differs from that checkpoint's.",
+        "The comparison is against the DSpark drafter that the README names; the pinned files do not state how ReaDy's training differs from it.",
         "The pinned README does not state the request concurrency of the paper's measurement."
       ],
       "review": {
@@ -395,7 +395,7 @@
       "id": "no-state-control-absent-in-repo",
       "kind": "source_inspected",
       "use": "mechanism",
-      "description": "The pinned files are the repository's implementation and its descriptive files. They contain no training code, no no-state fine-tuning control and no throughput measurement, and the README attributes the reported gains to the paper. From these sources the 7.97% throughput gain over the pretrained DSpark checkpoint cannot be split into continued adaptation of the drafter and the state reader's contribution.",
+      "description": "The pinned files are the repository's implementation and its descriptive files. They contain no training code, no no-state fine-tuning control and no throughput measurement, and the README attributes the reported gains to the paper. From these sources the throughput gain over DSpark that the README reports cannot be split into continued adaptation of the drafter and the state reader's contribution.",
       "when": {},
       "evidence_refs": [
         "readme",
@@ -486,7 +486,7 @@
     },
     {
       "id": "separate-adaptation-from-state-access",
-      "text": "Before crediting a state-conditioned drafter with a throughput gain, run the no-state control: fine-tune the same base drafter on the same data with the same recipe and compare it with the state-conditioned version at equal block size and decoding settings. A comparison against a public checkpoint whose training differs measures the whole adaptation, not the reader. The pinned ReaDy sources do not contain that control, so their 7.97% over pretrained DSpark cannot be attributed to state access alone.",
+      "text": "Before crediting a state-conditioned drafter with a throughput gain, run the no-state control: fine-tune the same base drafter on the same data with the same recipe and compare it with the state-conditioned version at equal block size and decoding settings. A comparison against a public checkpoint whose training differs measures the whole adaptation, not the reader. The pinned ReaDy sources do not contain that control, so a reported gain over the DSpark baseline cannot be attributed to state access alone from them.",
       "when": {},
       "requires": [
         {
@@ -513,7 +513,7 @@
     },
     {
       "id": "trust-only-committed-state",
-      "text": "When reusing a state-conditioned drafter, read the target state at the start of each proposal and keep no drafter-side copy across rounds, as this integration does. Treat the engine's rejection rollback as a separate dependency: before running on another engine revision or another target, check with a forced mid-block mismatch that the state the next round reads equals the target state after the accepted prefix, and that the indices translate to the same slots for accepted and rejected tokens.",
+      "text": "When reusing a state-conditioned drafter, read the target state at the start of each proposal and keep no drafter-side copy across rounds, as this integration does. Treat the engine's rejection rollback as a separate dependency: before running on another engine revision or another target, check with a forced mid-block mismatch that the state the next round reads equals the target state after the accepted prefix under the engine's current request-index mapping, and that it carries no contribution from rejected tokens.",
       "when": {},
       "requires": [
         {
@@ -575,7 +575,7 @@
     },
     {
       "id": "respect-reader-batch-and-block-limits",
-      "text": "Use the released reader with a draft block of exactly 7 and at most 4 requests per proposal, and keep concurrency at 1 for any comparison with its published validation. A batch above 4 or a row count that is not a multiple of 7 raises an assertion inside the draft forward, not a configuration error at startup. A larger block that is still a multiple of 7 passes that assert, so set the block size to 7 explicitly.",
+      "text": "Use the released reader with a draft block of exactly 7 and at most 4 requests per proposal, and keep concurrency at 1 for any comparison with its published validation. A batch above 4 raises an assertion in the propose wrapper before the original proposer runs; a row count that is not a multiple of 7 raises one in the injection hook inside the draft forward. Neither is startup validation. A larger block that is still a multiple of 7 passes the hook's assert, so set the block size to 7 explicitly.",
       "when": {},
       "requires": [
         {
@@ -595,7 +595,7 @@
         "state": "active",
         "evidence": "source",
         "checked_through": "2026-12-30T10:37:11Z",
-        "reason": "The buffer has room for 4 requests, and both the hook and the propose wrapper assert the batch and the row count.",
+        "reason": "The buffer has room for 4 requests; the propose wrapper asserts the batch before calling the original proposer, and the hook asserts the row count and the batch inside the draft forward.",
         "revisit_when": [
           "The buffer size or block size becomes configurable."
         ]
@@ -603,8 +603,8 @@
     }
   ],
   "validation_plan": [
-    "Compare the reference and Triton readers on the same inputs at block 7 and batch 1, 2 and 4, first on CPU and then on one B200 with the pinned engine; record whether outputs are bitwise equal and keep the raw tensors for any mismatch.",
-    "Measure decoding throughput and acceptance length for autoregressive decoding, the pretrained DSpark drafter and ReaDy on the same GPU, at concurrency 1, temperature 0, thinking mode, a seven-token block, 1,024 new tokens and a 16,384-token context, with prefill excluded from throughput and each run repeated at least three times.",
+    "Run the PyTorch reference reader on CPU at block 7 and batch 1, 2 and 4, as the six CPU reader-forward cases in `VALIDATION.json` do. Separately, on one B200 with the pinned engine, compare the Triton reader with the reference reader on the same inputs at the same batch sizes, including CUDA-graph replay; the Triton reader asserts CUDA tensors and cannot run on CPU. Record whether outputs are bitwise equal and keep the raw tensors for any mismatch.",
+    "Measure decoding throughput and acceptance length for autoregressive decoding, the DSpark drafter named in the README and ReaDy on the same GPU, at concurrency 1, temperature 0, thinking mode, a seven-token block, 1,024 new tokens and a 16,384-token context, with prefill excluded from throughput and each run repeated at least three times.",
     "Separate adaptation from state access with a no-state control: fine-tune the same base drafter on the same data with the same recipe, then compare it with the state-conditioned version under the same decoding settings before attributing any gain to the reader.",
     "Check rejection rollback with a forced mid-block mismatch: after each verification, compare the state the next proposal reads with the target state recomputed from the accepted prefix, on the pinned engine revision and again on any other revision before use.",
     "Treat every setting outside the validated scope as a separate experiment: batch sizes above 4, block sizes other than 7, other GPUs, quantized weights and stochastic sampling each need their own equivalence and throughput runs."
