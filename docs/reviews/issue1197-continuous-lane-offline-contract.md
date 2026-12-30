@@ -18,9 +18,9 @@ Continuous Lane primitive (caller-driven `open` / `claim` / `serve` /
 | Piece | Path |
 | --- | --- |
 | Primitives | `src/inferrsi/harness/continuous_lane/primitives.py` |
-| Manager re-export | `src/inferrsi/harness/manager/_continuous_lane.py` |
+| Manager surface | `src/inferrsi/harness/manager/_continuous_lane.py` (not imported by `harness.manager`) |
 | Apps bind | `src/inferrsi/apps/workflows/continuous_lane.py` |
-| Offline CLI | `tools/experiments/continuous_lane.py` (`open|claim|serve|status|drain|cancel`) |
+| Offline CLI | `tools/experiments/continuous_lane.py` (`open|claim|narrow|serve|status|drain|cancel`) |
 | Tests | `tests/test_continuous_lane.py` |
 
 CPU / directory-digest substrate proves no-barrier interleaving, claim-bound
@@ -51,8 +51,19 @@ These do not change:
 1. **Frozen measurement gate** — size / prompt / seed / repeats / aggregate /
    digest stay fixed for the campaign (see also gate-digest practice used by
    image e2e callers).
-2. **Disjoint path ownership** — tickets declare non-overlapping globs; the
-   harness rejects overlapping ownership at claim time.
+2. **Live path ownership** — plan / recommended globs may overlap. A
+   no-argument `narrow` stays dynamic until the first successful charge: it
+   follows the ticket's actual changed or deleted paths inside the
+   recommended set. Only an explicit allowlist restricts that scope. The
+   first charge freezes the paths owned at that moment. The harness refuses
+   an uncharged serve at 0 attempt when two live tickets own the same path.
+   An unbound in-flight claim is not live ownership, including for the
+   ticket being narrowed, served, or charged. A charged ticket that later
+   sees a live overlap stays retryable; the uncharged ticket is the one
+   refused, and that uncharged lane reverts or cancels before the charged
+   ticket retries. A legacy narrowed ticket without `allowed_globs` keeps
+   its recorded paths as literals. Callers still serialize same-path edits
+   with a file lock.
 3. **Exclusive device leases** — serve + measure require a lease; no silent
    sharing across active lane work and merge work.
 4. **Promote only when beating HEAD** — a candidate (or batch) updates trunk
@@ -92,7 +103,8 @@ matching `_parallel_round.py` today.
 | --- | --- |
 | `attempt_id` | Monotonic id (`attempt_seq`) |
 | `lane_id` | Logical lane that claimed it |
-| `globs` | Disjoint path ownership |
+| `globs` | Recommended globs at claim; narrowed ownership paths before serve |
+| `recommended_globs` | Claim-time recommended globs; unchanged by narrow |
 | `base_digest` | HEAD digest **at claim time** (required; claim-bound measure baseline) |
 | `work_tree` | Lane fork directory |
 | `status` | `claimed` / `measuring` / `pass` / `retain` / `failed` / `queued_merge` / `merged` / `discarded` / `apply_failed` |
@@ -127,22 +139,43 @@ attempt receipts + merge receipts the same way sync rounds use
 Caller remains the director. InferRSI supplies primitives:
 
 1. **Open campaign** — freeze gate, set initial HEAD tree/digest, budget.
-2. **Claim ticket** — idle lane gets a new `attempt_id` and disjoint globs;
-   fork from **current** HEAD; **bind** `base_digest` (+ claim-time HEAD
-   tree snapshot) on the ticket at claim. This claim snapshot is the only
-   baseline the lane may use for PASS / RETAIN.
-3. **Serve + measure** — under device lease, against the frozen gate vs the
+2. **Claim ticket** — idle lane gets a new `attempt_id` and the lane's
+   recommended globs; fork from **current** HEAD; **bind** `base_digest`
+   (+ claim-time HEAD tree snapshot) on the ticket at claim. This claim
+   snapshot is the only baseline the lane may use for PASS / RETAIN.
+   Claim reads HEAD under the campaign lock so a concurrent drain cannot
+   bind a stale baseline.
+3. **Edit, optional compile check, narrow** — claim / edit / cancel /
+   compile check / same-ticket repair stay **0** attempt. A required
+   compile check that fails must not call serve. A no-argument `narrow`
+   records the currently changed (and deleted) recommended paths and stays
+   live until first charge. An explicit allowlist restricts later scans to
+   that allowlist, including a wider set than the recommended globs. An
+   unchanged work tree is `no_edit` at 0 attempt: `narrow`, serve, and
+   `mark_measure_budget_started` all refuse it.
+4. **Serve + measure** — under device lease, against the frozen gate vs the
    **claim-bound** baseline (`base_digest` / claim snapshot), never against a
    newer Trunk HEAD that advanced after claim. Persist the metric on the
-   ticket receipt.
-4. **On RETAIN / fail** — mark terminal; lane may claim the next ticket
+   ticket receipt. Charge happens here. The first successful charge also
+   freezes ticket globs to the paths owned at that charge, including after
+   an earlier narrow, so later writes outside that set cannot join drain.
+   Frozen ownership is persisted before the durable budget write. After
+   that charge, `narrow` refuses even if the ticket flag is still missing.
+5. **On RETAIN / fail** — mark terminal; lane may claim the next ticket
    immediately (no barrier).
-5. **On PASS** — enqueue into the merge queue; lane may claim the next ticket
+6. **On PASS** — enqueue into the merge queue; lane may claim the next ticket
    immediately (does not wait for merge). Lane PASS is **queue admission
    only** (beat claim baseline); it is **not** a promote.
-6. **Merge worker** — see Merge policy below; only this path mutates HEAD
+7. **Merge worker** — see Merge policy below; only this path mutates HEAD
    (always close-measure vs **current** HEAD).
-7. **Stop** when budget is exhausted or caller stops claiming.
+8. **Stop** when budget is exhausted or caller stops claiming.
+
+On caller restart, adopt open tickets before new claims: cancel empty
+uncharged tickets; finish serve for charged or edited tickets. Do not settle
+`measuring` by reading a leftover metric file. A charged ticket whose claim
+lease is gone and whose `base_digest` was never bound is settled as failed:
+the attempt stays charged, ownership is released, and nothing is measured or
+promoted.
 
 There is no round-wide sync barrier. Completion times across lanes may skew.
 
@@ -164,14 +197,17 @@ As requested in maintainer review: keep attribution simple.
   (terminal), append a merge receipt with `verdict: discard_members` and no
   `new_head_digest`, and return the conflict paths to the caller. The merge
   worker does **not** auto-retry that ticket.
+- A queued ticket without a durable frozen literal ownership set is also
+  settled as `apply_failed` with `verdict: discard_members` before applying
+  any worktree content; ownership is never re-derived from a legacy glob.
 - **Always** boot + measure once on the applied tree under the frozen gate
   (`close_metric_source: stack_measure`). M0 does **not** reuse the ticket's
   pre-metric even on a true fast-forward (`base_digest == head_digest`), so
   replay can always tell that `close_metric` came from the close path. The
   ticket pre-metric remains informational on the receipt.
 - If `ticket.base_digest != current head_digest`, the same apply + measure
-  path is mandatory; disjoint globs do **not** waive it (runtime interaction
-  is possible).
+  path is mandatory; narrowed ownership does **not** waive it (runtime
+  interaction is possible).
 - **Winning close durable commit point (M0):** after a winning
   `stack_measure`, the worker must (1) persist the measured stack as a **new
   immutable snapshot** (new path or content-addressed object — **never**
@@ -186,6 +222,8 @@ As requested in maintainer review: keep attribution simple.
   ordering and idempotency by `merge_seq` / `attempt_id`.
 - Failed / regressing tickets (including close that does not beat HEAD) are
   marked `discarded` and do not mutate HEAD.
+- An unreadable metric or invalid close comparison is a non-promote
+  `discard_members` receipt and `apply_failed` ticket, not a `RETAIN` result.
 
 MVP empirical acceptance (CPU, two lanes) follows the reviewer sketch:
 
@@ -303,8 +341,8 @@ device lease is acquired and the worker records a durable
 `measure_budget_started` (or equivalent) event for that `attempt_id`,
 **before** the first serve/boot request is issued. Until that event exists:
 
-- claim + edit + cancel / release without starting serve+measure → **0**
-  attempt
+- claim + edit + compile check + repair + narrow + cancel / release without
+  starting serve+measure → **0** attempt
 - crash before `measure_budget_started` → **0** attempt (retry may start
   fresh)
 
@@ -316,7 +354,7 @@ RETAIN / PASS / later merge discard all stay **1** attempt for that
 | --- | --- |
 | Durable `measure_budget_started` for `attempt_id` (lease held, about to serve/boot) | **1 attempt** |
 | Boot fail / timeout / infra after that event | **1 attempt** (already charged; no second count) |
-| Cancel / crash **before** `measure_budget_started` | **0** attempt |
+| Compile check / repair / narrow / `no_edit` serve or charge refuse / cancel / crash **before** `measure_budget_started` | **0** attempt |
 | PASS enqueued then discarded on merge re-measure | **1 attempt** (no extra); merge re-measure wall time is recorded but not a second attempt |
 | Apply conflict on merge (`apply_failed`) | **1 attempt** (already charged at measure start); merge receipt with `verdict: discard_members`, no `new_head_digest` |
 | Successful HEAD promote | **1 merge** |
@@ -356,7 +394,7 @@ so a promote that is only faster by noise can be audited offline.
 
 | Piece | Home |
 | --- | --- |
-| open / claim / serve / drain | `src/inferrsi/harness/continuous_lane/primitives.py` |
+| open / claim / narrow / serve / drain | `src/inferrsi/harness/continuous_lane/primitives.py` |
 | Manager surface (like `_parallel_round`) | `src/inferrsi/harness/manager/_continuous_lane.py` |
 | Offline CLI | `tools/experiments/continuous_lane.py` |
 | Apps bind | `src/inferrsi/apps/workflows/continuous_lane.py` |
@@ -373,6 +411,60 @@ PYTHONPATH=src python -m unittest tests.test_continuous_lane -v
 PYTHONPATH=src python tools/experiments/continuous_lane.py open --spec camp.json --seed ./seed --campaign-dir /tmp/cl
 ```
 
+## External orchestration (reference)
+
+InferRSI ships **offline primitives** (`open` / `claim` / `narrow` / `serve` /
+`status` / `drain`). The **caller remains director** (external driver, watchdog,
+measure/serve helpers). Campaigns add a **three-role** pattern on top. Planning
+and babysit stay outside `src/inferrsi/harness/continuous_lane/`.
+
+| Role | Typical actor | Responsibility |
+| --- | --- | --- |
+| **Planning brain** | Separate LLM worker on a home with no NPU | Each tick: read campaign `knowledge/` (`promotes.md`, history, lane lessons) → update **`knowledge/lane_plan.json`** with per-lane **direction** and **recommended globs** |
+| **Lane editors** | One LLM worker per lane | Edit the work tree per direction; stay inside the edit allowlist |
+| **Babysit / infra** | Watchdog + optional human operator | API/relay health, driver liveness, stale tickets, adopt after restart, curate **`knowledge/promotes.md`** |
+
+**Ticket path the caller must run:**
+
+1. Read current direction and recommended globs (they may overlap).
+2. Optionally take file locks on the recommended HEAD files.
+3. Claim; bind `base_digest`; open an independent work tree.
+4. Edit. Revert paths outside the allowlist and file-lock clashes. Unchanged
+   allowlist is `no_edit`: cancel at 0 attempt.
+5. Optional pre-serve compile check. Failure must not call serve. Same-ticket
+   repair stays 0 attempt. Stop repair on a repeated build error, no edit, a
+   repair cap, or a wall clock; then cancel at 0.
+6. Narrow ticket globs to the changed paths. A no-argument `narrow` stays
+   dynamic until first charge; an explicit allowlist restricts scope; serve
+   auto-narrows within that current scope. Unchanged trees refuse as
+   `no_edit` at 0 attempt. Then serve. Charge happens here and freezes the
+   owned paths.
+7. PASS tickets enqueue. Release locks and claim again.
+
+**Invariants for orchestrators:**
+
+- Recommended globs may overlap. Live tickets must not keep conflicting edits
+  to the same path. A no-argument narrow stays dynamic until first charge;
+  only an explicit allowlist restricts scope.
+- Serve refuses overlapping live paths at 0 attempt. An unbound in-flight
+  claim is not ownership. A charged ticket that later sees a live overlap
+  stays retryable. Drain still applies only frozen-path diffs, so a caller
+  that wants allowlist edits outside the recommended set must pass that
+  allowlist to `narrow`.
+- Planning ticks may change **direction** and **recommended globs** in
+  campaign-local overlay files. A new claim copies the harness plan globs
+  frozen at `open`; overlay recommended globs are a caller hint unless the
+  caller also updates the opened plan.
+- Lane PASS is not a promote. Only drain `stack_measure` can advance HEAD.
+
+**Reference implementation (host paths, read-only citation, not vendored):**
+AddRmsNorm Continuous Lane `lanes4_cl` driver (file locks, compile smoke,
+same-ticket repair, glob narrow) and `brain_tick.py` +
+`knowledge/lane_plan.json`.
+
+Playbook `skill_library/playbooks/planning/continuous-lane-campaign` must
+**defer to this contract** for acceptance wording.
+
 ## Open items for maintainer stamp
 
 1. Accept **separate offline primitive** placement (this doc + code).
@@ -380,3 +472,6 @@ PYTHONPATH=src python tools/experiments/continuous_lane.py open --spec camp.json
 3. Confirm **directory digest substrate** for v1.
 4. Confirm budget table (`measure_budget_started` charge point).
 5. Follow-up: device lease / confinement / Ascend qualify on `serve`/`drain`.
+6. Accept overlapping recommended globs. A no-argument narrow is dynamic
+   until first charge; only an explicit allowlist restricts scope; first
+   charge freezes the actual owned paths. Live ownership must stay disjoint.
