@@ -127,12 +127,25 @@ metadata:
           ],
           "readset": "references/xllm-pd-handoff.md",
           "license": "Apache-2.0 with component-specific notices"
+        },
+        {
+          "type": "paper",
+          "id": "arxiv:2610.20503v2",
+          "version": "arXiv 2610.20503v2",
+          "url": "https://arxiv.org/pdf/2610.20503v2",
+          "content_sha256": "bfb2dfddd4d1c4cfe3854aa080cbab61526ff9c780eeca62c79b971a501adc52",
+          "sections": [
+            "Abstract and Sections 1-6, including Equations (1)-(2) and Tables 1-6",
+            "Appendices A-E, including Tables 7-8"
+          ],
+          "readset": "references/papers-20261230/READSET.md",
+          "license": "CC-BY-4.0"
         }
       ],
       "verification": {
         "locally_verified": false,
         "evidence_level": "source_grounded",
-        "note": "Historical repository methods plus reviewed paper extensions: references/papers-20261015/READSET.md records exact paper versions and inspection scope. Physical/conditional bounds, observed envelopes, simulator predictions and application measurements remain distinct. The bundled pure helper computes supplied L1 counts only; no automatic workload estimation, local accelerator measurements or E2E qualification. references/huggingarch-checkpoint-anchor.md records the checkpoint gates and the two-threshold rule from HuggingArch at a full commit, with per-file digests and inspection scope in references/huggingarch-source-identity.json; per-rank weight bytes are anchored only after the second gate passes."
+        "note": "Historical repository methods plus reviewed paper extensions: references/papers-20261015/READSET.md records exact paper versions and inspection scope. references/papers-20261230/READSET.md records the ReaDy paper version, inspection scope and file digests. Physical/conditional bounds, observed envelopes, simulator predictions and application measurements remain distinct. The bundled pure helper computes supplied L1 counts only; no automatic workload estimation, local accelerator measurements or E2E qualification. references/huggingarch-checkpoint-anchor.md records the checkpoint gates and the two-threshold rule from HuggingArch at a full commit, with per-file digests and inspection scope in references/huggingarch-source-identity.json; per-rank weight bytes are anchored only after the second gate passes."
       },
       "applicability": {
         "scope": "inference serving systems (LLM, diffusion, audio)",
@@ -180,6 +193,9 @@ metadata:
         "references/papers-20261015/references/prior-coverage.md",
         "references/papers-20261015/references/vidur.md",
         "references/papers-20261015/STATIC_CHECKS.md",
+        "references/papers-20261230/README.md",
+        "references/papers-20261230/READSET.md",
+        "references/papers-20261230/references/ready.md",
         "references/xllm-pd-handoff.md"
       ],
       "consumption_mode": "packaged",
