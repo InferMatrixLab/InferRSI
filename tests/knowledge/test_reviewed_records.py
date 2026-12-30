@@ -270,3 +270,22 @@ def test_xdit_allows_zero_warmup_without_promising_quality_or_ascend_support():
         _read(identity, purpose, backend="cuda", expect_absent=True)
     body, items = _read(identity, "action", backend="ascend")
     assert not items and b"warmup_steps=0" not in body
+
+
+def test_edge_dit_actions_follow_the_reviewed_device_and_task():
+    identity = "edge_dit.cuda.diffusion.memory_budget_placement"
+    target = dict(backend="cuda", hardware="RTX-4090-24GB", model="Qwen-Image-Edit",
+                  workload="image-editing-1024x1024")
+    _, actions = _read(identity, "action", **target)
+    assert set(actions) == {"plan-is-not-quality", "compare-within-budget-class",
+                            "verify-prefetch-level", "expect-explicit-cache-disable"}
+    # The two benchmark-bound actions rest on observation claims scoped to this device and task.
+    for field, value in (("hardware", "H100"), ("model", "FLUX.1-dev"),
+                         ("workload", "text-to-video-832x480")):
+        _, narrowed = _read(identity, "action", **{**target, field: value})
+        assert "plan-is-not-quality" not in narrowed
+        assert "verify-prefetch-level" in narrowed
+    _, unscoped = _read(identity, "action", backend="cuda")
+    assert set(unscoped) == {"verify-prefetch-level", "expect-explicit-cache-disable"}
+    _, other_backend = _read(identity, "action", **{**target, "backend": "rocm"})
+    assert not other_backend

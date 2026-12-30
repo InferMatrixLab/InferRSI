@@ -17,7 +17,7 @@
     "cache_negotiation",
     "quality_gate"
   ],
-  "summary": "edge-dit.cpp plans device memory in three steps: fit components against min(--max-vram, live free VRAM) in DiT, text-encoder, VAE order, give the leftover budget to graph segmentation for whatever was offloaded, and under --auto-fit also lower quantization until the DiT fits. The double-buffered weight prefetch is compiled in but off by default and has three levels, of which only the third overlaps compute. The cache engine disables an unsupported method with a warning instead of silently degrading. Upstream reports that the auto-fit tier of Qwen-Image-Edit fits 24 GB but drops edit adherence: dir-CLIP 0.031 against 0.133 for q4_K resident and 0.144 for q8_0 with auto-allocate, and 0.019 on Qwen-Image-Edit-Lightning against 0.144 for bf16 full offload and 0.063 for q4_K resident, so a memory fit is not a quality result.",
+  "summary": "edge-dit.cpp plans device memory in three steps: fit components against min(--max-vram, live free VRAM) in DiT, text-encoder, VAE order, give the leftover budget to graph segmentation for whatever was offloaded, and under --auto-fit also lower quantization until the DiT fits. The double-buffered weight prefetch is compiled in but off by default and has three levels with different synchronization; the source labels only the third as overlapping compute, and the cited files do not measure overlap. The cache engine disables an unsupported method with a warning instead of silently degrading. Upstream reports that the auto-fit tier of Qwen-Image-Edit fits 24 GB but drops edit adherence: dir-CLIP 0.031 against 0.133 for q4_K resident and 0.144 for q8_0 with auto-allocate, and 0.019 on Qwen-Image-Edit-Lightning against 0.144 for bf16 full offload and 0.063 for q4_K resident, so a memory fit is not a quality result.",
   "status": "imported",
   "verification": {
     "locally_verified": false,
@@ -75,7 +75,7 @@
       "commit": "97cc585d9dbd9ac5e30b78ef2e2c4a0d8bfbe9f2",
       "accessed_at": "2026-12-30",
       "content_sha256": "ceeb7d4aa459904b17e7733ec5d9b796cffa277481e8301d0a50e00b5a9ae168",
-      "locator": "Lines 2717-2742: the two-slot structure, the ED_ASYNC_OFFLOAD ladder and its default. Lines 5959-6130: prefetch, apply and restore of one slot. Lines 6625-6660: the engage condition and the device-0 copy stream. Lines 6821-6900: the per-segment loop and the end-of-run drain."
+      "locator": "Lines 2717-2742: the two-slot structure, the ED_ASYNC_OFFLOAD ladder and its default. Lines 5959-6130: prefetch, apply and restore of one slot. Lines 6625-6660: the engage condition and the device-0 copy stream. Lines 6821-6858: the per-segment loop, where the prefetch index (seg_idx + 1) & 1 and the restore index (seg_idx - 1) & 1 are equal. Lines 6887-6900: the end-of-run drain."
     },
     {
       "id": "async-offload-cuda",
@@ -224,9 +224,9 @@
       "use": "observation",
       "description": "On Qwen-Image-Edit at 1024x1024 the auto-fit tier (f16 to q4_K, text encoder and VAE offloaded) measured dir-CLIP 0.031, against 0.133 for q4_K resident and 0.144 for q8_0 with auto-allocate. Qwen-Image-Edit-Lightning auto-fit measured 0.019, against 0.144 for bf16 full offload and 0.063 for q4_K resident, which the same note calls degraded. Upstream marks the auto-fit tier a memory and speed reference only, not usable quality, because the edit barely follows the prompt.",
       "when": {
-        "hardware": "RTX 4090 24 GB",
+        "hardware": "RTX-4090-24GB",
         "model": "Qwen-Image-Edit",
-        "workload": "1024x1024 image editing"
+        "workload": "image-editing-1024x1024"
       },
       "evidence_refs": ["perf-4090"],
       "limitations": [
@@ -250,9 +250,9 @@
       "id": "offload-tiers-not-comparable",
       "kind": "upstream_reported",
       "use": "observation",
-      "description": "The upstream benchmark page states that cross-system numbers are comparable only at equal weight precision, that the stable-diffusion.cpp quantized tiers fold on-the-fly conversion into the denoise and end-to-end times, and that offload or auto-fit rows are not comparable to resident tiers. At the 8-bit offloaded working point for Qwen-Image the three runtimes use different offload budgets, so the page presents them as per-runtime working points rather than a speed ratio.",
+      "description": "The upstream benchmark page states, for its RTX 4090 (24 GB) tables, that cross-system numbers are comparable only at equal weight precision, that the stable-diffusion.cpp quantized tiers fold on-the-fly conversion into the denoise and end-to-end times, and that offload or auto-fit rows are not comparable to resident tiers. At the 8-bit offloaded working point for Qwen-Image the three runtimes use different offload budgets, so the page presents them as per-runtime working points rather than a speed ratio.",
       "when": {
-        "hardware": "RTX 4090 24 GB"
+        "hardware": "RTX-4090-24GB"
       },
       "evidence_refs": ["perf-4090"],
       "limitations": [
@@ -273,19 +273,21 @@
       "id": "async-offload-default-off",
       "kind": "source_inspected",
       "use": "mechanism",
-      "description": "Double-buffered weight prefetch is compiled in only under ED_ENABLE_ASYNC_OFFLOAD and is gated by the environment variable ED_ASYNC_OFFLOAD, read once per process and defaulting to 0 (off, single-slot path). Level 1 uses two slots with a full backend synchronize, level 2 adds a dedicated non-blocking copy stream and blocks the host on the copy event, and level 3 makes the compute stream wait on the event, which is the only level that overlaps the copy with compute. It engages only when the parameter backend differs from the runtime backend, the parameters are not on the runtime backend, and the plan has more than one segment.",
+      "description": "Double-buffered weight prefetch is compiled in only under ED_ENABLE_ASYNC_OFFLOAD and is gated by the environment variable ED_ASYNC_OFFLOAD, read once per process and defaulting to 0 (off, single-slot path). Level 1 uses two slots and synchronizes the whole backend before applying a slot. Levels 2 and 3 issue the host-to-device copy on a dedicated non-blocking copy stream and record an event; level 2 then blocks the host on that event before applying the slot, and level 3 makes the compute stream wait on it instead. The source labels level 2 'no compute overlap' and level 3 'true overlap'; the cited files contain no measurement of actual overlap. It engages only when the parameter backend differs from the runtime backend, the parameters are not on the runtime backend, and the plan has more than one segment.",
       "when": {},
       "evidence_refs": ["async-offload", "async-offload-cuda", "build"],
       "limitations": [
         "The copy stream is created on device index 0 with a source comment that multi-GPU would map the device index, so levels 2 and 3 are a single-GPU path at this revision.",
         "The level is a process-wide environment setting, not a per-request or per-model option.",
-        "The source marks the feature as its own development phases; no benchmark of the levels is in the cited files."
+        "The source marks the feature as its own development phases; no benchmark of the levels is in the cited files.",
+        "Whether the copy overlaps compute at level 2 or level 3 is not established by the cited files. The waits are synchronization mechanisms, and ED_ASYNC_OFFLOAD_DEBUG reports host-side issue and wait durations, not device copy time, because the events are created with cudaEventDisableTiming.",
+        "With three or more segments the prefetch and the deferred restore address the same slot; see async-slot-invariants."
       ],
       "review": {
         "state": "active",
         "evidence": "source",
         "checked_through": "2026-12-30T01:30:00Z",
-        "reason": "async_offload_level reads ED_ASYNC_OFFLOAD with a default of 0, the engage condition requires a multi-segment plan with parameters off the runtime backend, and apply waits with a full synchronize, a host event synchronize or a stream wait according to the level.",
+        "reason": "async_offload_level reads ED_ASYNC_OFFLOAD with a default of 0, the engage condition requires a multi-segment plan with parameters off the runtime backend, and apply waits with a full synchronize, a host event synchronize or a stream wait according to the level. The overlap labels are the source author's.",
         "revisit_when": [
           "The default level, the ladder semantics, the engage condition or the device selection changes."
         ]
@@ -295,20 +297,22 @@
       "id": "async-slot-invariants",
       "kind": "source_inspected",
       "use": "mechanism",
-      "description": "The prefetch loop keeps three invariants. Each of the two slots reuses a persistent GPU buffer that grows to the largest segment it has staged, because a fresh allocation per segment was profiled as a stall (compute 277 ms to 8674 ms in the source comment). The CPU source pointer of every parameter is snapshotted before the loop, because the swap overwrites the parameter's own data pointer. The previous slot is restored only after the current segment's compute has been enqueued, and both slot buffers are freed once at the end of the run.",
+      "description": "The prefetch loop is written around three intended properties. Each of the two slots reuses a persistent GPU buffer that grows to the largest segment it has staged, because a fresh allocation per segment was profiled as a stall (compute 277 ms to 8674 ms in the source comment). The CPU source pointer of every parameter is snapshotted before the loop, because the swap overwrites the parameter's own data pointer. The slot of the previous segment is restored only after the current segment's compute has been enqueued, and both slot buffers are freed once at the end of the run. The prefetch target for the next segment and the restore target for the previous segment use the same index, (seg_idx + 1) & 1 and (seg_idx - 1) & 1. With two segments that is the intended order. With three or more segments both address the same slot, so the restore runs on the slot that has just received the next segment's prefetch; the cited source does not establish a correct restore in that case. This is a static reading of the pinned source and was not run.",
       "when": {},
       "evidence_refs": ["async-offload"],
       "limitations": [
         "The 277 ms to 8674 ms figure is a source comment without a benchmark artifact in the cited files.",
-        "Keeping both slot buffers alive until the end of the run means peak device memory includes two staged segments plus the resident set."
+        "Keeping both slot buffers alive until the end of the run means peak device memory includes two staged segments plus the resident set.",
+        "The same-slot collision with three or more segments is a static reading of the pinned source. It was not executed, and no device behavior is claimed."
       ],
       "review": {
         "state": "active",
         "evidence": "source",
         "checked_through": "2026-12-30T01:30:00Z",
-        "reason": "async_prefetch_slot reuses slot.buffer and fills async_cpu_src_ from the precomputed map, async_restore_slot keeps the buffer, and the loop restores the previous slot after execute_graph and frees both buffers after the last segment.",
+        "reason": "async_prefetch_slot reuses slot.buffer and fills async_cpu_src_ from the precomputed map, async_restore_slot keeps the buffer, and the loop prefetches into (seg_idx + 1) & 1 and restores (seg_idx - 1) & 1 after execute_graph; the two indices are equal for every seg_idx >= 1.",
         "revisit_when": [
-          "Buffer reuse, the source snapshot or the deferred restore order changes."
+          "Buffer reuse, the source snapshot or the deferred restore order changes.",
+          "The slot index arithmetic changes, or a run with three or more segments establishes a correct restore."
         ]
       }
     },
@@ -388,7 +392,7 @@
     },
     {
       "id": "verify-prefetch-level",
-      "text": "Before attributing a speed change to double-buffered prefetch, read the effective ED_ASYNC_OFFLOAD level and confirm that the run was segmented with parameters on a different backend than the runtime. Level 0 is the single-slot path, levels 1 and 2 do not overlap compute with the copy, and only level 3 does. Do not enable level 2 or 3 on a multi-GPU run at this revision, because the copy stream is created on device 0.",
+      "text": "Before attributing a speed change to double-buffered prefetch, read the effective ED_ASYNC_OFFLOAD level and confirm that the run was segmented with parameters on a different backend than the runtime. Level 0 is the single-slot path; level 1 synchronizes the backend, level 2 blocks the host on the copy event, and level 3 makes the compute stream wait. The source labels only level 3 as overlapping compute, and no measurement in the cited files establishes the actual overlap, so compare each level against a level-0 baseline on the same run and measure device copy and compute intervals separately from the host-side debug timings. Do not enable level 2 or 3 on a multi-GPU run at this revision, because the copy stream is created on device 0. Do not enable levels 1 to 3 on a plan with three or more segments at this revision: the prefetch and the deferred restore address the same slot, and the cited source does not establish a correct restore there.",
       "when": {},
       "requires": [
         {"ref": "package:edge_dit.cuda.diffusion.memory_budget_placement", "id": "async-offload-default-off"},
@@ -396,15 +400,17 @@
       ],
       "evidence_refs": ["async-offload", "async-offload-cuda"],
       "limitations": [
-        "The levels are a development ladder in the source, and no benchmark of them is in the cited files."
+        "The levels are a development ladder in the source, and no benchmark of them is in the cited files.",
+        "The three-or-more-segment caution is a static reading of the pinned source and was not run."
       ],
       "review": {
         "state": "active",
         "evidence": "source",
         "checked_through": "2026-12-30T01:30:00Z",
-        "reason": "The level defaults to 0, the engage condition requires a multi-segment offloaded plan, and only level 3 uses a stream wait instead of a host or backend synchronize.",
+        "reason": "The level defaults to 0, the engage condition requires a multi-segment offloaded plan, level 3 uses a stream wait instead of a host or backend synchronize, and the loop's prefetch and restore indices are equal for every segment after the first.",
         "revisit_when": [
-          "The ladder becomes a documented option, gains a benchmark, or selects the device by index."
+          "The ladder becomes a documented option, gains a benchmark, or selects the device by index.",
+          "The slot index arithmetic changes, or a run with three or more segments establishes a correct restore."
         ]
       }
     },
@@ -434,7 +440,7 @@
     "Compare resident, manual offload, --auto-allocate and --auto-fit on one model, resolution and seed with the budget fixed. Record per-component placement, chosen quantization, peak device memory, host memory and completed outputs.",
     "Check the task's quality gate before latency. For editing, measure edit adherence and source preservation (dir-CLIP, keep-SSIM, keep-LPIPS) against the resident reference.",
     "Measure DiT sampling, text encode, VAE decode and end-to-end separately, with model load and output encoding outside the timed region. Repeat at least three times and report variance.",
-    "For prefetch, run ED_ASYNC_OFFLOAD 0, 1, 2 and 3 on the same single-GPU segmented configuration and record the copy and apply wait times from ED_ASYNC_OFFLOAD_DEBUG=1.",
+    "For prefetch, run ED_ASYNC_OFFLOAD 0, 1, 2 and 3 on the same single-GPU two-segment configuration and record the copy and apply wait times from ED_ASYNC_OFFLOAD_DEBUG=1. Treat those values as host-side durations, and measure device copy and compute intervals separately against the level-0 baseline. Do not run levels 1 to 3 with three or more segments until the same-slot restore is resolved.",
     "For cache methods, record the negotiated mode and any disable warning, and compare against cache disabled on the same prompts and seeds."
   ]
 }
