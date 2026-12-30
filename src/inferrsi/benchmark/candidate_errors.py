@@ -115,7 +115,7 @@ def _added_lines(patch):
             row += 1
 
 
-def startup_failure(output, patch, scope, logs, *, log_offset=0, operator_diagnostic=None):
+def startup_failure(output, patch, scope, logs, *, log_offset=0, refine_diagnostic=None):
     """Attribute a service failure within the failing phase, hashing the entire log."""
     added = dict(_added_lines(patch))
     changed = {path for path, _ in added}
@@ -127,9 +127,9 @@ def startup_failure(output, patch, scope, logs, *, log_offset=0, operator_diagno
             log, scope, lambda path, row: added.get((path, row)),
             observations=frames, log_offset=log_offset,
         )
-        if (not diagnostic and operator_diagnostic and added
+        if (refine_diagnostic and added
                 and log.is_file() and log.resolve() == log.absolute()):
-            diagnostic = operator_diagnostic(log, log_offset, added, _ENVIRONMENT.search)
+            diagnostic = refine_diagnostic(log, added, diagnostic, _ENVIRONMENT.search)
         extra = {}
         if not diagnostic:
             # An edited producer can break an unchanged consumer. Match the

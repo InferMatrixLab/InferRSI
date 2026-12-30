@@ -1596,6 +1596,12 @@ def test_ttft_operator_failure_requires_matching_worker_phase_and_edit(tmp_path)
     rejection = replay(trace)
     assert rejection["diagnostic"] == f"RuntimeError (softmax_precision) at {_UNION_PATH}:5"
     assert rejection["log_sha256"] == _sha256(log) and rejection["patch_sha256"] == _sha256(patch)
+    native = "ERROR HCCL operation timed out; connection lost\n"
+    assert replay(native + trace) is None
+    assert replay(trace + native) is None
+    assert replay(native + trace, len(native.encode()))["diagnostic"] == rejection["diagnostic"]
+    config = "INFO HCCL timeout configured\nERROR plugin configuration: HCCL timeout=30\n"
+    assert replay(config + trace)["diagnostic"] == rejection["diagnostic"]
     assert replay(trace.replace(worker, "(Worker_TP1 pid=2) ERROR ", 2)) is None
     assert replay(trace + "connection lost\n", len(trace.encode())) is None
     assert replay(trace.replace("RuntimeError:", "Traceback (most recent call last):\n"
@@ -1651,6 +1657,23 @@ def test_ttft_operator_rejections_spend_one_round_and_preserve_session(
         assert result["reason"] == "candidate_code_error"
         assert result["score"] is None and not result["eligible"]
         assert result["diagnostic"].startswith(f"RuntimeError ({parameter}) at {path}:")
+
+        # Replay the same stack against a baseline that already has this input.
+        # A comment or whitespace-only edit on the precise line cannot explain it.
+        record = json.loads((session / "state.json").read_bytes())["rounds"][-1]
+        log = session / record["path"] / "measurement/server.log"
+        control = tmp_path / f"unchanged-{step}"
+        repo = control / "repo"
+        original = _OPERATOR_FILES[path].replace(before, after)
+        commit = _init_git_repo(repo, {path: original})
+        cosmetic = original.replace(after, after.replace("=", " = ")) if "=" in after else (
+            original.replace(after, after + "  # unchanged")
+        )
+        patch = _make_patch_from_repo(repo, commit, {path: cosmetic})
+        (control / "engine.patch").write_text(patch)
+        shutil.copyfile(log, control / "server.log")
+        protocol = runpy.run_path(str(TTFT_TASK_DIR / "optimization.py"))
+        assert protocol["service_failure"](control, repo, commit, 0) is None
 
     status = submit("PREFILL_DELAY_S = 0.09\nCHUNK_DELAY_S = 0.005\n")
     assert status["completed_rounds"] == status["round_limit"] == 5

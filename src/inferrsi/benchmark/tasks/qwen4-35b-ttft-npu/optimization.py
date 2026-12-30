@@ -633,6 +633,12 @@ _UNION = "vllm_ascend/models/qwen4_exp/gbsa_union.py"
 _FRAME = re.compile(r'File "([^"]+)", line (\d{1,8}), in (\w+)')
 _WORKER = re.compile(r"\((Worker_\w+ pid=\d+)\)")
 _EXCEPTION = re.compile(r"\b(\w+(?:Error|Exception)):")
+_NATIVE_ERROR = re.compile(r"\b(?:ERROR|FATAL|CRITICAL)\b", re.I)
+_NATIVE_FAILURE = re.compile(
+    r"\bout of memory\b|\bOOM\b|failed to allocate|allocation failed|device (?:lost|unavailable)|"
+    r"no space left|permission denied|connection (?:lost|closed|refused|reset|aborted)|"
+    r"\b(?:HCCL|NCCL|driver)\b.{0,80}\b(?:failed|failure|timed out|timeout occurred)\b", re.I,
+)
 
 
 class _OperatorSite(NamedTuple):
@@ -672,13 +678,16 @@ def _operator_site(frames, message):
     return None
 
 
-def _operator_trace(log, offset, environment_error):
+def _phase_evidence(log, offset, environment_error):
+    """Scan the entire failed phase. Explicit infrastructure faults take priority."""
     # Worker tracebacks may interleave. Never join callers across workers or exceptions.
     traces = {}
     site = None
     with log.open(encoding="utf-8", errors="replace") as stream:
         stream.seek(offset)
         for line in stream:
+            if _NATIVE_ERROR.search(line) and _NATIVE_FAILURE.search(line):
+                return False, None
             worker = _WORKER.search(line)
             key = worker[1] if worker else ""
             if "Traceback (most recent call last):" in line:
@@ -691,10 +700,10 @@ def _operator_trace(log, offset, environment_error):
                 message = line[error.start():]
                 if error[1] in ("MemoryError", "OutOfMemoryError", "OSError", "TimeoutError",
                                 "PermissionError") or environment_error(message):
-                    return None
+                    return False, None
                 if error[1] == "RuntimeError" and not site:
                     site = _operator_site(frames, message)
-    return site
+    return True, site
 
 
 def _call_keywords(function, call):
@@ -717,26 +726,42 @@ def _call_keywords(function, call):
             break
 
 
+def _operator_inputs(source, site):
+    # The traceback points at the start of a multiline call, while the edit
+    # may be in its keyword arguments or in the local dict passed via **common.
+    for function in ast.walk(ast.parse(source)):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        for call in ast.walk(function):
+            if not isinstance(call, ast.Call):
+                continue
+            if getattr(call.func, "attr", getattr(call.func, "id", None)) != site.call:
+                continue
+            if site.value is None:
+                # The GDN fast path changes the tensors passed to _forward_core.
+                yield function.name, call.lineno, call
+            else:
+                for kw in _call_keywords(function, call):
+                    if kw.arg == site.argument:
+                        yield function.name, call.lineno, kw.value
+
+
 def _edited_argument(engine, site, added):
-    # The traceback points at the start of a multiline call. Inspect the actual
-    # staged call, including kwargs passed via **common, without executing it.
-    tree = ast.parse((engine / site.path).read_bytes())
-    function = next((node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
-                     and node.lineno <= site.row <= node.end_lineno), None)
-    if function is None:
-        return None
-    for call in ast.walk(function):
-        if not isinstance(call, ast.Call) or call.lineno != site.row:
+    # HEAD is the pinned baseline; the candidate is applied only to the index
+    # and worktree. Compare ASTs without locations, comments or whitespace.
+    baseline = subprocess.check_output(
+        ["git", "show", f"HEAD:{site.path}"], cwd=engine, timeout=30,
+    )
+    previous = {(name, ast.dump(expr)) for name, _, expr in _operator_inputs(baseline, site)}
+    for name, row, expr in _operator_inputs((engine / site.path).read_bytes(), site):
+        if row != site.row or (site.path, expr.lineno) not in added:
             continue
-        if getattr(call.func, "attr", getattr(call.func, "id", None)) != site.call:
+        if site.value is not None and not (
+            isinstance(expr, ast.Constant) and expr.value == site.value
+        ):
             continue
-        if site.value is None:
-            # The new GDN fast path passes its own tensors into _forward_core.
-            return site.row if (site.path, site.row) in added else None
-        for kw in _call_keywords(function, call):
-            if (kw.arg == site.argument and (site.path, kw.lineno) in added
-                    and isinstance(kw.value, ast.Constant) and kw.value.value == site.value):
-                return kw.lineno
+        if (name, ast.dump(expr)) not in previous:
+            return expr.lineno
     return None
 
 
@@ -750,8 +775,12 @@ def service_failure(output, repo, commit, log_offset):
 
     patch = (output / "engine.patch").read_bytes()
 
-    def operator_diagnostic(log, offset, added, environment_error):
-        site = _operator_trace(log, offset, environment_error)
+    def refine_diagnostic(log, added, diagnostic, environment_error):
+        clear, site = _phase_evidence(log, log_offset, environment_error)
+        if not clear:
+            return None
+        if diagnostic:
+            return diagnostic
         if not site or not any(path == site.path for path, _ in added):
             return None
         with tempfile.TemporaryDirectory(prefix="inferrsi-ttft-error-") as tmp:
@@ -763,7 +792,7 @@ def service_failure(output, repo, commit, log_offset):
 
     return startup_failure(
         output, patch, ALLOWED_SCOPE, ("server.log",), log_offset=log_offset,
-        operator_diagnostic=operator_diagnostic,
+        refine_diagnostic=refine_diagnostic,
     )
 
 
