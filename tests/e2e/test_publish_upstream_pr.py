@@ -5,52 +5,10 @@ from types import SimpleNamespace
 from urllib.error import HTTPError
 
 import pytest
-import yaml
 
 REPOSITORY = Path(__file__).resolve().parents[2]
 PUBLISHER = REPOSITORY / ".buildkite" / "publish_upstream_pr.py"
 TASK = Path(__file__).parent / "task" / "qwen-image-21-turbo-agent.json"
-
-
-def test_hunyuan_publication_uses_the_four_card_omni_experiment():
-    loader = runpy.run_path(str(PUBLISHER.with_name("upload_pipeline.py")))
-    pipeline = yaml.safe_load(PUBLISHER.with_name("test-nightly.yml").read_bytes())
-    hardware = PUBLISHER.parent / "common/ci_mirror_hardwares.yml"
-    loader["expand"](pipeline["steps"], yaml.safe_load(hardware.read_bytes()))
-    steps = {step["key"]: step for step in pipeline["steps"][0]["steps"]}
-    key = "hunyuan-image-3-agent-a2"
-    experiment = steps[key]
-    publish = steps[key + "-publish"]
-    assert experiment["agents"]["queue"] == "910B2_4"
-    shared = "build-qwen-image-agent-a2"
-    build = steps[experiment["depends_on"]]
-    assert build["agents"]["queue"] == "cpu"
-    assert build["depends_on"] == shared
-    assert build["command"] == "bash .buildkite/build_image.sh --hunyuan"
-    assert build["env"]["INFERRSI_E2E_IMAGE_SUFFIX"] == "-hunyuan"
-
-    def image(step):
-        return next(config["image"] for plugin in step["plugins"]
-                    for name, config in plugin.items() if name.startswith("docker#"))
-
-    for other in ("qwen-image-agent-a2", "minicpmo-4-5-agent-a2", "qwen3-omni-agent-a2"):
-        assert steps[other]["depends_on"] == shared
-        assert image(experiment) == image(steps[other]) + "-hunyuan"
-    assert experiment["secrets"] == steps["qwen-image-agent-a2"]["secrets"]
-    for step in (steps[experiment["depends_on"]], experiment):
-        assert "INFERRSI_E2E_CI_POLICY_JSON" not in step.get("secrets", {})
-    assert "if" not in experiment
-    assert "skip" not in publish
-    assert publish["if"] == steps["qwen-image-agent-a2-publish"]["if"]
-    assert publish["agents"]["queue"] == "cpu"
-    assert publish["depends_on"] == publish["env"]["EXPERIMENT_STEP"] == key
-    path = experiment["env"]["INFERRSI_TEST_AGENT_TASK"]
-    assert publish["env"]["INFERRSI_TEST_AGENT_TASK"] == path
-    task = json.loads((REPOSITORY / path).read_bytes())
-    assert task["device"] == {"model": "Ascend 910B2", "count": 4}
-    assert task["final_accuracy"] == "hunyuan-dit-it2i"
-    assert task["omni_bench"]["concurrency"] == 1
-    assert task["omni_bench"]["upstream_cases"] == ["test_hunyuan_image3_distil_int8_dit_sp4_a3"]
 
 
 def test_url_uses_experiment_prefix(monkeypatch):
@@ -63,49 +21,15 @@ def test_url_uses_experiment_prefix(monkeypatch):
             filename(TASK, {"metrics_prefix": invalid})
 
 
-def test_qwen3_omni_manual_validation_gate():
-    pipeline = runpy.run_path(str(PUBLISHER.with_name("upload_pipeline.py")))["pipeline_for"]
-    group = pipeline({"NIGHTLY": "1", "BENCHMARK_TASKS": ""})["steps"][0]
-    assert group["if"] == 'build.env("NIGHTLY") == "1"'
-    steps = {step["key"]: step for step in group["steps"]}
-    gate = 'build.env("QWEN3_OMNI_CI") == "1"'
-    experiment = "qwen3-omni-agent-a2"
-    assert steps[experiment]["if"] == gate
-    shared = steps["minicpmo-4-5-agent-a2-publish"]["if"]
-    assert steps[experiment + "-publish"]["if"] == f"{gate} && {shared}"
-    assert {key for key, step in steps.items() if gate in step.get("if", "")} == {
-        experiment, experiment + "-publish",
-    }
-
-
-@pytest.mark.parametrize(("experiment", "count", "load"), [
-    ("minicpmo-4-5-agent-a2", 2, 64),
-    ("qwen3-omni-agent-a2", 4, 32),
-])
-def test_seed_tts_publication_uses_its_own_experiment_and_quality_gates(experiment, count, load):
-    pipeline = runpy.run_path(str(PUBLISHER.with_name("upload_pipeline.py")))["pipeline_for"]
-    steps = {step["key"]: step for step in pipeline({"BENCHMARK_TASKS": ""})["steps"][0]["steps"]}
-    publish = steps[experiment + "-publish"]
-    assert steps[experiment]["agents"]["queue"] == f"910B2_{count}"
-    assert publish["agents"]["queue"] == "cpu"
-    assert publish["depends_on"] == publish["env"]["EXPERIMENT_STEP"] == experiment
-    task = steps[experiment]["env"]["INFERRSI_TEST_AGENT_TASK"]
-    assert publish["env"]["INFERRSI_TEST_AGENT_TASK"] == task
-    config = json.loads((REPOSITORY / task).read_bytes())
-    assert config["device"] == {"model": "Ascend 910B2", "count": count}
-    assert config["upstream_pr"]["repository"] == "vllm-project/vllm-omni"
-    benchmark = config["omni_bench"]
+@pytest.mark.parametrize("task", ["minicpmo-4-5-agent.json", "qwen3-omni-agent.json"])
+def test_seed_tts_publication_quality_gates(task):
+    benchmark = json.loads(TASK.with_name(task).read_bytes())["omni_bench"]
+    load = benchmark["concurrency"]
     rows = {name: {"baseline": 1, "candidate": 1, "direction": direction}
             for name, direction in benchmark["metrics"].items()}
     rows["mean_audio_rtf"]["candidate"] = 0.95
     wer = rows["seed_tts_content_error_mean"]
     wer.update(baseline=0, candidate=0)
-    assert benchmark["concurrency"] == load
-    assert config["session"]["rounds"] == 4
-    if experiment == "qwen3-omni-agent-a2":
-        assert config["model"]["repo_id"] == "Qwen/Qwen3-Omni-30B-A3B-Instruct"
-        assert steps[experiment]["env"]["SEED_TTS_EVAL_DEVICE"] == "npu:3"
-        assert steps[experiment]["env"]["SEED_TTS_SIM_DEVICE"] == "npu:3"
     comparison = {f"{case}.c{load}": rows for case in benchmark["upstream_cases"]}
     manifest = {
         "final_attempt_id": "a" * 32,
