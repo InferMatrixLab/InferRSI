@@ -275,6 +275,14 @@ def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
             and not _claim_lease_live(campaign_dir, tid)
             and _ticket_attempt_charged(campaign_dir, tid, ticket)
         ):
+            expected_ticket = tickets_dir / f"{tid}.json"
+            if path.resolve() != expected_ticket.resolve():
+                # A stray copy must not fail or delete the ticket it names.
+                ticket["status"] = "discarded"
+                ticket["result"] = "reclaim_ticket_file_mismatch"
+                write_json(path, ticket)
+                reclaimed += 1
+                continue
             _fail_charged_ticket(
                 path,
                 ticket,

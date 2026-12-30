@@ -1198,6 +1198,76 @@ class ContinuousLaneAPITests(unittest.TestCase):
             budget = json.loads(budget_path.read_text())
             self.assertEqual(budget["attempt_count"], 2)
 
+    def test_stray_ticket_copy_does_not_delete_live_bound_trees(self) -> None:
+        """A mismatched ticket file must not remove another ticket's trees."""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed = _seed(base / "seed", 100.0)
+            camp = base / "camp"
+            open_continuous_lane(
+                _spec(lanes=[{"id": "L_a", "globs": ["*"]}]),
+                seed,
+                camp,
+            )
+            saw_partial_base = threading.Event()
+            release_claim = threading.Event()
+            original_copytree = shutil.copytree
+            claim_result: dict = {}
+            unbound_copy = b""
+
+            def _partial_base_copytree(src, dst, *args, **kwargs):
+                nonlocal unbound_copy
+                dst_path = Path(dst)
+                if dst_path.name.endswith(".base"):
+                    tickets = list((camp / "tickets").glob("*.json"))
+                    self.assertEqual(len(tickets), 1, tickets)
+                    unbound_copy = tickets[0].read_bytes()
+                    saw_partial_base.set()
+                    release_claim.wait(timeout=5)
+                return original_copytree(src, dst, *args, **kwargs)
+
+            def run_claim() -> None:
+                claim_result.update(claim_continuous_lane_ticket(camp, "L_a"))
+
+            shutil.copytree = _partial_base_copytree  # type: ignore[assignment]
+            try:
+                thread = threading.Thread(target=run_claim)
+                thread.start()
+                self.assertTrue(saw_partial_base.wait(timeout=5))
+                release_claim.set()
+                thread.join(timeout=10)
+            finally:
+                release_claim.set()
+                shutil.copytree = original_copytree
+
+            self.assertTrue(claim_result.get("ok"), claim_result)
+            ticket_id = claim_result["ticket"]["ticket_id"]
+            ticket_path = camp / "tickets" / f"{ticket_id}.json"
+            work = Path(claim_result["ticket"]["work_tree"])
+            base_tree = Path(claim_result["ticket"]["base_tree"])
+            (work / "score.txt").write_text("80\n")
+            charged = mark_measure_budget_started(camp, ticket_id)
+            self.assertTrue(charged["ok"], charged)
+            stray = camp / "tickets" / "stale-copy.json"
+            stray.write_bytes(unbound_copy)
+
+            first = recover_continuous_lane_head(camp)
+            self.assertTrue(first["ok"], first)
+            second = recover_continuous_lane_head(camp)
+            self.assertTrue(second["ok"], second)
+
+            live = json.loads(ticket_path.read_text())
+            self.assertEqual(live["status"], "measuring")
+            self.assertTrue(live.get("base_digest"))
+            self.assertEqual((work / "score.txt").read_text(), "80\n")
+            self.assertTrue(work.is_dir())
+            self.assertTrue(base_tree.is_dir())
+            budget = json.loads((camp / "budget.json").read_text())
+            self.assertEqual(budget["attempt_count"], 1)
+            self.assertEqual(list(budget.get("attempts", {})), [ticket_id])
+            stray_ticket = json.loads(stray.read_text())
+            self.assertEqual(stray_ticket.get("result"), "reclaim_ticket_file_mismatch")
+
     def test_legacy_narrowed_paths_stay_literal_before_charge(self) -> None:
         """A pre-allowlist narrowed snapshot must not be re-read as fnmatch."""
         with tempfile.TemporaryDirectory() as tmp:
