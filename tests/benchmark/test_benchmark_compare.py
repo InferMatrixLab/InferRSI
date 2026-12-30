@@ -2973,3 +2973,55 @@ def test_plain_async_submission_is_scoped_and_keeps_grading_reservation(experime
         state = json.loads((campaign / "state.json").read_bytes())
         assert state["rounds"][0]["attempt_id"] == receipt["attempt_id"]
         assert len(state["rounds"]) == 1 and not state["final"].get("async_round")
+
+
+def test_plain_grade_status_rejects_exchanged_ledgers_and_host_jobs(experiment):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"box": "off", "adapter": "python_worker", "async_overlap": True}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
+    pair = _optimizer_pair(experiment, "--repeats", "2")
+    root, initial, capture = pair
+    a, b = [t["id"] for t in initial["trials"] if t["condition"] == "plain"]
+    first = _plain_job(pair, a, parallel=True)
+    second = _plain_job(pair, b, parallel=True)
+    (second / "candidate.py").write_text("FACTOR = 2\n")
+    operation(pair, "grade", b, "--step", "1", "--description", "Second repeat")
+
+    def status(trial):
+        return operation(pair, "grade-status", trial, "--step", "1")
+
+    def exchange(left, right):
+        saved = root / "exchange"
+        left.rename(saved)
+        right.rename(left)
+        saved.rename(right)
+
+    assert status(a)["status"] == "await_submission"
+    assert status(b)["status"] == "await_grade_feedback"
+    for left, right, message in (
+        (first.parent / "campaign", second.parent / "campaign", "Plain grading inputs differ"),
+        (root / "jobs" / a, root / "jobs" / b, "running, bound plain trial"),
+    ):
+        exchange(left, right)
+        with pytest.raises(SystemExit):
+            status(a)
+        output = capture.readouterr()
+        assert not output.out and message in output.err
+        exchange(left, right)
+
+    # A self-consistent ledger must bind both the native job and all frozen settings.
+    campaign = first.parent / "campaign"
+    original = json.loads((campaign / "plan.json").read_bytes())
+    other = json.loads((second.parent / "campaign/plan.json").read_bytes())
+    for field in ("grading_job", "condition"):
+        assert original[field] != other[field]
+        plan = {**original, field: other[field]}
+        (campaign / "plan.json").write_text(json.dumps(plan))
+        for file in ("campaign.json", "state.json"):
+            document = json.loads((campaign / file).read_bytes())
+            document["plan_digest"] = compare.digest(plan)
+            (campaign / file).write_text(json.dumps(document))
+        with pytest.raises(SystemExit):
+            status(a)
+        output = capture.readouterr()
+        assert not output.out and "Plain grading inputs differ" in output.err

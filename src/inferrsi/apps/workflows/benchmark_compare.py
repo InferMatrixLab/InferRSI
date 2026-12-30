@@ -895,7 +895,7 @@ def _start_grading(plan, trial, workspace, job_id):
     )
 
 
-def _grade(root, plan, progress, trial_id, step, description):
+def _grade(root, plan, progress, trial_id, step, description, *, status_only=False):
     trial = _select(plan, trial_id)
     if plan["focus"] != "inferrsi" or trial["condition"] != "plain":
         raise ValueError("Grade requires a running, bound plain trial")
@@ -903,13 +903,9 @@ def _grade(root, plan, progress, trial_id, step, description):
     reference = _attempt_reference(plan, trial, number)
     workspace = _workspace(root, trial, number)
     campaign = workspace / "campaign"
-    if campaign.is_symlink():
+    if campaign.is_symlink() or (status_only and not campaign.is_dir()):
         raise ValueError("Plain grading inputs differ from the frozen comparison")
-    if not description or not description.strip():
-        raise ValueError("Grade requires the agent's --description")
-    agent = workspace / "agent"
-    if agent.is_symlink() or (agent / "candidate.py").is_symlink():
-        raise ValueError("Plain submission must be a regular file in the agent workspace")
+    job = _job(root, trial, number)
 
     def check_attempt():
         _, current = _load_records(root)
@@ -917,18 +913,33 @@ def _grade(root, plan, progress, trial_id, step, description):
                 or _attempt_number(current, trial) != number or trial_id in current["collections"]):
             raise ValueError("Plain grading attempt changed or was already collected")
 
+    if status_only:
+        check_attempt()
+        with benchmark_grading.bound_job(job, reference) as job_id:
+            result = benchmark_grading.submission_status(
+                campaign, step=step,
+                settings=_campaign_settings(plan, trial, job_id, number=number),
+            )
+            check_attempt()
+        return {"trial": trial_id, "step": step, **result}
+
+    if not description or not description.strip():
+        raise ValueError("Grade requires the agent's --description")
+    agent = workspace / "agent"
+    if agent.is_symlink() or (agent / "candidate.py").is_symlink():
+        raise ValueError("Plain submission must be a regular file in the agent workspace")
+
     # Take the job lock before releasing the comparison lock. Only this attempt
     # stays reserved across step validation, evaluation and the independent final.
     with ExitStack() as reservation:
         with file_lock(root / ".compare.lock"):
             check_attempt()
-            job = _job(root, trial, number)
             job_id = reservation.enter_context(benchmark_grading.reserve(job, reference))
         if _runtime_error(root, plan, trial, number) is not None:
             raise ValueError(f"Frozen comparison runtime changed: {trial_id}")
         state = benchmark_grading.grade(
             campaign, candidate=agent / "candidate.py", description=description,
-            settings=_campaign_settings(plan, trial, job_id), step=step,
+            settings=_campaign_settings(plan, trial, job_id, number=number), step=step,
         )
         check_attempt()
     # Keep the execution and grading ledger on the host.
@@ -2066,14 +2077,7 @@ def compare_command(args, *, bundled_seal=None):
     # job and never writes shared comparison state.
     plan, state = _load(root)
     if args.action == "grade-status":
-        trial = _select(plan, args.trial)
-        if plan["focus"] != "inferrsi" or trial["condition"] != "plain":
-            raise ValueError("Grade status requires a bound plain trial")
-        campaign = _workspace(root, trial, _attempt_number(state, trial)) / "campaign"
-        if campaign.is_symlink() or not campaign.is_dir():
-            raise ValueError("Plain grading inputs differ from the frozen comparison")
-        return {"trial": trial["id"], "step": args.step,
-                **benchmark_grading.submission_status(campaign, step=args.step)}
+        return _grade(root, plan, state, args.trial, args.step, None, status_only=True)
     if args.action == "grade":
         return _grade(root, plan, state, args.trial, args.step, args.description)
     with file_lock(root / ".compare.lock"):
