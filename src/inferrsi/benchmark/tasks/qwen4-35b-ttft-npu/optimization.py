@@ -13,7 +13,9 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from collections import deque
 from pathlib import Path
+from typing import NamedTuple
 
 ALLOWED_SCOPE = "vllm_ascend/"
 DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info")
@@ -625,6 +627,146 @@ def _reproduce_static_failure(candidate: Path, settings: dict) -> str | None:
     return None
 
 
+_GDN = "vllm_ascend/attention/gdn.py"
+_DEVICE = "vllm_ascend/device/device_op.py"
+_UNION = "vllm_ascend/models/qwen4_exp/gbsa_union.py"
+_FRAME = re.compile(r'File "([^"]+)", line (\d{1,8}), in (\w+)')
+_WORKER = re.compile(r"\((Worker_\w+ pid=\d+)\)")
+_EXCEPTION = re.compile(r"\b(\w+(?:Error|Exception)):")
+
+
+class _OperatorSite(NamedTuple):
+    path: str
+    row: int
+    call: str
+    argument: str
+    value: bool | int | None
+
+
+def _operator_site(frames, message):
+    """Return only a known operator contract and its caller in this worker's traceback."""
+    if not frames or not frames[-1][0].endswith("/torch/_ops.py"):
+        return None
+    if ("aclnnChunkGatedDeltaRuleFwdGetWorkspaceSize failed" in message
+            and len(frames) >= 4
+            and frames[-2][0].endswith("/fla_npu/ops/ascendc/_stable.py")
+            and frames[-3][0].endswith("/fla_npu/ops/ascendc/__init__.py")
+            and frames[-4][0].endswith("/" + _DEVICE) and frames[-4][2] == "fla_gdn_prefill"):
+        if ("Invalid_Argument(EZ0026): Parameter useExp2" in message
+                and "does not support useExp2" in message):
+            return _OperatorSite(_DEVICE, frames[-4][1], "fused_fwd", "use_exp2", True)
+        if ("Invalid_Argument(EZ0027): Parameters cuSeqlens[0],cuSeqlens[last]" in message
+                and "cuSeqlens must start at 0 and end at T=" in message
+                and len(frames) == 6 and frames[-5][2] == "_forward_core"
+                and all(frames[i][0].endswith("/" + _GDN) for i in (-6, -5))):
+            return _OperatorSite(_GDN, frames[-6][1], "_forward_core", "cuSeqlens", None)
+    if ("aclnnGenericBlockSparseAttentionMetadata failed" in message
+            and "AclNN_Parameter_Error(EZ1001): Union mode (maskType=3)" in message
+            and "only supports softmaxPrecision=0, but got 1." in message
+            and len(frames) >= 3 and frames[-2][0].endswith("/vllm_ascend/ops/gbsa.py")
+            and frames[-3][0].endswith("/" + _UNION) and frames[-3][2] == "_run_union_gbsa"):
+        return _OperatorSite(
+            _UNION, frames[-3][1], "generic_block_sparse_attention_metadata",
+            "softmax_precision", 1,
+        )
+    return None
+
+
+def _operator_trace(log, offset, environment_error):
+    # Worker tracebacks may interleave. Never join callers across workers or exceptions.
+    traces = {}
+    site = None
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        stream.seek(offset)
+        for line in stream:
+            worker = _WORKER.search(line)
+            key = worker[1] if worker else ""
+            if "Traceback (most recent call last):" in line:
+                traces[key] = deque(maxlen=6)
+            elif key in traces and (frame := _FRAME.search(line)):
+                traces[key].append((frame[1], int(frame[2]), frame[3]))
+            elif error := _EXCEPTION.search(line):
+                frames = traces.pop(key, ())
+                # A handled operator error cannot justify ignoring a device failure.
+                message = line[error.start():]
+                if error[1] in ("MemoryError", "OutOfMemoryError", "OSError", "TimeoutError",
+                                "PermissionError") or environment_error(message):
+                    return None
+                if error[1] == "RuntimeError" and not site:
+                    site = _operator_site(frames, message)
+    return site
+
+
+def _call_keywords(function, call):
+    yield from call.keywords
+    for kw in call.keywords:
+        if kw.arg is not None or not isinstance(kw.value, ast.Name):
+            continue
+        # Only a local dict directly feeding this **kwargs, without an
+        # intervening use or reassignment of that name, can explain the call.
+        for node in reversed(function.body):
+            if node.lineno >= call.lineno:
+                continue
+            if not any(isinstance(n, ast.Name) and n.id == kw.value.id for n in ast.walk(node)):
+                continue
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == kw.value.id
+                    and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id == "dict"):
+                yield from node.value.keywords
+            break
+
+
+def _edited_argument(engine, site, added):
+    # The traceback points at the start of a multiline call. Inspect the actual
+    # staged call, including kwargs passed via **common, without executing it.
+    tree = ast.parse((engine / site.path).read_bytes())
+    function = next((node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+                     and node.lineno <= site.row <= node.end_lineno), None)
+    if function is None:
+        return None
+    for call in ast.walk(function):
+        if not isinstance(call, ast.Call) or call.lineno != site.row:
+            continue
+        if getattr(call.func, "attr", getattr(call.func, "id", None)) != site.call:
+            continue
+        if site.value is None:
+            # The new GDN fast path passes its own tensors into _forward_core.
+            return site.row if (site.path, site.row) in added else None
+        for kw in _call_keywords(function, call):
+            if (kw.arg == site.argument and (site.path, kw.lineno) in added
+                    and isinstance(kw.value, ast.Constant) and kw.value.value == site.value):
+                return kw.lineno
+    return None
+
+
+def service_failure(output, repo, commit, log_offset):
+    """Use the same patch and phase checks at execution and frozen replay."""
+    helper = Path(__file__).with_name("candidate_errors.py")
+    if helper.is_file():
+        startup_failure = runpy.run_path(str(helper))["startup_failure"]
+    else:
+        from inferrsi.benchmark.candidate_errors import startup_failure
+
+    patch = (output / "engine.patch").read_bytes()
+
+    def operator_diagnostic(log, offset, added, environment_error):
+        site = _operator_trace(log, offset, environment_error)
+        if not site or not any(path == site.path for path, _ in added):
+            return None
+        with tempfile.TemporaryDirectory(prefix="inferrsi-ttft-error-") as tmp:
+            engine = Path(tmp) / "engine"
+            checkout_and_patch(Path(repo), commit, patch, engine)
+            if line := _edited_argument(engine, site, added):
+                return f"RuntimeError ({site.argument}) at {site.path}:{line}"
+        return None
+
+    return startup_failure(
+        output, patch, ALLOWED_SCOPE, ("server.log",), log_offset=log_offset,
+        operator_diagnostic=operator_diagnostic,
+    )
+
+
 def assess(directory: Path, settings: dict, execution: dict) -> dict:
     output = Path(directory) / "measurement"
     result_path = output / "result.json"
@@ -658,10 +800,8 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
                 or offset >= (output / "server.log").stat().st_size):
             raise ValueError("Invalid candidate failure evidence")
         # Ignore handled startup exceptions when replaying a request failure.
-        replay = runpy.run_path(str(Path(__file__).with_name("candidate_errors.py")))
-        expected = replay["startup_failure"](
-            output, (output / "engine.patch").read_bytes(), "vllm_ascend/",
-            ("server.log",), log_offset=offset,
+        expected = service_failure(
+            output, settings["repo"], settings["baseline_vllm_ascend_commit"], offset,
         )
         if not expected or recorded != expected:
             raise ValueError("Invalid candidate failure evidence")
