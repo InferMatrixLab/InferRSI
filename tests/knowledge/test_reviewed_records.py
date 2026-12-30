@@ -290,3 +290,32 @@ def test_edge_dit_actions_follow_the_reviewed_device_and_task():
         assert set(narrowed) == unscoped, label
     _, other_backend = _read(identity, "action", **{**target, "backend": "rocm"})
     assert not other_backend
+
+
+def test_ready_actions_follow_the_reviewed_device_and_task():
+    identity = "ready.cuda.llm.recurrent_state_drafting"
+    target = dict(backend="cuda", hardware="NVIDIA-B200", model="Qwen3.8-27B",
+                  workload="temperature-0-thinking-block-7")
+    unscoped = {"separate-adaptation-from-state-access", "trust-only-committed-state",
+                "run-only-on-the-verified-engine", "respect-reader-batch-and-block-limits"}
+    paper = (b"7.97%", b"8.50%", b"3.16x", b"pretrained")
+    body, actions = _read(identity, "action", **target)
+    assert set(actions) == unscoped | {"attribute-speedup-to-the-paper"}
+    assert b"7.97%" in body
+    device_body, device_only = _read(identity, "action", backend="cuda", hardware="NVIDIA-B200")
+    assert set(device_only) == unscoped
+    assert all(token not in device_body for token in paper)
+    for label, other in (("hardware", {**target, "hardware": "H100"}),
+                         ("model", {**target, "model": "Qwen3.8-27B-FP8"}),
+                         ("workload", {**target, "workload": "sampling-temperature-0.7"}),
+                         ("backend", {"backend": "cuda"})):
+        narrowed_body, narrowed = _read(identity, "action", **other)
+        assert set(narrowed) == unscoped, label
+        assert all(token not in narrowed_body for token in paper), label
+    _, other_backend = _read(identity, "action", **{**target, "backend": "rocm"})
+    assert not other_backend
+    mechanism, items = _read(identity, "mechanism", backend="cuda")
+    assert "no-state-control-absent-in-repo" in items
+    assert all(token not in mechanism for token in paper)
+    summary = json.loads((RECORDS / (identity + ".json")).read_text(encoding="utf-8"))["summary"]
+    assert all(token.decode() not in summary for token in paper)

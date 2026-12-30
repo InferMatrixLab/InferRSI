@@ -31,7 +31,7 @@ KNOWLEDGE_SCOPES = {
     ),
     "peer": (
         "sglang", "tensorrt_llm", "lmdeploy", "xdit", "cache_dit", "qwen3_tts_engine", "deepinfer",
-        "edge_dit"
+        "edge_dit", "ready"
     ),
 }
 KNOWLEDGE_REPOS = tuple(
