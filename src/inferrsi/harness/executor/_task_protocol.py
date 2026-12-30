@@ -252,18 +252,28 @@ def assess_packaged_task(root, directory, plan, execution):
     policy = plan.get("round_execution", {})
     boxed = policy.get("box", "off") != "off"
     proof = directory / "box-execution.json"
+    transaction_files = {}
     if boxed and proof.is_file():
         if proof.is_symlink() or proof.stat().st_size > STDOUT_LIMIT_BYTES:
             raise ValueError("Unsafe packaged Box receipt")
         receipt = json.loads(proof.read_bytes())
         if (receipt.get("version") != 1
                 or receipt.get("adapter") != policy["adapter"]
+                or receipt.get("policy") != policy
                 or receipt.get("attempt_id") != directory.name.removeprefix("attempt-")
                 or receipt.get("candidate_sha256") != sha256(directory / "candidate.py")
                 or receipt.get("cleanup_verified") is not True
                 or (directory.parent == root / "final")
                 != (receipt["mode"] == "independent_final")):
             raise ValueError("Box receipt does not prove the submitted attempt and cleanup")
+        if policy["adapter"] == "ascend_ttft":
+            from .serving.packaged import verify_transactions
+
+            transaction_files = verify_transactions(root, directory, receipt)
+        elif receipt["mode"] != "independent_final":
+            from .serving.packaged_python import verify_preparation
+
+            transaction_files = verify_preparation(directory, receipt, plan)
         execution = {**execution, "box_execution": receipt}
     elif boxed and execution.get("returncode") == 0:
         raise ValueError("Missing packaged Box execution receipt")
@@ -273,6 +283,7 @@ def assess_packaged_task(root, directory, plan, execution):
         settings=plan["evaluation_settings"], execution=execution,
     )
     if boxed and proof.is_file():
-        result.setdefault("evidence_files", {})[proof.name] = sha256(proof)
+        result.setdefault("evidence_files", {}).update({proof.name: sha256(proof),
+                                                        **transaction_files})
         result["box_mode"] = receipt["mode"]
     return result

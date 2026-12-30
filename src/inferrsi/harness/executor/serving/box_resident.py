@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
 from uuid import uuid4
@@ -566,6 +566,7 @@ def retire_session_zygote(
     *,
     lease: DeviceLease | None = None,
     hbm_probe=None,
+    tensor_parallel_group: bool = False,
 ) -> bool:
     """Synchronously retire an active session-scoped Ascend Zygote under DeviceLease.
 
@@ -623,27 +624,39 @@ def retire_session_zygote(
             probe = probe_ascend_hbm_mb
     else:
         probe = probe_ascend_hbm_mb
+    devices = [device_id]
+    if tensor_parallel_group:
+        physical = owner.get("physical_devices")
+        if (effective_lease is None or not isinstance(physical, list) or not physical
+                or any(type(i) is not int or i < 0 for i in physical)
+                or len(set(physical)) != len(physical)
+                or owner.get("tensor_parallel_size") != len(physical)
+                or device_id != f"npu-{physical[0]}"):
+            return False
+        devices = [f"npu-{i}" for i in physical]
     try:
-        with (
-            effective_lease.acquire(device_id)
-            if effective_lease is not None
-            else nullcontext()
-        ):
+        with ExitStack() as locks:
+            if effective_lease is not None:
+                for device in sorted(devices):
+                    locks.enter_context(effective_lease.acquire(device))
             try:
                 receipt = reconcile_campaign(zygote_dir, hbm_probe=probe)
             except Exception as exc:
                 if effective_lease is not None:
-                    effective_lease.quarantine(
-                        device_id, f"session Zygote retirement failed: {exc}",
-                    )
+                    for device in devices:
+                        effective_lease.quarantine(
+                            device, f"session Zygote retirement failed: {exc}",
+                        )
                 return False
-            if receipt.cleanup_complete is True:
+            if (receipt.cleanup_complete is True
+                    and (not tensor_parallel_group or receipt.hbm_verified is True)):
                 return True
             if effective_lease is not None:
-                effective_lease.quarantine(
-                    device_id,
-                    receipt.quarantine_reason or "session Zygote cleanup unverified",
-                )
+                for device in devices:
+                    effective_lease.quarantine(
+                        device,
+                        receipt.quarantine_reason or "session Zygote cleanup unverified",
+                    )
             return False
     except LeaseError:
         return False

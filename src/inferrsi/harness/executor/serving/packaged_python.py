@@ -276,6 +276,47 @@ def _prepare(root, control, candidate, plan, evidence):
     return effective.encode() if evidence["adapter"] == "python_worker" else candidate.read_bytes()
 
 
+def verify_preparation(directory, receipt, plan):
+    """Require a staged copy and a verified binding change for a host hot-path result."""
+    mode = receipt["mode"]
+    if (receipt.get("scope") != "host_source_preparation"
+            or receipt.get("device_hot_update") is not False
+            or mode not in {"hot_patch", "warm_restart", "cold"}):
+        raise ValueError("Invalid host preparation scope")
+    if mode == "cold":
+        if not receipt.get("reason"):
+            raise ValueError("Missing cold preparation reason")
+        return {}
+    staged = directory / "box-prepared/candidate.py"
+    modules = receipt.get("modules") or []
+    if (not modules or not receipt.get("binding") or not receipt.get("instance_id")
+            or type(receipt.get("worker_pid")) is not int or receipt["worker_pid"] <= 0
+            or staged.parent.is_symlink() or staged.is_symlink()
+            or sha256(staged) != receipt["candidate_sha256"]):
+        raise ValueError("Unverified prepared candidate")
+    if plan["round_execution"]["adapter"] == "python_worker":
+        if (len(modules) != 1 or modules[0]["name"] != "candidate.py"
+                or modules[0]["parent_sha256"] != plan["frozen_files"]["baseline.py"]
+                or modules[0]["candidate_sha256"] != receipt["candidate_sha256"]):
+            raise ValueError("Worker preparation does not bind the frozen submission")
+    warm = False
+    for module in modules:
+        if (module.get("reset_verified") is not True or not module.get("activation_id")
+                or module.get("parent_sha256") == module.get("candidate_sha256")):
+            raise ValueError("Missing source worker activation or reset")
+        if module.get("mode") == "warm_restart" and module.get("reason"):
+            warm = True
+            continue
+        bindings = module.get("bindings")
+        if (module.get("mode") != "hot_patch" or not module.get("patch_id") or not bindings
+                or any(not b["binding_id"] or b["active_code"] == b["baseline_code"]
+                       for b in bindings.values())):
+            raise ValueError("Missing source worker binding evidence")
+    if warm != (mode == "warm_restart"):
+        raise ValueError("Inconsistent source worker restart")
+    return {"box-prepared/candidate.py": receipt["candidate_sha256"]}
+
+
 def _measure(entry, arguments, execute_trial):
     original, search_path = sys.argv, sys.path[:]
     try:

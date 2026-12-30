@@ -24,7 +24,7 @@ def retire(root: Path, policy: dict) -> bool:
     lease = None
     if (root / "zygote/campaign-owner.json").exists():
         lease = DeviceLease(resolve_box_lease_dir())
-    return retire_session_zygote(root, lease=lease)
+    return retire_session_zygote(root, lease=lease, tensor_parallel_group=True)
 
 
 def record(directory, plan, pending, **fields):
@@ -36,6 +36,43 @@ def record(directory, plan, pending, **fields):
     }
     atomic_write_json(directory / "box-execution.json", receipt)
     return receipt
+
+
+def verify_transactions(root, directory, receipt):
+    """Bind every retained dispatch and settlement, including a rejected hot route."""
+    from ...records.box_transactions import AttemptTransactions
+
+    attempt = directory.relative_to(root).as_posix()
+    ledger = AttemptTransactions(root, attempt, receipt["attempt_id"])
+    refs, unresolved = ledger.snapshot()
+    routes = receipt.get("routes", [])
+    if unresolved or refs != (routes[-1]["transactions"] if routes else []):
+        raise ValueError("Box transactions are unresolved or differ from the last handoff")
+    for route in routes:
+        if route["cleanup_verified"] is not True:
+            raise ValueError("Unverified Box route")
+        ledger.verify(route["transactions"])
+    if receipt["mode"] == "hot_patch":
+        evidence = routes[-1]["evidence"]
+        settlements = {
+            (ref["transaction_id"], ref["operation_id"]): ref["path"]
+            for ref in refs if ref["event"] == "settled"
+        }
+        seen = set()
+        for stage, operation in (
+            ("install", "install"), ("evaluation_reset", "reset_state"),
+            ("uninstall", "uninstall"), ("idle_reset", "reset_state"),
+        ):
+            event = evidence[stage]
+            key = event["transaction_id"], event["operation_id"]
+            if key in seen or key not in settlements:
+                raise ValueError("Missing or reused Box transaction")
+            seen.add(key)
+            result = json.loads((root / settlements[key]).read_bytes())
+            if (result["operation"] != operation or result["phase"] != "committed"
+                    or result["code"] != "ok" or result["phase"] != event["phase"]):
+                raise ValueError("Uncommitted Box operation")
+    return {Path(ref["path"]).relative_to(attempt).as_posix(): ref["sha256"] for ref in refs}
 
 
 def prepare_entry(entry, arguments, launch_directory, context):
