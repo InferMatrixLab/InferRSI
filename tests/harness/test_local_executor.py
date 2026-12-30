@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -29,7 +30,7 @@ def test_process_group_cleanup_without_a_native_probe(monkeypatch):
     assert process_group_empty(81) is None
 
 
-def test_stop_tree_tolerates_eperm_for_an_exited_leader(monkeypatch):
+def test_stop_tree_reports_eperm_for_an_exited_leader(monkeypatch):
     class Leader:
         pid = 4242
 
@@ -45,7 +46,7 @@ def test_stop_tree_tolerates_eperm_for_an_exited_leader(monkeypatch):
     if os.name != "nt":
         monkeypatch.setattr(os, "killpg", deny)
         monkeypatch.setattr(local_process, "_group_members", lambda group: None)
-        local_process._stop_tree(Leader())
+        assert local_process._stop_tree(Leader()) == (None, "EPERM")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process group")
@@ -63,9 +64,64 @@ def test_stop_tree_stops_a_group_whose_leader_exited_unreaped():
             time.sleep(0.02)
         else:
             pytest.fail("leader did not exit unreaped")
-        local_process._stop_tree(leader)
+        members, refused = local_process._stop_tree(leader)
+        assert (refused == "EPERM") is (sys.platform == "darwin")
+        assert local_process._group_empty(leader.pid, drain_seconds=1.0) is True
     finally:
         leader.wait(timeout=5)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process group")
+def test_service_receipt_records_refused_stop_and_the_empty_group(tmp_path, monkeypatch):
+    calls = []
+
+    def killpg(group, number):
+        calls.append(number)
+        if number == signal.SIGKILL:
+            raise PermissionError(1, "Operation not permitted")
+        raise ProcessLookupError(3, "No such process")
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    cmd = [sys.executable, "-c", "pass"]
+    with local_process.supervised_service(
+        cmd, tmp_path, dict(os.environ), tmp_path / "svc", {"kind": "zombie-control"},
+    ) as (process, receipt):
+        process.wait(timeout=10)
+    assert receipt["termination_signal_refused"] == "EPERM"
+    assert receipt["domain_empty"] is True
+    assert signal.SIGKILL in calls and 0 in calls
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process group")
+def test_service_receipt_keeps_an_unobservable_domain_unverified(tmp_path, monkeypatch):
+    def deny(group, number):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "killpg", deny)
+    cmd = [sys.executable, "-c", "import time; time.sleep(30)"]
+    with local_process.supervised_service(
+        cmd, tmp_path, dict(os.environ), tmp_path / "svc", {"kind": "live-control"},
+        drain_seconds=0.2,
+    ) as (_, receipt):
+        assert receipt["pid"] is not None
+    assert receipt["termination_signal_refused"] == "EPERM"
+    assert receipt["domain_empty"] is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process group")
+def test_command_cleanup_record_keeps_the_refusal(tmp_path, monkeypatch):
+    def killpg(group, number):
+        if number == signal.SIGKILL:
+            raise PermissionError(1, "Operation not permitted")
+        raise ProcessLookupError(3, "No such process")
+
+    monkeypatch.setattr(os, "killpg", killpg)
+    record = local_process.execute_command(
+        (sys.executable, "-c", "pass"), tmp_path, tmp_path / "trial",
+        time.monotonic() + 10, include_cleanup=True,
+    )
+    assert record["termination_signal_refused"] == "EPERM"
+    assert record["cleanup_verified"] is True
 
 
 def test_supervised_service_honors_custom_drain_seconds(tmp_path, monkeypatch):
