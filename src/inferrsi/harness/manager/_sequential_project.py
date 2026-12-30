@@ -593,6 +593,24 @@ def _publish(root, plan, state):
     return _status(root, plan, state)
 
 
+def _repair_summary(root, plan, state):
+    """Finish an interrupted publication without committing or settling again."""
+    path = safe_path(root, "summary.json")
+    try:
+        saved = json.loads(path.read_bytes())
+    except (FileNotFoundError, ValueError):
+        saved = None
+    current = summary(root, plan, state)
+    if isinstance(saved, dict):
+        # A deadline can pass between reads of the same committed state.
+        for key in ("wall_elapsed_seconds", "next_action", "final_block_reason"):
+            if key in saved:
+                saved[key] = current[key]
+        if saved == current:
+            return
+    atomic_write_json(path, current)
+
+
 def _settle(root, plan, state, execution, *, recovery=None, static_rejection=None):
     pending = state["pending"]
     directory = root / pending["path"]
@@ -732,7 +750,10 @@ def _recover(
         return _state._confirm_l1_cleanup(root, plan, state, pending, gate, manual=manual)
     if pending is None:
         static_round.repair_reports(root, plan, state)
-        return status(root, records=(plan, state))
+        result = status(root, records=(plan, state))
+        if result["summary"] and gate is None:
+            _repair_summary(root, plan, state)
+        return result
     if static_round.has_check(pending) and gate is None and execution is None and not from_runtime:
         return _status(root, plan, state)
     attempt = pending["path"]
