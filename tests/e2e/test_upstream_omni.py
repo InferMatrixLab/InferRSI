@@ -936,6 +936,7 @@ def test_qwen3_omni_freezes_scored_c32_and_profiles_only_generation(tmp_path, mo
     assert task["profiling"] == {"requests": 8, "stages": [0, 1, 2], "replicas": {"0": 2}}
     params = dict(bench["expected_params"], max_concurrency=[32])
     del params["require_seed_tts_sim_coverage"]
+    params["benchmark_env"] = {**params["benchmark_env"], "ACC_BENCH_RESULT_DIR": "accuracy"}
     params["dataset_source"] = {
         "repo": "zhaochenyang20/seed-tts-eval", "manifest": "en/meta.lst", "count": 1088,
     }
@@ -969,13 +970,32 @@ def test_qwen3_omni_freezes_scored_c32_and_profiles_only_generation(tmp_path, mo
     freeze(frozen)
     original = (frozen / "cases.json").read_bytes()
     selected, = json.loads(original)[0]["benchmark_params"]
-    assert selected == {**params, "require_seed_tts_sim_coverage": True}
+    assert "ACC_BENCH_RESULT_DIR" not in selected["benchmark_env"]
+    assert "ACC_BENCH_RESULT_DIR" in json.loads(config.read_bytes())[0][
+        "benchmark_params"][1]["benchmark_env"]
+    assert selected == {**params, "require_seed_tts_sim_coverage": True,
+                        "benchmark_env": bench["expected_params"]["benchmark_env"]}
+    monkeypatch.setenv("ACC_BENCH_RESULT_DIR", "inherited")
     monkeypatch.setenv("INFERRSI_E2E_MODEL_SNAPSHOT", "fixture")
     if sys.platform == "win32":
         monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
 
     def inspect_replay(command, *, env, **kwargs):
+        assert "ACC_BENCH_RESULT_DIR" not in env
         directory = Path(env["INFERRSI_OMNI_RECEIPTS"])
+        if "omni_profile" not in command:
+            measured, = json.loads((directory / "case.json").read_bytes())[0]["benchmark_params"]
+            assert measured == selected
+            assert measured["benchmark_env"]["SEED_TTS_WER_EVAL"] == "1"
+            assert measured["benchmark_env"]["SEED_TTS_SIM_EVAL"] == "1"
+            (directory / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
+            (directory / "service-source-1.json").write_text("{}")
+            (directory / "reports/result_1.json").write_text(json.dumps({
+                "max_concurrency": 32, "completed": 1088, "num_prompts": 1088, "failed": 0,
+                "seed_tts_content_evaluated": 1088, "seed_tts_sim_evaluated": 1088,
+                "seed_tts_content_error_mean": 0.03, "seed_tts_sim_mean": 0.82,
+            }))
+            return
         replay, = json.loads((directory / "case.json").read_bytes())[0]["benchmark_params"]
         assert replay["num_prompts"] == [8] and replay["max_concurrency"] == [32]
         assert replay["result_validation"] == {
@@ -988,6 +1008,9 @@ def test_qwen3_omni_freezes_scored_c32_and_profiles_only_generation(tmp_path, mo
 
     with monkeypatch.context() as patch:
         patch.setattr(upstream_omni.subprocess, "run", inspect_replay)
+        reports = upstream_omni.run_upstream(source, tmp_path / "measurement", frozen)
+        assert reports[f"{name}.c32"]["seed_tts_sim_evaluated"] == 1088
+        assert os.environ["ACC_BENCH_RESULT_DIR"] == "inherited"
         with pytest.raises(TimeoutError, match="inspected replay"):
             upstream_omni.run_upstream(source, tmp_path / "profile", frozen,
                                        profile=task["profiling"])

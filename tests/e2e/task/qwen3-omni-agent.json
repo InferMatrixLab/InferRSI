@@ -82,8 +82,7 @@
       "benchmark_env": {
         "SEED_TTS_WER_EVAL": "1",
         "SEED_TTS_SIM_EVAL": "1",
-        "SEED_TTS_UTMOS_EVAL": "0",
-        "ACC_BENCH_RESULT_DIR": "tests/e2e/accuracy/seed_tts/results"
+        "SEED_TTS_UTMOS_EVAL": "0"
       }
     }
   }

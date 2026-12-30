@@ -78,6 +78,8 @@ def _require_pinned_audio(params):
             or validation.get("require_audio") is not True
             or not {"max_seed_tts_mean_wer", "min_seed_tts_mean_sim"} <= limits.keys()):
         raise ValueError("Expected full English Seed-TTS accuracy validation")
+    # Keep seed_tts_* scores in the performance JSON read by _read_reports.
+    params.get("benchmark_env", {}).pop("ACC_BENCH_RESULT_DIR", None)
     params.setdefault("require_seed_tts_sim_coverage", True)
 
 
@@ -272,6 +274,10 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
             "INFERRSI_OMNI_SOURCE": str(snapshot.resolve()),
             "INFERRSI_OMNI_RECEIPTS": str(directory),
         }
+        if any(p.get("dataset_name") == "seed-tts" and "dataset_source" in p
+               for p in case.get("benchmark_params", ())):
+            # The upstream runner also checks the inherited process environment.
+            environment.pop("ACC_BENCH_RESULT_DIR", None)
         offline = profile is not None and "offline_workers" in profile
         if offline:
             workers = profile["offline_workers"]
