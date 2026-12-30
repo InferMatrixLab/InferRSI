@@ -503,15 +503,16 @@ def _freeze_box_round(args, staged, plan):
             )
     plan["box_round"] = config
     if not profile.supports(staged, plan, anchor, (), formal=True):
-        if dynamic:
-            plan["box_round"] = {**fallback, "reason": (
-                "incompatible_local_box_protocol" if local else "unqualified_box_adapter"
-            )}
+        if not dynamic:
+            return _blocked(
+                "unqualified_box_profile",
+                message="The registered profile must qualify the frozen managed protocol.",
+            )
+        if not local:
+            plan["box_round"] = {**fallback, "reason": "unqualified_box_adapter"}
             return None
-        return _blocked(
-            "unqualified_box_profile",
-            message="The registered profile must qualify the frozen managed protocol.",
-        )
+        # The cold path still needs the deployment to resolve physical devices.
+        config["reason"] = "incompatible_local_box_protocol"
     try:
         config["lease_dir"] = str(resolve_box_lease_dir(None, require_env=True))
     except (OSError, ValueError):

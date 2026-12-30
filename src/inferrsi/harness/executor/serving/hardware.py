@@ -83,7 +83,8 @@ def service_lease_devices(plan, group):
     settings = plan["evaluation_settings"]
     box = plan.get("box_round") or {}
     native = None
-    if box.get("enrollment_mode") == service_io.LOCAL_BOX_ROUND and box.get("adapter"):
+    local = box.get("enrollment_mode") == service_io.LOCAL_BOX_ROUND
+    if local and box.get("adapter"):
         native = box["adapter"]["native_serve"]
     if not group:
         return native_lease_devices(native) if native else ()
@@ -91,6 +92,8 @@ def service_lease_devices(plan, group):
     runtime = str(settings["conditions"].get("runtime", "")).lower().replace("-", "_")
     if (settings.get("cold_device_lease") or runtime not in {"vllm_ascend", "vllm", "vllm_cuda"}
             or not all(device.isdecimal() for device in group)):
+        if local:
+            raise ValueError("Cannot resolve physical devices for local Box")
         return tuple(group)
     devices = _physical_device_keys(runtime, env, len(group))
     if native and ("pd" in native or DEVICE_VISIBILITY.intersection(native["env"])):

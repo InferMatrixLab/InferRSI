@@ -43,7 +43,9 @@ def execute(
     dynamic = "adapter" in config
     local = config.get("enrollment_mode") == service_io.LOCAL_BOX_ROUND
     try:
-        if dynamic:
+        if config.get("reason"):
+            profile = None
+        elif dynamic:
             raw = config["adapter"]
             profile = (
                 qualified_runtime_box_adapter(root, plan, parent, raw) if raw is not None else None

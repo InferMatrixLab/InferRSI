@@ -1003,12 +1003,14 @@ environment and candidate Python sources. It reads serving arguments from
 `conditions.effective_config`. Native vLLM-Ascend supplies its worker extension.
 Other native vLLM deployments can supply their existing Box-capable worker
 through `engine_args.worker_extension_cls` or `--worker-extension-cls` in
-`serve_args`. Conflicting engine settings cause a recorded cold fallback.
+`serve_args`. Conflicting engine settings prevent hot reload.
 
 The host provides the shared absolute `INFERRSI_BOX_LEASE_DIR`. Hot and cold
 rounds lock the same physical devices. A launch prefix can narrow the host's
-visible devices. Changing the lease directory after startup leaves the round
-`INCONCLUSIVE` and prevents a launch under a different lock directory.
+visible devices. A protocol that cannot use hot reload can still run cold
+under the same lease. If the session could not freeze a shared lease directory,
+that directory changes, or physical devices cannot be identified, both
+`session round` and `session final` return `INCONCLUSIVE` without launching.
 
 Explicit `box_adapter` and `--box-profile` configurations retain their existing
 qualification checks. Previously frozen sessions retain their launch policy.

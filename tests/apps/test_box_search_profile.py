@@ -420,6 +420,13 @@ def test_local_round_uses_launch_prefix_and_physical_assignment(local_round, tmp
         assert profile.supports(tmp_path, plan, parent, (job,), formal=True) is expected
 
 
+def _local_job(plan, kind, group=None):
+    parent = {"protocol_path": "frozen/protocol",
+              "conditions": plan["evaluation_settings"]["conditions"]}
+    return {**parent, "kind": kind, "parent": parent, "started_at": 0, "attempt_id": "test",
+            "service_devices": group, "reference_guard_before": {}}
+
+
 @pytest.mark.parametrize(("kind", "group"), [
     ("round", ["2", "3"]), ("final", ["2", "3"]), ("round", None),
 ])
@@ -428,50 +435,70 @@ def test_local_round_cold_launch_contends_with_hot_lease(
 ):
     from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
     from inferrsi.harness.executor.serving import _attempt
-    from inferrsi.harness.manager import _service_stages
+    from inferrsi.harness.manager import _state
 
     plan, _, freeze = local_round
+    plan["comparison"]["reference_guard"] = {"short_check": {}}
     frozen = freeze()
+    assert frozen["reason"] == "incompatible_local_box_protocol"
     lease = DeviceLease(Path(frozen["lease_dir"]))
-    pending = {"kind": kind, "service_devices": group}
+    pending = _local_job(plan, kind, group)
 
     def check_locks(*args, **kwargs):
         for key in frozen["adapter"]["device"].split(","):
             with pytest.raises(LeaseError, match="busy"):
                 lease.acquire(key)
-        return {"cleanup_verified": True}
+        return {"cleanup_verified": True, "evaluation_path": "cold"}
 
     monkeypatch.setattr(_attempt, "_execute_stages", check_locks)
-    _service_stages.execute_attempt(tmp_path, tmp_path, plan, pending, 0)
+    result = _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
+    assert result["evaluation_path"] == "cold"
+    if kind == "round":
+        assert result["box_fallback"]["reason"] == "incompatible_local_box_protocol"
     with lease.acquire("npu-2"), pytest.raises(LeaseError, match="busy"):
-        _service_stages.execute_attempt(tmp_path, tmp_path, plan, pending, 0)
+        _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
 
 
-@pytest.mark.parametrize("conflict", ["lease_directory", "assigned_devices"])
+@pytest.mark.parametrize("kind", ["round", "final"])
+@pytest.mark.parametrize("conflict", [
+    "no_directory", "late_directory", "lease_directory", "assigned_devices", "unknown_devices",
+])
 def test_local_round_ownership_conflict_never_launches(
-    local_round, tmp_path, monkeypatch, conflict,
+    local_round, tmp_path, monkeypatch, kind, conflict,
 ):
-    from inferrsi.harness.manager import _service_box, _service_stages
+    from inferrsi.harness.executor.serving import _attempt
+    from inferrsi.harness.manager import _state
 
     plan, _, freeze = local_round
     monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
     plan["evaluation_prefix"] = ["env", "ASCEND_RT_VISIBLE_DEVICES=2,3"]
-    freeze()
-    parent = {"protocol_path": "frozen/protocol",
-              "conditions": plan["evaluation_settings"]["conditions"]}
-    pending = {**parent, "kind": "round", "parent": parent, "service_devices": ["2", "3"]}
-    if conflict == "lease_directory":
+    if conflict in ("no_directory", "late_directory"):
+        monkeypatch.delenv("INFERRSI_BOX_LEASE_DIR")
+    frozen = freeze()
+    pending = _local_job(plan, kind)
+    reason = "box_lease_unavailable"
+    if conflict in ("no_directory", "late_directory"):
+        assert frozen["reason"] == reason and "lease_dir" not in frozen
+        if conflict == "late_directory":
+            monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "late"))
+            pending["service_devices"] = ["2", "3"]
+    elif conflict == "lease_directory":
         monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(tmp_path / "other"))
-        reason = "box_lease_unavailable"
     else:
         pending["service_devices"] = ["0", "1"]
+        if conflict == "unknown_devices":
+            monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES")
+            pending["service_devices"] = ["card-a", "card-b"]
         reason = "incompatible_local_box_deployment"
-    monkeypatch.setattr(_service_stages.executor, "execute_service_attempt",
+
+    monkeypatch.setattr(_attempt, "_execute_stages",
                         lambda *a, **kw: pytest.fail("unverified device ownership"))
-    result = _service_box.execute(tmp_path, tmp_path, plan, {}, pending, 0)
+    result = _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
     assert result["assessment"]["verdict"] == "INCONCLUSIVE"
     assert result["assessment"]["reason"] == "box_lease_unavailable"
-    assert result["box_fallback"]["reason"] == reason
+    assert result["cleanup_verified"] and not result["steps"]
+    if kind == "round":
+        assert result["box_fallback"]["reason"] == reason
 
 
 def test_session_runtime_digest_ignores_cli_profile_module():

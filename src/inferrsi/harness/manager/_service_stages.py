@@ -7,7 +7,7 @@ from pathlib import Path
 from .. import evaluator, executor
 from ..evaluator import _paired_baseline, _s4_isolated, _s4_matrix, _screening_evidence, s4
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
-from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
+from ..executor.device_lease import DeviceLease, LeaseError, resolve_box_lease_dir
 from ..executor.serving.hardware import service_lease_devices, supports_gpu_screening
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
@@ -46,18 +46,20 @@ def execute_attempt(root, directory, plan, pending, deadline, *, cold_control=No
             options["device_lease"] = cold_control
         else:
             options["device_lease"] = DeviceLease(resolve_box_lease_dir())
-    elif (box := plan.get("box_round")) and box.get("lease_dir") and (
+    elif (box := plan.get("box_round")) and (
         pending["kind"] in ("round", "final") and not options.get("managed_search")
     ):
         local = box.get("enrollment_mode") == service_io.LOCAL_BOX_ROUND
         group = pending.get("service_devices")
-        if local or group:
+        lease_dir = box.get("lease_dir")
+        if local or (lease_dir and group):
             try:
-                path = resolve_box_lease_dir(Path(box["lease_dir"]), require_env=False)
                 keys = service_lease_devices(plan, group)
-                if keys:
-                    options.update(device_lease=DeviceLease(path), lease_devices=keys)
-            except (OSError, ValueError):
+                if not lease_dir or not keys:
+                    raise LeaseError("Missing Box lease directory or physical devices")
+                path = resolve_box_lease_dir(Path(lease_dir), require_env=False)
+                options.update(device_lease=DeviceLease(path), lease_devices=keys)
+            except (LeaseError, OSError, ValueError):
                 if not local:
                     raise
                 if progress := options.get("progress"):
