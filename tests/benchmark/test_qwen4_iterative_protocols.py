@@ -3331,3 +3331,81 @@ def test_ttft_hot_graph_proof_binds_every_participant_and_mtp_recapture():
         target[field.split(".")[-1]] = value
         with pytest.raises(ValueError):
             verify(changed, pids)
+
+
+def test_ttft_cold_launcher_exclusively_leases_the_physical_pair(tmp_path, monkeypatch):
+    from inferrsi.harness.executor.device_lease import DeviceLease
+    from inferrsi.harness.executor.serving.packaged_runtime import (
+        assess_packaged_task,
+        execute_ordinary,
+    )
+    from inferrsi.harness.records.artifact_primitives import digest, sha256
+
+    fx = _build_ttft_fixture(tmp_path, monkeypatch, profile="a2-box")
+    root = tmp_path / "cold"
+    locks = tmp_path / "locks"
+    monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(locks))
+    lease = DeviceLease(locks)
+    manifest = registry.describe_task("qwen4-35b-ttft-npu")["manifest"]
+    policy = manifest["round_execution"]
+    plan = {
+        "task_source": "benchmark", "python": sys.executable, "evaluation_prefix": [],
+        "evaluation_timeout_seconds": 60, "round_execution": policy,
+        **prepare_task_protocol(fx["task_dir"], root / "frozen", [
+            "--prepared", str(fx["prepared"]), "--repo", str(fx["repo"]),
+            "--model-path", str(fx["model"]), "--reference-trial", str(fx["base_trial"]),
+            "--reference-identity", str(fx["base_ident"]),
+        ]),
+    }
+    patch = _make_patch_from_repo(fx["repo"], fx["commit"], {
+        "vllm_ascend/tune.py": "PREFILL_DELAY_S = 0.03\nCHUNK_DELAY_S = 0.005\n",
+    })
+    # The stand-in itself observes both live quarantine markers before opening its port.
+    log = tmp_path / "launched"
+    _install_fake_vllm(tmp_path / "bin-ttft", f"""
+from pathlib import Path
+assert all((Path({str(locks)!r}) / f"npu-{{n}}.quarantined").exists() for n in (6, 7))
+with Path({str(log)!r}).open("a") as stream:
+    stream.write("served\\n")
+""" + _FAKE_TTFT_VLLM)
+
+    def attempt(kind, name, expected):
+        path = "final" if kind == "final" else "rounds/round-01"
+        directory = root / path / f"attempt-{name}"
+        directory.mkdir(parents=True)
+        candidate = directory / "candidate.py"
+        candidate.write_text(repr(patch))
+        pending = {
+            "kind": kind, "attempt_id": name, "candidate_sha256": sha256(candidate),
+            "path": directory.relative_to(root).as_posix(), "evaluation_deadline": time.time() + 60,
+        }
+        (root / "plan.json").write_text(json.dumps(plan))
+        state = {"pending": pending, "plan_digest": digest(plan)}
+        (root / "state.json").write_text(json.dumps(state))
+        execution = execute_ordinary(root, directory, plan, time.time() + 60)
+        if not expected:
+            assert execution["returncode"] != 0
+            assert not (directory / "measurement/server.log").exists()
+            assert not (directory / "box-execution.json").exists()
+            return
+        assert execution["returncode"] == 0
+        proof = json.loads((directory / "box-execution.json").read_bytes())
+        assert proof["lease_devices"] == ["npu-6", "npu-7"] and proof["cleanup_verified"]
+        result = assess_packaged_task(root, directory, plan, execution)
+        assert result["eligible"] and result["box_mode"] == expected
+        with lease.guard_many(("npu-6", "npu-7")) as guard:
+            guard.confirm_cleanup()
+
+    with lease.acquire("npu-7"):
+        attempt("final", "busy", None)
+    assert not log.exists()
+    with lease.acquire("npu-8"):
+        attempt("final", "free", "independent_final")
+    plan["round_execution"] = {**policy, "ineligible_reason": "ordinary_launcher"}
+    with lease.acquire("npu-6"):
+        attempt("round", "blocked", None)
+    attempt("round", "eligible", "cold")
+    lease.quarantine("npu-6", "unconfirmed cleanup")
+    attempt("final", "unsafe", None)
+    assert log.read_text().splitlines() == ["served", "served"]
+    assert (locks / "npu-6.quarantined").is_file()

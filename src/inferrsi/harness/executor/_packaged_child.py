@@ -1,7 +1,6 @@
 """Direct-file entry for a managed Box benchmark, selected by the session supervisor."""
 
 import sys
-from contextlib import nullcontext
 from pathlib import Path
 
 
@@ -19,7 +18,7 @@ def main():
         sys.path.remove(runtime_root)
 
     _run_entry(sys.argv[3], sys.argv[4:], launch_directory=Path(sys.argv[2]),
-               prepare_entry=lambda *args: nullcontext(prepare_entry(*args)))
+               prepare_entry=prepare_entry)
 
 
 if __name__ == "__main__":

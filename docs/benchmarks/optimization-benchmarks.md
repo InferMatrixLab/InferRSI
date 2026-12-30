@@ -64,7 +64,10 @@ when preparing the experiment. Keep task inputs inside `--evaluation-args`.
 On Qwen4 TTFT, use a compatible prepared profile and shared host device
 lease directory. A safe refusal before measurement tries an eligible warm
 restart first. A cold restart requires verified cleanup. An unresolved
-transaction or unconfirmed cleanup blocks the next launch. A fallback stays
+transaction or unconfirmed cleanup blocks the next launch. The ordinary
+launcher for a managed fallback or Final also acquires the physical devices
+as a group. Both remain protected until the launcher confirms cleanup.
+A fallback stays
 inside the same attempt. Retain every measured failure and its original score.
 
 For a managed Ascend round, retain the complete per-rank graph and execution

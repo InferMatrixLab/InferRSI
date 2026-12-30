@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from ...records.artifact_primitives import digest, sha256
@@ -101,6 +102,7 @@ def verify_transactions(root, directory, receipt):
     return files
 
 
+@contextmanager
 def prepare_entry(entry, arguments, launch_directory, context):
     """Resolve the attempt in the target environment, including under an evaluation prefix."""
     from .._ordinary import validate_frozen_files
@@ -117,31 +119,42 @@ def prepare_entry(entry, arguments, launch_directory, context):
         raise ValueError("Packaged Box submission differs from the frozen attempt")
     validate_frozen_files(root / "frozen", plan["frozen_files"])
     policy = plan["round_execution"]
-    if pending["kind"] == "final":
-        if not retire(root, policy):
-            raise ValueError("Independent final requires verified resident and Zygote retirement")
-        record(directory, plan, pending, mode="independent_final", cleanup_verified=True)
-        return False
-    if pending["kind"] != "round" or time.time() >= pending["evaluation_deadline"]:
+    final = pending["kind"] == "final"
+    if not final and (pending["kind"] != "round" or time.time() >= pending["evaluation_deadline"]):
         raise ValueError("No eligible benchmark search attempt")
+    if final and not retire(root, policy):
+        raise ValueError("Independent final requires verified resident and Zygote retirement")
     if policy["adapter"] != "ascend_ttft":
+        if final:
+            record(directory, plan, pending, mode="independent_final", cleanup_verified=True)
+            yield False
+            return
         from . import packaged_python
 
         packaged_python.run_entry(
             entry, arguments, launch_directory, context["execute_trial"], plan, pending,
         )
-        return True
-    reason = policy.get("ineligible_reason")
-    if os.name != "posix" or not os.getenv("INFERRSI_BOX_LEASE_DIR"):
-        reason = reason or "no_managed_resident_device_lease"
-    if reason:
-        if policy["box"] == "on" or policy.get("box_zygote") == "on":
-            raise ValueError(f"Required Box unavailable: {reason}")
-        if not retire(root, policy):
-            raise ValueError("Unverified resident cannot be replaced with a cold service")
-        record(directory, plan, pending, mode="cold", reason=reason, cleanup_verified=True)
-        return False
-    from .packaged_ascend import NativeRound
+        yield True
+        return
 
-    context["task_box"] = NativeRound(root, directory, plan, pending)
-    return False
+    from .packaged_ascend import NativeRound, cold_launch
+
+    reason = policy.get("ineligible_reason")
+    if reason and (policy["box"] == "on" or policy.get("box_zygote") == "on"):
+        raise ValueError(f"Required Box unavailable: {reason}")
+    if final or reason:
+        if not final and not retire(root, policy):
+            raise ValueError("Unverified resident cannot be replaced with a cold service")
+        fields = {"mode": "independent_final"} if final else {"mode": "cold", "reason": reason}
+        if reason and "INFERRSI_BOX_LEASE_DIR" not in os.environ:
+            # A plan frozen for ordinary, unmanaged execution never held a Box lease.
+            # A managed attempt must not downgrade when the lease setting disappears.
+            record(directory, plan, pending, cleanup_verified=True, **fields)
+            yield False
+            return
+        with cold_launch(directory, plan, pending, **fields):
+            yield False
+        return
+    with ExitStack() as stack:
+        context["task_box"] = NativeRound(root, directory, plan, pending, trial_stack=stack)
+        yield False

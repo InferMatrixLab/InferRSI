@@ -428,9 +428,58 @@ def test_matching_reports_cannot_rewrite_worker_evidence(target, change):
     measurement.mkdir(exist_ok=True)
     for path in (target.directory / "box-execution.json", measurement / "box-receipt.json"):
         path.write_text(json.dumps(proof))
-    from inferrsi.harness.executor._task_protocol import assess_packaged_task
+    from inferrsi.harness.executor.serving.packaged_runtime import assess_packaged_task
 
     for relative, digest in archived.items():
         assert sha256(target.directory / relative) == digest
     with pytest.raises(ValueError, match="settled worker response|serving witness"):
         assess_packaged_task(target.root, target.directory, target.box.plan, {"returncode": 0})
+
+
+@pytest.mark.parametrize("cleanup", [True, False])
+def test_ordinary_fallback_holds_the_pair_beyond_the_box_context(target, monkeypatch, cleanup):
+    from contextlib import ExitStack, contextmanager
+
+    from inferrsi.harness.executor.device_lease import LeaseError
+
+    @contextmanager
+    def rejected(*args, **kwargs):
+        target.box.attempts.append({"cleanup_verified": True, "reason": "unsupported"})
+        yield None
+
+    monkeypatch.setattr(target.box, "_activate", rejected)
+    monkeypatch.setattr(native, "_cold_devices", lambda _: ("npu-2", "npu-3"))
+    output = target.directory / "measurement"
+    with ExitStack() as stack:
+        target.box.trial_stack = stack
+        with target.box.open(**target.launch) as live:
+            assert live is None
+        # The ordinary benchmark starts only *after* its call to Box returned.
+        for device in ("npu-2", "npu-3"):
+            with pytest.raises(LeaseError), target.box.lease.acquire(device):
+                pytest.fail("NPU not protected during ordinary launch")
+        (output / "server.log").write_text("launched")
+        (output / "candidate-identity.json").write_text("{}")
+        if cleanup:
+            (output / "checkout-receipt.json").write_text(json.dumps({
+                "schema_version": 1, "cleanup_confirmed": True, "launcher_exit_code": 0,
+                "candidate_identity_sha256": sha256(output / "candidate-identity.json"),
+            }))
+    proof = json.loads((target.directory / "box-execution.json").read_bytes())
+    assert proof["mode"] == "cold" and len(proof["routes"]) == 2
+    assert proof["cleanup_verified"] is cleanup
+    for device in ("npu-2", "npu-3"):
+        if cleanup:
+            with target.box.lease.acquire(device):
+                pass
+        else:
+            with pytest.raises(LeaseError, match="quarantined"):
+                target.box.lease.acquire(device)
+
+
+def test_ordinary_fallback_cannot_change_the_visible_pair(target, monkeypatch):
+    monkeypatch.setattr(native, "_cold_devices", lambda _: ("npu-1", "npu-2"))
+    with pytest.raises(ValueError, match="original Box devices"), native.cold_launch(
+        target.directory, target.box.plan, target.box.pending, expected=("npu-2", "npu-3"),
+    ):
+        pytest.fail("wrong physical pair")

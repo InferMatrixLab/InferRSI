@@ -22,7 +22,7 @@ from inferrsi.box.repos.vllm_ascend import (
     parse_visible_device_env,
 )
 
-from ...records.artifact_primitives import digest
+from ...records.artifact_primitives import digest, sha256
 from ...records.box_transactions import AttemptTransactions
 from ..device_lease import DeviceLease, resolve_box_lease_dir
 from . import box_resident as resident
@@ -30,14 +30,69 @@ from .box_search import BoxSearchError, PackagedGraphAdapter, _classify_candidat
 from .packaged import record, retire
 
 
-def graph_profile(command, env, identity, *, policy_digest, protocol_digest):
-    """Split the *verified* launcher argv into managed options and untouched serving flags."""
+def _lease_devices(count, env):
     devices, error = parse_visible_device_env(
         {**os.environ, **env}, container_devices=discover_ascend_container_devices(),
     )
-    if error or not devices or len(devices) != identity["devices"]:
+    if error or not devices or len(devices) != count:
         raise ValueError("Cannot establish a unique physical NPU mapping for Box")
-    leases = tuple(f"npu-{n}" for n in devices)
+    return tuple(f"npu-{n}" for n in devices)
+
+
+def _cold_devices(settings):
+    prepared = Path(settings["prepared"])
+    for name in ("task.json", "policy.json"):
+        path = prepared / name
+        if path.is_symlink() or sha256(path) != settings["prepared_files"][name]:
+            raise ValueError("Cold launcher profile differs from the frozen task")
+    profile = json.loads((prepared / "policy.json").read_bytes())["profile"]
+    task = json.loads((prepared / "task.json").read_bytes())
+    return _lease_devices(task["hardware_profiles"][profile]["devices"], {})
+
+
+def _cold_cleanup(output, exit_code):
+    # The frozen launcher opens server.log before spawning. It writes a checkout only
+    # after stopping and reaping both process groups, and exits 3 for an attributed
+    # operator failure only after the same cleanup. A crash cannot clear the markers.
+    if not (output / "server.log").exists():
+        return not (output / "candidate-identity.json").exists()
+    path = output / "checkout-receipt.json"
+    if exit_code == 3 and not path.exists():
+        return (output / "result.json").is_file()
+    if path.is_symlink() or not path.is_file():
+        return False
+    receipt = json.loads(path.read_bytes())
+    identity = output / "candidate-identity.json"
+    return (receipt.get("schema_version") == 1 and receipt.get("cleanup_confirmed") is True
+            and receipt.get("launcher_exit_code") == 0
+            and receipt.get("candidate_identity_sha256") == sha256(identity))
+
+
+@contextmanager
+def cold_launch(directory, plan, pending, *, expected=None, **fields):
+    """Keep the physical lease around the ordinary launcher, including after Box returns."""
+    devices = _cold_devices(plan["evaluation_settings"])
+    if expected is not None and tuple(expected) != devices:
+        raise ValueError("Cold fallback does not own the original Box devices")
+    lease = DeviceLease(resolve_box_lease_dir())
+    with lease.guard_many(devices) as guard:
+        record(directory, plan, pending, lease_devices=devices, cleanup_verified=False, **fields)
+        code = None
+        try:
+            yield
+        except SystemExit as exc:
+            code = exc.code
+            raise
+        finally:
+            if _cold_cleanup(directory / "measurement", code):
+                guard.confirm_cleanup()
+                record(directory, plan, pending, lease_devices=devices, cleanup_verified=True,
+                       **fields)
+
+
+def graph_profile(command, env, identity, *, policy_digest, protocol_digest):
+    """Split the *verified* launcher argv into managed options and untouched serving flags."""
+    leases = _lease_devices(identity["devices"], env)
     args = list(identity["serve_args"])
     if (command[1] != "serve" or command[7:] != args
             or args.count("--no-enable-prefix-caching") != 1):
@@ -113,7 +168,8 @@ def _retain_failure_logs(directory, service, offsets):
 
 
 class NativeRound:
-    def __init__(self, root, directory, plan, pending):
+    def __init__(self, root, directory, plan, pending, *, trial_stack=None):
+        self.trial_stack = trial_stack
         self.root, self.directory, self.plan, self.pending = root, directory, plan, pending
         self.policy = plan["round_execution"]
         self.deadline = pending["evaluation_deadline"]
@@ -191,7 +247,14 @@ class NativeRound:
             raise BoxSearchError("Unable to verify both resident and Zygote retirement")
         if self.policy["box"] == "on" or self.policy.get("box_zygote") == "on":
             raise BoxSearchError("Required native Box could not launch this service")
-        self._write("cold", verified=True, reason=self.attempts[-1]["reason"])
+        if self.trial_stack is None:
+            raise BoxSearchError("Cold fallback requires a managed trial lifetime")
+        # _measure_box returns *before* the ordinary launcher runs. Its context
+        # cannot own the cold lease. Transfer it to the outer benchmark child.
+        self.trial_stack.enter_context(cold_launch(
+            self.directory, self.plan, self.pending, expected=profile.lease_devices,
+            mode="cold", reason=self.attempts[-1]["reason"], routes=self.attempts,
+        ))
         yield None
 
     @contextmanager
