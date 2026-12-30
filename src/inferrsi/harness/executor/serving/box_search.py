@@ -2113,6 +2113,15 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             raise BoxSearchError("Unsafe packaged service working directory")
         return path
 
+    def _service_env(self, workspace, env):
+        """Let fresh model-inspection interpreters import the loaded checkout outside cwd."""
+        if not isinstance(self.profile, PackagedGraphAdapter):
+            return env
+        root = str(Path(workspace).resolve())
+        return {**env, "PYTHONPATH": os.pathsep.join(
+            part for part in (root, env.get("PYTHONPATH")) if part
+        )}
+
     def _prepare_zygote_launcher(
         self,
         workspace,
@@ -2196,7 +2205,9 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             cwd=service_cwd,
             **({"log_dir": self.directory / "worker-logs"}
                if isinstance(self.profile, PackagedGraphAdapter) else {}),
-            base_env=plan["effective_base_env"],
+            # Apply the loaded root to the service and its descendants only. The
+            # shared preload parent must never inherit a restart candidate's path.
+            base_env=self._service_env(workspace, plan["effective_base_env"]),
             extra_env=extra_child_env,
             executable_module_map=zcfg["executable_module_map"],
             spawn_timeout_seconds=zcfg["spawn_timeout_seconds"],
@@ -2326,13 +2337,10 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         )
 
         resolved_executable = resolve(native["executable"])
-        cold_cwd, cold_env = workspace, base_env
-        if isinstance(self.profile, PackagedGraphAdapter):
+        cold_cwd = workspace
+        if isinstance(spec, PackagedGraphAdapter):
             cold_cwd = self._service_cwd(workspace)
-            old_path = base_env.get("PYTHONPATH")
-            cold_env = {**base_env, "PYTHONPATH": os.pathsep.join(
-                part for part in (str(Path(workspace).resolve()), old_path) if part
-            )}
+        cold_env = self._service_env(workspace, base_env)
 
         @contextmanager
         def launch_domain(argv, launch_number):

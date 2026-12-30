@@ -303,18 +303,21 @@ def test_retirement_acquires_and_quarantines_both_cards(tmp_path, monkeypatch):
             pytest.fail("a rank without verified cleanup was released")
 
 
-@pytest.mark.parametrize("warm", [False, True])
-def test_plugin_runtime_files_cannot_dirty_a_verified_checkout(target, monkeypatch, warm):
+@pytest.mark.parametrize("route", ["cold", "hot", "warm"])
+def test_plugin_runtime_files_cannot_dirty_a_verified_checkout(target, monkeypatch, route):
     import os
+    import sys
     from contextlib import contextmanager
+    from pathlib import Path
 
-    from inferrsi.box.repos import vllm_common
+    from inferrsi.box.repos import vllm_ascend, vllm_common
+    from inferrsi.box.repos.vllm_ascend.zygote_campaign import _unwrap_launch_argv
     from inferrsi.harness.executor.serving import box_search as search
 
     launch = target.launch
     root = target.root
     launch["parent"](target.box.base)
-    workspace = launch["engine"]
+    workspace = target.box.base if route == "hot" else launch["engine"]
     spec = native.graph_profile(
         launch["command"], launch["env"], launch["identity"],
         policy_digest="a" * 64, protocol_digest="b" * 64,
@@ -325,41 +328,57 @@ def test_plugin_runtime_files_cannot_dirty_a_verified_checkout(target, monkeypat
         owned, spec, target.box.settings, None, session_root=root,
     )
     control.formal = True
+    control._zygote_settings["enabled"] = route != "cold"
+    control._zygote_container_devices = (2, 3)
+    control._zygote_hbm_probe = lambda devices: {str(d): 0 for d in devices}
+    monkeypatch.setattr(vllm_ascend, "zygote_platform_capabilities", lambda: {"fork": True})
     seen = []
+
+    def inspect_model(cwd, env):
+        # vLLM model inspection starts another interpreter without supplying env or cwd.
+        result = subprocess.check_output([
+            sys.executable, "-c",
+            "from pathlib import Path; import vllm_ascend; print(vllm_ascend.__file__); "
+            "Path('runtime/config').mkdir(parents=True)",
+        ], cwd=cwd, env=env, text=True)
+        assert Path(result.strip()).resolve() == workspace / "vllm_ascend/__init__.py"
+        assert env["PYTHONPATH"].split(os.pathsep)[:2] == [str(workspace), str(root)]
+        seen.append(cwd)
 
     @contextmanager
     def cold(argv, cwd, env, directory, expected, **kwargs):
-        assert env["PYTHONPATH"].split(os.pathsep)[0] == str(workspace)
-        seen.append(cwd)
+        inspect_model(cwd, env)
         yield SimpleNamespace(poll=lambda: 0), {}
 
-    def warm_launch(**kwargs):
-        assert kwargs["candidate_root"] == workspace
-        seen.append(kwargs["cwd"])
+    def fork_launch(**kwargs):
+        assert kwargs["candidate_root"] == (workspace if route == "warm" else None)
+        config = owned / "serve.json"
+        config.write_text(json.dumps({"env": spec.native_serve["env"]}))
+        argv = [sys.executable, "-m", "inferrsi.box.repos.vllm_common.http_lab",
+                str(config), *launch["command"]]
+        *_, env = _unwrap_launch_argv(argv, base_env=kwargs["base_env"])
+        inspect_model(kwargs["cwd"], {**env, **kwargs["extra_env"]})
         return cold
+
+    def campaign(zcfg, state, plan, *args):
+        # A first warm restart must not put the candidate on the preload parent's path.
+        assert plan["zygote_env"]["PYTHONPATH"] == str(root)
+        return SimpleNamespace(parent_root=target.box.base, launcher=fork_launch)
 
     monkeypatch.setattr(search, "supervised_service", cold)
     monkeypatch.setattr(vllm_common, "NativeHttpVllmLab", lambda cfg, lease, scope, **kw: scope)
-    monkeypatch.setattr(control, "_resolve_zygote_plan", lambda *args: {
-        "candidate_root": workspace, "prefix_env": {}, "prefix_unsets": [],
-        "child_device_env": {}, "effective_base_env": {},
-        "changed_files": ["vllm_ascend/operations.py"],
-    } if warm else None)
-    monkeypatch.setattr(control, "_ensure_zygote_campaign", lambda *args: SimpleNamespace(
-        parent_root=target.box.base, launcher=warm_launch,
-    ))
+    monkeypatch.setattr(control, "_ensure_zygote_campaign", campaign)
     run = control._build_lab(
-        workspace, {}, {}, lambda: None,
-        launch={"paths": {"candidate": str(workspace)}, "prefix": [], "cold": True},
+        workspace, {"PYTHONPATH": str(root), "PYTHONDONTWRITEBYTECODE": "1"}, {}, lambda: None,
+        launch={"paths": {"candidate": str(workspace)}, "prefix": [], "cold": route != "hot",
+                "changed_files": ["vllm_ascend/operations.py"]},
     )
-    if not warm:
+    if route == "cold":
         with run(["vllm"], 1):
             pass
     assert seen == [owned / "service-runtime"]
-    runtime = seen[0] / "runtime/config"
-    runtime.mkdir(parents=True)
-    (runtime / "runtime_config.json").write_text("{}")
-    assert _git(workspace, "status", "--porcelain") == "M  vllm_ascend/operations.py"
+    assert (seen[0] / "runtime/config").is_dir()
+    assert _git(launch["engine"], "status", "--porcelain") == "M  vllm_ascend/operations.py"
     assert not _git(target.box.base, "status", "--porcelain")
     control._scratch.cleanup()
 
