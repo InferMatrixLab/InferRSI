@@ -8,7 +8,7 @@ from pathlib import Path
 from ..evaluator import s4
 from ..evaluator.service_evidence import service_reference_cleanup
 from ..executor.device_lease import DeviceLease, LeaseError, resolve_box_lease_dir
-from ..executor.serving.hardware import service_lease_devices
+from ..executor.serving._box_devices import service_lease_devices
 from ..records import service_io
 from ..records.atomic_json import durable_write_json
 
@@ -23,7 +23,9 @@ def native_service_lease(plan, devices):
         if list(devices) != [device]:
             raise LeaseError("Device group differs from cold device lease")
         return DeviceLease(resolve_box_lease_dir())
-    if directory := (plan.get("box_round") or {}).get("lease_dir"):
+    if box := plan.get("box_round"):
+        if not (directory := box.get("lease_dir")):
+            raise LeaseError("Missing Box lease directory")
         return DeviceLease(resolve_box_lease_dir(Path(directory), require_env=False))
     return None
 
@@ -167,7 +169,7 @@ def measure_service_control(root, devices, lease):
         directory.parent.mkdir(exist_ok=True)
         cold = plan["evaluation_settings"].get("cold_device_lease")
         try:
-            keys = service_lease_devices(plan, devices)
+            keys = service_lease_devices(root, plan, devices)
             lease = native_service_lease(plan, devices) or lease
         except (LeaseError, ValueError):
             return None

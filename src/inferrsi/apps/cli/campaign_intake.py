@@ -301,7 +301,7 @@ def _box_conflicts(plan, conditions, *, lifetime):
         if lifetime != "attempt":
             return [{"field": intake.HOT_RELOAD_BOX, "approved": "on", "actual": "off"}]
         return [
-            {"field": intake.BOX_ENROLLMENT_MODE, "approved": "registered_profile",
+            {"field": intake.HOT_RELOAD_BOX, "approved": approved_box,
              "actual": mode, "stage": stage_id}
             for stage_id, settings in stages
             if (mode := _stage_box_state(settings)) not in (
@@ -450,7 +450,7 @@ def start(args, request, run_session):
 
 def _freeze_box_round(args, staged, plan):
     from ...harness.executor.device_lease import resolve_box_lease_dir
-    from ...harness.executor.serving.box_resident import ROUND_PROFILE_PATH
+    from ...harness.executor.serving.box_resident import ROUND_PROFILE_PATH, _spec_lease_devices
     from ...harness.executor.serving.box_search import qualified_runtime_box_adapter
     from ...harness.records import service_io
     from ...harness.records.atomic_json import atomic_write_json
@@ -468,6 +468,10 @@ def _freeze_box_round(args, staged, plan):
             fallback["enrollment_mode"] = service_io.LOCAL_BOX_ROUND
         plan["box_round"] = fallback
         try:
+            fallback["lease_dir"] = str(resolve_box_lease_dir(None, require_env=True))
+        except (OSError, ValueError):
+            fallback["reason"] = "box_lease_unavailable"
+        try:
             if local:
                 from ...harness.executor.serving._local_box import derive_round_adapter
 
@@ -479,6 +483,8 @@ def _freeze_box_round(args, staged, plan):
             fallback["reason"] = (
                 "unsupported_local_box_deployment" if local else "invalid_box_adapter"
             )
+            return None
+        if "lease_dir" not in fallback:
             return None
         config = {**fallback, "adapter": raw}
         if not local:
@@ -513,14 +519,9 @@ def _freeze_box_round(args, staged, plan):
             return None
         # The cold path still needs the deployment to resolve physical devices.
         config["reason"] = "incompatible_local_box_protocol"
-    try:
-        config["lease_dir"] = str(resolve_box_lease_dir(None, require_env=True))
-    except (OSError, ValueError):
-        if not dynamic:
-            raise
-        plan["box_round"] = {**fallback, "reason": "box_lease_unavailable"}
-        return None
     if not dynamic:
+        config["lease_dir"] = str(resolve_box_lease_dir(None, require_env=True))
+        config["lease_devices"] = list(_spec_lease_devices(profile))
         profile_path = staged / ROUND_PROFILE_PATH
         atomic_write_json(profile_path, asdict(profile))
         profile_path.chmod(0o444)

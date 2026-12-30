@@ -7,13 +7,8 @@ from inferrsi.box.repos.vllm_common.config import VllmConfig
 from inferrsi.box.repos.vllm_common.http_lab import _MANAGED_OPTIONS
 
 from ...records import service_io
-from .hardware import (
-    DEVICE_VISIBILITY,
-    ENGINE_OPTIONS,
-    launch_options,
-    native_lease_devices,
-    validate_hardware,
-)
+from ._box_devices import launch_environment, native_lease_devices
+from .hardware import ENGINE_OPTIONS, launch_options, validate_hardware
 
 
 def _source_roots(baseline):
@@ -69,24 +64,6 @@ def _launch_args(config, deployment):
     return engine, extra
 
 
-def _launch_env(config, deployment, prefix):
-    from .box_search import _adapt_launch_prefix
-
-    supported, overrides, unsets = _adapt_launch_prefix(prefix)
-    if not supported or DEVICE_VISIBILITY.intersection(unsets):
-        raise ValueError("Cannot determine device visibility for launch prefix")
-    env = {}
-    for source in (config.get("env", {}), deployment.get("env", {})):
-        if not isinstance(source, dict) or any(not isinstance(v, str) for v in source.values()):
-            raise ValueError("Invalid native environment")
-        env.update(source)
-    for key in DEVICE_VISIBILITY.intersection(overrides):
-        if key in env and env[key] != overrides[key]:
-            raise ValueError("Conflicting service visibility")
-        env[key] = overrides[key]
-    return env
-
-
 def derive_round_adapter(root, plan):
     settings = plan["evaluation_settings"]
     conditions = settings["conditions"]
@@ -105,7 +82,7 @@ def derive_round_adapter(root, plan):
     # The shared vLLM worker needs a concrete device backend. Ascend provides its own.
     if backend == "vllm" and not engine.get("worker_extension_cls"):
         raise ValueError("No native vLLM worker extension")
-    env = _launch_env(config, deployment, plan["evaluation_prefix"])
+    env = launch_environment(config, deployment, plan["evaluation_prefix"])
     baseline = service_io.safe_path(root, plan["baseline_path"])
     roots = _source_roots(baseline)
     paths = ["{protocol}"]

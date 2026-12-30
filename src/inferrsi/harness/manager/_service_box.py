@@ -59,6 +59,9 @@ def execute(
     )
     lease = None
     reason = config.get("reason")
+    if supported and not config.get("lease_dir"):
+        supported = False
+        reason = "box_lease_unavailable"
     if supported:
         try:
             lease = DeviceLease(resolve_box_lease_dir(Path(config["lease_dir"]), require_env=True))

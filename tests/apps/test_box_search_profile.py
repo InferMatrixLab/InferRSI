@@ -220,6 +220,8 @@ def test_formal_intake_writes_qualified_profile_bytes(tmp_path, capsys, monkeypa
     assert cli_main(launch) == 0
     started = json.loads(capsys.readouterr().out)
     assert started["state"] == "needs_baseline"
+    plan = json.loads((root / "plan.json").read_bytes())
+    assert plan["box_round"]["lease_devices"] == [profile.device]
     frozen = root / ROUND_PROFILE_PATH
     expected = tmp_path / "expected-profile.json"
     atomic_write_json(expected, asdict(profile))
@@ -242,6 +244,18 @@ def test_formal_path_rejects_profiles_without_unix_sockets(tmp_path, capsys, mon
     assert blocked["reason"] == "unqualified_box_profile"
     assert not root.exists()
     assert profile.round_qualification == "cpu-formal"
+
+
+def test_formal_intake_reports_screening_conflict_against_approved_mode():
+    plan = {"evaluation_settings": {
+        "box_enrollment_mode": "ad_hoc_local_search_only", "box_local_spec": {"device": "2"},
+    }}
+    assert campaign_intake._box_conflicts(
+        plan, {"protocol.hot_reload_box": "on"}, lifetime="attempt",
+    ) == [{
+        "field": "protocol.hot_reload_box", "approved": "on",
+        "actual": "ad_hoc_local_search_only", "stage": "initial",
+    }]
 
 
 def test_dynamic_adapter_and_absent_profile_do_not_read_static_files(monkeypatch, tmp_path):
@@ -425,6 +439,171 @@ def _local_job(plan, kind, group=None):
               "conditions": plan["evaluation_settings"]["conditions"]}
     return {**parent, "kind": kind, "parent": parent, "started_at": 0, "attempt_id": "test",
             "service_devices": group, "reference_guard_before": {}}
+
+
+def test_cold_executor_requires_resolved_lease_devices(local_round, tmp_path, monkeypatch):
+    from inferrsi.harness.executor import execute_service_attempt
+    from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+    from inferrsi.harness.executor.serving import _attempt
+
+    plan, _, freeze = local_round
+    lease = DeviceLease(Path(freeze()["lease_dir"]))
+    pending = _local_job(plan, "final", ["2", "3"])
+    monkeypatch.setattr(_attempt, "_execute_stages",
+                        lambda *a, **kw: pytest.fail("unresolved device ownership"))
+    with pytest.raises(LeaseError, match="empty"):
+        execute_service_attempt(tmp_path, tmp_path, plan, pending, 0, device_lease=lease)
+
+
+@pytest.mark.parametrize("kind", ["round", "final"])
+@pytest.mark.parametrize("group", [None, ["2", "3"]])
+def test_explicit_profile_preserves_resident_lease_keys(
+    local_round, tmp_path, monkeypatch, kind, group,
+):
+    from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+    from inferrsi.harness.executor.serving import _attempt, box_resident
+    from inferrsi.harness.manager import _state
+
+    plan, _, _ = local_round
+    profile = BoxSearchProfile(**_base_payload(device="2", round_qualification="cpu-formal"))
+    atomic_write_json(tmp_path / ROUND_PROFILE_PATH, asdict(profile))
+    lease = DeviceLease(tmp_path / "leases")
+    plan["box_round"] = {"registration": profile.registration, "lease_dir": str(lease.directory)}
+    pending = _local_job(plan, kind, group)
+    monkeypatch.setattr(_attempt, "_execute_stages",
+                        lambda *a, **kw: pytest.fail("resident device already leased"))
+    with lease.guard_many(box_resident._spec_lease_devices(profile)) as resident:
+        with pytest.raises(LeaseError, match="busy"):
+            _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
+        resident.confirm_cleanup()
+
+
+@pytest.mark.parametrize("group", [None, ["2"]])
+def test_qualified_adapter_final_contends_with_resident(local_round, tmp_path, monkeypatch, group):
+    from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+    from inferrsi.harness.executor.serving import _attempt, box_resident, box_search
+    from inferrsi.harness.manager import _state
+
+    plan, config, freeze = local_round
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "2")
+    deployment = config["hardware_profile"]
+    deployment["devices"] = deployment["parallelism"]["tp"] = 1
+    deployment["serve_args"] = ["--enforce-eager", "-tp", "1"]
+    settings = plan["evaluation_settings"]
+    topology = settings["conditions"]["topology"]
+    topology["devices"] = topology["parallelism"]["tp"] = 1
+    raw = dict(freeze()["adapter"], qualification="fixture", round_qualification="fixture")
+    settings["box_adapter"] = raw
+    pending = _local_job(plan, "final", group)
+    plan["box_round"] = {"adapter": raw}
+    profile = box_search.qualified_runtime_box_adapter(tmp_path, plan, pending["parent"], raw)
+    raw["qualified_registration"] = profile.registration
+    frozen = freeze()
+    assert frozen["registration"] == profile.registration
+    assert "reason" not in frozen and box_resident._spec_lease_devices(profile) == ("npu-2",)
+    lease = DeviceLease(Path(frozen["lease_dir"]))
+    monkeypatch.setattr(_attempt, "_execute_stages",
+                        lambda *a, **kw: pytest.fail("resident device already leased"))
+    with lease.acquire("npu-2"), pytest.raises(LeaseError, match="busy"):
+        _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
+
+
+@pytest.mark.parametrize("kind", ["round", "final"])
+@pytest.mark.parametrize("reason", [
+    "invalid_box_adapter", "unqualified_box_adapter", "box_lease_unavailable",
+])
+def test_explicit_fallback_without_frozen_lease_never_launches(
+    local_round, tmp_path, monkeypatch, kind, reason,
+):
+    from inferrsi.harness.executor.serving import _attempt
+    from inferrsi.harness.manager import _state
+
+    plan, _, _ = local_round
+    plan["evaluation_settings"]["box_adapter"] = {"device": "2"}
+    plan["box_round"] = {"adapter": None, "reason": reason}
+    monkeypatch.setattr(_attempt, "_execute_stages",
+                        lambda *a, **kw: pytest.fail("missing frozen lease"))
+    for group in (None, ["2", "3"]):
+        pending = _local_job(plan, kind, group)
+        result = _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
+        assert result["assessment"]["verdict"] == "INCONCLUSIVE"
+        assert result["assessment"]["reason"] == "box_lease_unavailable"
+        assert result["steps"] == []
+
+
+@pytest.mark.parametrize("kind", ["round", "final"])
+@pytest.mark.parametrize("qualified_fields", [False, True])
+def test_explicit_adapter_freezes_ownership_independently_of_qualification(
+    local_round, tmp_path, monkeypatch, kind, qualified_fields,
+):
+    from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+    from inferrsi.harness.executor.serving import _attempt
+    from inferrsi.harness.manager import _state
+
+    plan, _, freeze = local_round
+    raw = dict(freeze()["adapter"], device="2")
+    if qualified_fields:
+        raw.update(qualification="fixture", round_qualification="fixture")
+    plan["evaluation_settings"]["box_adapter"] = raw
+    pending = _local_job(plan, kind)
+    with monkeypatch.context() as patch:
+        patch.delenv("INFERRSI_BOX_LEASE_DIR")
+        assert "lease_dir" not in freeze()
+        patch.setattr(_attempt, "_execute_stages", lambda *a, **kw: pytest.fail("missing lease"))
+        result = _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
+        assert result["assessment"]["reason"] == "box_lease_unavailable"
+    frozen = freeze()
+    reason = "unqualified_box_adapter" if qualified_fields else "invalid_box_adapter"
+    assert frozen["reason"] == reason and frozen["adapter"] is None
+    lease = DeviceLease(Path(frozen["lease_dir"]))
+
+    def check_lock(*args, **kwargs):
+        with pytest.raises(LeaseError, match="busy"):
+            lease.acquire("2")
+        return {"cleanup_verified": True, "evaluation_path": "cold"}
+
+    monkeypatch.setattr(_attempt, "_execute_stages", check_lock)
+    result = _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
+    assert result["evaluation_path"] == "cold"
+    if kind == "round":
+        assert result["box_fallback"]["reason"] == reason
+
+
+@pytest.mark.parametrize("kind", ["round", "final"])
+def test_unsupported_local_deployment_can_only_run_on_verified_group(
+    local_round, tmp_path, monkeypatch, kind,
+):
+    from inferrsi.harness.executor.device_lease import DeviceLease, LeaseError
+    from inferrsi.harness.executor.serving import _attempt
+    from inferrsi.harness.manager import _state
+
+    plan, config, freeze = local_round
+    config["hardware_profile"]["serve_args"].remove("--enforce-eager")
+    plan["evaluation_prefix"] = ["env", "ASCEND_RT_VISIBLE_DEVICES=2,3"]
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
+    frozen = freeze()
+    assert frozen["reason"] == "unsupported_local_box_deployment"
+    lease = DeviceLease(Path(frozen["lease_dir"]))
+    launches = []
+
+    def check_locks(root, directory, plan, pending, *args, **kwargs):
+        launches.append(pending["service_devices"])
+        for key in ("npu-2", "npu-3"):
+            with pytest.raises(LeaseError, match="busy"):
+                lease.acquire(key)
+        return {"cleanup_verified": True, "evaluation_path": "cold"}
+
+    monkeypatch.setattr(_attempt, "_execute_stages", check_locks)
+    for group in (None, ["0", "1"], ["2"], ["2", "3"]):
+        pending = _local_job(plan, kind, group)
+        result = _state._service_execute(tmp_path, tmp_path, plan, {"pending": pending}, 0)
+        if kind == "round":
+            assert result["box_fallback"]["reason"] == frozen["reason"]
+        if group == ["2", "3"]:
+            assert result["evaluation_path"] == "cold"
+        else:
+            assert result["assessment"]["verdict"] == "INCONCLUSIVE"
+    assert launches == [["2", "3"]]
 
 
 @pytest.mark.parametrize(("kind", "group"), [

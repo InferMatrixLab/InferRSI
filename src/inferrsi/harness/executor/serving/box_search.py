@@ -363,7 +363,7 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
     def supports(self, root, plan, parent, candidates, *, formal=False):
         settings = plan["evaluation_settings"]
         if self.enrollment_mode == service_io.LOCAL_BOX_ROUND:
-            from .hardware import native_lease_devices, service_lease_devices
+            from ._box_devices import native_lease_devices, service_lease_devices
 
             try:
                 devices = native_lease_devices(self.native_serve)
@@ -371,7 +371,7 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
                     return False
                 for job in candidates:
                     group = job.get("service_devices")
-                    if group and service_lease_devices(plan, group) != devices:
+                    if group and service_lease_devices(root, plan, group) != devices:
                         return False
             except ValueError:
                 return False

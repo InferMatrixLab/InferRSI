@@ -28,7 +28,7 @@ from ..candidates import members, private_git_environment, retain
 from ..launch_records import LaunchRecord, observe
 from . import s4 as s4_driver
 from ._plan import cold_device, is_private_service_snapshot, retain_service_revision
-from .hardware import service_device_environment, service_lease_devices
+from .hardware import service_device_environment
 from .profile_receipt import (
     freeze_profile_capture,
     retain_service_profile,
@@ -88,10 +88,9 @@ def execute_service_attempt(
         defer = device and plan.get("candidate_pre_check") == "multistage"
         if device and not defer:
             acquire()
-        elif not device and device_lease:
-            keys = lease_devices or service_lease_devices(plan, pending.get("service_devices"))
-            if keys:
-                proof = stack.enter_context(device_lease.guard_many(keys))
+        elif not device and device_lease is not None:
+            # Only the manager can translate launcher indices into physical lease keys.
+            proof = stack.enter_context(device_lease.guard_many(lease_devices))
         result = _execute_stages(
             root, directory, plan, pending, deadline, final_baseline=final_baseline,
             managed_search=managed_search, cancellation=cancellation, before_runtime=before_runtime,

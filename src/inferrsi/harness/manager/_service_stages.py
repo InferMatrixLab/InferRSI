@@ -8,7 +8,8 @@ from .. import evaluator, executor
 from ..evaluator import _paired_baseline, _s4_isolated, _s4_matrix, _screening_evidence, s4
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
 from ..executor.device_lease import DeviceLease, LeaseError, resolve_box_lease_dir
-from ..executor.serving.hardware import service_lease_devices, supports_gpu_screening
+from ..executor.serving._box_devices import service_lease_devices
+from ..executor.serving.hardware import supports_gpu_screening
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
 
@@ -49,27 +50,21 @@ def execute_attempt(root, directory, plan, pending, deadline, *, cold_control=No
     elif (box := plan.get("box_round")) and (
         pending["kind"] in ("round", "final") and not options.get("managed_search")
     ):
-        local = box.get("enrollment_mode") == service_io.LOCAL_BOX_ROUND
-        group = pending.get("service_devices")
-        lease_dir = box.get("lease_dir")
-        if local or (lease_dir and group):
-            try:
-                keys = service_lease_devices(plan, group)
-                if not lease_dir or not keys:
-                    raise LeaseError("Missing Box lease directory or physical devices")
-                path = resolve_box_lease_dir(Path(lease_dir), require_env=False)
-                options.update(device_lease=DeviceLease(path), lease_devices=keys)
-            except (LeaseError, OSError, ValueError):
-                if not local:
-                    raise
-                if progress := options.get("progress"):
-                    progress.fail_early()
-                return {
-                    "assessment": evaluator.service_assessment(
-                        "INCONCLUSIVE", "box_lease_unavailable",
-                    ),
-                    "cleanup_verified": True, "steps": [], "elapsed_seconds": 0,
-                }
+        try:
+            if not box.get("lease_dir"):
+                raise LeaseError("Missing Box lease directory")
+            path = resolve_box_lease_dir(Path(box["lease_dir"]), require_env=False)
+            keys = service_lease_devices(root, plan, pending.get("service_devices"))
+            if not keys:
+                raise LeaseError("Missing Box devices")
+            options.update(device_lease=DeviceLease(path), lease_devices=keys)
+        except (LeaseError, OSError, ValueError):
+            if progress := options.get("progress"):
+                progress.fail_early()
+            return {
+                "assessment": evaluator.service_assessment("INCONCLUSIVE", "box_lease_unavailable"),
+                "cleanup_verified": True, "steps": [], "elapsed_seconds": 0,
+            }
     if (plan.get("candidate_pre_check") == "multistage"
             and "mindie_screening" in plan["evaluation_settings"]):
         from ..executor.serving import _mindie

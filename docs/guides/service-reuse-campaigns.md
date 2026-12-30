@@ -1007,13 +1007,16 @@ through `engine_args.worker_extension_cls` or `--worker-extension-cls` in
 
 The host provides the shared absolute `INFERRSI_BOX_LEASE_DIR`. Hot and cold
 rounds lock the same physical devices. A launch prefix can narrow the host's
-visible devices. A protocol that cannot use hot reload can still run cold
-under the same lease. If the session could not freeze a shared lease directory,
+visible devices. If hot setup fails, a cold launch can use an assigned group
+when Harness can verify its physical devices against the frozen deployment
+and launch prefix. If the session could not freeze a shared lease directory,
 that directory changes, or physical devices cannot be identified, both
 `session round` and `session final` return `INCONCLUSIVE` without launching.
 
 Explicit `box_adapter` and `--box-profile` configurations retain their existing
-qualification checks. Previously frozen sessions retain their launch policy.
+qualification checks and device names. Cold launches lock the declared device
+or PD devices together with any assigned group keys. A missing frozen lease
+directory also blocks these launches.
 
 The round checks the complete Git diff against the approved source scope and
 verifies each changed callable on every participating rank. A hot transaction

@@ -9,7 +9,7 @@ from functools import partial
 from itertools import islice
 
 from ...executor.device_lease import DeviceLease, LeaseError
-from ...executor.serving.hardware import service_lease_devices
+from ...executor.serving._box_devices import service_lease_devices
 from ...records.stream_pool.observation import root_id
 from ...records.stream_pool.operations import read_operation
 from ...records.stream_pool.projection import fields
@@ -59,7 +59,7 @@ def _allocation(session, group, lease, owner):
     plan, state, _, _ = observe_service_records(session)
     require(state["service_controller"]["search_id"] == owner["search_id"], "wrong_search")
     try:
-        keys = service_lease_devices(plan, group)
+        keys = service_lease_devices(session, plan, group)
         native = native_service_lease(plan, group)
     except ValueError as error:
         raise LeaseError(str(error)) from error
