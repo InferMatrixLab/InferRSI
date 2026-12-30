@@ -292,8 +292,17 @@ def _research(root, question, provider, find, read, check_scope):
     delivery = knowledge_capture.read_retained(root, reference)
     if delivery["request"].get("search_ref") != found["reference"]["path"]:
         raise ValueError("Read did not belong to this search")
+    contexts = delivery["contexts"]
+    request = delivery["request"]
+    if request.get("layer") == "L1" and request.get("finding"):
+        priority = {
+            atom["ref"] for atom in delivery["selection"]["delivered"]
+            if any(len(path) == 2 or path[-1] in ("applicability", "limits-attribution")
+                   for path in atom["paths"])
+        }
+        contexts = sorted(contexts, key=lambda ctx: ctx["ref"] not in priority)
     sources = []
-    for context in delivery["contexts"]:
+    for context in contexts:
         for resource in knowledge_capture.delivered_resources(context):
             if resource.get("content_encoding", "utf-8") == "utf-8":
                 sources.append(({"receipt": reference, "ref": context["ref"],

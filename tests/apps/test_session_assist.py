@@ -20,6 +20,8 @@ from tests.apps.test_project_optimization import start
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.service_reuse import call
 from tests.fixtures.service_reuse import campaign as campaign
+from tests.knowledge.test_atomic_casebooks import installed_cases as installed_cases
+from tests.knowledge.test_atomic_casebooks import originals as originals
 
 
 @pytest.fixture
@@ -475,6 +477,34 @@ def test_ripgrep_validates_literal_before_any_search(monkeypatch, session, capsy
     with pytest.raises(SystemExit):
         main([*argv, "--advice"])
     assert "--advice" in capsys.readouterr().err
+
+
+def test_advice_delivers_the_selected_case_finding_with_limits(
+        session, assist, installed_cases, monkeypatch):
+    from inferrsi.knowledge.atomic_generation import InstalledGeneration
+
+    monkeypatch.setattr(InstalledGeneration, "from_package", lambda **kw: installed_cases)
+    quote = "No cross-device or HTTP-serving qualification"
+
+    def provider(stage, payload):
+        if stage == "query":
+            return "fusion attention precise"
+        if stage == "select":
+            return next(i for i, hit in enumerate(payload["hits"])
+                        if hit["title"] == "qwen-ascend-rejected-directions")
+        excerpts = payload["excerpts"]
+        assert len(excerpts) == 3
+        assert any("910B1" in body and "1280x704" in body for body in excerpts)
+        assert any("Qualify fusion attention" in body and "no_gain" in body for body in excerpts)
+        index = next(i for i, body in enumerate(excerpts) if quote in body)
+        return {"excerpt": index, "quote": quote, "suggestion": "Check the execution route."}
+
+    cite = assist(session, "Which observation applies?", provider=provider)["citation"]
+    capture = read_retained(session, cite["receipt"])
+    resource, = [r for ctx in capture["contexts"] for r in ctx["resources"]
+                 if ctx["ref"] == cite["ref"] and ctx["revision"] == cite["revision"]
+                 and r["path"] == cite["resource"]]
+    assert resource["content"].encode()[cite["start_byte"]:cite["end_byte"]] == quote.encode()
 
 
 def test_research_returns_a_quote_from_the_scoped_read(session, assist):

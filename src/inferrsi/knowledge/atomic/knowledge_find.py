@@ -212,6 +212,7 @@ class Document:
     refresh_decisions: Callable[[list[DecisionView]], list[DecisionView]] | None = field(
         default=None, repr=False,
     )
+    finding_locators: tuple[str, ...] = ()
 
     def current_decision(self) -> DecisionView:
         if self.decision is None:
@@ -247,7 +248,9 @@ class Document:
             return " · ".join(str(part) for part in parts if part)
         return str(declared) if declared else ""
 
-    def relevant_finding_indices(self, query_tokens: list[str]) -> list[int]:
+    def relevant_finding_indices(
+        self, query_tokens: list[str], *, require_overlap: bool = False,
+    ) -> list[int]:
         """Rank this entry's findings by query overlap, then by recorded order.
 
         Scoring the whole entry says it is relevant; it does not say which of a
@@ -286,7 +289,8 @@ class Document:
                     continue
                 # Rarer within the entry means more distinguishing.
                 overlap += math.log(total / carrying + 1.0) * math.sqrt(hits)
-            ranked.append((-overlap, position))
+            if overlap or not require_overlap:
+                ranked.append((-overlap, position))
         ranked.sort()
         return [position for _, position in ranked[:_MAX_SHOWN_FINDINGS]]
 
