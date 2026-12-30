@@ -54,6 +54,29 @@ def test_profile_uses_existing_vendor_decoder_and_sanitizes_feedback(tmp_path):
         search_evidence.summarize(tmp_path, "msprof")
 
 
+@pytest.mark.parametrize("unknown", ["nested", "box-intent", "box-release"])
+def test_outer_timeout_cannot_clear_unconfirmed_nested_or_device_work(tmp_path, unknown):
+    from inferrsi.harness.executor.launch_records import LaunchRecord
+    from inferrsi.harness.executor.search_profile import _require_cleanup
+
+    launch = LaunchRecord(tmp_path / "launch-profile.json", ["diagnostic"])
+    launch.ended({"pid": None, "process_group_id": None, "started_at": None, "ended_at": None,
+                  "status": "timeout", "domain_empty": None}, spawned=False)
+    execution = {"status": "timeout", "cleanup_verified": True}
+    _require_cleanup(tmp_path, execution, {}, "hash")
+    if unknown == "nested":
+        (tmp_path / "execution").mkdir()
+        LaunchRecord(tmp_path / "execution/launch-nested-0001.json", ["worker"])
+    elif unknown == "box-intent":
+        (tmp_path / "box-inflight.json").write_text("{}")
+    else:
+        (tmp_path / "box-execution.json").write_text(json.dumps({
+            "mode": "diagnostic", "candidate_sha256": "hash", "cleanup_verified": False,
+        }))
+    with pytest.raises(ValueError, match="Unconfirmed diagnostic"):
+        _require_cleanup(tmp_path, execution, {}, "hash")
+
+
 def test_missing_collector_is_explicit_and_launch_free(tmp_path, monkeypatch):
     from inferrsi.harness.executor.search_profile import replay
 

@@ -8,7 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
-from contextlib import ExitStack
+from contextlib import contextmanager
 from pathlib import Path
 
 
@@ -19,17 +19,27 @@ def backend():
     return "msprof"
 
 
-def _lease(stack, directory, plan):
+@contextmanager
+def _lease(directory, plan):
     from inferrsi.harness.executor.serving.packaged import cold_service, retire
     from inferrsi.harness.records.artifact_primitives import sha256
+    from inferrsi.harness.records.atomic_json import durable_write_json
 
     policy = plan.get("round_execution", {})
     if policy.get("adapter") != "ascend_ttft" or policy["box"] == "off":
+        yield
         return
+    # The supervisor may time out during retirement, before the first lease receipt.
+    durable_write_json(directory / "box-inflight.json", {"mode": "diagnostic"}, exclusive=True)
     if not retire(directory.parents[1], policy):
         raise RuntimeError("Cannot verify Box retirement")
     pending = {"candidate_sha256": sha256(directory / plan["candidate_name"])}
-    stack.enter_context(cold_service(directory, plan, pending, mode="diagnostic"))
+    with cold_service(directory, plan, pending, mode="diagnostic"):
+        yield
+    marker = directory / "box-execution.json"
+    if marker.is_symlink() or json.loads(marker.read_bytes()).get("cleanup_verified") is not True:
+        raise RuntimeError("Unconfirmed diagnostic cleanup")
+    (directory / "box-inflight.json").unlink()
 
 
 def _export(tool, vendor, traces):
@@ -63,14 +73,10 @@ def main(directory, command):
     traces.mkdir(mode=0o700)
     options = ([f"--output={traces}"] if vendor == "msprof" else
                ["profile", "--trace=cuda,nvtx", f"--output={traces / 'report'}"])
-    with ExitStack() as stack:
-        _lease(stack, directory, plan)
+    with _lease(directory, plan):
         # Inherit the outer process supervisor. The formal evaluator never uses
         # this transport or output directory.
         rc = subprocess.run([tool, *options, *command], check=False).returncode
-    marker = directory / "box-execution.json"
-    if marker.exists() and json.loads(marker.read_bytes()).get("cleanup_verified") is not True:
-        raise RuntimeError("Unconfirmed diagnostic cleanup")
     if rc:
         atomic_write_json(output, {"available": False, "reason": "replay_failed"})
         return

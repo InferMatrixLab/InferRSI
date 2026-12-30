@@ -574,8 +574,6 @@ def test_ordinary_fallback_holds_the_pair_beyond_the_box_context(target, monkeyp
 
 
 def test_diagnostic_retires_box_and_holds_the_cold_device_pair(target, monkeypatch):
-    from contextlib import ExitStack
-
     from inferrsi.harness.executor._profile_child import _lease
     from inferrsi.harness.executor.device_lease import LeaseError
 
@@ -588,8 +586,8 @@ def test_diagnostic_retires_box_and_holds_the_cold_device_pair(target, monkeypat
     seen = []
     monkeypatch.setattr(packaged, "retire", lambda session, mode: seen.append(session) or True)
     monkeypatch.setattr(native, "_cold_devices", lambda _: ("npu-2", "npu-3"))
-    with ExitStack() as stack:
-        _lease(stack, directory, plan)
+    with _lease(directory, plan):
+        assert (directory / "box-inflight.json").is_file()
         assert seen == [root]
         for name in ("npu-2", "npu-3"):
             with pytest.raises(LeaseError), target.box.lease.acquire(name):
@@ -598,8 +596,10 @@ def test_diagnostic_retires_box_and_holds_the_cold_device_pair(target, monkeypat
     assert record["cleanup_verified"] and record["mode"] == "diagnostic"
     assert record["candidate_sha256"] == sha256(directory / "candidate.py")
     monkeypatch.setattr(packaged, "retire", lambda *_: False)
-    with pytest.raises(RuntimeError, match="retirement"), ExitStack() as stack:
-        _lease(stack, directory, plan)
+    assert not (directory / "box-inflight.json").exists()
+    with pytest.raises(RuntimeError, match="retirement"), _lease(directory, plan):
+        pytest.fail("Missing retirement must block the workload")
+    assert (directory / "box-inflight.json").is_file()
 
 
 def test_ordinary_fallback_cannot_change_the_visible_pair(target, monkeypatch):

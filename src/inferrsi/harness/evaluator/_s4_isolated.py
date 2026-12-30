@@ -4,7 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 from statistics import mean, median
 
-from ..profiler.search import DEFAULT_STALL
+from ..profiler.plan import DEFAULT_STALL
 from ..records import service_io
 from . import _s4_matrix as matrix
 from . import _s4_precision as precision

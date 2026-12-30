@@ -2736,6 +2736,79 @@ def test_inferrsi_profiles_are_private_and_never_count_as_finals(experiment, fak
     assert baseline["capture_id"] != treatment["trace"][0]["profiling"]["capture_id"]
 
 
+def test_plain_baseline_collector_timeout_can_still_grade_and_finalize(experiment, fake_msprof):
+    fake_msprof.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+    pair = _optimizer_pair(experiment, "--evaluation-timeout-seconds", "2")
+    plain = pair[1]["trials"][1]["id"]
+    agent = _plain_job(pair, plain, parallel=True)
+    profile = operation(pair, "profile", plain, "--step", "1")["profiling"]
+    assert profile["reason"] == "replay_timeout" and not profile["available"]
+    assert not (agent.parent / "campaign/search-profiles/inflight.json").exists()
+    (agent / "candidate.py").write_text("FACTOR = 2\n")
+    result = operation(pair, "grade", plain, "--step", "1", "--description", "Double")
+    assert result["feedback"]["score"] == result["final"]["score"] == 2
+    assert _plain_record(pair, plain)["eligible"]
+
+
+@pytest.mark.parametrize("outcome", ["expired", "timeout", "missing", "invalid", "uncertain"])
+def test_clean_diagnostic_failure_keeps_the_round_and_permits_final(
+        experiment, fake_msprof, monkeypatch, outcome):
+    from inferrsi.harness.executor import search_profile
+
+    pair = _optimizer_pair(experiment, "--rounds", "2", "--profiling", "each")
+    plain = pair[1]["trials"][1]["id"]
+    agent = _plain_job(pair, plain, parallel=True)
+    campaign = agent.parent / "campaign"
+    parent = campaign / "search-profiles"
+    execute = search_profile.execute_trial
+    if outcome == "timeout":
+        fake_msprof.write_text(
+            f"#!{sys.executable}\nfrom pathlib import Path\nimport time\n"
+            "Path('collector-entered').touch()\ntime.sleep(30)\n"
+        )
+
+    def trial(argv, cwd, output, deadline, metric, **kwargs):
+        if outcome in ("expired", "timeout"):
+            deadline = time.monotonic() + (2 if outcome == "timeout" else -1)
+        result = execute(argv, cwd, output, deadline, metric, **kwargs)
+        if outcome == "missing":
+            (output.parent / "capture.json").unlink()
+        elif outcome == "invalid":
+            (output.parent / "capture.json").write_text("{")
+        elif outcome == "uncertain":
+            result["cleanup_verified"] = False
+        return result
+
+    monkeypatch.setattr(search_profile, "execute_trial", trial)
+    (agent / "candidate.py").write_text("FACTOR = 2\n")
+    grade = (pair, "grade", plain, "--step", "1", "--description", "First")
+    if outcome == "uncertain":
+        with pytest.raises(SystemExit):
+            operation(*grade)
+        assert (parent / "inflight.json").exists()
+        state = json.loads((campaign / "state.json").read_bytes())
+        assert state["rounds"][0]["assessment"]["score"] == state["best"]["score"] == 2
+        with pytest.raises(ValueError, match="cleanup unconfirmed"):
+            benchmark_grading._state._load(campaign)
+        return
+    result = operation(*grade)
+    assert result["feedback"]["score"] == 2
+    receipt = result["feedback"]["profiling"]
+    assert not receipt["available"] and not (parent / "inflight.json").exists()
+    if outcome in ("expired", "timeout"):
+        assert receipt["reason"] == "replay_timeout"
+        directory = parent / receipt["capture_id"]
+        launch = json.loads((directory / "launch-profile.json").read_bytes())
+        assert launch["spawned"] is (outcome == "timeout")
+        assert (directory / "collector-entered").exists() is (outcome == "timeout")
+    else:
+        assert receipt["reason"] == "invalid_diagnostic_output"
+    (agent / "candidate.py").write_text("FACTOR = 1.5\n")
+    second = operation(pair, "grade", plain, "--step", "2", "--description", "Second")
+    assert second["feedback"]["score"] == 1.5 and second["final"]["score"] == 2
+    assert _plain_record(pair, plain)["eligible"]
+
+
 def test_collector_failure_keeps_scores_but_reports_asymmetric_availability(
         experiment, fake_msprof):
     pair = _optimizer_pair(experiment)
@@ -2753,6 +2826,38 @@ def test_collector_failure_keeps_scores_but_reports_asymmetric_availability(
     report = operation(pair, "report")
     assert report["assessment"]["counts"]["eligible_pairs"] == 0
     assert "Paired diagnostic availability differs" in json.dumps(report)
+
+
+def test_managed_async_profile_arrives_at_settlement_and_excludes_final(experiment, fake_msprof):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"box": "off", "adapter": "python_worker", "async_overlap": True}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
+    pair = _optimizer_pair(experiment, "--profiling", "each", "--rounds", "2")
+    managed = pair[1]["trials"][0]["id"]
+    capsys = pair[2]
+
+    def submit(argv):
+        session = argv[argv.index("--session") + 1]
+        for step in (1, 2):
+            assert main(argv) == 0
+            pending = json.loads(capsys.readouterr().out)
+            assert pending["status"] == "submitted" and "profiling" not in pending
+            assert main(["session", "wait", "--session", session,
+                         "--attempt", pending["attempt_id"], "--until", "settled"]) == 0
+            settled = json.loads(capsys.readouterr().out)
+            assert settled["reached"] == "settled"
+            if step == 1:
+                assert settled["profiling"]["binding"]["before_round"] == 2
+                assert settled["profiling"]["available"]
+                Path(argv[argv.index("--candidate") + 1]).write_text("FACTOR = 3\n")
+            else:
+                assert "profiling" not in settled
+        return 0
+
+    campaign, arm = finish(pair, managed, knowledge=True, round_submit=submit)
+    assert arm["eligible"], arm["gaps"]
+    assert len(list((campaign / "search-profiles").iterdir())) == 2
+    assert arm["final"]["speedup"] == 3
 
 
 def test_plain_each_profiles_after_async_settlement_on_retained_best(experiment, fake_msprof):

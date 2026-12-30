@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import Literal, get_args
 
 from ..records.artifact_primitives import digest
+from .plan import DEFAULT_STALL, stall_streak
 
 Mode = Literal["auto", "each", "first", "off"]
 MODES = get_args(Mode)
 DEFAULT_MODE = "auto"
-DEFAULT_STALL = 3
 
 
 def enabled(mode):
@@ -26,14 +26,6 @@ def freeze(mode):
     if mode not in MODES:
         raise ValueError("Unknown search profiling mode")
     return {"search_profiling": {"version": 1, "mode": mode, "stall_rounds": DEFAULT_STALL}}
-
-
-def streak(previous_failures, interval):
-    """Include the current failure and reset after each diagnostic interval."""
-    count = 0
-    for failed in previous_failures:
-        count = (count + 1) % interval if failed else 0
-    return count + 1
 
 
 def decide(policy, history, *, requested=False):
@@ -64,7 +56,7 @@ def decide(policy, history, *, requested=False):
     interval = policy["stall_rounds"]
     start = next((i for i in range(len(history) - 1, -1, -1) if history[i]["captured"]), 0)
     failures = (row["outcome"] != "adopted" for row in history[start:-1])
-    return "stalled" if streak(failures, interval) == interval else None
+    return "stalled" if stall_streak(failures, interval) == interval else None
 
 
 def history(state):
