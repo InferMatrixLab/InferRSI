@@ -181,7 +181,8 @@ def _stop_tree(
     elif os.name != "nt":
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
+            # macOS returns EPERM while the group's only member is the unreaped leader.
             pass
     try:
         if process.poll() is None:

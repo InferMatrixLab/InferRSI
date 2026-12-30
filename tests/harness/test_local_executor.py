@@ -29,6 +29,45 @@ def test_process_group_cleanup_without_a_native_probe(monkeypatch):
     assert process_group_empty(81) is None
 
 
+def test_stop_tree_tolerates_eperm_for_an_exited_leader(monkeypatch):
+    class Leader:
+        pid = 4242
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    def deny(group, number):
+        raise PermissionError(1, "Operation not permitted")
+
+    if os.name != "nt":
+        monkeypatch.setattr(os, "killpg", deny)
+        monkeypatch.setattr(local_process, "_group_members", lambda group: None)
+        local_process._stop_tree(Leader())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process group")
+def test_stop_tree_stops_a_group_whose_leader_exited_unreaped():
+    leader = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            state = subprocess.run(
+                ["ps", "-o", "stat=", "-p", str(leader.pid)],
+                capture_output=True, text=True, check=False,
+            ).stdout.strip()
+            if state.startswith("Z"):
+                break
+            time.sleep(0.02)
+        else:
+            pytest.fail("leader did not exit unreaped")
+        local_process._stop_tree(leader)
+    finally:
+        leader.wait(timeout=5)
+
+
 def test_supervised_service_honors_custom_drain_seconds(tmp_path, monkeypatch):
     seen_wait_timeouts: list[float] = []
     seen_group_bounds: list[float | None] = []
