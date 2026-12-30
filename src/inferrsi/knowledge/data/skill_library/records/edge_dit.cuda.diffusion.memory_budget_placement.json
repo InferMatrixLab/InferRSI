@@ -221,7 +221,7 @@
     {
       "id": "auto-fit-quality-failure",
       "kind": "counterexample",
-      "use": "quality",
+      "use": "observation",
       "description": "On Qwen-Image-Edit at 1024x1024 the auto-fit tier (f16 to q4_K, text encoder and VAE offloaded) measured dir-CLIP 0.031, against 0.133 for q4_K resident and 0.144 for q8_0 with auto-allocate. Qwen-Image-Edit-Lightning auto-fit measured 0.019, against 0.144 for bf16 full offload and 0.063 for q4_K resident, which the same note calls degraded. Upstream marks the auto-fit tier a memory and speed reference only, not usable quality, because the edit barely follows the prompt.",
       "when": {
         "hardware": "RTX 4090 24 GB",
@@ -239,7 +239,6 @@
         "state": "active",
         "evidence": "source",
         "checked_through": "2026-12-30T01:30:00Z",
-        "recheck_by": "2027-03-30T00:00:00Z",
         "reason": "The editing quality table lists dir-CLIP 0.031 for qwen-image-edit auto-fit and 0.019 for qwen-image-edit-lightning auto-fit, and the note below it states the tier is not usable quality.",
         "revisit_when": [
           "Upstream revises the editing quality table or the auto-fit note.",
