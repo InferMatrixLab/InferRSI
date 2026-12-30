@@ -3,6 +3,7 @@
   "id": "qwen3-tts-npu-v2",
   "title": "Standalone Qwen3-TTS CustomVoice text-to-audio synthesis",
   "backend": "ascend",
+  "round_execution": {"adapter": "python_sources", "box": "off", "async_overlap": false},
   "devices": 1,
   "model": "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice",
   "model_revision": "0c0e3051f131929182e2c023b9537f8b1c68adfe",

@@ -1,4 +1,5 @@
 {
+  "round_execution": {"adapter": "python_sources", "box": "off", "async_overlap": false},
   "id": "vllm-omni-qwen-image-npu-v1",
   "backend": "ascend",
   "devices": 1,

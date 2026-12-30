@@ -997,8 +997,14 @@ class WorkerExtension:
         allow_pd_decode_graphs = (
             graphs is not None and getattr(config, "pd_role", None) == "kv_consumer"
         )
+        # graph_factory has already checked the actual V2 runner, engine mode,
+        # graph managers, update backend and all captured speculator graphs.
+        managed_decode = getattr(config, "runtime_graph_binding", False) is True
+        if managed_decode and graphs is None:
+            raise BoxError("restart_required", "the declared decode graph is absent")
         if config.auto_bind_modules and (
-            not native_http or (graphs is not None and not allow_pd_decode_graphs)
+            not native_http or (graphs is not None and not allow_pd_decode_graphs
+                                and not managed_decode)
         ):
             raise BoxError("restart_required", "runtime Box binding requires native eager serving")
         if graphs is None:
@@ -1099,6 +1105,7 @@ class WorkerExtension:
             or (
                 service.graphs is not None
                 and getattr(service.config, "pd_role", None) != "kv_consumer"
+                and getattr(service.config, "runtime_graph_binding", False) is not True
             )
             or service.endpoint._isolated
             or service.observation is not None

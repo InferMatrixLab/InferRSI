@@ -201,6 +201,18 @@ def _search_arguments(commands) -> None:
             read.add_argument("--output", type=Path, required=True)
 
 
+def _benchmark_execution(parser):
+    parser.add_argument("--box", choices=("auto", "on", "off"),
+                        help="Search only. Use task defaults unless overridden. "
+                             "Require a Box adapter (on), prefer it (auto), or disable it.")
+    parser.add_argument("--box-zygote", choices=("auto", "on", "off"),
+                        help="Use managed Ascend preloading where supported (auto), "
+                             "require it (on), or skip it (off).")
+    parser.add_argument("--async-overlap", choices=("on", "off"),
+                        help="Return a sealed submission for background assessment. "
+                             "Wait for settlement before submitting another candidate.")
+
+
 def _optimization_start(start, *, project):
     start.set_defaults(session_action="start", project_task=project)
     if project:
@@ -269,6 +281,7 @@ def _optimization_start(start, *, project):
         )
     else:
         start.add_argument("task")
+        _benchmark_execution(start)
         start.add_argument("--evaluation-args", required=True)
         start.add_argument(
             "--candidate-target-path",
@@ -452,7 +465,7 @@ def _optimization_actions(stages, *, project=False, historical=False, typed_star
                                    help="Why search should continue after the failed final")
                 stage.add_argument(
                     "--async", dest="async_round", action="store_true",
-                    help="Run a formal Box round in the background. Multistage waits for "
+                    help="Submit an async benchmark or formal Box round. Multistage waits for "
                          "S0–S3 before returning an S4 submission receipt.",
                 )
         if name == "wait":
@@ -1017,7 +1030,8 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
         ),
     )
     compare.add_argument("--action", choices=("prepare", "status", "dispatch", "bind", "record",
-                                              "grade", "collect", "retry", "report"),
+                                             "grade", "grade-status", "collect", "retry",
+                                             "report"),
                          default="prepare",
                          help="Prepare a new experiment; use its --output for later operations")
     compare.add_argument("--case-trace", action="store_true",
@@ -1071,6 +1085,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     compare.add_argument("--config", type=Path, help="Non-secret project configuration JSON")
     compare.add_argument("--output", type=Path,
                          help="New comparison directory, or existing to resume")
+    _benchmark_execution(compare)
     compare.add_argument("--task", action="append", help="Override default task set; repeatable")
     for name in ("rounds", "repeats"):
         compare.add_argument("--" + name, type=int)

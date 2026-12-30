@@ -1,4 +1,9 @@
 {
+  "round_execution": {
+    "adapter": "ascend_ttft",
+    "box": "auto",
+    "async_overlap": true
+  },
   "schema_version": 1,
   "id": "qwen4-35b-ttft-npu-v1",
   "title": "Qwen4-35B-A3B W4A8 128K cold-prefill TTFT serving optimization on vLLM-Ascend",
@@ -105,6 +110,71 @@
         "{\"cpu_offload\":true,\"dp_shared_memory\":false}",
         "--additional-config",
         "{\"enable_cpu_binding\":true,\"multistream_overlap_shared_expert\":true,\"enable_shared_expert_dp\":true}"
+      ]
+    },
+    "a2-box": {
+      "label": "Ascend A2 series (Box, non-eager FULL_DECODE_ONLY, TP2 x DP1, EP, W4A8)",
+      "status": "default_profile",
+      "devices": 2,
+      "verified_max_model_len": 524288,
+      "parallelism": {
+        "tp": 2,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": true
+      },
+      "model": "Eco-Tech/Qwen4-35B-A3B-w4a8",
+      "model_revision": "2b3c63170839dd188025a5aaf96d73336fde2e49",
+      "served_model_name": "qwen4-35B",
+      "reference_images": [
+        "quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0",
+        "quay.io/ascend/vllm-ascend:qwen4-35b-a3b"
+      ],
+      "env": {
+        "HCCL_BUFFSIZE": "1024",
+        "HCCL_OP_EXPANSION_MODE": "AIV",
+        "PYTORCH_NPU_ALLOC_CONF": "expandable_segments:True",
+        "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "3000",
+        "OMP_PROC_BIND": "false",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "TASK_QUEUE_ENABLE": "1",
+        "VLLM_WORKER_MULTIPROC_METHOD": "spawn"
+      },
+      "serve_args": [
+        "--served-model-name",
+        "qwen4-35B",
+        "--trust-remote-code",
+        "--quantization",
+        "ascend",
+        "--data-parallel-size",
+        "1",
+        "--tensor-parallel-size",
+        "2",
+        "--enable-expert-parallel",
+        "--max-model-len",
+        "524288",
+        "--max-num-seqs",
+        "32",
+        "--max-num-batched-tokens",
+        "4096",
+        "--gpu-memory-utilization",
+        "0.90",
+        "--no-enable-prefix-caching",
+        "--enable-prompt-tokens-details",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser",
+        "qwen4",
+        "--reasoning-parser",
+        "qwen4",
+        "--compilation-config",
+        "{\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"mode\":0,\"cudagraph_mm_encoder\":false}",
+        "--speculative-config",
+        "{\"method\":\"mtp\",\"num_speculative_tokens\":3}",
+        "--engram-config",
+        "{\"cpu_offload\":true,\"dp_shared_memory\":false}",
+        "--additional-config",
+        "{\"enable_cpu_binding\":true,\"multistream_overlap_shared_expert\":true,\"enable_shared_expert_dp\":true,\"ascend_compilation_config\":{\"enable_npugraph_ex\":false,\"enable_static_kernel\":false,\"enable_super_kernel\":false}}"
       ]
     },
     "a3": {

@@ -38,6 +38,9 @@ class _StartSession(_Session):
 class StartBenchmarkSession(_StartSession):
     task: str
     evaluation_args: str
+    box: Literal["auto", "on", "off"] | None = None
+    box_zygote: Literal["auto", "on", "off"] | None = None
+    async_overlap: Literal["on", "off"] | None = None
     round_mode: Literal["exact", "up_to"] = "exact"
     candidate_target_path: str | None = None
     # An opt-in direction-selection policy, frozen by full value (requires up_to rounds).

@@ -1,4 +1,5 @@
 {
+  "round_execution": {"adapter": "python_worker", "box": "off", "async_overlap": false},
   "schema_version": 1,
   "id": "moe-shared-ep2-npu-v1",
   "title": "Expert-parallel MoE FFN with a shared expert",

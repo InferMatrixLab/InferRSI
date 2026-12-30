@@ -60,6 +60,15 @@ def test_qwen21_protocol_answers_all_three_operations(tmp_path):
                           "verdict": "INCONCLUSIVE", "reason": "missing_task_result"}
 
 
+@pytest.mark.parametrize("entry, operation", [
+    ("../box_sources.py", "assess"), ("nested/box_sources.py", "assess"),
+    ("candidate.py", "assess"), ("box_sources.py", "arguments"),
+])
+def test_protocol_only_accepts_a_named_source_assessor(tmp_path, entry, operation):
+    with pytest.raises(TaskProtocolError, match="Unsupported task protocol entry"):
+        run(tmp_path, "a" * 64, operation, protocol_name=entry)
+
+
 def test_argparse_usage_error_keeps_exit_status_two_and_its_message(capsys):
     root, digest = qwen()
     with pytest.raises(SystemExit) as stop:

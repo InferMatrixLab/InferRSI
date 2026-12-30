@@ -2699,6 +2699,11 @@ def test_runtime_identity_covers_migrated_process_domain_and_not_removed_executo
     assert "harness/records/artifact_primitives.py" in identity
     # #412 R3: the protocol child entry runs every task protocol operation.
     assert "harness/executor/_task_protocol.py" in identity
+    assert {
+        "harness/executor/_packaged_child.py", "harness/executor/serving/packaged_runtime.py",
+        "harness/executor/serving/packaged.py", "harness/executor/serving/packaged_ascend.py",
+        "harness/executor/serving/packaged_python.py", "box/python_worker.py",
+    } <= identity.keys()
     assert "harness/task_protocol.py" not in identity
     assert "harness/executor/protocol_child.py" in identity
     assert "harness/protocol_child.py" not in identity
@@ -3758,3 +3763,126 @@ def test_managed_reader_rejects_mismatched_receipt_before_writing(tmp_path, dama
         retain_selection(root, reader=forged, context_id="example", reference=pin.ref,
                          assemble_text=lambda contexts: "", **request)
     assert [p.name for p in root.iterdir()] == ["campaign.json"]
+
+
+def test_packaged_async_seals_snapshot_and_waits_for_one_round(tmp_path, task, capsys, monkeypatch):
+    from inferrsi.apps.views.agent_trace import agent_trace_report
+    from inferrsi.harness.records.agent_trace import record_event
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    root = tmp_path / "session"
+    def read_receipt():
+        view = json.loads(capsys.readouterr().out)
+        return view.get("receipt", view)
+
+    execution = {"box": "off", "async_overlap": True, "adapter": "python_worker"}
+    (task / "task.json").write_text(json.dumps({"round_execution": execution}))
+    entry = task / "benchmark.py"
+    entry.write_text(
+        "import time\nfrom pathlib import Path\nPath('entered').touch()\n"
+        "while not Path('continue').exists():\n    time.sleep(0.02)\n" + entry.read_text()
+    )
+    assert main([
+        "session", "start", "benchmark", task.name, "--session", str(root),
+        "--rounds", "1", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
+        "--condition", "synthetic-current-agent", "--evaluation-args", "",
+    ]) == 0
+    assert read_receipt()["round_execution"] == execution
+    diagnose(root, capsys)
+    assert main(round_arguments(root, 2)) == 0
+    receipt = read_receipt()
+    assert receipt["status"] == "submitted" and not receipt["authoritative"]
+    wait = ["session", "wait", "--session", str(root), "--attempt", receipt["attempt_id"]]
+    assert main(wait + ["--timeout", "0"]) == 124
+    assert read_receipt()["timed_out"]
+    try:
+        with pytest.raises(SystemExit):
+            main(round_arguments(root, 3))
+        assert "unresolved attempt" in capsys.readouterr().err
+        cutoff = time.monotonic() + 8
+        while not (root / "entered").is_file() and time.monotonic() < cutoff:
+            time.sleep(0.02)
+        assert (root / "entered").is_file()
+        record_event(root, "decision", work_id="draft", task="candidate",
+                     action="local", reason="parallel")
+        record_event(root, "span_start", work_id="draft", span_id="work", kind="work", actor="main")
+        (root / "work/draft.py").write_text("FACTOR = 4\n")
+        record_event(root, "span_end", work_id="draft", span_id="work", status="ok")
+        with pytest.raises(SystemExit):
+            main(["session", "recover", "--session", str(root)])
+        assert "running" in capsys.readouterr().err
+    finally:
+        (root / "continue").touch()
+    assert main(wait) == 0
+    result = read_receipt()
+    assert result["authoritative"] and result["reached"] == "settled"
+    assert result["observation"]["assessment"]["score"] == 2
+    assert result["best"]["sha256"] == receipt["sealed_revision"]
+    assert main(["session", "final", "--session", str(root)]) == 0
+    assert read_receipt()["state"] == "completed"
+    assert (root / "calls.log").read_text().splitlines() == ["2", "2"]
+    trace = agent_trace_report(root)
+    assert trace["overlap"]["work_overlap_seconds"] > 0
+    assert trace["experiments"][0]["scope"] == "process"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Private resident Unix socket")
+@pytest.mark.parametrize("route", ["sync", "async", "recover"])
+def test_packaged_box_uses_its_frozen_launcher_and_verifier(tmp_path, task, capsys, monkeypatch,
+                                                           route):
+    from inferrsi.harness.executor import _benchmark_child
+    from inferrsi.harness.executor.serving.packaged_python import retire
+
+    root = tmp_path / "session"
+    policy = {"adapter": "python_worker", "box": "on", "async_overlap": route == "async"}
+    (task / "task.json").write_text(json.dumps({"round_execution": policy}))
+    (task / "baseline.py").write_text("def compute():\n    return 1\n")
+    entry = task / "benchmark.py"
+    entry.write_text(entry.read_text().replace("['FACTOR']", "['compute']()"))
+    command = start_args(task, root)
+    command[command.index("--rounds") + 1] = "1"
+    assert main(command) == 0
+    capsys.readouterr()
+    diagnose(root, capsys)
+    plan = json.loads((root / "plan.json").read_bytes())
+    assert plan["round_execution"] == policy
+    with pytest.raises(ValueError, match="benchmark launcher"):
+        executor.execute_ordinary(root, root, plan, time.time() + 60)
+    with pytest.raises(ValueError, match="benchmark launcher"):
+        executor.execute_ordinary(root, root, plan, time.time() + 60, boxed_child=_benchmark_child)
+    with pytest.raises(ValueError, match="receipt verifier"):
+        executor.assess_packaged_task(root, root, plan, {})
+    args = round_arguments(root, 2)
+    (root / "work/candidate.py").write_text("def compute():\n    return 2\n")
+    original = executor.execute_ordinary
+
+    def interrupted(*args, **kwargs):
+        original(*args, **kwargs)
+        raise KeyboardInterrupt("After task, before settlement")
+
+    try:
+        if route == "recover":
+            with monkeypatch.context() as patch:
+                patch.setattr(executor, "execute_ordinary", interrupted)
+                with pytest.raises(KeyboardInterrupt):
+                    main(args)
+            assert main(["session", "recover", "--session", str(root)]) == 0
+        else:
+            assert main(args) == 0
+        if route == "async":
+            view = json.loads(capsys.readouterr().out)
+            receipt = view.get("receipt", view)
+            assert receipt["status"] == "submitted"
+            assert main(["session", "wait", "--session", str(root),
+                         "--attempt", receipt["attempt_id"]]) == 0
+        capsys.readouterr()
+        assert main(["session", "final", "--session", str(root)]) == 0
+        state = json.loads((root / "state.json").read_bytes())
+        (record,) = state["rounds"]
+        assert record["assessment"]["box_mode"] == "hot_patch"
+        assert "box-execution.json" in record["assessment"]["evidence_files"]
+        assert state["final"]["assessment"]["box_mode"] == "independent_final"
+        assert (root / "calls.log").read_text().splitlines() == ["2", "2"]
+    finally:
+        assert retire(root)

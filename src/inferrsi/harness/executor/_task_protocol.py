@@ -93,9 +93,9 @@ def _response_problem(response, operation: str) -> str | None:
 
 def run_task_protocol(
     root: Path, protocol_sha256: str, operation: str, *, deadline=None,
-    launch_directory: Path | None = None, **arguments,
+    launch_directory: Path | None = None, protocol_name: str = "optimization.py", **arguments,
 ):
-    """Run one operation of ``root/optimization.py`` whose bytes have ``protocol_sha256``.
+    """Run a digest-bound operation of the task protocol or its source replay assessor.
 
     Path arguments must be absolute. The child's stderr tail is copied to this process's
     stderr after every operation. A protocol ``SystemExit`` is raised again with its
@@ -104,7 +104,10 @@ def run_task_protocol(
     protocol leaves running are stopped with the child. An optional absolute
     monotonic deadline further bounds the shared protocol timeout.
     """
-    path = Path(root).resolve() / "optimization.py"
+    if protocol_name != "optimization.py" and not (
+            protocol_name == "box_sources.py" and operation == "assess"):
+        raise TaskProtocolError("request", "Unsupported task protocol entry")
+    path = Path(root).resolve() / protocol_name
     timeout = PROTOCOL_TIMEOUT_SECONDS
     if deadline is not None:
         if type(deadline) not in (int, float) or not math.isfinite(deadline):
@@ -113,7 +116,7 @@ def run_task_protocol(
         if timeout <= 0:
             raise TaskProtocolError("timeout", "deadline expired before protocol execution",
                                     cleanup_verified=True)
-    if sha256(path) != protocol_sha256:
+    if path.is_symlink() or sha256(path) != protocol_sha256:
         raise TaskProtocolError("identity", "protocol bytes differ from the frozen digest")
     request = {"schema_version": protocol_child.SCHEMA_VERSION, "operation": operation,
                "protocol": str(path), "protocol_sha256": protocol_sha256,
@@ -130,9 +133,8 @@ def run_task_protocol(
         argv = [sys.executable, "-I", "-B", str(CHILD_ENTRY), str(work / "request.json")]
         options = {}
         if launch_directory is not None:
-            options["launch"] = LaunchRecord.numbered(
-                launch_directory, f"protocol-{operation}", argv
-            )
+            stage = "box-sources" if protocol_name == "box_sources.py" else operation
+            options["launch"] = LaunchRecord.numbered(launch_directory, f"protocol-{stage}", argv)
         # The scratch directory is the working directory, so a stray relative write
         # cannot land among the frozen resources.
         record = local_process._supervise(
@@ -214,7 +216,9 @@ def prepare_task_protocol(
 
 
 def assess_packaged_task(root, directory, plan, execution):
-    """Invoke the assessor from the task resources originally supplied by Apps."""
+    """Evaluate an ordinary task. Managed Box attempts require independent receipt replay."""
+    if plan.get("round_execution", {}).get("box", "off") != "off":
+        raise ValueError("A packaged Box attempt requires the managed receipt verifier")
     return run_task_protocol(
         root / "frozen", plan["frozen_files"]["optimization.py"], "assess",
         launch_directory=directory, directory=directory,

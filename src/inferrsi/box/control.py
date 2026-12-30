@@ -342,7 +342,12 @@ class Box:
             elif cancellation is not None and cancellation.is_set():
                 result = receipt(command, current, "cancelled")
             else:
-                if recorder is None and (operation in MUTATIONS or operation == "reset_respawn"):
+                record_check = (
+                    operation == "check"
+                    and getattr(self.transaction_recorder, "record_checks", False) is True
+                )
+                if recorder is None and (operation in MUTATIONS or operation == "reset_respawn"
+                                         or record_check):
                     recorder = self.transaction_recorder
                     if recorder is not None:
                         self._write_dispatch(command, key, recorder, operation_id is None)

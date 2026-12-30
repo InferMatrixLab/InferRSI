@@ -1,4 +1,4 @@
-"""Non-blocking resident Box round worker, non-authoritative progress, and read-only wait."""
+"""Detached service and packaged round worker, non-authoritative progress and read-only wait."""
 
 from __future__ import annotations
 
@@ -180,7 +180,7 @@ class ProgressEmitter:
             self._observe_stage("install_check")
 
     def _observe_stage(self, stage: str) -> None:
-        if stage == "admitted" or stage == self._trace_stage:
+        if stage == "admitted" or stage == self._trace_stage or "parent_sha256" in self.pending:
             return
         from ..records.agent_trace import observe_stage
 
@@ -221,6 +221,13 @@ class ProgressEmitter:
         if window_started_at is not None:
             self._doc["measure"]["window_started_at"] = window_started_at
         self._flush()
+
+    def finish_measurement(self, execution: dict) -> None:
+        """Packaged tasks report quality and scores only through their independent assessor."""
+        self._doc["measure"].update(
+            window_ended_at=time.time(), status=execution.get("status", "error"),
+        )
+        self.enter("measured")
 
     def record_measured(
         self,
@@ -419,7 +426,8 @@ def submit(root: Path, pending: dict) -> dict:
         "attempt_id": pending["attempt_id"],
         "round_number": pending["round_number"],
         "snapshot_committed": True,
-        "sealed_revision": pending["revision"],
+        "sealed_revision": pending.get("revision") or pending["candidate_sha256"],
+        **({"parent_sha256": pending["parent_sha256"]} if "parent_sha256" in pending else {}),
         "authoritative": False,
         "verdict": None,
         "progress_path": f"{pending['path']}/{PROGRESS_FILE}",
@@ -443,11 +451,17 @@ def _matched_worker_running(root: Path, matched: dict) -> bool:
 
 
 def _settled_wait_payload(root: Path, plan: dict, state: dict, matched: dict, until: str) -> dict:
-    from ._state import _service_round_view, _service_status
+    from . import _state, _static_round
 
     attempt_id = matched["attempt_id"]
-    status = _service_status(root, plan, state)
-    observation = _service_round_view(root, matched)
+    if plan.get("task_source") == "benchmark":
+        plan, state = _state._load(root, read_only=True)
+        matched = next(r for r in state["rounds"] if r.get("attempt_id") == attempt_id)
+        status = _state._ordinary_status(root, plan, state)
+        observation = _static_round.public(matched)
+    else:
+        status = _state._service_status(root, plan, state)
+        observation = _state._service_round_view(root, matched)
     exit_code = 2 if (state.get("state") == "blocked" and state.get("pending") is None) else 0
     return {
         **status,
@@ -475,6 +489,12 @@ def wait_service_round(
     """Read-only wait bound strictly to one attempt_id (never mutates state or holds lock)."""
     from ._state import _control, _service_load
 
+    def read_state(plan, control):
+        if plan.get("task_source") == "benchmark":
+            # Poll only the atomic control files. Validate retained evidence before feedback.
+            return plan, control
+        return _service_load(root, plan, control, read_only=True)
+
     if until not in WAIT_TARGETS:
         raise ValueError(f"wait --until must be one of {', '.join(WAIT_TARGETS)}")
     if timeout is not None and (
@@ -485,13 +505,14 @@ def wait_service_round(
     plan, control = _control(root)
     if control.get("integrity_error"):
         raise ValueError(control["integrity_error"])
-    plan, state = _service_load(root, plan, control, read_only=True)
+    plan, state = read_state(plan, control)
 
+    history = "rounds" if plan.get("task_source") == "benchmark" else "attempts"
     if attempt_id is None:
         if state["pending"] is not None:
             target_id = state["pending"]["attempt_id"]
-        elif state["attempts"]:
-            target_id = state["attempts"][-1]["attempt_id"]
+        elif state[history]:
+            target_id = state[history][-1]["attempt_id"]
         else:
             raise ValueError("No pending or settled attempt to wait for")
     else:
@@ -503,10 +524,10 @@ def wait_service_round(
         plan, control = _control(root)
         if control.get("integrity_error"):
             raise ValueError(control["integrity_error"])
-        plan, state = _service_load(root, plan, control, read_only=True)
+        plan, state = read_state(plan, control)
 
         matched = next(
-            (item for item in state["attempts"] if item.get("attempt_id") == target_id),
+            (item for item in state[history] if item.get("attempt_id") == target_id),
             None,
         )
         if matched is not None:
@@ -573,14 +594,14 @@ def wait_service_round(
         if not running:
             # Re-read once to close the settle-to-worker-exit boundary cleanly.
             plan, control = _control(root)
-            plan, state = _service_load(root, plan, control, read_only=True)
+            plan, state = read_state(plan, control)
             matched = next(
-                (item for item in state["attempts"] if item.get("attempt_id") == target_id),
+                (item for item in state[history] if item.get("attempt_id") == target_id),
                 None,
             )
             if matched is not None:
                 return _settled_wait_payload(root, plan, state, matched, until)
-            if state.get("state") == "blocked":
+            if state.get("state") == "blocked" and history == "attempts":
                 from ._service_search import cleanup_status
                 from ._state import _service_status
 
@@ -633,6 +654,80 @@ def wait_service_round(
             time.sleep(poll_interval)
 
 
+def _run_benchmark(root: Path, directory: Path, relative: str) -> None:
+    """The submitter still holds the session lock until this worker accepts the snapshot."""
+    from functools import partial
+
+    from .. import evaluator, executor
+    from ..executor import candidates
+    from ..records import agent_trace
+    from . import _state, _static_round
+    from ._runtime import session_runtime_identity
+
+    plan, state = _state._load(root, read_only=True)
+    pending = state.get("pending")
+    if (state["state"] != "active" or not plan.get("round_execution", {}).get("async_overlap")
+            or not pending or pending.get("kind") != "round" or not pending.get("async_round")
+            or pending["path"] != relative or pending["round_number"] != len(state["rounds"]) + 1
+            or pending["parent_sha256"] != state["best"]["sha256"]
+            or candidates.identity(directory / plan["candidate_name"])
+            != pending["candidate_sha256"]):
+        return
+    runtime = session_runtime_identity()
+    if plan.get("grading_job"):
+        # The plain host pins its own extra entry. Never import that host into a managed session.
+        host = Path(__file__).with_name("benchmark_grading.py")
+        runtime[f"harness/manager/{host.name}"] = hashlib.sha256(host.read_bytes()).hexdigest()
+    attempt_id = pending["attempt_id"]
+    if (plan["runtime_identity"] != runtime or _round_worker.accepted(directory, attempt_id)
+            or _round_worker._record(directory, _round_worker.FINISHED, attempt_id)):
+        return
+    level = _static_round.effective_level(plan)
+    if level or _static_round.has_check(pending):
+        check = pending.get(_static_round.PRE_CHECK, {})
+        if (level != "multistage" or check.get("candidate_pre_check") != level
+                or check.get("attempt_id") != attempt_id
+                or check.get("snapshot_id") != pending["candidate_sha256"]
+                or check.get("phase") != "settled"
+                or check.get("verdict") not in ("PASS", "INCONCLUSIVE", "timeout")
+                or check.get("allow_downstream") is not True
+                or check.get("probe_cleanup_verified") is not True):
+            return
+        _round_worker.verify_inputs(root, directory, plan, pending)
+    deadline = min(pending["evaluation_deadline"],
+                   state["deadline"] - plan["final_reserve_seconds"])
+    if time.time() >= deadline:
+        return
+    durable_write_json(
+        directory / _round_worker.ACCEPTED,
+        {"attempt_id": attempt_id, "accepted_at": time.time(), "pid": os.getpid()},
+        exclusive=True,
+    )
+    emitter = ProgressEmitter(root, pending)
+    agent_trace.observe_evaluation_start(root, attempt_id)
+    emitter.enter("measuring", window_started_at=time.time())
+    execution = _state._ordinary_execution(
+        root, directory, plan, deadline, executor.execute_ordinary,
+    )
+    emitter.finish_measurement(execution)
+    assess = partial(evaluator.assess_ordinary, assess_packaged=executor.assess_packaged_task)
+    emitter.enter("settling")
+    settled = False
+    with _state._reacquire_session(root, time.monotonic() + 30.0):
+        live_plan, live = _state._control(root)
+        if (live_plan == plan and live["pending"] == pending
+                and live["best"]["sha256"] == pending["parent_sha256"]):
+            _state._settle(root, live_plan, live, pending, execution, assess)
+            settled = True
+    if settled:
+        emitter.mark_settled()
+    durable_write_json(
+        directory / _round_worker.FINISHED,
+        {"attempt_id": attempt_id, "status": _round_worker.SUCCEEDED if settled else "superseded"},
+        exclusive=True,
+    )
+
+
 def _run_detached_attempt(root: Path, directory: Path, relative: str) -> None:
     from .. import evaluator
     from . import _static_round
@@ -648,6 +743,9 @@ def _run_detached_attempt(root: Path, directory: Path, relative: str) -> None:
 
     plan, control = _control(root)
     if control.get("integrity_error"):
+        return
+    if plan.get("task_source") == "benchmark":
+        _run_benchmark(root, directory, relative)
         return
     plan, state = _service_load(root, plan, control, read_only=True)
     pending = state.get("pending")

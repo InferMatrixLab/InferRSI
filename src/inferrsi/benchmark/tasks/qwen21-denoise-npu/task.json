@@ -1,4 +1,5 @@
 {
+  "round_execution": {"adapter": "python_worker", "box": "off", "async_overlap": false},
   "id": "qwen21-denoise-npu-v1",
   "entrypoint": "compute(latents, text, text_mask, sigmas, positions, params, *, config)",
   "backend": "ascend",
