@@ -31,6 +31,7 @@ __all__ = [
     "read_service_attempt_profile",
     "request_digest",
     "retain_service_revision",
+    "resolve_round_execution",
     "run_task_protocol",
     "runtime_environment",
     "service_capture_diagnostic",
@@ -96,7 +97,7 @@ def __getattr__(name):
 
         return getattr(_ordinary, name)
     if name in ("TaskProtocolError", "assess_packaged_task", "prepare_task_protocol",
-                "run_task_protocol"):
+                "resolve_round_execution", "run_task_protocol"):
         from . import _task_protocol
 
         return getattr(_task_protocol, name)

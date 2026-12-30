@@ -84,6 +84,23 @@ def reserve(job: Path, reference: dict):
             raise ValueError("Plain grading job binding changed during evaluation")
 
 
+def submission_status(root: Path, *, step: int):
+    """Only acknowledge a sealed, accepted attempt. The grading host owns all feedback."""
+    from . import _async_round, _round_worker
+
+    plan, state = _state._control(root)
+    if (not plan.get("grading_job") or not plan.get("round_execution", {}).get("async_overlap")
+            or type(step) is not int or not 1 <= step <= plan["round_limit"]):
+        raise ValueError("Status requires an asynchronous plain submission within budget")
+    if step <= len(state["rounds"]):
+        return {"status": "await_grade_feedback"}
+    pending = _async_round.live_async_pending(root, state)
+    if (pending and pending["round_number"] == step
+            and _round_worker.accepted(root / pending["path"], pending["attempt_id"])):
+        return {"status": "submitted", "attempt_id": pending["attempt_id"]}
+    return {"status": "await_submission"}
+
+
 def grade(root: Path, *, candidate: Path, description: str, settings: dict, step: int):
     """Use the ordinary round and final implementations for selection and assessment."""
     plan, state, _ = _state.read_session_records(root)
@@ -98,6 +115,13 @@ def grade(root: Path, *, candidate: Path, description: str, settings: dict, step
         assess=partial(evaluator.assess_ordinary, assess_packaged=executor.assess_packaged_task),
     )
     result = evaluate(candidate=candidate, hypothesis=description)
+    if result.get("status") == "submitted":
+        # Keep the native job reservation through settlement and the automatic cold final.
+        from ._async_round import wait_service_round
+
+        result = wait_service_round(root, attempt_id=result["attempt_id"])
+        if result.get("reached") != "settled":
+            raise ValueError("Plain grading worker exited without a settled assessment")
     if step == plan["round_limit"] and result["state"] == "active":
         evaluate(candidate=None, hypothesis="Independent final of the selected candidate",
                  final=True)

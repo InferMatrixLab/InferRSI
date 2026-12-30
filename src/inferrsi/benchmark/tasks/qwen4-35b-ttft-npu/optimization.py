@@ -387,6 +387,9 @@ def validate_arguments(arguments: list[str]) -> dict:
     }
     return {
         "task_id": policy["task_id"],
+        **({"box_ineligible_reason": "prepare an a2-box baseline with standard serving flags"}
+           if (policy["profile"] != "a2-box" or args.extra_serve_arg or args.port
+               or args.host != "127.0.0.1" or policy["max_cached_prefix_tokens"] != 0) else {}),
         "baseline_vllm_ascend_commit": commit,
         "prepared": str(prepared),
         "repo": str(repo),
@@ -523,7 +526,76 @@ def _check_inputs(output: Path, candidate: Path, settings: dict) -> bytes:
     return patch
 
 
-def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
+def _verify_box(output, proof, receipt, candidate, identity, policy, tree):
+    """Only the managed search executor can admit version-two checkout evidence."""
+    path = output / "box-receipt.json"
+    if (not proof or proof != json.loads(path.read_bytes())
+            or proof.get("version") != 1 or proof.get("adapter") != "ascend_ttft"
+            or proof.get("mode") not in {"hot_patch", "warm_restart", "cold_restart"}
+            or proof.get("cleanup_verified") is not True
+            or type(proof.get("pid")) is not int or proof["pid"] != identity["launch_pid"]
+            or proof.get("candidate_sha256") != sha_file(candidate)
+            or proof.get("tree") != tree
+            or proof.get("commit") != policy["baseline_vllm_ascend_commit"]
+            or identity.get("service_lifetime") != "box" or policy["profile"] != "a2-box"
+            or policy["max_cached_prefix_tokens"] != 0 or "launcher_exit_code" in receipt
+            or "cleanup_confirmed" in receipt or receipt.get("box_sha256") != sha_file(path)):
+        raise ValueError("Box proof does not bind the candidate, checkout and service")
+    routes = proof["routes"]
+    if (not 1 <= len(routes) <= 2 or any(row.get("cleanup_verified") is not True for row in routes)
+            or any(row["disposition"] != "absent" or row.get("audit") for row in routes[:-1])):
+        raise ValueError("Box fallback repeated measurement or failed to retire")
+    route = routes[-1]
+    audit = route["audit"]
+    samples = json.loads((output / "candidate/result.json").read_bytes())["cohorts"]
+    count = sum(len(c["requests"]) + len(c["warmups"]) for c in samples)
+    if (route["pid"] != proof["pid"] or route["mode"] != proof["mode"]
+            or audit.get("verified") is not True or audit.get("requests_required") != count
+            or not count or audit.get("completed_requests_delta") != count
+            or proof["requests"] != count or not audit.get("activation_id")
+            or audit.get("metrics_delta") not in (None, count)):
+        raise ValueError("Box request window differs from the scored trial")
+    workers = route["workers"]
+    pids = {row["rank"]: row["pid"] for row in workers}
+    if (len(workers) != identity["devices"] or set(pids) != set(range(len(workers)))
+            or len(set(pids.values())) != len(workers)
+            or any(w.get("prefix_cache_enabled") is not False for w in workers)):
+        raise ValueError("Box did not verify the zero-cache worker group")
+    evidence = route["evidence"]
+    if proof["mode"] != "hot_patch":
+        warm = route["launch_route"].get("mode") == "zygote"
+        if (warm != (proof["mode"] == "warm_restart") or route.get("resident_reused")
+                or route["disposition"] != "absent" or evidence.get("cold_loaded") is not True):
+            raise ValueError("Box restart lacks independent launch and retirement evidence")
+        return
+    for key in ("install", "evaluation_reset", "check", "uninstall", "idle_reset"):
+        if evidence[key]["code"] != "ok" or not evidence[key]["transaction_id"]:
+            raise ValueError("Box patch transaction did not settle")
+    check = evidence["check"]["details"]
+    witnesses = check["witnesses"]
+    active = evidence["activation"]
+    disabled = evidence["measurement_instrumentation"]
+    if (route["disposition"] != "idle_ready" or active["revision"] != tree
+            or active["loaded_revision"] != proof["commit"]
+            or active["identity"]["activation_id"] != audit["activation_id"]
+            or active["modules"] != evidence["install"]["details"]["source_hashes"]
+            or not evidence["install"]["details"].get("graphs")
+            or check["witness_policy"] != "all_ranks" or not evidence["runtime_targets"]
+            or any(check["participants"][f"workers/rank{rank}"]["pid"] != pid
+                   for rank, pid in pids.items())
+            or any(not (witnesses[f"{name}:{target}"].get("hit") is True
+                        and witnesses[f"{name}:{target}"].get("policy_satisfied") is True)
+                   for name, targets in evidence["runtime_targets"].items() for target in targets)
+            or {w["rank"]: w["pid"] for w in disabled} != pids
+            or any(w["enabled"] is not False or w["identity"] != active["identity"]
+                   for w in disabled)
+            or evidence["handoff"]["retained"] is not False
+            or evidence["handoff"]["revision"] != proof["commit"]
+            or evidence["handoff"]["patch_stack"] != []):
+        raise ValueError("Box hot measurement lacks all-rank activation and rollback evidence")
+
+
+def evaluate_measurement(output: Path, candidate: Path, settings: dict, *, proof=None) -> dict:
     prepared = Path(settings["prepared"])
     if _collect_tree_hashes(prepared) != settings["prepared_files"]:
         raise ValueError("Prepared task files changed after freeze")
@@ -559,7 +631,7 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
         raise ValueError("Staged prebuilt vllm_ascend artifacts in --repo changed after freeze")
 
     if (
-        receipt.get("schema_version") != 1
+        receipt.get("schema_version") not in (1, 2)
         or receipt.get("commit") != commit
         or receipt.get("tree") != expected_tree
         or receipt.get("status") != expected_status
@@ -569,8 +641,12 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
         or receipt.get("source_tree_sha256") != cand_src.get("source_tree_sha256")
     ):
         raise ValueError("Checkout receipt does not match candidate patch or identity")
-    if (
-        receipt.get("cleanup_confirmed") is not True
+    if receipt["schema_version"] == 2:
+        _verify_box(output, proof, receipt, candidate, cand_ident, policy, expected_tree)
+    elif (
+        cand_ident.get("service_lifetime") == "box"
+        or (proof and proof.get("mode") not in {"independent_final", "cold"})
+        or receipt.get("cleanup_confirmed") is not True
         or type(receipt.get("launcher_exit_code")) is not int
         or receipt.get("launcher_exit_code") != 0
     ):
@@ -860,7 +936,7 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
             "evidence_files": {"measurement/result.json": sha_file(result_path)},
         }
 
-    data = evaluate_measurement(output, candidate, settings)
+    data = evaluate_measurement(output, candidate, settings, proof=execution.get("box_execution"))
     if (
         recorded != data
         or execution.get("returncode") != 0

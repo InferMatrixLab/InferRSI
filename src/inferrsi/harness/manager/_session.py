@@ -385,6 +385,15 @@ def run_session(
                 task_source, root / "frozen", shlex.split(request.evaluation_args),
                 shared_resources=shared_resources,
             )
+            manifest = root / "frozen/task.json"
+            settings.update(executor.resolve_round_execution(
+                json.loads(manifest.read_bytes()) if manifest.is_file() else {},
+                box=request.box, async_overlap=request.async_overlap, box_zygote=request.box_zygote,
+                settings=settings["evaluation_settings"],
+            ))
+            if (settings.get("round_execution", {}).get("async_overlap")
+                    and static_check and static_check["level"] != "multistage"):
+                raise ValueError("Use --async-overlap off for L0/L1 candidate pre-checks")
             (root / "work").mkdir()
             (root / "work/candidate.py").write_bytes((root / "frozen/baseline.py").read_bytes())
             candidate = {"task": request.task, "task_source": "benchmark", "candidate_kind": "file",
@@ -440,6 +449,12 @@ def run_session(
             "Follow the frozen round policy, then run session final to retest independently. "
             "Report summary.json and its curve. Import actual usage exports when available."
         )
+        if plan.get("round_execution", {}).get("async_overlap"):
+            result["instructions"] += (
+                " On submitted, use a separate draft for low-CPU work. Do not run additional "
+                "device work. Run session wait --attempt ID --until settled in this session "
+                "and check the selected parent before the next submission or final."
+            )
         if guard is not None:
             result["instructions"] = "Run session baseline once. " + result["instructions"]
         if external_knowledge:
@@ -508,7 +523,11 @@ def run_session(
                 root, result, cancel=getattr(request, "cancel_static_check", None),
             )
         return result
-    if plan.get(LEVEL_KEY) == "multistage" and getattr(request, "async_round", False):
+    benchmark_async = (plan.get("task_source") == "benchmark"
+                       and plan.get("round_execution", {}).get("async_overlap") is True)
+    if not benchmark_async and plan.get(LEVEL_KEY) == "multistage" and getattr(
+        request, "async_round", False
+    ):
         raise ValueError("--async requires a Box-enabled service_reuse round")
     if plan.get("schema_version") == 4:
         from . import _sequential_project as sequential
@@ -536,10 +555,16 @@ def run_session(
             root, external_provider, search_ref=request.search_ref, locator=request.locator,
             page=request.page, external_provider_for=external_provider_for,
         )
+    if benchmark_async and request.action == "wait":
+        from ._async_round import wait_service_round
+
+        return wait_service_round(
+            root, attempt_id=request.attempt, until=request.until, timeout=request.timeout,
+        )
     if (
         isinstance(request, ScreenServiceCandidates)
         or request.action in ("baseline", "refresh-references", "resume", "profile", "wait")
-        or getattr(request, "async_round", False)
+        or (getattr(request, "async_round", False) and not benchmark_async)
         or getattr(request, "end_search", False)
         or getattr(request, "retry_of", None)
         or getattr(request, "repair_reason", None)

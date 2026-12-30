@@ -1,4 +1,5 @@
 {
+  "round_execution": {"adapter": "python_sources", "box": "off", "async_overlap": false},
   "id": "vllm-omni-minicpmo-duplex-npu-v3",
   "backend": "ascend",
   "devices": 1,

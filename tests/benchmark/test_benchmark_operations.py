@@ -173,16 +173,7 @@ def test_cli_lists_packaged_workloads(capsys):
 
 def test_cli_lists_packaged_iterative_workloads(capsys):
     assert main(["benchmarks", "list", "--iterative"]) == 0
-    assert json.loads(capsys.readouterr().out) == [
-        "minimax-h3-t2va",
-        "moe-forward-npu",
-        "qwen21-denoise-npu",
-        "qwen4-35b-pd-decode-npu",
-        "qwen4-35b-ttft-npu",
-        "vllm-gr-onerec-npu",
-        "vllm-omni-minicpmo-duplex-npu",
-        "vllm-omni-qwen-image-npu",
-    ]
+    assert json.loads(capsys.readouterr().out) == sorted(PACKAGED_WORKLOADS)
 
 
 def test_benchmark_list_help_documents_iterative(capsys):

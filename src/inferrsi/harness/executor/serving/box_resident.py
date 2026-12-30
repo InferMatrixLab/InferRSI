@@ -27,12 +27,14 @@ from ...records.atomic_json import atomic_write_json, durable_write_json
 from .._private import command_prefix
 from ..device_lease import DeviceLease, LeaseError
 from .box_search import (
+    ENROLLMENT_QUALIFIED_RESULT,
     BoxSearchError,
     BoxSearchProfile,
     CompoundBoxSearchProfile,
     LocalBoxSearchSpec,
     ManagedBoxSearch,
     NativeVllmBoxSearch,
+    PackagedGraphAdapter,
     RuntimeBoxRoundAdapter,
     compound_module_fields,
     decode_module_source,
@@ -184,6 +186,8 @@ def _read_bounded_json_object(path: Path, label: str) -> dict | None:
 
 
 def _spec_lease_devices(spec) -> tuple[str, ...]:
+    if isinstance(spec, PackagedGraphAdapter):
+        return spec.lease_devices
     native = getattr(spec, "native_serve", None)
     if isinstance(native, dict) and "pd" in native:
         from .pd_search import pd_lease_devices
@@ -689,8 +693,8 @@ def read_round_profile(root, registration):
 
 
 def _reconstruct_spec(kind: str, data: dict):
-    if kind == "runtime_adapter":
-        return runtime_box_round_adapter(data)
+    if kind in ("runtime_adapter", "packaged_graph"):
+        return runtime_box_round_adapter(data, packaged=kind == "packaged_graph")
     fields = {**data, "reset_items": tuple(data["reset_items"])}
     if data.get("modules"):
         fields.update(compound_module_fields(data))
@@ -2018,6 +2022,8 @@ def resident_binding(
         "parent_revision": parent["revision"],
         "enrollment_mode": selected_spec.enrollment_mode,
         "profile_registration": selected_spec.registration,
+        **({"tensor_parallel_devices": list(selected_spec.lease_devices)}
+           if isinstance(selected_spec, PackagedGraphAdapter) else {}),
         **modules,
     }
 
@@ -2267,7 +2273,12 @@ def reconcile_resident_cleanup(root: Path, cleanup_receipt: Path) -> dict | None
         and lease_devices[:len(physical)] == physical
         and (not indices or len(indices) == len(physical) and all(i.isdecimal() for i in indices))
     )
-    if "pd_devices" in record or (len(lease_devices) > 1 and not local_group):
+    packaged_group = (
+        record.get("enrollment_mode") == ENROLLMENT_QUALIFIED_RESULT
+        and record.get("binding", {}).get("tensor_parallel_devices") == list(lease_devices)
+        and record.get("device") == lease_devices[0]
+    )
+    if "pd_devices" in record or (len(lease_devices) > 1 and not (local_group or packaged_group)):
         pd_devices = _record_pd_devices(record, lease_devices)
         if pd_devices is None:
             raise ValueError("Recorded resident pd_devices is invalid")
@@ -2490,7 +2501,9 @@ def verify_and_acquire_resident(
     lease_id = uuid4().hex
     startup_id = uuid4().hex
     bootstrap_path = resident_dir / "supervisor-bootstrap.json"
-    if isinstance(selected_spec, RuntimeBoxRoundAdapter):
+    if isinstance(selected_spec, PackagedGraphAdapter):
+        spec_kind = "packaged_graph"
+    elif isinstance(selected_spec, RuntimeBoxRoundAdapter):
         spec_kind = "runtime_adapter"
     elif isinstance(selected_spec, LocalBoxSearchSpec):
         spec_kind = "local"

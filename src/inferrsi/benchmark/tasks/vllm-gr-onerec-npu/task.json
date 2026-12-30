@@ -1,4 +1,5 @@
 {
+  "round_execution": {"adapter": "python_sources", "box": "off", "async_overlap": false},
   "schema_version": 1,
   "id": "vllm-gr-onerec-npu-v1",
   "title": "Offline OneRec constrained beam search with vLLM-GR",

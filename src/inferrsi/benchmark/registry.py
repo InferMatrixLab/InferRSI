@@ -38,6 +38,13 @@ def task_resources(name: str):
 
 def protocol_resources(name: str, *, benchmark_root: Path | None = None) -> tuple[Path, ...]:
     """Shared files needed by isolated replay, relative to the selected runtime."""
+    if name in {"omni-http-e2e", "qwen3-tts-npu"}:
+        root = benchmark_root or Path(__file__).parent
+        shared = (root / "iteration_sources.py",)
+        if name == "omni-http-e2e":
+            return (*shared, *(root / "omni_http" / f"{part}.py"
+                              for part in ("trial", "upstream_omni", "omni_server_logs")))
+        return shared
     if name == "vllm-gr-onerec-npu":
         root = benchmark_root or Path(__file__).parent
         return tuple(root / f"{part}.py" for part in ("artifacts", "metrics", "summary"))

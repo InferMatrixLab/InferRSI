@@ -1,0 +1,264 @@
+"""A sealed benchmark source tree on the managed vLLM-Ascend Box lifecycle.
+
+Every patch is cumulative against one immutable, independently revalidated base. After
+measurement the resident is restored to that base. Selection stays with the task grader.
+A candidate that cannot be installed may start once from the session Zygote, but never
+becomes the next patch parent merely because it started successfully.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from inferrsi.box.protocol import BoxError
+from inferrsi.box.repos.vllm_ascend import (
+    discover_ascend_container_devices,
+    parse_visible_device_env,
+)
+
+from ...records.artifact_primitives import digest
+from ...records.box_transactions import AttemptTransactions
+from ..device_lease import DeviceLease, resolve_box_lease_dir
+from . import box_resident as resident
+from .box_search import BoxSearchError, PackagedGraphAdapter, _classify_candidate_delta
+from .packaged import record, retire
+
+
+def graph_profile(command, env, identity, *, policy_digest, protocol_digest):
+    """Split the *verified* launcher argv into managed options and untouched serving flags."""
+    devices, error = parse_visible_device_env(
+        {**os.environ, **env}, container_devices=discover_ascend_container_devices(),
+    )
+    if error or not devices or len(devices) != identity["devices"]:
+        raise ValueError("Cannot establish a unique physical NPU mapping for Box")
+    leases = tuple(f"npu-{n}" for n in devices)
+    args = list(identity["serve_args"])
+    if (command[1] != "serve" or command[7:] != args
+            or args.count("--no-enable-prefix-caching") != 1):
+        raise ValueError("Serving arguments differ from the frozen zero-cache launcher")
+    args.remove("--no-enable-prefix-caching")
+    engine = {"enforce_eager": False, "enable_prefix_caching": False, "disable_log_stats": False}
+    for flag, parse in (
+        ("tensor-parallel-size", int), ("data-parallel-size", int),
+        ("compilation-config", json.loads), ("additional-config", json.loads),
+        ("speculative-config", json.loads),
+    ):
+        option = "--" + flag
+        if args.count(option) != 1:
+            raise ValueError(f"Expected exactly one frozen {option}")
+        i = args.index(option)
+        engine[flag.replace("-", "_")] = parse(args[i + 1])
+        del args[i:i + 2]
+    if "--enable-expert-parallel" in args:
+        args.remove("--enable-expert-parallel")
+        engine["enable_expert_parallel"] = True
+    native = {
+        "backend": "vllm_ascend", "model": command[2], "executable": command[0],
+        "source_roots": {"vllm_ascend": "{candidate}/vllm_ascend"},
+        "engine_args": engine, "serve_args": args,
+        "env": {name: value for name, value in env.items() if name != "PYTHONPATH"},
+    }
+    return PackagedGraphAdapter(
+        id="packaged-ascend-graph", device=leases[0], lease_devices=leases,
+        conditions_digest=policy_digest, protocol_digest=protocol_digest,
+        qualification="packaged_task", round_qualification="frozen_source_tree",
+        native_serve=native, rebuild=("recapture",), release_old=True,
+        reset_items=("requests",), participant="worker", warmup_requests=0,
+        workload="generate", workload_input={
+            "prompt": "Explain how to count the words in a sentence.",
+            "sampling_params": {"temperature": 0, "max_tokens": 8},
+            "witness_policy": "all_ranks",
+        },
+    )
+
+
+class NativeRound:
+    def __init__(self, root, directory, plan, pending):
+        self.root, self.directory, self.plan, self.pending = root, directory, plan, pending
+        self.policy = plan["round_execution"]
+        self.deadline = pending["evaluation_deadline"]
+        self.end = time.monotonic() + max(0, self.deadline - time.time())
+        self.lease = DeviceLease(resolve_box_lease_dir())
+        self.settings = {"sampling": {"stage_timeout_seconds": plan["evaluation_timeout_seconds"]}}
+        zygote = self.policy.get("box_zygote", "auto")
+        if zygote != "auto":
+            self.settings["box_zygote"] = {"enabled": zygote == "on"}
+        self.base = root / "search/benchmark-parent"
+        self.attempts = []
+
+    def _write(self, mode, *, verified=False, **fields):
+        return record(
+            self.directory, self.plan, self.pending, mode=mode, cleanup_verified=verified,
+            routes=self.attempts, **fields,
+        )
+
+    def _acquire(self, profile, loaded):
+        if time.monotonic() >= self.end:
+            raise TimeoutError("Box activation exceeded the evaluation deadline")
+        lock = (self.pending["path"] + "/.runtime-worker.lock"
+                if self.pending["async_round"] else None)
+        # Only the worker that owns the sealed attempt can mutate the resident.
+        return resident.verify_and_acquire_resident(
+            self.root, {**self.plan, "evaluation_settings": self.settings}, loaded,
+            profile, self.lease, formal=True, caller_lock_path=lock,
+            idle_timeout_seconds=resident.DEFAULT_IDLE_TIMEOUT_SECONDS,
+        )
+
+    @contextmanager
+    def open(self, *, command, env, identity, parent, engine, tree, commit, requests):
+        """Expose only the inference proxy. No fallback is possible after the first request."""
+        profile = graph_profile(
+            command, env, identity, policy_digest=digest([self.policy, identity["serve_args"]]),
+            protocol_digest=digest([self.plan["frozen_files"], self.plan["evaluation_settings"]]),
+        )
+        base = {"revision": commit, "reference_epoch": 0, "source_repo": str(self.base)}
+        candidate = {"revision": tree, "reference_epoch": 0, "source_repo": str(engine)}
+        parent(self.base)
+        self._write("admitting")
+        try:
+            delta, reason = _classify_candidate_delta(
+                base, candidate, profile, self.deadline,
+                before_launch=resident.read_owner_record(self.root) is None,
+            )
+        except BoxError as exc:
+            if exc.code not in {"restart_required", "unsupported", "invalid_request"}:
+                raise
+            delta, reason = None, exc.code
+        changed = subprocess.check_output(
+            ["git", "--no-replace-objects", "-C", str(engine), "diff", "--no-renames",
+             "--no-ext-diff", "--name-only", "-z", commit, tree, "--"], timeout=30,
+        ).split(b"\0")
+        changed = [os.fsdecode(name) for name in changed if name]
+        if delta is not None:
+            with self._activate(profile, base, candidate, delta, changed, requests) as live:
+                if live is not None:
+                    yield live
+                    return
+            reason = self.attempts[-1]["reason"]
+        if not resident.retire_resident_box(self.root, timeout=90.0):
+            raise BoxSearchError("Resident retirement was not verified")
+        # One-shot launch: compare the full cumulative diff against the preloaded files,
+        # even if the reason for falling back was a rejected dynamic module or witness.
+        with self._activate(profile, base, candidate, None, changed, requests, reason) as live:
+            if live is not None:
+                yield live
+                return
+        if not retire(self.root, self.policy):
+            raise BoxSearchError("Unable to verify both resident and Zygote retirement")
+        if self.policy["box"] == "on" or self.policy.get("box_zygote") == "on":
+            raise BoxSearchError("Required native Box could not launch this service")
+        self._write("cold", verified=True, reason=self.attempts[-1]["reason"])
+        yield None
+
+    @contextmanager
+    def _activate(self, profile, base, candidate, delta, changed, requests, reason=None):
+        one_shot = delta is None
+        loaded = candidate if one_shot else base
+        workspace = Path(loaded["source_repo"])
+        proxy, owner = self._acquire(profile, loaded)
+        evidence = {}
+        route = {
+            "requested": "restart" if one_shot else "hot_patch", "reason": reason,
+            "service_id": proxy.service_id, "resident_reused": proxy.reused,
+            "started_at": time.time(), "evidence": evidence,
+        }
+        self.attempts.append(route)
+        self._write("activating")
+        keep = False
+        retry = False
+        try:
+            pending = {
+                "path": self.pending["path"], "attempt_id": self.pending["attempt_id"],
+                **candidate, "parent": base, "role": "candidate",
+                "box_delta": delta.payload() if delta else None,
+            }
+            expected = {"attempt_id": pending["attempt_id"], "revision": candidate["revision"]}
+            environment = {
+                **os.environ, "PYTHONDONTWRITEBYTECODE": "1",
+                "VLLM_CACHE_ROOT": str(self.root / "search/vllm-cache"),
+            }
+            launch = {
+                "workspace": str(workspace), "paths": {"candidate": str(workspace)},
+                "environment": environment, "prefix": [], "stop_meta": None,
+                "expected": {**expected, "revision": loaded["revision"]},
+                "cold": one_shot, "changed_files": changed if one_shot else [],
+            }
+            try:
+                process, service = proxy.open(
+                    Path(candidate["source_repo"]), [], environment, expected, pending, self.end,
+                    None, evidence, on_launch_rejected=lambda: None, launch=launch,
+                    attempt=(self.root, pending["path"]),
+                )
+            except BoxSearchError as exc:
+                route.update(reason=evidence.get("fallback_reason") or str(exc))
+                if not (evidence.get("restart_required") or evidence.get("startup_unsupported")):
+                    raise
+                # Only a settled admission rejection can retry, never a partial measurement.
+                retry = True
+            if not retry:
+                endpoint = json.loads(proxy.service_receipt.read_bytes())
+                if (endpoint["owner_pid"] != process.pid or process.poll() is not None
+                        or endpoint["loaded_revision"] != loaded["revision"]
+                        or Path(endpoint["loaded_root"]).resolve() != workspace.resolve()):
+                    raise BoxSearchError("Serving endpoint is not bound to the loaded source")
+                route["zygote"] = endpoint.get("zygote", {})
+                zroute = service.get("zygote_route") or route["zygote"].get("last_route", {})
+                mode = "hot_patch"
+                if one_shot:
+                    mode = "warm_restart" if zroute.get("mode") == "zygote" else "cold_restart"
+                route.update(mode=mode, ready_at=time.time(), pid=process.pid,
+                             workers=endpoint["boot_workers"], launch_route=zroute)
+                self._write("measuring")
+                scope = proxy.begin_stage("measure-benchmark", self.end, requests=requests)
+                if scope is None:
+                    raise BoxSearchError("Missing benchmark request audit")
+                started = service.get("started_at") or route["started_at"]
+                if isinstance(started, str):
+                    started = datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp()
+                live = {
+                    "process": process, "endpoint": endpoint["endpoint"],
+                    "started_utc": datetime.fromtimestamp(
+                        started, timezone.utc,
+                    ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+                succeeded = False
+                try:
+                    yield live
+                    succeeded = True
+                finally:
+                    definition = {"id": "measure-benchmark"}
+                    proxy.finish_stage(scope, {"status": "completed" if succeeded else "failed"},
+                                       self.end, definition)
+                    route["audit"] = definition.get("box_request_audit")
+                    route["measured_at"] = time.time()
+                if not one_shot:
+                    proxy.settle_round(evidence, keep=False)
+                    keep = True
+        finally:
+            summary = resident.finish_resident_batch(
+                self.root, proxy, owner, keep_alive=keep,
+            )
+            route["ended_at"] = time.time()
+            route["disposition"] = summary["state"]
+            route["cleanup_verified"] = summary.get("cleanup_verified") is True
+            transactions = AttemptTransactions(
+                self.root, self.pending["path"], self.pending["attempt_id"],
+            )
+            references, unresolved = transactions.snapshot()
+            route["transactions"] = references
+            self._write("settling")
+            if (unresolved or not route["cleanup_verified"]
+                    or summary["state"] != ("idle_ready" if keep else "absent")):
+                raise BoxSearchError("Box handoff or retirement is unconfirmed")
+        if retry:
+            yield None
+        else:
+            live["receipt"] = self._write(
+                mode, verified=True, tree=candidate["revision"], commit=base["revision"],
+                requests=requests, pid=process.pid,
+            )

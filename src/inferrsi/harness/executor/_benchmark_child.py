@@ -30,9 +30,16 @@ def _run_entry(entry: str, arguments: list[str], *, launch_directory: Path | Non
 
     if launch_directory is not None:
         execute_trial = partial(_nested_trial, execute_trial, launch_directory, count(1))
+    context = {"execute_trial": execute_trial}
+    if launch_directory is not None and entry == "--packaged-box":
+        from inferrsi.harness.executor.serving.packaged import prepare_entry
+
+        entry, *arguments = arguments
+        if prepare_entry(Path(entry), arguments, launch_directory, context):
+            return
     sys.argv = [entry, *arguments]
     sys.path.insert(0, str(Path(entry).parent))
-    runpy.run_path(entry, run_name="__main__", init_globals={"execute_trial": execute_trial})
+    runpy.run_path(entry, run_name="__main__", init_globals=context)
 
 
 if __name__ == "__main__":

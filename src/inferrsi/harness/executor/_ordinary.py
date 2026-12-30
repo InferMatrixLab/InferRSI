@@ -29,12 +29,15 @@ def validate_frozen_files(frozen, expected):
         raise ValueError("Frozen task resources changed (content or file set)")
 
 
-def benchmark_command(entry, arguments, *, python=None, prefix=(), launch_directory=None):
+def benchmark_command(entry, arguments, *, python=None, prefix=(), launch_directory=None,
+                      packaged_box=False):
     """Build argv for the installed child, including its optional launch-receipt directory."""
     command = [*prefix, sys.executable if python is None else python,
                str(Path(_benchmark_child.__file__).resolve())]
     if launch_directory is not None:
         command.extend(("--session-launch-directory", str(launch_directory)))
+    if packaged_box:
+        command.append("--packaged-box")
     return [*command, str(entry), *arguments]
 
 
@@ -51,8 +54,10 @@ def execute_ordinary(root, directory, plan, deadline):
         output=directory / "measurement", settings=plan["evaluation_settings"],
     )
     execution = directory / "execution"
+    boxed = plan.get("round_execution", {}).get("box", "off") != "off"
     command = benchmark_command(task / "benchmark.py", arguments, python=plan["python"],
-                                prefix=plan["evaluation_prefix"], launch_directory=execution)
+                                prefix=plan["evaluation_prefix"], launch_directory=execution,
+                                packaged_box=boxed)
     timeout = min(plan["evaluation_timeout_seconds"], max(0, deadline - time.time()))
     environment = dict(os.environ)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"

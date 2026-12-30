@@ -3758,3 +3758,35 @@ def test_managed_reader_rejects_mismatched_receipt_before_writing(tmp_path, dama
         retain_selection(root, reader=forged, context_id="example", reference=pin.ref,
                          assemble_text=lambda contexts: "", **request)
     assert [p.name for p in root.iterdir()] == ["campaign.json"]
+
+
+def test_packaged_async_seals_snapshot_and_waits_for_one_round(tmp_path, task, capsys):
+    root = tmp_path / "session"
+    execution = {"box": "off", "async_overlap": True, "adapter": "python_worker"}
+    (task / "task.json").write_text(json.dumps({"round_execution": execution}))
+    entry = task / "benchmark.py"
+    entry.write_text("import time\ntime.sleep(0.8)\n" + entry.read_text())
+    assert main([
+        "session", "start", "benchmark", task.name, "--session", str(root),
+        "--rounds", "1", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
+        "--condition", "synthetic-current-agent", "--evaluation-args", "",
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["round_execution"] == execution
+    diagnose(root, capsys)
+    assert main(round_arguments(root, 2)) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["status"] == "submitted" and not receipt["authoritative"]
+    wait = ["session", "wait", "--session", str(root), "--attempt", receipt["attempt_id"]]
+    assert main(wait + ["--timeout", "0"]) == 124
+    assert json.loads(capsys.readouterr().out)["timed_out"]
+    with pytest.raises(SystemExit):
+        main(round_arguments(root, 3))
+    assert "unresolved attempt" in capsys.readouterr().err
+    assert main(wait) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["authoritative"] and result["reached"] == "settled"
+    assert result["observation"]["assessment"]["score"] == 2
+    assert result["best"]["sha256"] == receipt["sealed_revision"]
+    assert main(["session", "final", "--session", str(root)]) == 0
+    assert json.loads(capsys.readouterr().out)["state"] == "completed"
+    assert (root / "calls.log").read_text().splitlines() == ["2", "2"]

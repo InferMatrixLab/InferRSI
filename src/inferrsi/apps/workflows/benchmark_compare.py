@@ -36,7 +36,7 @@ from inferrsi.benchmark.registry import has_iterative_protocol, protocol_resourc
 from inferrsi.benchmark.summary import POLICY, supported_policy, token_usage
 from inferrsi.benchmark.summary import comparison as metrics_comparison
 from inferrsi.harness import manager
-from inferrsi.harness.executor import run_task_protocol
+from inferrsi.harness.executor import resolve_round_execution, run_task_protocol
 from inferrsi.harness.manager import benchmark_grading, session_runtime_identity
 from inferrsi.harness.records.artifact_primitives import digest, file_lock, sha256
 from inferrsi.harness.records.atomic_json import atomic_write_json
@@ -59,6 +59,7 @@ DEFAULT_CONFIG = {
     "schema_version": 1, "tasks": list(DEFAULT_TASKS), "repeats": 1, "rounds": 8,
     "max_minutes": 60, "evaluation_timeout_seconds": 1200, "final_reserve_seconds": 1200,
     "job_max_minutes": 90, "model": None, "effort": None,
+    "box": None, "async_overlap": None, "box_zygote": None,
     "environment_id": None, "evaluation_prefix": "", "execution_instructions": "",
     "python": "python", "policy": DEFAULT_POLICY,
     "task_arguments": {
@@ -504,6 +505,10 @@ def prepare(args, *, bundled_seal=None):
             task_files[shared.name] = sha256(shared)
         task_settings[name] = {"settings": settings, "files": task_files,
                                "evaluation_prefix": _prefix(config, manifest)}
+        task_settings[name].update(resolve_round_execution(
+            manifest, box=config["box"], async_overlap=config["async_overlap"],
+            box_zygote=config["box_zygote"], settings=settings,
+        ))
         requirement = _freeze_knowledge_delivery(manifest, name, bundled_seal=bundled_seal)
         if requirement is not None:
             task_settings[name]["knowledge_delivery"] = requirement
@@ -849,6 +854,13 @@ def _plain_handoff(plan, trial, workspace):
     revision = _object(source / "task.json").get("revision")
     target = f"Use target revision {revision}. " if revision else ""
     config = plan["config"]
+    wait = "Wait for the host's measurement before editing again. "
+    if plan["task_settings"][trial["task"]].get("round_execution", {}).get("async_overlap"):
+        wait = (
+            "After the host acknowledges submission, you may prepare a separate draft using "
+            "only light CPU work. Wait for the host's measurement and check the selected parent "
+            "before updating candidate.py or submitting again. "
+        )
     prompt = (
         f"Optimize {trial['task']} in this fresh conversation. Read TASK.md and baseline.py. "
         f"{target}Use only this workspace and supplied inputs in {config['environment_id']}. "
@@ -859,8 +871,8 @@ def _plain_handoff(plan, trial, workspace):
         f"Submit exactly {config['rounds']} cumulative candidates, one at a time, within "
         f"{config['max_minutes']} minutes including a {config['final_reserve_seconds']} second "
         "final reserve. Write candidate.py and send the host the submission number (from 1) "
-        "and a short description of your change. Wait for the host's measurement before editing "
-        "again. The host independently retests the best valid submission after the last step."
+        f"and a short description of your change. {wait}"
+        "The host independently retests the best valid submission after the last step."
     )
     return agent, prompt
 
@@ -953,6 +965,16 @@ def _prompt(root, plan, trial, workspace, *, number=1):
             )
         else:
             start.extend(("--analysis-policy", arm_policy["receipt"]["id"]))
+    overlap = ""
+    for key in ("box", "async_overlap", "box_zygote"):
+        if config.get(key) is not None:
+            start.extend(("--" + key.replace("_", "-"), config[key]))
+    if plan["task_settings"][trial["task"]].get("round_execution", {}).get("async_overlap"):
+        overlap = (
+            "On submitted, prepare separate lightweight drafts only. Run session wait "
+            "--attempt ID --until settled with this session and reconcile the selected "
+            "parent before the next submission or final. "
+        )
     start.extend([
              "--evaluation-prefix", plan["task_settings"][trial["task"]]["evaluation_prefix"],
              "--evaluation-args", config["task_arguments"][trial["task"]],
@@ -1028,7 +1050,7 @@ def _prompt(root, plan, trial, workspace, *, number=1):
         "For remote execution, copy this exact runtime to the prepared target. Use a private "
         "campaign directory there; return its entire unchanged tree to workspace/campaign above. "
         "Preserve bytes and relative paths. Exclude other trials and runtimes.\n"
-        f"Read frozen TASK.md. {diagnosis}{retrieval}"
+        f"Read frozen TASK.md. {diagnosis}{retrieval}{overlap}"
         "Analyze feedback and choose a justified optimization each round. "
         "Submit candidate, --strategy and --hypothesis; cite delivered --knowledge-ref paths when "
         f"used and retain failures. When knowledge is enabled, use {lookup} for a "
@@ -1137,6 +1159,13 @@ def _status(root, plan, state, *, host_views=None):
                 + " --step N --description TEXT. Return only feedback to the same agent. "
                 "The last submission triggers an independent final before terminal record."
             )
+            policy = plan["task_settings"][active["task"]].get("round_execution", {})
+            if policy.get("async_overlap"):
+                action["grading"] += (
+                    " Keep grade running. During evaluation call --action grade-status --trial "
+                    + active["id"] + " --step N and forward only a submitted acknowledgement "
+                    "to permit drafting. Await the original grade result before the next step."
+                )
     return {"output": str(root), "focus": plan["focus"], "config": plan["config"],
             "parameter_sources": plan["parameter_sources"], "trials": rows,
             "state": "collected" if active is None else "running", "next_action": action}
@@ -1404,6 +1433,8 @@ def _campaign_settings(plan, trial, job_id, *, number=1):
               "evaluation_settings": settings["settings"],
               "evaluation_prefix": shlex.split(settings["evaluation_prefix"]),
               "frozen_files": settings["files"]}
+    if "round_execution" in settings:
+        wanted["round_execution"] = settings["round_execution"]
     if "metrics_policy" in plan:
         wanted["report_metadata"] = {"benchmark_metrics": plan["metrics_policy"]}
     if plan.get("focus") == "inferrsi":
@@ -2007,8 +2038,9 @@ def compare_command(args, *, bundled_seal=None):
         for key, value in vars(args).items():
             if key not in allowed and value is not None and value is not False:
                 raise ValueError(f"--case-trace cannot be combined with --{key.replace('_', '-')}")
-    if args.action != "grade" and any(getattr(args, key, None) is not None
-                                      for key in ("step", "description")):
+    if (args.action != "grade" and (getattr(args, "description", None) is not None
+                                    or (getattr(args, "step", None) is not None
+                                        and args.action != "grade-status"))):
         raise ValueError("--step and --description require --action grade")
     if args.action == "prepare":
         return prepare(args, bundled_seal=bundled_seal)
@@ -2020,6 +2052,15 @@ def compare_command(args, *, bundled_seal=None):
     # Reject a changed runtime before opening a lock. Grading reserves its own
     # job and never writes shared comparison state.
     plan, state = _load(root)
+    if args.action == "grade-status":
+        trial = _select(plan, args.trial)
+        if plan["focus"] != "inferrsi" or trial["condition"] != "plain":
+            raise ValueError("Grade status requires a bound plain trial")
+        campaign = _workspace(root, trial, _attempt_number(state, trial)) / "campaign"
+        if campaign.is_symlink() or not campaign.is_dir():
+            raise ValueError("Plain grading inputs differ from the frozen comparison")
+        return {"trial": trial["id"], "step": args.step,
+                **benchmark_grading.submission_status(campaign, step=args.step)}
     if args.action == "grade":
         return _grade(root, plan, state, args.trial, args.step, args.description)
     with file_lock(root / ".compare.lock"):

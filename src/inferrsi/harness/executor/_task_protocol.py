@@ -7,6 +7,7 @@ separate isolated interpreter under a deadline, inside its own process group or
 Windows Job, and returns one strict JSON envelope (#412 R3).
 """
 
+import json
 import math
 import os
 import shutil
@@ -183,6 +184,39 @@ def run_task_protocol(
     raise TaskProtocolError(error["kind"], f"{error['type']}: {error['message']}")
 
 
+def resolve_round_execution(manifest, *, box=None, async_overlap=None, box_zygote=None,
+                            settings=None):
+    """Resolve one task at a time. Undeclared legacy tasks keep their old plan."""
+    policy = manifest.get("round_execution")
+    if box not in (None, "auto", "on", "off") or async_overlap not in (None, "on", "off"):
+        raise ValueError("Invalid benchmark execution override")
+    if box_zygote not in (None, "auto", "on", "off"):
+        raise ValueError("Invalid benchmark Zygote override")
+    if policy is None:
+        if box not in (None, "off") or async_overlap == "on" or box_zygote == "on":
+            raise ValueError("Task has not declared a round execution adapter")
+        return {}
+    if (not isinstance(policy, dict) or set(policy) != {"adapter", "box", "async_overlap"}
+            or policy["adapter"] not in ("ascend_ttft", "python_worker", "python_sources")
+            or policy["box"] not in ("auto", "on", "off")
+            or type(policy["async_overlap"]) is not bool):
+        raise ValueError("Invalid task round_execution declaration")
+    overlap = policy["async_overlap"] if async_overlap is None else async_overlap == "on"
+    resolved = {"adapter": policy["adapter"], "box": box or policy["box"],
+                "async_overlap": overlap}
+    if box_zygote == "on" and (resolved["box"] == "off" or policy["adapter"] != "ascend_ttft"):
+        raise ValueError("Required Box Zygote needs an enabled Ascend serving adapter")
+    if box_zygote is not None:
+        resolved["box_zygote"] = box_zygote
+    if policy["adapter"] == "ascend_ttft" and resolved["box"] != "off":
+        reason = (settings or {}).get("box_ineligible_reason")
+        if reason:
+            if resolved["box"] == "on" or box_zygote == "on":
+                raise ValueError(f"Required Box profile unavailable: {reason}")
+            resolved["ineligible_reason"] = reason
+    return {"round_execution": resolved}
+
+
 def prepare_task_protocol(
     source: Path, destination: Path, arguments: list[str], *,
     shared_resources: tuple[Path, ...] = (),
@@ -215,8 +249,30 @@ def prepare_task_protocol(
 
 def assess_packaged_task(root, directory, plan, execution):
     """Invoke the assessor from the task resources originally supplied by Apps."""
-    return run_task_protocol(
+    policy = plan.get("round_execution", {})
+    boxed = policy.get("box", "off") != "off"
+    proof = directory / "box-execution.json"
+    if boxed and proof.is_file():
+        if proof.is_symlink() or proof.stat().st_size > STDOUT_LIMIT_BYTES:
+            raise ValueError("Unsafe packaged Box receipt")
+        receipt = json.loads(proof.read_bytes())
+        if (receipt.get("version") != 1
+                or receipt.get("adapter") != policy["adapter"]
+                or receipt.get("attempt_id") != directory.name.removeprefix("attempt-")
+                or receipt.get("candidate_sha256") != sha256(directory / "candidate.py")
+                or receipt.get("cleanup_verified") is not True
+                or (directory.parent == root / "final")
+                != (receipt["mode"] == "independent_final")):
+            raise ValueError("Box receipt does not prove the submitted attempt and cleanup")
+        execution = {**execution, "box_execution": receipt}
+    elif boxed and execution.get("returncode") == 0:
+        raise ValueError("Missing packaged Box execution receipt")
+    result = run_task_protocol(
         root / "frozen", plan["frozen_files"]["optimization.py"], "assess",
         launch_directory=directory, directory=directory,
         settings=plan["evaluation_settings"], execution=execution,
     )
+    if boxed and proof.is_file():
+        result.setdefault("evidence_files", {})[proof.name] = sha256(proof)
+        result["box_mode"] = receipt["mode"]
+    return result

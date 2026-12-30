@@ -323,7 +323,8 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
             or self.warmup_requests < 0
             or not self.reset_items
             or not native
-            or native["engine_args"].get("enforce_eager", True) is not True
+            or (native["engine_args"].get("enforce_eager", True) is not True
+                and not isinstance(self, PackagedGraphAdapter))
             or not native.get("source_roots")
             or not isinstance(self.workload_input, dict)
             or self.workload_input.get("observe_targets")
@@ -357,6 +358,8 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
             from .pd_search import validate_pd
 
             validate_pd(self)
+        elif isinstance(self, PackagedGraphAdapter):
+            self.validate_graph_profile()
         elif self.rebuild or self.sizes is not None or self.release_old:
             raise ValueError("rebuild, sizes, and release_old require a PD native adapter")
 
@@ -412,6 +415,30 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
             if not is_valid_pd_module(nominated.module, nominated.module_path, nominated.role):
                 return None
         return nominated
+
+
+@dataclass(frozen=True)
+class PackagedGraphAdapter(RuntimeBoxRoundAdapter):
+    """Native round lifecycle for a frozen task. Never a project profile registration."""
+
+    lease_devices: tuple[str, ...] = ()
+
+    def validate_graph_profile(self):
+        from inferrsi.box.repos.vllm_ascend import VllmAscendConfig
+
+        native = self.native_serve
+        config = VllmAscendConfig(
+            model=native["model"], engine_args=native["engine_args"], auto_bind_modules=True,
+        )
+        if (native["backend"] != "vllm_ascend" or "pd" in native
+                or not config.runtime_graph_binding or self.rebuild != ("recapture",)
+                or self.sizes is not None or not self.release_old
+                or not self.lease_devices or self.device != self.lease_devices[0]
+                or len(self.lease_devices) != len(set(self.lease_devices))
+                or len(self.lease_devices) != config.engine_args["tensor_parallel_size"]
+                or any(not dev.startswith("npu-") or not dev[4:].isdigit()
+                       for dev in self.lease_devices)):
+            raise ValueError("Invalid packaged decode graph or device lease")
 
 
 @dataclass(frozen=True)
@@ -820,7 +847,7 @@ def protocol_digest(protocol, settings, *, python, prefix, configuration=None):
     return "sha256:" + source_hash(encode(document).decode("ascii"))
 
 
-def runtime_box_round_adapter(data, *, conditions=None, protocol=None):
+def runtime_box_round_adapter(data, *, conditions=None, protocol=None, packaged=False):
     if not isinstance(data, dict) or data.get("modules", ()) not in ((), []):
         raise ValueError("A runtime Box adapter cannot enumerate modules")
     raw = {key: value for key, value in data.items()
@@ -853,6 +880,9 @@ def runtime_box_round_adapter(data, *, conditions=None, protocol=None):
         raw["sizes"] = tuple(sizes)
     raw["create_module_roots"] = tuple(tuple(pair) for pair in roots)
     try:
+        if packaged:
+            raw["lease_devices"] = tuple(raw["lease_devices"])
+            return PackagedGraphAdapter(**raw)
         return RuntimeBoxRoundAdapter(**raw)
     except TypeError as error:
         raise ValueError("Invalid runtime Box adapter fields") from error
@@ -2381,6 +2411,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     "loaded_root": str(self.loaded_root),
                     "loaded_revision": self.loaded_revision,
                     **({"workers": self._workers()} if self.formal else {}),
+                    **({"boot_workers": self._lab.startup["workers"]}
+                       if isinstance(self.profile, PackagedGraphAdapter) else {}),
                     **(
                         {"zygote": dict(zygote_state)}
                         if isinstance(zygote_state, dict) and zygote_state.get("active")
@@ -2609,7 +2641,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
     def begin_stage(self, name, deadline, *, requests=None):
         phase = name.split("-", 1)[0]
         profiling = (self.formal or self._search_profiling_enabled()) and phase == "profile"
-        if not profiling and self._current_evidence and self._current_evidence.get("cold_loaded"):
+        if (not profiling and self._current_evidence and self._current_evidence.get("cold_loaded")
+                and not isinstance(self.profile, PackagedGraphAdapter)):
             return None
         if phase not in ("warmup", "screening", "measure", "quality") and not profiling:
             return None

@@ -431,8 +431,16 @@ def _ordinary_status(root, plan, state):
             and final_eligible and remaining > 0):
         # The attempt cap ends the search early; an expired deadline still wins.
         next_action = "independently_retest_selected_candidate_with_final"
+    progress = {}
     if state["pending"] is not None:
-        next_action = static_round.recovery_action(state["pending"])
+        pending = state["pending"]
+        next_action = static_round.recovery_action(pending)
+        if pending.get("async_round"):
+            progress["progress"] = async_round.read_progress(
+                root, pending["path"], pending["attempt_id"],
+            )
+            if async_round.worker_state(root, pending) == "running":
+                next_action = "wait_for_pending_round"
     if state["state"] in ("completed", "blocked"):
         next_action = state["state"]
     gate = state.get("cleanup_unconfirmed")
@@ -466,6 +474,8 @@ def _ordinary_status(root, plan, state):
         "remaining_seconds": max(0, remaining),
         "remaining_search_seconds": max(0, search_remaining),
         "round_mode": plan["round_mode"],
+        **({"round_execution": plan["round_execution"]} if "round_execution" in plan else {}),
+        **progress,
         "can_finalize": (state["state"] == "active" and state["pending"] is None
                          and remaining > 0 and final_eligible),
         "task_instructions": str(root / "frozen/TASK.md"),
@@ -1459,7 +1469,7 @@ def _dispatch_downstream_after_precheck(root, plan, state, pending, assess, dead
             validate_frozen_files(root / "frozen", plan["frozen_files"])
         except (OSError, ValueError) as error:
             return _reject_frozen_attempt(root, plan, state, error)
-    if service and pending.get("async_round"):
+    if pending.get("async_round"):
         directory = service_io.safe_path(root, relative)
         dispatch = worker._dispatch_state(directory, pending["attempt_id"], deadline)
         if dispatch is None:
@@ -2204,6 +2214,14 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
             pending["selection_reason"] = selection_reason
         if not final and static_round.enabled(plan):
             pending["attempt_id"] = attempt_id
+        policy = plan.get("round_execution", {})
+        if not final and (policy.get("async_overlap") or policy.get("box", "off") != "off"):
+            pending.update(
+                attempt_id=attempt_id, round_number=count + 1,
+                async_round=policy["async_overlap"],
+                parent_sha256=state["best"]["sha256"],
+                evaluation_deadline=min(deadline, time.time() + plan["evaluation_timeout_seconds"]),
+            )
         static_round.begin(root, plan, pending, deadline)
         if continuation is not None:
             if time.time() >= deadline:
@@ -2223,28 +2241,36 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
         if static_round.has_check(pending):
             static_round.retain_record(root, pending)
             return status(root)
+        if pending.get("async_round"):
+            return async_round.submit(root, pending)
         if not final:
             agent_trace.observe_evaluation_start(root, attempt_id)
-        try:
-            execution = execute(root, directory, plan, deadline)
-        except (Exception, SystemExit) as error:
-            # A completed child may have persisted its receipt before the caller
-            # failed. Collect it without launching the same candidate again.
-            path = directory / "execution/execution.json"
-            atomic_write_json(directory / "coordinator-error.json", {
-                "type": _type_name(error), "error": str(error)})
-            if path.is_file():
-                execution = json.loads(path.read_text(encoding="utf-8"))
-            else:
-                execution = {"status": "error", "returncode": None,
-                             "coordinator_error": str(error), "cleanup_verified": None}
-                if _type_name(error) == "SystemExit":
-                    execution["coordinator_error_type"] = "SystemExit"
-                # No receipt does not prove termination. The resulting blocked
-                # session cannot launch more work or claim device cleanup.
-                path.parent.mkdir(exist_ok=True)
-                atomic_write_json(path, execution)
+        execution = _ordinary_execution(root, directory, plan, deadline, execute)
         return _settle(root, plan, state, pending, execution, assess)
+
+
+def _ordinary_execution(root, directory, plan, deadline, execute):
+    """Collect exactly one execution receipt, including after coordinator interruption."""
+    try:
+        execution = execute(root, directory, plan, deadline)
+    except (Exception, SystemExit) as error:
+        # A completed child may have persisted its receipt before the caller
+        # failed. Collect it without launching the same candidate again.
+        path = directory / "execution/execution.json"
+        atomic_write_json(directory / "coordinator-error.json", {
+            "type": _type_name(error), "error": str(error)})
+        if path.is_file():
+            execution = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            execution = {"status": "error", "returncode": None,
+                         "coordinator_error": str(error), "cleanup_verified": None}
+            if _type_name(error) == "SystemExit":
+                execution["coordinator_error_type"] = "SystemExit"
+            # No receipt does not prove termination. The resulting blocked
+            # session cannot launch more work or claim device cleanup.
+            path.parent.mkdir(exist_ok=True)
+            atomic_write_json(path, execution)
+    return execution
 
 
 def read_session_records(root: Path) -> tuple[dict, dict, dict]:
@@ -2434,6 +2460,8 @@ def _recover_attempt(root, plan, state, assess, *, manual):
 def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_check=None) -> dict:
     with _locked(root):
         control_plan, control = _control(root)
+        if async_round.live_async_pending(root, control):
+            raise ValueError("An async round is running. Wait for it to settle before recovery.")
         if static_round.enabled(control_plan):
             static_round.reap_abandoned(root)
         if control["state"] == "blocked" and (error := control.get("integrity_error")):
