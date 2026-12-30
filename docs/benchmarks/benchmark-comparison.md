@@ -441,6 +441,64 @@ The option requires `--action report` and `--output` alone. The report uses
 the frozen focus and includes all trials. Without `--case-trace`, the usual
 JSON, Markdown and HTML outputs are unchanged.
 
+### Inspect paired final measurements offline
+
+Use the two files from the same authorized report directory. The Python
+reader works on the exported bytes alone. It never opens a session or starts
+an evaluation.
+
+```python
+from pathlib import Path
+from inferrsi.apps.views.comparison_findings import comparison_findings
+
+directory = Path("reports") / "<export-id>"
+review = comparison_findings(
+    (directory / "comparison-result.json").read_bytes(),
+    (directory / "trace.json").read_bytes(),
+)
+for finding in review["findings"]:
+    print(finding["task"], finding["repeat"], finding["gaps"])
+    for metric in finding["metrics"]:
+        print(metric["name"], metric["delta"], metric["unit"], metric["gaps"])
+```
+
+Each delta subtracts the reference from the treatment in that repeat.
+For MiniCPM-o duplex, a negative first-packet delta means an earlier response.
+Check sustained RTF separately. A later first packet can shorten its measurement
+window while the last packet arrives at the same time. Packet timings and
+per-round RTF are unavailable in a comparison summary. Inspect the original
+authorized packet evidence before attributing a change to buffering.
+
+Follow the JSON pointers in each finding back to the report. The round index
+pairs submission numbers for navigation only. Consecutive completed rounds
+without adoption can flag a useful review interval. A rejected candidate
+may still have improved a local metric. Never infer parentage from row order.
+
+A missing or incompatible binding leaves the affected delta null. Older
+reports without explicit attempt ownership can still supply individual
+observations. A matching digest checks consistency, not the authenticity of
+the experiment. Keep the output private and use the Benchmark report for
+formal decisions, including eligibility and cost comparisons.
+
+For a single managed session, read its automatic trace directly. Its
+selection reason can be generic even when the assessor identifies a missed
+RTF gate. Keep both reasons next to the exact attempt.
+
+```python
+from pathlib import Path
+from inferrsi.apps.views.comparison_findings import managed_round_findings
+
+trace = Path("<session>/trace/trace.json").read_bytes()
+for row in managed_round_findings(trace)["rounds"]:
+    print(row["attempt_ref"], row["task_score"], row["verdict"],
+          row["selection_reason"], row["assessment_reason"])
+```
+
+A task score alone does not establish eligibility. A null reason means the
+reader lacks a recognized diagnostic for that observation. Use the returned
+pointers to inspect the private source. A single session cannot supply a
+paired difference.
+
 ### Try a two-repeat CPU example
 
 From a development checkout, run the synthetic comparison with a fresh
