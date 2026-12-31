@@ -140,6 +140,11 @@ def present(session: Path, receipt: dict, *, action: str = "status") -> dict:
         if not raw:
             return receipt
         plan = json.loads(raw)
+        if action == "diagnose":
+            from .pre_edit import diagnosis_hint
+
+            hint = diagnosis_hint(root, plan, receipt)
+            return {**receipt, "agent_guidance": hint} if hint else receipt
         if action != "status":
             # Component-only callers already consume start/baseline keys at the top level.
             hint = with_baseline(action, receipt, plan, None)

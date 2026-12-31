@@ -250,3 +250,45 @@ def test_no_redirected_trace(session):
         _decision(session)
     assert not list(target.iterdir())
     assert agent_trace.read_events(session) == ([], 1)
+
+
+def _offer(session, start, outcomes):
+    start.wait(20)
+    outcomes.put(agent_trace.observe_guidance(
+        session, "read", {"schema_version": 1, "sources": ["receipt"]},
+        once_key=("read", "same-input"),
+    ))
+
+
+def test_a_single_advisory_event_wins_across_processes(session, monkeypatch):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    ctx = multiprocessing.get_context("spawn")
+    start, outcomes = ctx.Event(), ctx.Queue()
+    workers = [ctx.Process(target=_offer, args=(session, start, outcomes)) for _ in range(3)]
+    before = (session / "state.json").read_bytes()
+    with file_lock(session / ".session.lock"):
+        for worker in workers:
+            worker.start()
+        start.set()
+        for worker in workers:
+            worker.join(30)
+            assert worker.exitcode == 0
+    assert sum(outcomes.get(timeout=5) for _ in workers) == 1
+    assert (session / "state.json").read_bytes() == before
+    events, invalid = agent_trace.read_events(session)
+    assert not invalid and len(events) == 1 and events[0]["action"] == "read"
+    assert "same-input" not in (session / agent_trace.FILENAME).read_text(encoding="utf-8")
+
+
+def test_unavailable_advisory_journal_preserves_the_original_line(session, monkeypatch):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    path = session / agent_trace.FILENAME
+    for raw in (b"{", b"x" * agent_trace._LIMIT):
+        path.write_bytes(raw)
+        assert not agent_trace.observe_guidance(
+            session, "read", {"schema_version": 1, "sources": ["receipt"]},
+            once_key=("read", "cannot-reserve"),
+        )
+        assert path.read_bytes() == raw
