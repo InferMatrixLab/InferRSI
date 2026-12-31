@@ -1,6 +1,7 @@
 """Current, settled attempts drive feedback. A change of incumbent is optional."""
 
 import json
+import time
 from copy import deepcopy
 
 import pytest
@@ -152,6 +153,36 @@ def test_synchronous_feedback_respects_the_host_and_quality_gate(
     else:
         assert update["reason"] == "quality_failed"
         assert not update["selected"] and update["advice"]["condition"] == "correctness"
+
+
+def test_wait_can_exhaust_the_search_window_while_verifying_the_runtime(
+    task, tmp_path, monkeypatch, capsys,
+):
+    from inferrsi.harness import manager
+
+    root = tmp_path / "session"
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    _start(capsys, task, root, asynchronous=True)
+    submitted, _ = _run(capsys, round_arguments(root, 2)[1:])
+    state = json.loads((root / "state.json").read_bytes())
+    plan = json.loads((root / "plan.json").read_bytes())
+    cutoff = state["deadline"] - plan["final_reserve_seconds"]
+    identity = manager.session_runtime_identity
+    args = ["session", "wait", "--session", str(root), "--until", "settled"]
+
+    def verify():
+        value = identity()
+        monkeypatch.setattr(time, "time", lambda: cutoff)
+        return value
+
+    monkeypatch.setattr(manager, "session_runtime_identity", verify)
+    receipt, update = _run(capsys, args)
+    assert time.time() == cutoff and receipt["remaining_search_seconds"] > 0
+    assert receipt["verdict"] == "PASS" and update["attempt_id"] == submitted["attempt_id"]
+    assert not update["search_available"] and update["advice"] is None
+    repeated, duplicate = _run(capsys, args)
+    assert repeated["observation"] == receipt["observation"] and duplicate is None
 
 
 def test_wait_rechecks_the_snapshot_after_verifying_the_runtime(
@@ -364,7 +395,8 @@ def _staged_service(tmp_path):
     transitions = [{"stage_id": "formal", "settings": formal, "stage_protocol": path}]
     plan = {"task_source": "project", "schema_version": service_io.ATTEMPT_PLAN_SCHEMA,
             "selection": {"ranking": ["latency"]}, "stage_transitions": transitions,
-            "round_limit": 4, "evaluation_settings": {"protocol_id": "initial",
+            "round_limit": 4, "final_reserve_seconds": 10,
+            "evaluation_settings": {"protocol_id": "initial",
             "staged_evaluation": {"initial_stage_id": "quick"}}}
     switch = {"kind": "refresh", "attempt_id": "e" * 32, "execution": {},
               "switch_target": "formal", "assessment": {"verdict": "PASS"},
@@ -386,12 +418,27 @@ def _staged_service(tmp_path):
             "attempt_ids": [stamp]}
     state = {**shared, "schema_version": 2, "rounds": [{}, slot], "attempts": [switch, latest],
              "stagnation": {"events": []}, "final": None, "pending": None,
-             "stage_transitions": transitions, "stage_index": 1}
+             "stage_transitions": transitions, "stage_index": 1, "deadline": time.time() + 90}
     receipt = {**shared, "round_number": 2, "attempt_id": stamp, "completed_rounds": 2,
                "latest_observation": latest, "observation": latest, "reached": "settled",
                "authoritative": True, "remaining_search_seconds": 60, "round_limit": 4,
                "next_action": "edit_candidate_and_submit_round"}
     return plan, state, receipt
+
+
+def test_service_settlement_accounts_for_profiling_and_the_final_reserve(tmp_path, monkeypatch):
+    from inferrsi.apps.cli.settlement import current_settlement
+
+    plan, state, receipt = _staged_service(tmp_path)
+    state["deadline"] = 100
+    state["profiling_accounting"] = {"a": {"elapsed_seconds": 2}, "b": {"elapsed_seconds": 3}}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    for now, available in ((94.5, True), (95, False), (96, False)):
+        monkeypatch.setattr(time, "time", lambda now=now: now)
+        review = current_settlement(tmp_path, plan, "wait", receipt)
+        assert review["search_available"] is available
+        assert (review["advice"] is not None) is available
+        assert receipt["remaining_search_seconds"] == 60
 
 
 def _service_direct_receipt(state, receipt):

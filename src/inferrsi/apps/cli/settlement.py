@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -164,6 +165,20 @@ def _measurement(plan, state, receipt):
             "initial_change": performance.get("initial_change")}
 
 
+def _search_time_left(plan, state, receipt):
+    """Runtime validation may outlast the budget captured in a settled receipt."""
+    service = service_io.is_service_record(plan)
+    if not search_available(receipt, settled_service=service):
+        return 0
+    deadline = state["deadline"]
+    if service:
+        # The service clock excludes time already credited for profiling.
+        deadline += sum(row["elapsed_seconds"]
+                        for row in state.get("profiling_accounting", {}).values())
+    remaining = deadline - plan["final_reserve_seconds"] - time.time()
+    return max(0, min(receipt["remaining_search_seconds"], remaining))
+
+
 def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
                        expected: str | None = None, *, offering: bool = False) -> dict | None:
     if (plan.get("schema_version") not in {2, 4, service_io.ATTEMPT_PLAN_SCHEMA}
@@ -213,8 +228,7 @@ def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
         return None
     if not metric:
         return None
-    available = search_available(receipt, settled_service=service_io.is_service_record(plan))
-    remaining = receipt["remaining_search_seconds"] if available else 0
+    remaining = _search_time_left(plan, state, receipt)
     result = Settlement(selected, quality, metric["value"] is not None, focus is not None,
                         precheck_failed=_precheck_rejected(state, latest))
     assessment = advise(Observation((), remaining, settlement=result))

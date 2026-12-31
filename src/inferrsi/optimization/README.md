@@ -141,7 +141,9 @@ This presentation option never changes the plan.
   profile needs the complete current binding. An older aggregate cannot
   establish the residual bottleneck.
 - Without search budget or a permitted next step the assessment keeps the
-  result and returns `advice: null`.
+  result and returns `advice: null`. After runtime verification, the CLI
+  rechecks the search deadline with the Final reserve and any service
+  profiling credit. The original receipt remains the upper limit.
 
 Use the reported units. Project comparisons report relative percentages against
 the parent and initial references where available. Service feedback uses the
