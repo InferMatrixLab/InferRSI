@@ -122,9 +122,11 @@ def _layer(uid, group):
     return int(uid.removesuffix("." + group["op"]).rsplit(".l", 1)[1])
 
 
-def _instance_paths(sites, groups, identity):
+def _instance_paths(sites, groups, identity, deadline):
     for group in groups:
         for uid, cost in group["instances"].items():
+            if monotonic() >= deadline:
+                raise TimeoutError
             layer = _layer(uid, group)
             paths = [_dispatch(calls, group, identity, layer) for calls in sites.values()]
             yield dict(group, instances={uid: cost}), paths
@@ -152,7 +154,7 @@ def _quant_scope(instances, allow_bound):
     return active, evidence or {"reason": "unconfirmed_duplicate_quant"}
 
 
-def _scope(kind, sites, identity, groups, index, *, allow_bound):
+def _scope(kind, sites, identity, groups, index, deadline, *, allow_bound):
     if kind == "attention_projection" and identity["tp"] != 2:
         return {"status": "excluded", "reason": "requires_tp2"}
     if not groups:
@@ -165,7 +167,7 @@ def _scope(kind, sites, identity, groups, index, *, allow_bound):
         if not groups:
             return {"status": "unknown", "reason": "missing_projection"}
     evidence = {}
-    instances = _instance_paths(sites, groups, identity)
+    instances = _instance_paths(sites, groups, identity, deadline)
     if kind == "qsa_quant":
         active, evidence = _quant_scope(instances, allow_bound)
     else:
@@ -252,7 +254,7 @@ def _replacement(pair, symbols):
     return before, after
 
 
-def _prices(pairs, symbols, groups, identity, baseline):
+def _prices(pairs, symbols, groups, identity, baseline, deadline):
     instances = {uid: (g, c) for g in groups for uid, c in g["instances"].items()}
     priced, gaps = {}, set()
     for pair in pairs:
@@ -262,6 +264,8 @@ def _prices(pairs, symbols, groups, identity, baseline):
                 gaps.add("unconfirmed_replacement")
             continue
         for uid in pair["occurrences"]:
+            if monotonic() >= deadline:
+                raise TimeoutError
             if uid not in instances:
                 gaps.add("no_matching_operator")
                 continue
@@ -337,13 +341,13 @@ def describe(policy, result, parent, deadline):
                 if group["op"] in ROLES[kind]:
                     by_role[group["role"]].append(group)
             for role, selected in (by_role or {"main": []}).items():
-                effect = _scope(kind, matches, identity, selected, index,
+                effect = _scope(kind, matches, identity, selected, index, deadline,
                                 allow_bound=baseline and complete)
                 data["effects"].append(dict(effect, change=kind, role=role))
         pairs = [p for p in policy.get("operator_pairs", []) if step_key(p) == key]
         if pairs and complete:
             data["local_changes"], data["gaps"] = _prices(
-                pairs, symbols, groups, identity, baseline
+                pairs, symbols, groups, identity, baseline, deadline
             )
         if not data["effects"] and not data.get("local_changes"):
             data.setdefault("reason", "unmapped_change")

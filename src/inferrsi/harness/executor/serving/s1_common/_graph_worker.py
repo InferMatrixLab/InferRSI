@@ -177,6 +177,8 @@ def _bindings(body, registration):
                 else:
                     name = alias.name if alias.asname else alias.name.split(".")[0]
                 bindings[alias.asname or alias.name.split(".")[0]] = name[:128]
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bindings.pop(stmt.name, None)
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             bindings.update(_assignments(stmt, bindings))
         elif registration and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
@@ -312,35 +314,43 @@ def _distinct(rows, other, registration, retained_ops):
     return changes
 
 
-def _expand_calls(owner, calls, functions, module, registration, retained_ops, reached):
+def _expand_calls(root, functions, module, registration, retained_ops, reached):
     external = []
-    if owner not in functions:
+    if root.owner is None:
         return external, False
-    root = functions[owner]
-    pending = [(root, calls, [], {root})]
+    pending = [(root, [], {root.owner}, functions, {})]
     count = 0
     while pending:
-        fn, rows, guards, stack = pending.pop()
-        for call in rows:
+        current, guards, stack, scope, closures = pending.pop()
+        fn = current.owner
+        if current.nested:
+            scope = ChainMap(current.nested, scope)
+        for call in current.calls:
             path = guards + call.get("when", [])
             if operator_name(call, registration) in retained_ops:
-                if fn is not root:
-                    calls.append(dict(call, via=fn.qualified[:192], when=path))
+                if current is not root:
+                    root.calls.append(dict(call, via=fn.qualified[:192], when=path))
                 continue
-            target, supplied = _local_call(call, fn.qualified, fn.parameters, functions)
-            if target is None or target in stack:
+            target, supplied = _local_call(call, fn.qualified, fn.parameters, scope)
+            if target is None or target in stack or supplied is None:
                 key = call.get("call", "").partition(".")[0]
-                if target is not None or (key in fn.imports and key not in fn.parameters):
+                if (target is not None or key in fn.parameters or key in fn.imports
+                        or key in ("?", "self", "cls") or key.startswith("type(")):
                     external.append(dict(call, when=path))
                 continue
             reached.add(target)
-            visitor = _Operations(False, {})
-            visitor.bindings = ChainMap(supplied, dict.fromkeys(target.parameters, "?"), module)
+            visitor = _Operations(False, {}, target)
+            visible = closures
+            if id(call) in current.captures:
+                visible = ChainMap(dict.fromkeys(current.nested, current.captures[id(call)]),
+                                   closures)
+            env = visible.get(target.qualified, module)
+            visitor.bindings = ChainMap(supplied, dict.fromkeys(target.parameters, "?"), env)
             visitor._block(target.body)
             count += len(visitor.calls)
             if count > _MAX_CALLS:
                 return external, True
-            pending.append((target, visitor.calls, path, stack | {target}))
+            pending.append((visitor, path, stack | {target}, scope, visible))
     return external, False
 
 
@@ -354,11 +364,50 @@ def _may_forward(call, target):
     supplied, inputs = _arguments(call), _arguments(target)
     if not supplied or len(supplied) < len(inputs) or _same_operands(target, call) is False:
         return False
-    return "?" in supplied or all(v in supplied for v in inputs
-                                  if isinstance(v, str) and "?" not in v)
+    if any(isinstance(v, str) and "?" in v for v in supplied):
+        return True
+    return all(v in supplied for v in inputs if isinstance(v, str) and "?" not in v)
 
 
-def _match_dispatch(changes, external, registration, retained_ops):
+def _operand_root(name):
+    return name.partition(".")[0].partition("[")[0]
+
+
+def _align_positions(before, after, calls, registration, retained_ops):
+    def position(slot):
+        return ("positional", slot[1]) if slot[0] == "posonly" else slot[:2]
+
+    slots = {position(slot): k for k, slot in after.items()}
+    renames = {k: slots.get(position(slot), "?") for k, slot in before.items()
+               if k not in after or position(slot) != position(after[k])}
+    if renames:
+        for call in calls:
+            if operator_name(call, registration) in retained_ops and any(
+                isinstance(v, str) and _operand_root(v) in renames for v in _arguments(call)
+            ):
+                call["_syntax"] = (call["_syntax"], "rebound")
+    return renames
+
+
+def _aligned(call, renames):
+    if not renames:
+        return call
+
+    def bind(value):
+        if isinstance(value, list):
+            return [value[0], *map(bind, value[1:])]
+        if not isinstance(value, str):
+            return value
+        name = _operand_root(value)
+        return renames.get(name, name) + value[len(name):]
+
+    return dict(call, args=list(map(bind, call.get("args", ()))),
+                kwargs=[(k, bind(v)) for k, v in call.get("kwargs", ())],
+                when=list(map(bind, call.get("when", ()))))
+
+
+def _match_dispatch(changes, external, registration, retained_ops, renames):
+    external = [_aligned(call, renames) for call in external]
     targets = defaultdict(list)
     for row in changes["candidate"]:
         name = operator_name(row, registration)
@@ -369,8 +418,9 @@ def _match_dispatch(changes, external, registration, retained_ops):
             row["external_when"] = guards
     for row in changes["parent"]:
         matches = targets.get(operator_name(row, registration))
-        if matches and ("via" in row or any("via" in c for c in matches)):
-            states = [_same_operands(row, c) for c in matches]
+        if matches:
+            parent = _aligned(row, renames)
+            states = [_same_operands(parent, c) for c in matches]
             if True not in states:
                 row["operand_match"] = None if None in states else False
 
@@ -418,7 +468,10 @@ _COMPARISONS = {
 
 
 class _Operations(ast.NodeVisitor):
-    def __init__(self, contiguous_is_noop, trace):
+    def __init__(self, contiguous_is_noop, trace, owner=None):
+        self.owner = owner
+        self.nested = {}
+        self.captures = {}
         self.calls = []
         self.bindings = {}
         self.ops = Counter()
@@ -536,8 +589,12 @@ class _Operations(ast.NodeVisitor):
         return flow
 
     def visit_FunctionDef(self, node):
-        # A nested function definition does not execute its body.
-        pass
+        if self.owner is not None and not isinstance(node, ast.Lambda):
+            node.qualified = f"{self.owner.qualified}.<locals>.{node.name}"
+            node.imports = self.owner.imports
+            node.parameters = _parameters(node, {})
+            self.nested[node.qualified] = node
+            self.bindings[node.name] = node.qualified
 
     visit_AsyncFunctionDef = visit_FunctionDef
     visit_Lambda = visit_FunctionDef
@@ -774,6 +831,8 @@ class _Operations(ast.NodeVisitor):
         known = self._tensor_call(node)
         if len(self.calls) <= _MAX_CALLS:
             record = _call(node, self.path, self.bindings)
+            if record["call"] in self.nested:
+                self.captures[id(record)] = self.bindings.copy()
             if not known and not hazard(node):
                 record["unmodeled"] = True
             self.calls.append(record)
@@ -858,9 +917,36 @@ def _local_call(call, owner, parameters, functions):
         args = [call["call"].partition(".")[0], *args]
     supplied = {k: args[v[1]] for k, v in fn.parameters.items()
                 if v[0] in ("posonly", "positional") and v[1] < len(args)}
-    supplied.update((k, v) for k, v in call.get("kwargs", ())
-                    if k in fn.parameters and fn.parameters[k][0] != "posonly")
+    if not fn.args.vararg and len(args) > len(supplied):
+        return fn, None
+    for key, value in call.get("kwargs", ()):
+        slot = fn.parameters.get(key)
+        if not slot or slot[0] not in ("positional", "keyword"):
+            if not fn.args.kwarg:
+                return fn, None
+        elif key in supplied:
+            return fn, None
+        else:
+            supplied[key] = value
+    if any(k not in supplied and len(slot) == 2 and slot[0] != "args"
+           for k, slot in fn.parameters.items()):
+        return fn, None
     return fn, supplied
+
+
+def _bind_arguments(item, owner, params, functions, changed, groups):
+    callee, supplied = _local_call(item, owner, params, functions)
+    if callee is not None and supplied is not None:
+        defaults = tuple(sorted(v for k, v in callee.parameters.items()
+                                if len(v) == 3 and k not in supplied))
+        if any(slot[-1] is None for slot in defaults):
+            item["argument_rebound"] = True
+        else:
+            item["default_group"] = groups.setdefault(defaults, len(groups))
+    if supplied is None or changed and any(
+        isinstance(v, str) and _operand_root(v) in changed for v in _arguments(item)
+    ):
+        item["argument_rebound"] = True
 
 
 def _capture(owner, callback, install, module, constants):
@@ -912,7 +998,7 @@ def _index(source, entrypoint, registration, callbacks, retained_ops):
     module = [s for s in tree.body if not isinstance(
         s, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
     )]
-    bindings = _bindings(module, registration)
+    bindings = _bindings(tree.body, registration)
     captures = _callbacks(functions, bindings, callbacks, constants) if callbacks else {}
     if entrypoint is None:
         functions["<module>"] = ast.Module(body=module, type_ignores=[])
@@ -963,8 +1049,8 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
         for functions, scope, captures, sign, trace in zip(
             (old, new), (left, right), (old_captures, new_captures), (-1, 1), traces or ({}, {})
         ):
-            visitor = _Operations(contiguous_is_noop, trace)
-            pair.append(visitor.calls)
+            visitor = _Operations(contiguous_is_noop, trace, functions.get(name) if root else None)
+            pair.append(visitor)
             if name not in functions:
                 continue
             fn = functions[name]
@@ -980,7 +1066,7 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
             for counts, total in ((visitor.ops, delta), (visitor.conditional, conditional)):
                 total.update({op: sign * n for op, n in counts.items()})
         risks.update(op for (op, _), n in conditional.items() if n > 0)
-        before, after = pair
+        before, after = pair[0].calls, pair[1].calls
         if not truncated:
             row = {"symbol": name[:192]}
             a, b = {}, {}
@@ -991,14 +1077,14 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
                                   if a[k] != b[k] or a[k][-1] is None)
             groups = {}
             if root:
-                external, partial = _expand_calls(name, before, old, left, registration,
+                external, partial = _expand_calls(pair[0], old, left, registration,
                                                   retained_ops, reached)
-                _, missing = _expand_calls(name, after, new, right, registration,
-                                           retained_ops, reached)
+                _, missing = _expand_calls(pair[1], new, right, registration, retained_ops, reached)
+                renames = _align_positions(a, b, before, registration, retained_ops)
             changes = {"parent": _distinct(before, after, registration, retained_ops),
                        "candidate": _distinct(after, before, registration, retained_ops)}
             if root:
-                _match_dispatch(changes, external, registration, retained_ops)
+                _match_dispatch(changes, external, registration, retained_ops, renames)
             for key, params, functions in (("parent", a, old), ("candidate", b, new)):
                 row[key] = []
                 for item in changes[key]:
@@ -1008,19 +1094,7 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
                             definitions.append((functions[name], item))
                         elif partial or missing:
                             item["truncated"] = True
-                    callee, supplied = _local_call(item, name, params, functions)
-                    if callee is not None:
-                        defaults = tuple(sorted(v for k, v in callee.parameters.items()
-                                                if len(v) == 3 and k not in supplied))
-                        if any(slot[-1] is None for slot in defaults):
-                            item["argument_rebound"] = True
-                        else:
-                            item["default_group"] = groups.setdefault(defaults, len(groups))
-                    if changed_params:
-                        if any(isinstance(v, str)
-                               and v.split(".")[0].split("[")[0] in changed_params
-                               for v in _arguments(item)):
-                            item["argument_rebound"] = True
+                    _bind_arguments(item, name, params, functions, changed_params, groups)
                     remaining -= len(json.dumps(item))
                     if remaining < 0 or len(row[key]) >= 64:
                         truncated = True

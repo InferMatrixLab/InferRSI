@@ -265,11 +265,13 @@ second fusion credit.
   versions can already provide reuse. S1 matches the registered operator
   and its operands across spellings such as `op` and `op.default`, keeping
   the original guard. Starting at `forward` and module calls, S1 follows
-  local helpers in each version, including unchanged callers. Each `via`
-  row binds the actual inputs and combines the guards along one call path.
+  local helpers in each version, including nested functions and unchanged
+  callers. Each `via` row binds the actual inputs and combines the guards
+  along one call path. Positional inputs follow their argument slots across
+  renames. A nested function sees captured values at the call site.
   The helper definition contributes no independent invocation. An uncalled
-  definition, a recursive edge or an imported helper that could forward the
-  same inputs supplies at most reference evidence. S1 never imports model
+  definition, a recursive edge or an unresolved helper that could forward
+  the same inputs supplies at most reference evidence. S1 never imports model
   code. S1 expands literal tuple, list
   and keyword dictionary arguments. If a retained quantizer might receive
   the same input but the match is uncertain, only `reference` applies.
@@ -302,9 +304,9 @@ second fusion credit.
   comparing a promoted parent. Supply the reviewed mapping with each new
   case. It is never copied from a reused table. S1 compares argument
   bindings, literal types and defaults of caller parameters used in the
-  call. When both callees resolve in the same file, S1 also compares the
-  defaults for omitted arguments. The `default_group` numbers in the source
-  diff compare these defaults only within one caller across both versions.
+  call. When both callees resolve in the same file, S1 checks the argument
+  bindings and compares defaults for omitted arguments. The `default_group`
+  numbers compare these defaults only within one caller across both versions.
   S1 reads constants at the function definition, including local aliases
   and simple integer sums, differences and products. Later assignments
   do not change those defaults. A call that relies on an unresolved

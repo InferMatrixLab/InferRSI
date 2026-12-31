@@ -9,7 +9,7 @@ from mindie_screening import account, prepare
 
 from inferrsi.harness.executor import artifact_sandbox
 from inferrsi.harness.executor.serving import _mindie as screening
-from inferrsi.harness.executor.serving import _mindie_ops, _mindie_sim, _plan
+from inferrsi.harness.executor.serving import _mindie_effects, _mindie_ops, _mindie_sim, _plan
 from inferrsi.harness.records import service_io
 from inferrsi.harness.records.atomic_json import durable_write_json
 from tests.harness.test_mindie_screening import _admit, read
@@ -450,6 +450,36 @@ def test_prices_require_equivalent_used_defaults(task, tmp_path, before, after, 
     _assert_operator_price(tmp_path, plan, pending, priced)
 
 
+@pytest.mark.parametrize(("signature", "args", "priced"), [
+    ("x, scale", "x", False),
+    ("x, *, scale", "x", False),
+    ("x", "x, 1", False),
+    ("x", "x, x=x", False),
+    ("x, *values", "x, 1", True),
+    ("x, **options", "x, scale=2", True),
+])
+def test_prices_require_valid_local_calls(task, tmp_path, signature, args, priced):
+    plan, pending, _, _ = _operator_case(task, tmp_path)
+    for folder, call in [("baseline", "old"), ("attempt", "new")]:
+        (tmp_path / folder / "candidate/model.py").write_text(
+            f"def old(*values, **options): return values[0]\ndef new({signature}): return x\n"
+            f"def forward(x): return {call}({args})")
+    _assert_operator_price(tmp_path, plan, pending, priced)
+
+
+@pytest.mark.parametrize("shadow", [True, False])
+def test_prices_follow_the_active_module_binding(task, tmp_path, shadow):
+    plan, pending, policy, pair = _operator_case(task, tmp_path)
+    policy["operator_pairs"] = [dict(pair, costs_us={"math.floor": "sdk", "math.ceil": 80})]
+    imports = "from math import floor, ceil\n"
+    local = "def ceil(x): return 200 * x\n"
+    (tmp_path / "baseline/candidate/model.py").write_text(
+        imports + "def forward(x): return floor(x)")
+    (tmp_path / "attempt/candidate/model.py").write_text(
+        (imports + local if shadow else local + imports) + "def forward(x): return ceil(x)")
+    _assert_operator_price(tmp_path, plan, pending, not shadow)
+
+
 @pytest.mark.parametrize(("signature", "args", "default", "priced"), [
     ("x, *, chunks={}", "x", "2", False),
     ("x, chunks={}, /", "x", "2", False),
@@ -729,6 +759,93 @@ def test_quant_helper_binds_each_call_path(task, tmp_path, invoke, evidence):
                         source.format("ascend_qsa_shared_dynamic_quant(value)"), evidence)
 
 
+@pytest.mark.parametrize("padding", [0, 5000])
+@pytest.mark.parametrize(("before", "after", "evidence"), [
+    ("Q(x)", "Q(hidden_states)", "excluded"),
+    ("keep(x)", "keep(hidden_states)", "excluded"),
+    ("outer(x)", "outer(hidden_states)", "excluded"),
+    ("outer(x)", "Q(hidden_states)", "excluded"),
+    ("Q(x)", "outer(hidden_states)", "excluded"),
+    ("keep(x[0])", "Q(hidden_states[0])", "excluded"),
+    ("keep(x.value)", "Q(hidden_states.value)", "excluded"),
+    ("run(x)", "Q(hidden_states)", "reference"),
+    ("run(x) if x.shape[0] > 8192 else x", "Q(hidden_states)", "bounds"),
+    ("keep(other)", "Q(hidden_states)", "bounds"),
+    ("run(other)", "Q(hidden_states)", "bounds"),
+])
+def test_quant_comparison_uses_argument_positions(task, tmp_path, padding, before, after, evidence):
+    def source(name, expr):
+        return ("\n" * padding + "from helpers import run\n"
+                "def keep(v): return Q(v)\ndef outer(t): return keep(v=t)\n"
+                f"def forward({name}, other, /): return {expr}").replace(
+                    "Q(", "ascend_qsa_shared_dynamic_quant(")
+
+    _check_quant_result(task, tmp_path, source("x", before),
+                        source("hidden_states", after), evidence)
+
+
+@pytest.mark.parametrize(("signature", "argument", "evidence"), [
+    ("y, x, /", "y", "excluded"),
+    ("y, x, /", "x", "bounds"),
+    ("hidden_states, y", "hidden_states", "excluded"),
+    ("*, hidden_states, y", "hidden_states", "reference"),
+])
+def test_quant_input_follows_the_caller_slot(task, tmp_path, signature, argument, evidence):
+    helper = "def keep(v): return ascend_qsa_shared_dynamic_quant(v)\n"
+    before = helper + "def forward(x, y, /): return keep(x)"
+    after = helper + f"def forward({signature}): return keep({argument})"
+    _check_quant_result(task, tmp_path, before, after, evidence)
+
+
+@pytest.mark.parametrize("padding", [0, 5000])
+@pytest.mark.parametrize(("before", "after", "evidence"), [
+    ("keep(x)", "Q(x)", "excluded"),
+    ("keep(x) if enabled else x", "Q(x)", "reference"),
+    ("keep(x) if x.shape[0] > 8192 else x", "Q(x)", "bounds"),
+    ("keep(other)", "Q(x)", "bounds"),
+    ("outer(x)", "Q(x)", "excluded"),
+    ("x", "keep(x)", "bounds"),
+    ("x", "Q(x)", "bounds"),
+])
+def test_nested_quant_helper_is_bound_at_its_call(task, tmp_path, padding, before, after, evidence):
+    def source(expr):
+        return ("\n" * padding + "def forward(x, other):\n"
+                "    def keep(v): return Q(v)\n"
+                "    def outer(t): return keep(t)\n"
+                f"    return {expr}").replace("Q(", "ascend_qsa_shared_dynamic_quant(")
+
+    _check_quant_result(task, tmp_path, source(before), source(after), evidence)
+
+
+@pytest.mark.parametrize(("invoke", "evidence"), [
+    ("self.keep(x)", "reference"),
+    ("cls.keep(x)", "reference"),
+    ("super().keep(x)", "reference"),
+    ("callback(x)", "reference"),
+    ("apply(x)", "reference"),
+    ("self.keep(other)", "bounds"),
+    ("self.keep(x) if x.shape[0] > 8192 else x", "bounds"),
+])
+def test_unresolved_quant_helper_requires_matching_inputs(task, tmp_path, invoke, evidence):
+    source = ("class Layer(Base):\n"
+              "    def forward(self, x, other, callback):\n"
+              "        cls = type(self)\n"
+              "        apply = lambda v: ascend_qsa_shared_dynamic_quant(v)\n"
+              "        return ")
+    _check_quant_result(task, tmp_path, source + invoke,
+                        source + "ascend_qsa_shared_dynamic_quant(x)", evidence)
+
+
+@pytest.mark.parametrize(("value", "evidence"), [("x", "excluded"), ("other", "bounds")])
+def test_nested_quant_capture_uses_the_value_at_invocation(task, tmp_path, value, evidence):
+    source = ("def forward(x, other):\n"
+              "    def keep(): return ascend_qsa_shared_dynamic_quant(v)\n"
+              f"    v = {value}\n"
+              "    result = {}\n    v = other\n    return result")
+    _check_quant_result(task, tmp_path, source.format("keep()"),
+                        source.format("ascend_qsa_shared_dynamic_quant(x)"), evidence)
+
+
 def test_only_caller_guard_changes_for_an_unchanged_quantizer(task, tmp_path):
     source = ("def keep(value): return ascend_qsa_shared_dynamic_quant(value)\n"
               "def forward(x): return keep(x) if x.shape[0] > {} else x")
@@ -748,6 +865,18 @@ def test_unrelated_names_do_not_identify_attention(task, tmp_path, expression):
     policy["operator_table"] = [_mindie_ops.summarize(step, row) for row in policy["table"]]
     screening.predict(tmp_path, plan, pending)
     assert not read(tmp_path, "s1")["s1"]["operator_steps"][0]["effects"]
+
+
+def test_matching_checks_deadline_within_one_step(task, tmp_path, monkeypatch):
+    _, pending, policy, _ = _operator_case(task, tmp_path)
+    calls = [{"call": "torch_npu.npu_mm_all_reduce_base"}]
+    symbol = dict(symbol="_attention_mm_ar", parent=[], candidate=calls)
+    result = dict(source_diff=[dict(file="model.py", symbols=[symbol])], gaps=[])
+    policy["identity"]["tp"] = 2
+    ticks = iter([1, 2])
+    monkeypatch.setattr(_mindie_effects, "monotonic", lambda: next(ticks, 3))
+    with pytest.raises(TimeoutError):
+        _mindie_effects.describe(policy, result, pending["parent"], 2)
 
 
 def test_quant_scope_distinguishes_main_draft_and_layer(task, tmp_path):
