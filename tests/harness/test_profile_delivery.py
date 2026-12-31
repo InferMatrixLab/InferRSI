@@ -36,6 +36,97 @@ def spec(driver="script", version="kineto-summary-v1"):
     }
 
 
+def _retained_summary_args(root, version):
+    from inferrsi.harness.profiler import decode_profile
+    from inferrsi.harness.records import retain_profile
+    from tests.harness.test_profiler import _receipt
+
+    raw = FIXTURE.read_bytes()
+    if version == "chrome-trace-gzip-v1":
+        raw = gzip.compress(raw, mtime=0)
+    receipt = _receipt(raw, version)
+    source = root / "source"
+    source.write_bytes(raw)
+    retain_profile(root, source, receipt, decode=decode_profile)
+    source.unlink()
+    return ["profile", "summarize", "--directory", str(root), "--capture-id", receipt.capture_id]
+
+
+@pytest.mark.parametrize(
+    "version", ["chrome-trace-json-v1", "chrome-trace-gzip-v1", "kineto-summary-v1"]
+)
+@pytest.mark.parametrize("scopes", [[], ["stage"]], ids=["empty", "named"])
+def test_retained_summary_with_planned_scope_projection(tmp_path, capsys, version, scopes):
+    args = _retained_summary_args(tmp_path, version)
+
+    def replay(*options):
+        assert main([*args, *options]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    original = replay()
+    draft = replay("--diagnosis-draft")
+    plan = tmp_path / "plan.json"
+    profiler = {**spec("script", version), "scopes": scopes}
+    plan.write_text(json.dumps({"profiler": profiler}), encoding="utf-8")
+    full = replay()
+    projection, = full.pop("projection")
+    assert full == original
+    assert replay("--diagnosis-draft") == draft
+    assert projection["member"] is None
+    if version == "kineto-summary-v1":
+        assert projection["breakdown"] == ({"stage": 30} if scopes else {})
+    else:
+        assert projection == {
+            "member": None, "unavailable": "Chrome overviews do not provide scope durations",
+        }
+        assert "decoder_version" not in full["summary"]
+
+
+@pytest.mark.parametrize(
+    "version", ["chrome-trace-json-v1", "chrome-trace-gzip-v1", "kineto-summary-v1"]
+)
+@pytest.mark.parametrize("compact", [True, False], ids=["absent", "other"])
+def test_retained_summary_omits_unmatched_projection(tmp_path, capsys, version, compact):
+    args = _retained_summary_args(tmp_path, version)
+    assert main(args) == 0
+    original = json.loads(capsys.readouterr().out)
+    assert "projection" not in original
+    profiler = {"workload": "load", "scopes": ["stage"]}
+    if not compact:
+        profiler["decoder_version"] = "torch-npu-trace-v1"
+    (tmp_path / "plan.json").write_text(json.dumps({"profiler": profiler}), encoding="utf-8")
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out) == original
+
+
+@pytest.mark.parametrize("content", ["{", "[]", '{"profiler":["invalid"]}', '{"profiler":"bad"}'])
+def test_retained_summary_survives_an_unusable_optional_plan(tmp_path, capsys, content):
+    args = _retained_summary_args(tmp_path, "chrome-trace-json-v1")
+    assert main(args) == 0
+    reference = capsys.readouterr().out
+    (tmp_path / "plan.json").write_text(content, encoding="utf-8")
+    assert main(args) == 0
+    assert capsys.readouterr().out == reference
+
+
+@pytest.mark.parametrize(
+    "version", ["chrome-trace-json-v1", "chrome-trace-gzip-v1", "kineto-summary-v1"]
+)
+@pytest.mark.parametrize("fields", [{}, {"scopes": None}, {"scopes": {"stage": 30}}])
+def test_retained_summary_with_unusable_planned_scopes(tmp_path, capsys, version, fields):
+    args = _retained_summary_args(tmp_path, version)
+    assert main(args) == 0
+    original = json.loads(capsys.readouterr().out)
+    plan = {"profiler": {"decoder_version": version, **fields}}
+    (tmp_path / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    assert main(args) == 0
+    report = json.loads(capsys.readouterr().out)
+    reason = ("Invalid planned profile scopes" if version == "kineto-summary-v1"
+              else "Chrome overviews do not provide scope durations")
+    assert report.pop("projection") == [{"member": None, "unavailable": reason}]
+    assert report == original
+
+
 def test_plan_rejects_ambiguous_workload_or_driver():
     config = settings()
     with pytest.raises(ValueError, match="conflicting"):

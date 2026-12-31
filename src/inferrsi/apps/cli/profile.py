@@ -178,6 +178,35 @@ def comparison(
     )
 
 
+def _planned_projection(directory: Path, version, summary: dict) -> list[dict] | None:
+    """Use optional scope metadata only after the retained capture has been verified."""
+    from ...harness.profiler.summary import project
+    from ...harness.records import service_io
+    from ...harness.records.profile_evidence import DecoderVersion
+
+    try:
+        spec = service_io.read(directory / "plan.json").get("profiler")
+    except (OSError, ValueError):
+        # A missing or unreadable plan supplies no projection metadata.
+        return None
+    if not isinstance(spec, dict) or spec.get("decoder_version") != version:
+        return None
+    if version in (DecoderVersion.CHROME_JSON, DecoderVersion.CHROME_GZIP):
+        return [{"member": None, "unavailable": "Chrome overviews do not provide scope durations"}]
+
+    scopes = spec.get("scopes")
+    projections = []
+    for trace in summary.get("traces", [{"member": None, "summary": summary}]):
+        try:
+            if not isinstance(scopes, list):
+                raise ValueError("Invalid planned profile scopes")
+            facts = project(trace["summary"], scopes)
+        except ValueError as error:
+            facts = {"unavailable": str(error)}
+        projections.append({"member": trace["member"], **facts})
+    return projections
+
+
 def report(args):
     if args.profile_action == "compare":
         return comparison(
@@ -242,20 +271,10 @@ def report(args):
     }
     if not args.diagnosis_draft:
         report["summary"] = summary
-        if args.directory and (args.directory / "plan.json").is_file():
-            from ...harness.profiler.summary import project
-            from ...harness.records import service_io
-
-            spec = service_io.read(args.directory / "plan.json").get("profiler")
-            if spec and spec["decoder_version"] == version:
-                projections = []
-                for trace in summary.get("traces", [{"member": None, "summary": summary}]):
-                    try:
-                        facts = project(trace["summary"], spec["scopes"])
-                    except ValueError as error:
-                        facts = {"unavailable": str(error)}
-                    projections.append({"member": trace["member"], **facts})
-                report["projection"] = projections
+        if args.directory:
+            projection = _planned_projection(args.directory, version, summary)
+            if projection is not None:
+                report["projection"] = projection
         if cross_rank_summary is not None:
             report["cross_rank_summary"] = cross_rank_summary
     return report
