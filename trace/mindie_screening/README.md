@@ -262,7 +262,9 @@ second fusion credit.
 * `effects` records possible or excluded paths and outstanding assumptions.
   For matching QKV and index quantizers, `bounds` requires a new reuse
   path at this shape, model role and layer. A call retained in both
-  versions can already provide reuse. The bound shows the exposed time of
+  versions can already provide reuse. S1 matches the registered operator
+  and its operands across spellings such as `op` and `op.default`, keeping
+  the original guard. The bound shows the exposed time of
   the second quantization per rank and stream. This assumes the same
   quantization parameters, compatible consumers and full removal on the
   candidate path. It applies only to the covered baseline work. When
@@ -290,8 +292,11 @@ second fusion credit.
   duration from `"sdk"`. Use numeric prices for both implementations when
   comparing a promoted parent. Supply the reviewed mapping with each new
   case. It is never copied from a reused table. S1 compares argument
-  bindings, including defaults of parameters used in the call, and
-  literal types. Each tensor guard needs evidence from
+  bindings, literal types and defaults of caller parameters used in the
+  call. When both callees resolve in the same file, S1 also compares the
+  defaults for omitted arguments. The `default_group` numbers in the source
+  diff compare these defaults only within one caller across both versions.
+  Each tensor guard needs evidence from
   the corresponding physical input port. S1 counts each physical occurrence
   once and excludes conflicting prices. Set `serial` only for confirmed
   non-overlapping work. Otherwise set it to false to see separate costs.

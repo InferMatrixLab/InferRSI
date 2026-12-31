@@ -108,6 +108,32 @@ def test_default_changes_follow_aliases_and_stay_private(padding):
         assert "private_" not in json.dumps(result)
 
 
+@pytest.mark.parametrize(("decorator", "receiver"), [
+    ("", "self, "), ("@staticmethod", ""), ("@classmethod", "cls, "),
+])
+def test_omitted_method_defaults_are_compared_without_exposing_literals(decorator, receiver):
+    src = f"""
+LABEL = 'private_a'
+class Layer:
+    {decorator}
+    def old({receiver}x, label=LABEL): return x
+    {decorator}
+    def new({receiver}x, label='private_b'): return x
+    def forward(self, x): return self.old(x)
+""" + "\n" * 5000
+    result = analysis.diff(src, src.replace("self.old", "self.new"), deadline=time.monotonic() + 5)
+    row, = result["symbols"]
+    assert row["parent"][0]["default_group"] != row["candidate"][0]["default_group"]
+    assert "private_" not in json.dumps(result)
+
+
+def test_caller_parameters_shadow_module_helpers():
+    src = ("def old(x, chunks=1): return x\ndef new(x, chunks=2): return x\n"
+           "def forward(x, old, new): return old(x)")
+    row, = analysis.diff(src, src.replace("return old", "return new"))["symbols"]
+    assert all("default_group" not in row[side][0] for side in ("parent", "candidate"))
+
+
 def test_returned_predicate_and_short_circuit():
     text = ("ROWS = 2048\ndef supported(x):\n    return 0 < x.shape[0] <= ROWS\n"
             "def run(x):\n    return ok or fallback(x)")

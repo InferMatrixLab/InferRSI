@@ -4,6 +4,7 @@ from time import monotonic
 from ...records import service_io as io
 from . import _mindie_sources
 from ._mindie_ops import ROLES, STEP_LIMIT, step_key
+from .s1_common._graph_worker import operator_name
 
 _CALLS = {
     "_overlap_replicated_mlp": "shared_expert",
@@ -41,9 +42,7 @@ def _site(path, symbol, call):
         name == "prepare_shard" or name.endswith("._prepare_local_dp_input")
     ):
         return "shared_expert", "hidden_states"
-    if name.startswith("torch.ops.vllm.") and call.get("implementation"):
-        name = call["implementation"]
-    return _CALLS.get(name.removeprefix("torch.ops.vllm.")), None
+    return _CALLS.get(operator_name(call, _mindie_sources._REGISTRATION)), None
 
 
 def _sites(files):
@@ -239,6 +238,8 @@ def _replacement(pair, symbols):
     before, after = names
     args = [*before.get("args", ()), *(value for _, value in before.get("kwargs", ()))]
     if (before["call"] == after["call"]
+            or ("default_group" in before and "default_group" in after
+                and before["default_group"] != after["default_group"])
             or not all(io.same_json(before.get(k), after.get(k)) for k in ("args", "kwargs"))
             or any(not isinstance(v, (int, str)) or isinstance(v, str) and "?" in v
                    for v in args)):

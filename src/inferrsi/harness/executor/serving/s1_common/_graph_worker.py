@@ -223,12 +223,19 @@ def _call(node, path, bindings):
     return record
 
 
-def _distinct(rows, other):
+def operator_name(call, registration):
+    name = call.get("call", "").removesuffix(".default")
+    if registration and name.startswith(registration[-1]):
+        return call.get("implementation") or name.removeprefix(registration[-1])
+    return name
+
+
+def _distinct(rows, other, registration):
     def key(row):
         return tuple((k, v if k == "_syntax" else repr(v)) for k, v in row.items() if k != "line")
 
     def operands(row):
-        return row["call"], row.get("implementation"), repr((row.get("args"), row.get("kwargs")))
+        return operator_name(row, registration), repr((row.get("args"), row.get("kwargs")))
 
     left = Counter(map(key, other))
     unchanged = defaultdict(list)
@@ -678,6 +685,26 @@ def _parameters(fn, bindings):
     return slots
 
 
+def _omitted_defaults(call, owner, parameters, functions, bindings):
+    name = call.get("call", "")
+    if name in parameters:
+        return
+    bound = "." in owner and name.startswith(("self.", "cls."))
+    if bound:
+        name = owner.rpartition(".")[0] + "." + name.partition(".")[2]
+    fn = functions.get(name)
+    if fn is None:
+        return
+    count = len(call.get("args", ()))
+    decorators = {d.id for d in fn.decorator_list if isinstance(d, ast.Name)}
+    if "classmethod" in decorators or (bound and "staticmethod" not in decorators):
+        count += 1
+    keywords = {k for k, _ in call.get("kwargs", ())}
+    return tuple(sorted(slot for param, slot in _parameters(fn, bindings).items()
+                        if len(slot) == 3 and (slot[0] == "keyword" or slot[1] >= count)
+                        and (slot[0] == "posonly" or param not in keywords)))
+
+
 def _capture(owner, callback, install, module):
     names = _parameters(owner, module).keys() | set(_targets(*owner.body))
     local = dict.fromkeys(names, ("unknown",))
@@ -776,14 +803,21 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
         before, after = pair
         if not truncated:
             row = {"symbol": name[:192]}
-            changed_params = set()
-            if not same and name in old and name in new and name != "<module>":
+            a, b = {}, {}
+            if name in old and name in new and name != "<module>":
                 a = _parameters(old[name], left | old_captures.get(name, {}))
                 b = _parameters(new[name], right | new_captures.get(name, {}))
-                changed_params = {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
-            for key, items, other in (("parent", before, after), ("candidate", after, before)):
+            changed_params = {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
+            groups = {}
+            for key, items, other, params, functions, scope in (
+                ("parent", before, after, a, old, left),
+                ("candidate", after, before, b, new, right),
+            ):
                 row[key] = []
-                for item in _distinct(items, other):
+                for item in _distinct(items, other, registration):
+                    defaults = _omitted_defaults(item, name, params, functions, scope)
+                    if defaults is not None:
+                        item["default_group"] = groups.setdefault(defaults, len(groups))
                     if changed_params:
                         args = [*item.get("args", ()), *(v for _, v in item.get("kwargs", ()))]
                         if any(isinstance(v, str)

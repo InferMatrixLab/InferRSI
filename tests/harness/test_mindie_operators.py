@@ -444,6 +444,32 @@ def test_prices_require_equivalent_used_defaults(task, tmp_path, before, after, 
         assert not row["local_changes"] and row["gaps"] == ["unconfirmed_replacement"]
 
 
+@pytest.mark.parametrize(("signature", "args", "default", "priced"), [
+    ("x, *, chunks={}", "x", "2", False),
+    ("x, chunks={}, /", "x", "2", False),
+    ("x, chunks={}", "x", "True", False),
+    ("x, chunks={}", "x", "1", True),
+    ("x, *, chunks={}", "x, chunks=1", "2", True),
+    ("x, chunks={}", "x, 1", "2", True),
+])
+def test_prices_compare_omitted_local_defaults(task, tmp_path, signature, args, default, priced):
+    plan, pending, _, _ = _operator_case(task, tmp_path)
+    _plan.validate_mindie(plan["evaluation_settings"])
+    helpers = (f"def old({signature.format(1)}): return x * chunks\n"
+               f"def new({signature.format(default)}): return x * chunks\n")
+    for folder, call in [("baseline", "old"), ("attempt", "new")]:
+        (tmp_path / folder / "candidate/model.py").write_text(
+            helpers + f"def forward(x): return {call}({args})")
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    row, = result["operator_steps"]
+    assert result["metric_coverage"]["ttft"]["priced_steps"] == int(priced)
+    if priced:
+        assert row["local_changes"][0]["saved_us"] == 80
+    else:
+        assert not row["local_changes"] and row["gaps"] == ["unconfirmed_replacement"]
+
+
 @pytest.mark.parametrize(("port", "operand", "priced"), [
     (None, "x", False), (4096, "x", False), (4096, "x, residual", True),
     (256, "x, residual", False), (None, "x, residual", False),
@@ -491,20 +517,33 @@ def test_quant_bounds_require_new_dispatch_at_this_shape(task, tmp_path, before,
 @pytest.mark.parametrize(("limit", "evidence"), [
     ("1024", "excluded"), ("8192", "bounds"), ("limit", "reference"),
 ])
-def test_unchanged_quant_call_still_counts_in_parent_dispatch(task, tmp_path, limit, evidence):
+@pytest.mark.parametrize(("retained", "added"), [
+    ("{}", "{}"), ("torch.ops.vllm.{}.default", "torch.ops.vllm.{}"),
+    ("torch.ops.vllm.{}", "torch.ops.vllm.{}.default"), ("{}", "torch.ops.vllm.{}"),
+    ("torch.ops.vllm.reuse.default", "{}"),
+])
+def test_unchanged_quant_call_still_counts_in_parent_dispatch(
+    task, tmp_path, limit, evidence, retained, added,
+):
     plan, pending, policy, _ = _operator_case(task, tmp_path)
     step = _operator_step("qkv_quant", "index_wq_quant", "qkv", "index_wq")
     policy["operator_table"] = [_mindie_ops.summarize(step, policy["table"][0])]
-    source = (f"def forward(x):\n    if x.shape[0] >= {limit}:\n"
-              "        a = ascend_qsa_shared_dynamic_quant(x)\n    return ")
+    op = "ascend_qsa_shared_dynamic_quant"
+    source = (f'direct_register_custom_op("reuse", {op})\n'
+              f"def forward(x):\n    if x.shape[0] >= {limit}:\n"
+              f"        a = {retained.format(op)}(x)\n    return ")
+    if retained.endswith(".default"):
+        source = "\n" * 5000 + source
     (tmp_path / "baseline/candidate/model.py").write_text(source + "x")
     (tmp_path / "attempt/candidate/model.py").write_text(
-        source + "ascend_qsa_shared_dynamic_quant(x)")
+        source + added.format(op) + "(x)")
     screening.predict(tmp_path, plan, pending)
-    effect, = read(tmp_path, "s1")["s1"]["operator_steps"][0]["effects"]
+    result = read(tmp_path, "s1")["s1"]
+    effect, = result["operator_steps"][0]["effects"]
+    assert result["metric_coverage"]["ttft"]["upper_bound_steps"] == int(evidence == "bounds")
     assert ("bounds" in effect) is (evidence == "bounds")
     if evidence == "excluded":
-        assert effect["status"] == "excluded"
+        assert effect["status"] == "excluded" and effect["reason"] == "no_dispatch_change"
     else:
         assert effect[evidence]
 
