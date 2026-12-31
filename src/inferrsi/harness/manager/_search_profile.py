@@ -18,10 +18,24 @@ def _receipt(directory):
     return json.loads(path.read_bytes())
 
 
+def _misplaced_baseline(state, item):
+    """The legacy writer counted an open proposal twice across a reference refresh."""
+    key = item["binding"]
+    epoch = key["reference_epoch"]
+    if not epoch or item.get("trigger") != "baseline":
+        return False
+    prior_slot = key["before_round"] - 1
+    rounds = [a for a in state["attempts"]
+              if a["kind"] == "round" and a["round_number"] == prior_slot]
+    return (any(a["reference_epoch"] < epoch and a["assessment"]["verdict"] == "INCONCLUSIVE"
+                for a in rounds)
+            and any(a["reference_epoch"] == epoch for a in rounds))
+
+
 def _refresh_duplicate(plan, state, previous, item):
     """Identify the old baseline and adoption pair for a reused sequential slot."""
     attempts = state.get("attempts")
-    if plan.get("schema_version") != 4 or not attempts or previous.get("trigger") != "baseline":
+    if plan.get("schema_version") != 4 or not attempts or not _misplaced_baseline(state, previous):
         return False
     key = item["binding"]
     epoch = key["reference_epoch"]
@@ -38,9 +52,6 @@ def _refresh_duplicate(plan, state, previous, item):
         and adopted["candidate_sha256"] == key["source_sha256"]
         and adopted["parent"]["attempt_id"] == state["initial_reference"]["attempt_id"]
         and adopted["parent"]["sha256"] == previous["binding"]["source_sha256"]
-        and any(a["kind"] == "round" and a["round_number"] == slot
-                and a["reference_epoch"] < epoch and a["assessment"]["verdict"] == "INCONCLUSIVE"
-                for a in attempts)
     )
 
 
@@ -50,7 +61,7 @@ def check(root, plan, state, *, read_only=False):
     marker = parent / "inflight.json"
     if parent.is_symlink() or (not read_only and (marker.exists() or marker.is_symlink())):
         raise ValueError("Diagnostic cleanup unconfirmed. Verify the allocation before resuming.")
-    previous = {}
+    prior = None
     for item in state.get("search_profiles", ()):
         key = item["binding"]
         index = key["before_round"]
@@ -61,15 +72,20 @@ def check(root, plan, state, *, read_only=False):
                 or index > plan["round_limit"]
                 or digest(_receipt(search.directory(root, key))) != digest(item)):
             raise ValueError("Diagnostic receipt changed")
-        prior = previous.get(epoch)
-        if prior and index <= (last := prior["binding"]["before_round"]):
-            if index == last and _refresh_duplicate(plan, state, prior, item):
+        if plan.get("schema_version") == 4:
+            if (type(epoch) is not int or not 0 <= epoch <= state["reference_epoch"]
+                    or (prior and epoch < prior["binding"]["reference_epoch"])):
+                raise ValueError("Diagnostic receipt changed")
+        if (prior and epoch == prior["binding"]["reference_epoch"]
+                and index <= prior["binding"]["before_round"]):
+            if (index == prior["binding"]["before_round"]
+                    and _refresh_duplicate(plan, state, prior, item)):
                 raise ValueError(
                     "Duplicate diagnostic slot after reference refresh. "
                     "Preserve this session and start a new one."
                 )
             raise ValueError("Diagnostic receipt changed")
-        previous[epoch] = item
+        prior = item
         if "attempts" not in state:
             expected = (plan["baseline_sha256"] if index == 1
                         else state["rounds"][index - 2]["best_after"]["sha256"])
@@ -138,9 +154,17 @@ def capture(root, plan, state, *, requested=False, before_round=None):
     durable_write_json(root / "state.json", state)
 
 
+def feedback(state, *, before_round):
+    result = search.feedback(state, before_round=before_round)
+    # A rejected resubmission can leave the old baseline with the same source and slot.
+    if result and _misplaced_baseline(state, result["profiling"]):
+        return {}
+    return result
+
+
 def request(root, plan, state, *, completed):
     settled, before_round = _boundary(plan, state)
     if type(completed) is not int or completed != settled:
         raise ValueError("Request the current retained source after exactly N settled rounds")
     capture(root, plan, state, requested=True, before_round=before_round)
-    return search.feedback(state, before_round=before_round)
+    return feedback(state, before_round=before_round)

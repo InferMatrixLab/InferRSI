@@ -659,9 +659,47 @@ def test_profile_after_unavailable_short_check(one_shot, fake_msprof, refresh):
     ]
 
 
-def test_duplicate_diagnostic_after_refresh_preserves_original_evidence(one_shot, monkeypatch):
+def _write_profile(root, item):
     from inferrsi.harness.records.artifact_primitives import digest
 
+    item["capture_id"] = digest(item["binding"])
+    path = root / "search-profiles" / item["capture_id"] / "receipt.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(item))
+    return path
+
+
+def test_mislabelled_baseline_does_not_become_current_feedback(one_shot, monkeypatch):
+    c = one_shot
+    monkeypatch.setenv("PATH", str(c.root.parent))
+    c.start({"max_rounds_without_refresh": 1}, rounds=3, profiling="auto")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    assert c.submit("C", 11)["state"] == "blocked"
+    c.run(manager.RefreshSessionReferences, drift=True, reason="Exhausted reference")
+    c.diagnose()
+    c.submit("C", 11)
+    _, state, _ = manager.read_session_records(c.root)
+    baseline = state["search_profiles"][-1]
+    assert baseline["trigger"] == "baseline" and baseline["binding"]["before_round"] == 2
+    baseline["binding"]["before_round"] = 3
+    receipt = _write_profile(c.root, baseline)
+    path = c.root / "state.json"
+    path.write_text(json.dumps(state))
+    original = path.read_bytes(), receipt.read_bytes()
+    status = c.run(manager.SessionStatus)
+    assert status["completed_rounds"] == 2 and "profiling" not in status
+    assert (path.read_bytes(), receipt.read_bytes()) == original
+    for epoch in (True, -1, 2, None):
+        baseline["binding"]["reference_epoch"] = epoch
+        _write_profile(c.root, baseline)
+        path.write_text(json.dumps(state))
+        with pytest.raises(ValueError, match="Diagnostic receipt changed"):
+            c.run(manager.SessionStatus)
+
+
+def test_duplicate_diagnostic_after_refresh_preserves_original_evidence(one_shot, monkeypatch):
     c = one_shot
     monkeypatch.setenv("PATH", str(c.root.parent))
     c.start({"max_rounds_without_refresh": 1}, rounds=3, profiling="auto")
@@ -683,10 +721,11 @@ def test_duplicate_diagnostic_after_refresh_preserves_original_evidence(one_shot
     # Reproduce the old writer in this disposable session. Both files match their bindings.
     baseline = profiles[-2]
     baseline["binding"]["before_round"] = 3
-    baseline["capture_id"] = digest(baseline["binding"])
-    receipt = c.root / "search-profiles" / baseline["capture_id"] / "receipt.json"
-    receipt.parent.mkdir()
-    receipt.write_text(json.dumps(baseline))
+    receipt = _write_profile(c.root, baseline)
+    interleaved = [profiles[i] for i in (0, 2, 1, 3)]
+    path.write_text(json.dumps({**state, "search_profiles": interleaved}))
+    with pytest.raises(ValueError, match="Diagnostic receipt changed"):
+        c.run(manager.SessionStatus)
     path.write_text(json.dumps(state))
     original = path.read_bytes(), receipt.read_bytes()
     for request in (manager.SessionStatus, manager.RecoverSession, manager.FinalizeSession):

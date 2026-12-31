@@ -21,7 +21,6 @@ from ..executor._ordinary import (
     inspect_short_reference_check,
     receipt_mismatches,
 )
-from ..profiler import search as profiling
 from ..records import agent_trace, knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
@@ -316,7 +315,7 @@ def _status(root, plan, state):
         "working_candidate": plan["working_candidate"], "diagnosis": diagnosis,
         **({"retrieval_guidance": guidance} if guidance is not None else {}),
         "no_candidate_selected": bool(state["best"] and state["best"]["kind"] == "baseline"),
-        **profiling.feedback(state, before_round=before_round),
+        **_search_profile.feedback(state, before_round=before_round),
         "latest_observation": static_round.latest(state, "attempts"),
         "summary": str(root / "summary.json") if state["attempts"]
         or state.get("unrun_attempts") or state.get("terminal_inconclusive") else None,

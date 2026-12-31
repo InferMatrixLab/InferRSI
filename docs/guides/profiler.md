@@ -53,9 +53,11 @@ within the same epoch keeps the original round number.
 Older sequential sessions may report `Duplicate diagnostic slot after reference refresh`.
 The previous writer could assign the same round number to the refreshed
 baseline and the diagnostic after adopting the resubmitted candidate.
-The session cannot resume with that sequence. Preserve the original evidence
-and start a new session. Editing the receipts or their bindings invalidates
-the evidence.
+The session cannot resume with that sequence. A rejected resubmission can
+instead leave a single baseline marked for round 3. Status omits that stale
+feedback and retains the original receipt. Earlier sessions still require
+their frozen runtime for recovery and Final. Preserve the evidence and start
+a new session if the slot is inconsistent.
 
 Install `msprof` in the Ascend evaluation environment. For CUDA-only visible
 devices, install `nsys`. The shared vendor decoders read Ascend timelines
