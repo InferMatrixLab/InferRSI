@@ -54,9 +54,23 @@ def _retain(root, raw):
     return {"path": name, "sha256": sha256(root / name)}
 
 
+def _check_host_sequence(records, native):
+    # Check the entire ledger before forwarding any declaration to the caller.
+    if (native is not None and not records) or (native is None and len(records) > 1):
+        raise ValueError("Malformed retained host receipt sequence")
+    for index, record in enumerate(records):
+        creation = native is not None and index == 0
+        kind = ("caller_exported_native_creation" if creation
+                else "caller_exported_native_observation")
+        if not isinstance(record, dict) or record.get("kind") != kind:
+            raise ValueError("Malformed retained host receipt kind")
+
+
 def _verify_retained(root, records, label, *, observe=None, native=None):
     if not isinstance(records, list):
         raise ValueError(f"Malformed retained {label} list")
+    if observe is not None:
+        _check_host_sequence(records, native)
     for record in records:
         if not (isinstance(record, dict) and all(
             isinstance(record.get(key), str) and record[key] for key in ("path", "sha256")
@@ -202,8 +216,9 @@ def read_agent_session_evidence(root: Path, *, decode, on_completed, read_only=F
             raise ValueError("A terminal native session cannot change state in this job")
         if native is None:
             if (value["state"] != "failed" or value.get("creation_outcome") != "not_created"
-                    or value.get("session_id") is not None):
+                    or value.get("session_id") is not None or value.get("usage") is not None):
                 raise ValueError("Unbound job requires a definite not_created failure receipt")
+            _text(value.get("host"), "host")
         else:
             _check_observation_binding(value, native)
         if value["state"] == "completed":

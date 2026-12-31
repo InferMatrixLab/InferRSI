@@ -87,6 +87,35 @@ def test_definite_creation_failure_is_retained_without_inventing_a_session(job):
     result = manager.record_agent_session(job, observation=receipt)
     assert result["state"] == "failed" and result["native_session"] is None
     assert manager.dispatch_agent_session(job)["may_create"] is False
+    host, latest = manager.read_agent_session_evidence(
+        job, decode=json.loads, on_completed=lambda _: None, read_only=True)
+    assert host["state"] == "failed" and latest["creation_outcome"] == "not_created"
+
+
+@pytest.mark.parametrize("damage", ["missing-host", "usage", "repeated"])
+def test_unbound_evidence_requires_one_definite_creation_failure(job, damage):
+    manager.dispatch_agent_session(job)
+    value = {"host": "test-host", "state": "failed", "creation_outcome": "not_created",
+             "native_receipt": {"error": "invalid_project"}}
+    manager.record_agent_session(job, observation=export(job, "failure.json", value))
+    state_file = job / "state.json"
+    ledger = json.loads(state_file.read_bytes())
+    retained, = ledger["receipts"]
+    if damage == "repeated":
+        ledger["receipts"].append(retained)
+    else:
+        if damage == "missing-host":
+            del value["host"]
+        else:
+            value["usage"] = {"input_tokens": 1, "output_tokens": 1}
+        path = job / retained["path"]
+        path.write_text(json.dumps(value), encoding="utf-8")
+        retained["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        ledger["last_observation"]["sha256"] = retained["sha256"]
+    state_file.write_text(json.dumps(ledger), encoding="utf-8")
+    with pytest.raises(ValueError):
+        manager.read_agent_session_evidence(
+            job, decode=json.loads, on_completed=lambda _: None, read_only=True)
 
 
 def test_ambiguous_creation_error_cannot_be_treated_as_definite_failure(job):
@@ -174,6 +203,34 @@ def test_observation_history_rejects_inconsistent_exports(job, index, damage):
     with pytest.raises(ValueError):
         manager.read_agent_session_evidence(
             job, decode=json.loads, on_completed=lambda _: None, read_only=True)
+
+
+@pytest.mark.parametrize("damage", [
+    "empty", "missing-creation", "bad-creation", "unknown", "extra-creation", "non-string",
+])
+def test_host_receipt_sequence_is_checked_before_observations(job, damage):
+    bind(job)
+    for _ in range(2):
+        manager.record_agent_session(job, observation=observation(job, "completed"))
+    state_file = job / "state.json"
+    ledger = json.loads(state_file.read_bytes())
+    receipts = ledger["receipts"]
+    if damage == "empty":
+        receipts.clear()
+    elif damage == "missing-creation":
+        receipts.pop(0)
+    elif damage == "bad-creation":
+        receipts[0]["kind"] = "unknown"
+    elif damage == "extra-creation":
+        receipts[-1]["kind"] = "caller_exported_native_creation"
+    else:
+        receipts[-1]["kind"] = [] if damage == "non-string" else "unknown"
+    state_file.write_text(json.dumps(ledger), encoding="utf-8")
+    completed = []
+    with pytest.raises(ValueError, match="Malformed retained host receipt"):
+        manager.read_agent_session_evidence(
+            job, decode=json.loads, on_completed=completed.append, read_only=True)
+    assert not completed
 
 
 def test_usage_snapshots_are_not_summed_and_cannot_decrease(job):
