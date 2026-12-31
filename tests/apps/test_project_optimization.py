@@ -1334,6 +1334,11 @@ def test_sequential_export_reconciles_committed_search_history(project, capsys):
     # The provenance index spans references, search and Final.
     reject(2, attempts=[baseline, first, {**second, "attempt_id": baseline["attempt_id"]}, final],
            rounds=[one, {**two, "attempt_ids": [baseline["attempt_id"]]}])
+    # A later Final reusing a verified search ID conflicts with that round.
+    reject(2, attempts=[baseline, first, second, {**final, "attempt_id": second["attempt_id"]}])
+    reject(1, attempts=[baseline, first, second, {**final, "attempt_id": first["attempt_id"]}])
+    reject(2, attempts=[baseline, first, {**second, "attempt_id": final["attempt_id"]}, final],
+           rounds=[one, {**two, "attempt_ids": [final["attempt_id"]]}])
     reject(2, rounds=[one])
     reject(2, rounds=[one, {**two, "terminal": False}])
     reject(2, rounds=[one, {**two, "round_number": 1}])

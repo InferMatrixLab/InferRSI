@@ -543,16 +543,16 @@ def _sequential_search_history(state):
         ):
             raise SequentialHistoryMismatch()
         ident = record.get("attempt_id")
+        previous = indexes.get(ident) if isinstance(ident, str) else None
+        # A later reference or Final can conflict with a previously verified search slot.
+        prior_round = None
+        if previous is not None and attempts[previous]["kind"] == "round":
+            prior_round = attempts[previous]["round_number"]
         position = None
         if record["kind"] == "round":
             slot = next(slots, None)
             if slot is None:
-                # An extra copy names a slot only if we already verified its first occurrence.
-                if isinstance(ident, str) and ident in indexes:
-                    previous = attempts[indexes[ident]]
-                    if previous["kind"] == "round":
-                        raise SequentialHistoryMismatch(previous["round_number"])
-                raise SequentialHistoryMismatch(len(rounds) + 1)
+                raise SequentialHistoryMismatch(prior_round or len(rounds) + 1)
             position, expected, terminal = slot
             value = record.get("assessment")
             verdict = value.get("verdict") if isinstance(value, dict) else None
@@ -562,8 +562,8 @@ def _sequential_search_history(state):
                     or terminal is not (verdict != "INCONCLUSIVE")):
                 raise SequentialHistoryMismatch(position)
             search.append(record)
-        if not isinstance(ident, str) or not ident.strip() or ident in indexes:
-            raise SequentialHistoryMismatch(position)
+        if not isinstance(ident, str) or not ident.strip() or previous is not None:
+            raise SequentialHistoryMismatch(position or prior_round)
         indexes[ident] = index
     if missing := next(slots, None):
         raise SequentialHistoryMismatch(missing[0])
