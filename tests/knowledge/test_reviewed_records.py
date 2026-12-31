@@ -27,6 +27,7 @@ def _read(identity, purpose, *, expect_absent=False, **target):
     assert pin.verified and not pin.measured
     last = max(row["review"]["checked_through"] for group in ("claims", "recommendations")
                for row in doc.get(group, []))
+    last = max(last, doc.get("scope_review", {}).get("rechecked_at", last))
     now = datetime.fromisoformat(last.replace("Z", "+00:00"))
     source = {("candidate", ref): raw}
     reader = DecisionReader("candidate", (pin,), lambda gen, item: source.get((gen, item.ref)))
@@ -295,22 +296,23 @@ def test_edge_dit_actions_follow_the_reviewed_device_and_task():
 def test_ready_actions_follow_the_reviewed_device_and_task():
     identity = "ready.cuda.llm.recurrent_state_drafting"
     target = dict(backend="cuda", hardware="NVIDIA-B200", model="Qwen3.8-27B",
-                  workload="temperature-0-thinking-block-7")
-    unscoped = {"separate-adaptation-from-state-access", "trust-only-committed-state",
+                  workload="temperature-0-thinking-block-7", engine="SGLang", dtype="BF16")
+    control = {"separate-adaptation-from-state-access"}
+    implementation = control | {"trust-only-committed-state",
                 "run-only-on-the-verified-engine", "respect-reader-batch-and-block-limits"}
     paper = (b"7.97%", b"8.50%", b"3.16x", b"pretrained")
     body, actions = _read(identity, "action", **target)
-    assert set(actions) == unscoped | {"attribute-speedup-to-the-paper"}
+    assert set(actions) == implementation | {"attribute-speedup-to-the-paper"}
     assert b"7.97%" in body
     device_body, device_only = _read(identity, "action", backend="cuda", hardware="NVIDIA-B200")
-    assert set(device_only) == unscoped
+    assert set(device_only) == control
     assert all(token not in device_body for token in paper)
     for label, other in (("hardware", {**target, "hardware": "H100"}),
                          ("model", {**target, "model": "Qwen3.8-27B-FP8"}),
                          ("workload", {**target, "workload": "sampling-temperature-0.7"}),
                          ("backend", {"backend": "cuda"})):
         narrowed_body, narrowed = _read(identity, "action", **other)
-        assert set(narrowed) == unscoped, label
+        assert set(narrowed) == (control if label in ("backend", "model") else implementation)
         assert all(token not in narrowed_body for token in paper), label
     _, other_backend = _read(identity, "action", **{**target, "backend": "rocm"})
     assert not other_backend
@@ -319,3 +321,39 @@ def test_ready_actions_follow_the_reviewed_device_and_task():
     assert all(token not in mechanism for token in paper)
     summary = json.loads((RECORDS / (identity + ".json")).read_text(encoding="utf-8"))["summary"]
     assert all(token.decode() not in summary for token in paper)
+
+
+@pytest.mark.parametrize(("changes", "verdict", "reason"), [
+    ({"engine": "vLLM"}, "conflict", "conflict.engine"),
+    ({"engine": "any"}, "unknown", "unknown.engine"),
+    ({"engine": None}, "unknown", "unknown.engine"),
+    ({"model": "another-model"}, "conflict", "conflict.model"),
+    ({"model": None}, "unknown", "unknown.model"),
+    ({"backend": "rocm"}, "conflict", "conflict.backend"),
+    ({"backend": None}, "unknown", "unknown.backend"),
+    ({"dtype": "W8A8"}, "conflict", "conflict.dtype"),
+])
+def test_engine_gate_explains_withheld_actions(changes, verdict, reason):
+    identity = "ready.cuda.llm.recurrent_state_drafting"
+    target = dict(backend="cuda", model="Qwen3.8-27B", engine="SGLang", dtype="BF16")
+    target.update(changes)
+    body, items = _read(identity, "action", **{k: v for k, v in target.items() if v})
+    warnings = {w["id"]: w for w in json.loads(body)["warnings"]}
+    gate = "run-only-on-the-verified-engine"
+    assert gate not in items and warnings[gate]["verdict"] == verdict
+    assert warnings[gate]["reasons"] == [reason] and "text" not in warnings[gate]
+    if changes == {"model": "another-model"}:
+        method = "trust-only-committed-state"
+        assert method not in items and warnings[method]["verdict"] == "analogue"
+        assert warnings[method]["reasons"] == ["analogue.model"]
+        assert items["separate-adaptation-from-state-access"]["unrestricted"]["model"]
+
+
+def test_engine_match_is_a_local_preflight():
+    _, items = _read("ready.cuda.llm.recurrent_state_drafting", "action",
+                     backend="cuda", engine="SGLang", model="Qwen3.8-27B", dtype="BF16")
+    gate = items["run-only-on-the-verified-engine"]
+    assert gate["verdict"] == "match" and "prepare_engine.py" in gate["anchor"]
+    assert all(word in gate["acceptance"] for word in ("revision", "digest", "checkpoint"))
+    assert gate["requires"][0]["when"][-1]["engine"] == "SGLang"
+    assert all(source["rechecked_at"] for source in gate["evidence"])

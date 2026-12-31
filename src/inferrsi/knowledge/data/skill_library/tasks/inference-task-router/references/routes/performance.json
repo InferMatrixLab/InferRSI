@@ -19,5 +19,11 @@
     "performance-ceiling-analysis",
     "optimization-search-policy",
     "inference-optimization-casebook"
+  ],
+  "record_cells": [
+    [
+      "Accelerator",
+      "Verify"
+    ]
   ]
 }

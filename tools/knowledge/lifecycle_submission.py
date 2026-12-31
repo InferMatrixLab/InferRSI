@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from tools.evidence import optimization_records
 from tools.knowledge.lifecycle_inputs import (
     INVENTORIES,
+    RECORDS,
     Tree,
     compare,
     evidence_prefix,
@@ -142,6 +143,17 @@ def _matches(
 def proposal(fork: Tree, head: Tree, decisions: dict | None = None) -> dict:
     old, new = evidence_prefix(fork), evidence_prefix(head)
     delta = compare(fork, head)
+    # Gate actual submissions, leaving unchanged legacy Records and seal-only work readable.
+    authored = [p for p in delta if p.startswith(RECORDS) and p.endswith(".json")
+                and p in head.files]
+    if authored:
+        from tools.knowledge.lifecycle_records import Records
+
+        records = Records.load(head)
+        for path in authored:
+            row = records.rows["package:" + path.removeprefix(RECORDS).removesuffix(".json")]
+            if row["schema_version"] != 2 or "scope_review" not in row:
+                raise ValueError(f"{path}: new or modified Record requires scope_review")
     scopes = _matches(fork, head, set(delta), decisions, new)
     matched = {p for entry in scopes for p in entry["files"]}
     # Retain both sides of a relocation, even when every Git blob is identical.

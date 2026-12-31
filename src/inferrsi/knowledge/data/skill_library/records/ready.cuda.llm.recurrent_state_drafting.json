@@ -59,7 +59,8 @@
       "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
       "accessed_at": "2026-12-30",
       "content_sha256": "c76ee3f0308f2f9d0099d701cefeb9bfb2367bf200e748e08c7da41e704cf9c3",
-      "locator": "Lines 13-15: what the reader adds. Line 23: reported results, their conditions and the attribution to the paper. Lines 31-37: the three steps and the released layers, rank and injection point. Lines 68-70: pinned SGLang revision and the separate-checkout rule. Lines 147-149: fusion scope, per-proposal committed-state read, natural-EOS precedence and fail-fast install. Lines 151-163: validated inference scope. Line 167: third-party licensing statement."
+      "locator": "Lines 13-15: what the reader adds. Line 23: reported results, their conditions and the attribution to the paper. Lines 31-37: the three steps and the released layers, rank and injection point. Lines 68-70: pinned SGLang revision and the separate-checkout rule. Lines 147-149: fusion scope, per-proposal committed-state read, natural-EOS precedence and fail-fast install. Lines 151-163: validated inference scope. Line 167: third-party licensing statement.",
+      "rechecked_at": "2026-12-31"
     },
     {
       "id": "model-spec",
@@ -68,7 +69,8 @@
       "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
       "accessed_at": "2026-12-30",
       "content_sha256": "2f737a0591c4805859810fcd67d2cb446eb81bbf9155da89e946a4daaecedd17",
-      "locator": "Lines 7-11: target layers, state shape, injection point, sizes and rank. Lines 13-19: reader steps. Lines 21-25: reference and Triton backends. Lines 27-28: safetensors, five tensors, strict load and checkpoint hash check."
+      "locator": "Lines 7-11: target layers, state shape, injection point, sizes and rank. Lines 13-19: reader steps. Lines 21-25: reference and Triton backends. Lines 27-28: safetensors, five tensors, strict load and checkpoint hash check.",
+      "rechecked_at": "2026-12-31"
     },
     {
       "id": "validation",
@@ -77,7 +79,8 @@
       "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
       "accessed_at": "2026-12-30",
       "content_sha256": "0802fad0e1fc680d808d5103739a2b15182bad827afbdfd7d896d3fa10b32f50",
-      "locator": "Lines 2-18: passed flag, draft weight digest, reader export and the six CPU reader-forward cases. Lines 20-36: the end-to-end run. Line 37: scope. Lines 38-60: Triton backend cases."
+      "locator": "Lines 2-18: passed flag, draft weight digest, reader export and the six CPU reader-forward cases. Lines 20-36: the end-to-end run. Line 37: scope. Lines 38-60: Triton backend cases.",
+      "rechecked_at": "2026-12-31"
     },
     {
       "id": "environment",
@@ -86,7 +89,8 @@
       "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
       "accessed_at": "2026-12-30",
       "content_sha256": "67fb1691d129c647beeea3afeb5999cd27c7887e7a28ee4f2a81e635cf0d98b8",
-      "locator": "Lines 2-12: Python and tested package versions. Lines 14-19: SGLang commit, CUDA, validated hardware, scope, engine source digest and file count. Lines 20-23: reader backends."
+      "locator": "Lines 2-12: Python and tested package versions. Lines 14-19: SGLang commit, CUDA, validated hardware, scope, engine source digest and file count. Lines 20-23: reader backends.",
+      "rechecked_at": "2026-12-31"
     },
     {
       "id": "adapter",
@@ -95,7 +99,8 @@
       "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
       "accessed_at": "2026-12-30",
       "content_sha256": "08f5308fe7faeed1b9d1e46033f21608e742783c26513d410da9ff79e7e96f9a",
-      "locator": "Lines 11-32: install, reader load, backend selection and the state buffer. Lines 34-46: the injection hook on draft layer 4. Lines 48-61: the per-proposal state read and the call into the original proposer."
+      "locator": "Lines 11-32: install, reader load, backend selection and the state buffer. Lines 34-46: the injection hook on draft layer 4. Lines 48-61: the per-proposal state read and the call into the original proposer.",
+      "rechecked_at": "2026-12-31"
     },
     {
       "id": "reader",
@@ -104,7 +109,8 @@
       "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
       "accessed_at": "2026-12-30",
       "content_sha256": "9ffd700de324504d974315f219f5056c4811b06c665d8133ea3944d867de6906",
-      "locator": "Lines 8-16: the five parameter tensors. Lines 18-32: forward, with state normalization, the rank-8 value and query projections, the state read, the log-RMS feature and the residual."
+      "locator": "Lines 8-16: the five parameter tensors. Lines 18-32: forward, with state normalization, the rank-8 value and query projections, the state read, the log-RMS feature and the residual.",
+      "rechecked_at": "2026-12-31"
     },
     {
       "id": "kernels",
@@ -113,7 +119,8 @@
       "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
       "accessed_at": "2026-12-30",
       "content_sha256": "d998fa582ea869768c5df188753950f4533972732292cb823c3c69ff0e6d4346",
-      "locator": "Lines 9-19 and 51-61: the two-layer gather kernel and its shape, stride and dtype asserts. Lines 22-32: pointwise state normalization and log-RMS. Lines 35-48: feature scaling and packing. Lines 64-86: the Triton reader forward and the unchanged matrix products."
+      "locator": "Lines 9-19 and 51-61: the two-layer gather kernel and its shape, stride and dtype asserts. Lines 22-32: pointwise state normalization and log-RMS. Lines 35-48: feature scaling and packing. Lines 64-86: the Triton reader forward and the unchanged matrix products.",
+      "rechecked_at": "2026-12-31"
     },
     {
       "id": "patches",
@@ -122,7 +129,8 @@
       "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
       "accessed_at": "2026-12-30",
       "content_sha256": "0993d4933ef1be274b382e4b068476796e116c648c73b00c093ad55f51a708f3",
-      "locator": "Lines 4-21: deterministic mode for the target-verify forward. Lines 23-44: the finish-state rescan for stop tokens inside the last accepted block."
+      "locator": "Lines 4-21: deterministic mode for the target-verify forward. Lines 23-44: the finish-state rescan for stop tokens inside the last accepted block.",
+      "rechecked_at": "2026-12-31"
     },
     {
       "id": "launcher",
@@ -131,7 +139,8 @@
       "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
       "accessed_at": "2026-12-30",
       "content_sha256": "1b73801be299cfccef8051f8227a32a29ceb55c65db2c6157b1184a8371fb3fc",
-      "locator": "Lines 20-36: checkpoint and engine source digest checks. Lines 37-44: the worker environment. Lines 45-56: the SGLang launch arguments."
+      "locator": "Lines 20-36: checkpoint and engine source digest checks. Lines 37-44: the worker environment. Lines 45-56: the SGLang launch arguments.",
+      "rechecked_at": "2026-12-31"
     },
     {
       "id": "engine-prep",
@@ -140,7 +149,8 @@
       "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
       "accessed_at": "2026-12-30",
       "content_sha256": "52fdfd3221c606259189dd860c47c789b80d2eec9465e239eb7b54aebe2ffbfe",
-      "locator": "Lines 16-19: the pinned upstream, commit, digest and file count. Lines 31-54: checkout verification. Lines 70-96: fetch, verify, and refuse to replace an existing checkout."
+      "locator": "Lines 16-19: the pinned upstream, commit, digest and file count. Lines 31-54: checkout verification. Lines 70-96: fetch, verify, and refuse to replace an existing checkout.",
+      "rechecked_at": "2026-12-31"
     },
     {
       "id": "worker-hook",
@@ -149,7 +159,8 @@
       "commit": "8ac61b51d529fad980566cfde7a3c41415ba93a5",
       "accessed_at": "2026-12-30",
       "content_sha256": "61ff1db0dc71159dd73c26d07c64e43af435b67a109fc1685d449c5fb3a1d649",
-      "locator": "Lines 1-13: install the reader and the verifier patches when READY_CHECKPOINT is set; print the traceback and exit the worker on any exception."
+      "locator": "Lines 1-13: install the reader and the verifier patches when READY_CHECKPOINT is set; print the traceback and exit the worker on any exception.",
+      "rechecked_at": "2026-12-31"
     }
   ],
   "claims": [
@@ -158,7 +169,11 @@
       "kind": "source_inspected",
       "use": "mechanism",
       "description": "Before every proposal, the patched `DraftBlockProposer.propose` translates the batch's Mamba indices through the request-to-token pool and gathers the target's temporal recurrent state for layers 30 and 62 into the draft model's preallocated FP32 buffer (shape `[4, 2, 48, 128, 128]`, sliced to the batch size), then calls the original proposer. The drafter keeps no recurrent state of its own between rounds: what a round reads is whatever the pool holds at that moment, and the buffer is overwritten on each proposal. The injection hook at draft layer 4's post-attention layer norm then runs the reader on the reshaped `[batch, 7, hidden]` block with that buffer as input.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16"
+      },
       "evidence_refs": [
         "adapter",
         "model-spec",
@@ -177,14 +192,21 @@
           "The reader starts caching state across proposals or reads it inside the draft block.",
           "The source layers or the state layout changes."
         ]
-      }
+      },
+      "analogue_on": [
+        "model"
+      ]
     },
     {
       "id": "reader-rank-eight-residual",
       "kind": "source_inspected",
       "use": "mechanism",
       "description": "`StateReader.forward` RMS-normalizes each state matrix (epsilon 1e-6), compresses its 128-wide value axis to rank 8 with a learned per-layer, per-head projection, forms an 8-dimensional query per state head from the RMS-normalized draft hidden state (`5120 -> 2 x 48 x 8`) and lifts it back to the 128-wide key axis, then reads the projected state with that query scaled by `1/sqrt(128)`. It appends each head's log RMS as a ninth feature, RMS-normalizes the 864-wide feature vector (96 layer-heads x 9), maps it through an `864 -> 128 -> 5120` SiLU bottleneck whose output projection is zero-initialized, and adds the result to the draft hidden state. The hook applies it to all seven draft positions at once, after attention normalization in draft layer 4 and before its MLP.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16"
+      },
       "evidence_refs": [
         "reader",
         "adapter",
@@ -210,7 +232,11 @@
       "kind": "source_inspected",
       "use": "mechanism",
       "description": "The released reader is hard-coded to a draft block of 7 and to at most 4 requests per proposal. The hook asserts that the hidden rows are a multiple of 7 and that the batch is at most 4, and the propose wrapper asserts the same batch limit. The launcher's tested configuration is narrower: `--speculative-dspark-block-size 7`, `--max-running-requests 1` and CUDA graph batch sizes 1, 2 and 4. The propose wrapper asserts the batch size before it calls the original proposer, so a batch above 4 fails there first; the injection hook, which runs inside the draft forward, asserts the row count and the batch again. These are Python `assert` statements, not startup validation.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16"
+      },
       "evidence_refs": [
         "adapter",
         "launcher"
@@ -234,7 +260,11 @@
       "kind": "source_inspected",
       "use": "mechanism",
       "description": "This repository contains no rejection-rollback code. The reader's state freshness is whatever the pinned SGLang revision keeps in `req_to_token_pool.mamba2_layer_cache(layer).temporal` at the translated indices when a proposal starts. The launcher refuses to start unless the supplied SGLang Python tree matches the recorded digest of 3,124 files at commit `29481685462732237d80d86076d6563e1f658102`, so the rollback behavior this integration relies on is a property of that revision, which was not inspected for this Record.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16"
+      },
       "evidence_refs": [
         "adapter",
         "launcher",
@@ -253,14 +283,21 @@
           "The engine pin changes.",
           "A later revision adds its own state save or restore."
         ]
-      }
+      },
+      "analogue_on": [
+        "model"
+      ]
     },
     {
       "id": "run-fails-closed-on-mismatch",
       "kind": "source_inspected",
       "use": "mechanism",
       "description": "Three checks stop a run instead of degrading it. The launcher verifies every file in the checkpoint's `SHA256.json` and the digest of all Python files under the supplied SGLang source before starting; `prepare_engine.py` additionally requires the exact commit and a clean `git diff`, and reports 3,124 files with digest `2bd3879198c21a3c7448ff4e98ca35666110048c613d6a299ac83321d8edd427`. In spawned workers, the startup hook installs the reader and the verifier patches only when `READY_CHECKPOINT` is set, and any exception prints a traceback and exits the worker. An unknown `READY_READER_BACKEND` raises, and the reader weights load with `strict=True`.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16"
+      },
       "evidence_refs": [
         "launcher",
         "engine-prep",
@@ -287,7 +324,11 @@
       "kind": "source_inspected",
       "use": "mechanism",
       "description": "`patches.py` replaces two SGLang methods. Target-verify attention runs with `enable_deterministic = True` for the duration of the call, and the previous value is restored afterwards; draft forwards are untouched. `Req.update_finish_state` is wrapped so that a request which would finish by length, without `ignore_eos` and without string stops, rescans the tokens accepted in the last step for any stop token (sampling stop ids, the request's EOS ids and the tokenizer's EOS ids). If one is found, the finished reason becomes `FINISH_MATCHED_TOKEN` at that token's index plus one. Stop-token precedence at the output limit therefore comes from this patch rather than from stock SGLang.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16"
+      },
       "evidence_refs": [
         "patches",
         "readme"
@@ -311,7 +352,11 @@
       "kind": "source_inspected",
       "use": "mechanism",
       "description": "The Triton backend (the launcher default) replaces three steps with custom kernels: the gather of both source layers into the stable buffer, the pointwise state normalization with one log-RMS value per state matrix, and the packing of the 864-wide feature vector, which multiplies each BF16 read by `0.08838834764831843` in FP32 and writes the log-RMS into the ninth slot. The mean-square reduction, the three einsums and the linear layers remain PyTorch operations, so the reader is not a single fused kernel. The gather asserts FP32 states with shape `(48, 128, 128)` and strides `(16384, 128, 1)`, contiguous 1-D indices of int32 or int64, a contiguous output, and CUDA residency for each of the four tensors; the feature kernel is written for a block of 7 and 96 layer-heads. Both pointwise kernels launch with `enable_fp_fusion=False`.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16"
+      },
       "evidence_refs": [
         "kernels",
         "readme",
@@ -361,6 +406,9 @@
           "Upstream publishes validation for other hardware, batch sizes or sampling settings.",
           "A later revision of the repository changes the validation scope."
         ]
+      },
+      "unrestricted": {
+        "engine": "Historical attribution only. The cited result makes no transfer claim about the caller's engine."
       }
     },
     {
@@ -389,6 +437,9 @@
         "revisit_when": [
           "The repository publishes its own benchmark results."
         ]
+      },
+      "unrestricted": {
+        "engine": "Historical attribution only. The cited result makes no transfer claim about the caller's engine."
       }
     },
     {
@@ -421,6 +472,10 @@
         "revisit_when": [
           "The repository adds training code, a no-state control or its own benchmark."
         ]
+      },
+      "unrestricted": {
+        "model": "Matching training recipes isolates adaptation across drafter models.",
+        "engine": "The control compares training conditions independently of the serving engine."
       }
     },
     {
@@ -428,7 +483,11 @@
       "kind": "source_inspected",
       "use": "mechanism",
       "description": "The launcher fixes the tested deployment: one visible GPU, BF16 model and KV dtype with FP32 Mamba state, `--speculative-algorithm DSPARK` with one step, top-k 1 and a block of 7, Triton attention for target and draft, `--mamba-radix-cache-strategy extra_buffer` with `--mamba-full-memory-ratio 11.93`, `--mem-fraction-static 0.6`, a 16,384-token context and total-token limit, one running request, CUDA graph batch sizes 1, 2 and 4 with piecewise CUDA graphs disabled, `SGLANG_RAGGED_VERIFY_MODE=static`, offline Hugging Face, `OMP_NUM_THREADS=8` and seed 20261014. The README's validated inference scope is BF16 unquantized target, draft and KV, FP32 recurrent state, single GPU at concurrency 1, greedy temperature 0, a seven-token block, a 16,384-token context and 1,024 new tokens by default with natural EOS.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16"
+      },
       "evidence_refs": [
         "launcher",
         "readme",
@@ -460,7 +519,9 @@
     {
       "id": "attribute-speedup-to-the-paper",
       "text": "Quote ReaDy's 3.16x, 7.97% and 8.50% as the paper's reported results under the conditions the pinned README states for them (one NVIDIA B200, temperature 0, thinking mode, a seven-token draft block, throughput excluding prefill); the README does not state the concurrency of that measurement. Do not present the repository's own checks as a speed measurement: `VALIDATION.json` scopes them to functional equivalence, with six reader cases on CPU and the Triton kernel and end-to-end cases on one B200 at concurrency 1. A local speed claim needs its own run.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B"
+      },
       "requires": [
         {
           "ref": "package:ready.cuda.llm.recurrent_state_drafting",
@@ -482,7 +543,12 @@
         "revisit_when": [
           "The repository publishes its own benchmark."
         ]
-      }
+      },
+      "unrestricted": {
+        "engine": "Historical attribution only. The cited result makes no transfer claim about the caller's engine."
+      },
+      "anchor": "README results and VALIDATION.json",
+      "acceptance": "Attribute throughput to the paper under its stated conditions. Require a separate local run for local claims."
     },
     {
       "id": "separate-adaptation-from-state-access",
@@ -509,12 +575,22 @@
         "revisit_when": [
           "The repository publishes a control run that can be pinned as a source."
         ]
-      }
+      },
+      "unrestricted": {
+        "model": "Matching training recipes isolates adaptation across drafter models.",
+        "engine": "The control compares training conditions independently of the serving engine."
+      },
+      "anchor": "Drafter training recipe and decoding control",
+      "acceptance": "Compare matched training, data, block size and decoding settings with and without state access."
     },
     {
       "id": "trust-only-committed-state",
       "text": "When reusing a state-conditioned drafter, read the target state at the start of each proposal and keep no drafter-side copy across rounds, as this integration does. Treat the engine's rejection rollback as a separate dependency: before running on another engine revision or another target, check with a forced mid-block mismatch that the state the next round reads equals the target state after the accepted prefix under the engine's current request-index mapping, and that it carries no contribution from rejected tokens.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16"
+      },
       "requires": [
         {
           "ref": "package:ready.cuda.llm.recurrent_state_drafting",
@@ -542,12 +618,21 @@
         "revisit_when": [
           "This repository or the engine adds its own state restoration."
         ]
-      }
+      },
+      "analogue_on": [
+        "model"
+      ],
+      "anchor": "DraftBlockProposer.propose and request-to-token mapping",
+      "acceptance": "Force a mid-block mismatch. The next state must equal the accepted prefix and exclude all rejected tokens."
     },
     {
       "id": "run-only-on-the-verified-engine",
       "text": "Run this integration only against the SGLang source it pins, from a checkout kept free of package installs and builds, and keep the tested package versions from environment.json instead of letting the engine's dependency declarations replace them. Expect a startup failure, not a fallback, when the checkpoint digest, the engine digest, the reader weights or the reader backend name is wrong. The reader installs through a `sitecustomize` module on `PYTHONPATH`, so it runs only in processes that import it and only when `READY_CHECKPOINT` is set.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16"
+      },
       "requires": [
         {
           "ref": "package:ready.cuda.llm.recurrent_state_drafting",
@@ -571,12 +656,18 @@
         "revisit_when": [
           "The launcher changes its integrity checks or the install hook."
         ]
-      }
+      },
+      "anchor": "prepare_engine.py, environment.json and launcher preflight",
+      "acceptance": "Before launch, verify the exact clean SGLang revision, Python tree digest, checkpoint hashes and environment against the cited manifest. Stop on any mismatch or missing check."
     },
     {
       "id": "respect-reader-batch-and-block-limits",
       "text": "Use the released reader with a draft block of exactly 7 and at most 4 requests per proposal, and keep concurrency at 1 for any comparison with its published validation. A batch above 4 raises an assertion in the propose wrapper before the original proposer runs; a row count that is not a multiple of 7 raises one in the injection hook inside the draft forward. Neither is startup validation. A larger block that is still a multiple of 7 passes the hook's assert, so set the block size to 7 explicitly.",
-      "when": {},
+      "when": {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16"
+      },
       "requires": [
         {
           "ref": "package:ready.cuda.llm.recurrent_state_drafting",
@@ -599,7 +690,9 @@
         "revisit_when": [
           "The buffer size or block size becomes configurable."
         ]
-      }
+      },
+      "anchor": "Reader injection hook and proposer batch guard",
+      "acceptance": "Require draft block 7, at most 4 requests per proposal and concurrency 1 for validation comparisons."
     }
   ],
   "validation_plan": [
@@ -608,5 +701,16 @@
     "Separate adaptation from state access with a no-state control: fine-tune the same base drafter on the same data with the same recipe, then compare it with the state-conditioned version under the same decoding settings before attributing any gain to the reader.",
     "Check rejection rollback with a forced mid-block mismatch: after each verification, compare the state the next proposal reads with the target state recomputed from the accepted prefix, on the pinned engine revision and again on any other revision before use.",
     "Treat every setting outside the validated scope as a separate experiment: batch sizes above 4, block sizes other than 7, other GPUs, quantized weights and stochastic sampling each need their own equivalence and throughput runs."
-  ]
+  ],
+  "searchspace": [
+    [
+      "Accelerator",
+      "Verify"
+    ]
+  ],
+  "scope_review": {
+    "decision": "confirmed",
+    "rechecked_at": "2026-12-31T09:49:40Z",
+    "reason": "Rechecked the cited source bytes and the launcher and preparation requirements. The SGLang revision and digest agree with the environment manifest. Recheck them locally before use. No engine run or new measurement."
+  }
 }

@@ -12,6 +12,8 @@ from pathlib import Path
 from types import MappingProxyType
 
 from .read_contract import MissingSkillsExtra
+from .record_contract import Key, RecordItem
+from .record_scope import RESOURCES, STAGES, Cell, record_cells
 from .skill_catalog import _effective, _entry, skill_registrations
 
 LIBRARY = Path("src/inferrsi/knowledge/data/skill_library")
@@ -19,8 +21,6 @@ CATALOG = LIBRARY / "skill-index.json"
 MATRIX = Path("docs/searchspace-matrix.md")
 INDEX = Path("docs/searchspace-index.json")
 
-RESOURCES = {"1": "Accelerator", "2": "RAM/Host", "3": "SSD", "4": "Network", "5": "OS"}
-STAGES = ("Observe", "Profile", "Diagnose", "Configure", "Optimize", "Verify")
 STATES = ("covered", "supplementary", "unknown", "not-applicable", "conflict")
 
 
@@ -42,6 +42,25 @@ CANDIDATE_TOKEN = re.compile(rf"{CANDIDATE_LINK}|`[^`\n]+`|[^\s]")
 # An owner states this for a dimension that genuinely does not apply, so the
 # view can tell it apart from a field nobody has analyzed yet.
 NOT_APPLICABLE = "not-applicable"
+
+
+def resolve_record_cells(
+    task: str, card: dict, index: Mapping[Key, RecordItem],
+) -> dict[Cell, tuple[Key, ...]]:
+    """Join a route to visible Record items only. Candidate keys grant no read authority."""
+    if (not isinstance(card, dict) or not isinstance(card.get("task"), str)
+            or not card["task"] or task != "task-" + card["task"]):
+        raise ValueError("Record route belongs to a different task")
+    if "record_cells" not in card:
+        return {}
+    requested = record_cells(card["record_cells"])
+    entries = defaultdict(list)
+    for key, item in index.items():
+        if item.scope and item.state == "active":
+            for cell in item.scope.cells:
+                if cell in requested:
+                    entries[cell].append(key)
+    return {cell: tuple(entries[cell]) for cell in requested if cell in entries}
 
 
 def cells(line):
