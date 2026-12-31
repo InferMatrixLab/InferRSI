@@ -162,6 +162,10 @@ def capture(root, plan, state, *, requested=False, before_round=None):
             raise ValueError("Mismatched retained profile")
         if plan.get("schema_version") == 4:
             check(root, plan, {**state, "search_profiles": [*profiles, item]})
+            # A published legacy baseline can stay in history. An orphan
+            # that cannot prove it followed the retry must not occupy its slot.
+            if _misplaced_baseline(state, item):
+                raise ValueError("Diagnostic receipt changed")
     else:
         directory.mkdir(mode=0o700)
         marker = directory.parent / "inflight.json"

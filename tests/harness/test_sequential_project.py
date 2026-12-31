@@ -708,7 +708,7 @@ def test_profile_after_inconclusive_resubmission(one_shot, fake_msprof, monkeypa
         assert view["profiling"] == profiles[-1]
 
     if refresh == "interrupted":
-        _check_unpublished_receipt(c, profiles[-1], before_request)
+        _check_unpublished_receipt(c, profiles[-1], before_request, fake_msprof)
         proof = "after_observation_sha256"
         assert profiles[-1][proof] == state["attempts"][-1]["observation_sha256"]
         for invalid in (None, state["attempts"][-2]["observation_sha256"], "0" * 64):
@@ -724,20 +724,29 @@ def test_profile_after_inconclusive_resubmission(one_shot, fake_msprof, monkeypa
         assert "profiling" not in c.run(manager.SessionStatus)
 
 
-def _check_unpublished_receipt(c, item, before_request):
+def _check_unpublished_receipt(c, item, before_request, fake_msprof):
     # Simulate interruption after receipt commit but before state publication.
     state_file = c.root / "state.json"
     receipt = c.root / "search-profiles" / item["capture_id"] / "receipt.json"
     original = receipt.read_bytes()
     state_file.write_bytes(before_request)
-    for changed in ({"capture_id": "0" * 64}, {"formal_evidence": True},
-                    {"after_observation_sha256": "0" * 64}):
-        receipt.write_text(json.dumps({**item, **changed}))
+    launches = fake_msprof.with_suffix(".log")
+    before_recovery = launches.read_bytes()
+    missing = dict(item)
+    del missing["after_observation_sha256"]
+    for invalid in (missing, {**item, "capture_id": "0" * 64},
+                    {**item, "formal_evidence": True},
+                    {**item, "after_observation_sha256": "0" * 64}):
+        changed = json.dumps(invalid).encode()
+        receipt.write_bytes(changed)
         with pytest.raises(ValueError, match="Diagnostic receipt changed"):
             c.run(manager.ProfileSession, round=1)
         assert state_file.read_bytes() == before_request
+        assert receipt.read_bytes() == changed
+        assert launches.read_bytes() == before_recovery
     receipt.write_bytes(original)
     assert c.run(manager.ProfileSession, round=1)["profiling"] == item
+    assert launches.read_bytes() == before_recovery
 
 
 def _write_profile(root, item):
