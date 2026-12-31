@@ -660,6 +660,38 @@ def test_profile_after_unavailable_short_check(one_shot, fake_msprof, refresh):
     ]
 
 
+@pytest.mark.parametrize("guarded", [False, True], ids=["proactive", "guarded"])
+def test_profile_after_inconclusive_resubmission(one_shot, fake_msprof, guarded):
+    c = one_shot
+    c.start({"max_rounds_without_refresh": 1}, rounds=3, profiling="auto")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    if guarded:
+        assert c.submit("C", 14)["reference_block_reason"] == "reference_rounds_exceeded"
+    fresh = c.run(manager.RefreshSessionReferences, drift=True, reason="Replace the reference")
+    assert fresh["profiling"]["binding"]["before_round"] == 2
+    c.diagnose()
+    failed = c.submit("C", None)
+    assert failed["latest_observation"]["assessment"]["verdict"] == "INCONCLUSIVE"
+    resumed = c.run(manager.ResumeSession, reason="Missing metric was investigated")
+    assert resumed["completed_rounds"] == 1 and resumed["allocated_rounds"] == 2
+
+    first = c.run(manager.ProfileSession, round=1)
+    repeat = c.run(manager.ProfileSession, round=1)
+    status = c.run(manager.SessionStatus)
+    _, state, _ = manager.read_session_records(c.root)
+    profiles = state["search_profiles"]
+    assert [(p["binding"]["reference_epoch"], p["binding"]["before_round"])
+            for p in profiles] == [(0, 1), (0, 2), (1, 2), (1, 3)]
+    assert profiles[-1]["trigger"] == "baseline"
+    assert fake_msprof.with_suffix(".log").read_text().splitlines() == [
+        p["capture_id"] for p in profiles
+    ]
+    for view in first, repeat, status:
+        assert view["profiling"] == profiles[-1]
+
+
 def _write_profile(root, item):
     from inferrsi.harness.records.artifact_primitives import digest
 

@@ -24,6 +24,12 @@ def _misplaced_baseline(state, item):
     epoch = key["reference_epoch"]
     if not epoch or item.get("trigger") != "baseline":
         return False
+    # Only the first capture after refresh can be misplaced. After an inconclusive
+    # resubmission, v1 may request another baseline for the next slot.
+    first = next(p for p in state["search_profiles"]
+                 if p["binding"]["reference_epoch"] == epoch)
+    if first["capture_id"] != item["capture_id"]:
+        return False
     prior_slot = key["before_round"] - 1
     rounds = [a for a in state["attempts"]
               if a["kind"] == "round" and a["round_number"] == prior_slot]
@@ -45,9 +51,7 @@ def _refresh_duplicate(plan, state, previous, item):
     mode = plan["search_profiling"]["mode"]
     return (
         type(epoch) is int and epoch > 0 and epoch == state["reference_epoch"]
-        # The misplaced baseline opened this epoch and the duplicate ended it.
         and item is profiles[-1]
-        and (len(profiles) == 2 or profiles[-3]["binding"]["reference_epoch"] != epoch)
         and (mode, item.get("trigger")) in (("auto", "advance"), ("each", "each"))
         and previous["binding"]["source_sha256"] != key["source_sha256"]
         and adopted["kind"] == "round" and adopted["selected"]
