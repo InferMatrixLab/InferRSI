@@ -141,7 +141,7 @@ def _instance_paths(sites, groups, identity, deadline):
             yield dict(group, instances={uid: cost}), paths
 
 
-def _quant_scope(instances, allow_bound):
+def _quant_scope(instances, allow_bound, graph):
     active, added, uncertain = [], [], []
     for one, paths in instances:
         if all(a is b and a is not None for a, b in paths):
@@ -149,6 +149,13 @@ def _quant_scope(instances, allow_bound):
         active.append(one)
         if any(a is True for a, _ in paths) or all(b is False for _, b in paths):
             continue
+        if allow_bound and graph and one.get("producer"):
+            # The cached group names the consumer input. Resolve the validated edge per instance.
+            uid, = one["instances"]
+            node = graph["nodes"][uid]
+            port = node["inputs"][0]
+            producer = uid.rsplit(":", 1)[0] + ":" + port["producer"]
+            one["producer"] = (producer, port["output"]) if producer in node["data"] else None
         if all(a is False for a, _ in paths) and any(b is True for _, b in paths):
             added.append(one)
         else:
@@ -163,7 +170,7 @@ def _quant_scope(instances, allow_bound):
     return active, evidence or {"reason": "unconfirmed_duplicate_quant"}
 
 
-def _scope(kind, sites, identity, groups, index, deadline, *, allow_bound):
+def _scope(kind, sites, identity, groups, index, deadline, *, graph, allow_bound):
     if kind == "attention_projection" and identity["tp"] != 2:
         return {"status": "excluded", "reason": "requires_tp2"}
     if not groups:
@@ -178,7 +185,7 @@ def _scope(kind, sites, identity, groups, index, deadline, *, allow_bound):
     evidence = {}
     instances = _instance_paths(sites, groups, identity, deadline)
     if kind == "qsa_quant":
-        active, evidence = _quant_scope(instances, allow_bound)
+        active, evidence = _quant_scope(instances, allow_bound, graph)
     else:
         active = [one for one, paths in instances
                   if any(state is not False for pair in paths for state in pair)]
@@ -359,6 +366,7 @@ def describe(policy, result, parent, deadline):
                     by_role[group["role"]].append(group)
             for role, selected in (by_role or {"main": []}).items():
                 effect = _scope(kind, matches, identity, selected, index, deadline,
+                                graph=summary.get("graph"),
                                 allow_bound=baseline and complete and not summary.get("logical"))
                 data["effects"].append(dict(effect, change=kind, role=role))
         pairs = [p for p in policy.get("operator_pairs", []) if step_key(p) == key]

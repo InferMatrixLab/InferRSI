@@ -1340,6 +1340,95 @@ def test_tp2_dp2_keeps_both_representative_dies_and_one_span(replica, die):
                               operator_table=[_mindie_ops.pack(summary)]))
 
 
+def _tp2_quant_step():
+    def port(name, dtype="bf16", producer="", output=""):
+        return SimpleNamespace(port_name=name, producer_op_id=producer, producer_port_name=output,
+                               producer_rank=-1, dtype=dtype, storage_format="ND",
+                               physical_shape=(4096, 128), logical_shape=(4096, 128),
+                               scale_plane="none", scale_shape=(), scale_dtype="")
+
+    step = SimpleNamespace(span_ns=600, span_ms=0.0006, dominant_bottleneck="compute",
+                           calibration=SimpleNamespace(status="uncalibrated"),
+                           physical_plan=SimpleNamespace(kernels_by_rank=[]),
+                           evaluated_origin=SimpleNamespace(kernels=[], stream_sync_edges=[]))
+    for rank in (0, 1):
+        die = _operator_step("norm", "other", "qkv_quant", "index_wq_quant", "qkv", "index_wq",
+                             rank=rank)
+        kernels = die.physical_plan.kernels_by_rank[0][1]
+        costs = die.evaluated_origin.kernels
+        step.physical_plan.kernels_by_rank.append((rank, kernels))
+        step.evaluated_origin.kernels.extend(costs)
+        norm, other, qkv_quant, index_quant, qkv, index = kernels
+        for source in (norm, other):
+            source.input_ports = [port("x")]
+            source.output_ports = [port("normalized"), port("residual")]
+        for quant, projection in ((qkv_quant, qkv), (index_quant, index)):
+            quant.input_ports = [port("x", "bf16", norm.occurrence_key[-1], "normalized")]
+            quant.output_ports = [port("payload", "int8")]
+            projection.inputs[0].dtype = "int8"
+            projection.input_ports = [port("payload", "int8", quant.occurrence_key[-1], "payload")]
+            projection.output_ports = [port("output")]
+        for i, (k, c) in enumerate(zip(kernels, costs)):
+            k.data_deps = [p.producer_op_id for p in k.input_ports if p.producer_op_id]
+            k.control_deps = []
+            k.capture_mode = "eager"
+            k.hccl_group = k.stream_overlap = SimpleNamespace(present=False)
+            vars(c).update(start_ns=i * 100, end_ns=(i + 1) * 100, duration_ns=100, exposed_ns=80,
+                           duration_us=0.1, exposed_us=0.08,
+                           implementation_id=k.abi_binding.aclnn_symbol,
+                           host_submit_ns=0, descriptor_issue_ns=0, vector_ops=512,
+                           hbm_read_bytes=128, hbm_write_bytes=128, host_dma_bytes=0,
+                           issued_work=SimpleNamespace(present=False))
+    return step
+
+
+@pytest.mark.parametrize("change,ranks", [
+    ("same", [0, 1]), ("output", [0]), ("cached_output", [0]), ("input_name", [0, 1]),
+    ("producer", [0]), ("missing", []), ("ambiguous", []),
+])
+def test_quant_reuse_matches_physical_output_per_die(task, tmp_path, monkeypatch, change, ranks):
+    plan, pending, _, _ = _operator_case(_tp2(task), tmp_path, "ascend_qsa_shared_dynamic_quant(x)")
+    settings, case = plan["evaluation_settings"], task[3]
+    case.pop("window")
+    case.update(tp=2, steps=[dict(phase="prefill", lengths=[4096])])
+    sim = _step_sdk(monkeypatch)
+    step = _tp2_quant_step()
+    norm, other, _, index_quant, _, _ = step.physical_plan.kernels_by_rank[1][1]
+    port, = index_quant.input_ports
+    if change == "output":
+        port.producer_port_name = "residual"
+    elif change == "input_name":
+        port.port_name = "hidden_states"
+    elif change == "producer":
+        port.producer_op_id = other.occurrence_key[-1]
+        index_quant.data_deps = [port.producer_op_id]
+    elif change == "missing":
+        port.producer_port_name = ""
+    elif change == "ambiguous":
+        norm.output_ports[1].port_name = "normalized"
+    sim.predict = Mock(return_value=step)
+    fresh = prepare.prepare(settings, case)
+    cached = json.loads(json.dumps(fresh))
+    if change == "cached_output":
+        summary = _mindie_ops.unpack(cached["operator_table"][0])
+        node = summary["graph"]["nodes"]["r0:s0:i1:s0.l0.index_wq_quant"]
+        node["inputs"][0]["output"] = "residual"
+        cached["operator_table"] = [_mindie_ops.pack(summary)]
+    reused = prepare.prepare(settings, case, cached=cached)
+    assert reused["operator_table"] == cached["operator_table"]
+    settings["mindie_screening"] = reused
+    _plan.validate_mindie(settings)
+    screening.predict(tmp_path, plan, pending)
+    sim.predict.assert_called_once()
+    result = read(tmp_path, "s1")["s1"]
+    row, = result["operator_steps"]
+    effect, = row["effects"]
+    assert effect.get("bounds", []) == [dict(rank=r, stream=0, upper_bound_us=0.08) for r in ranks]
+    assert result["advice"] == "unknown"
+    if not ranks:
+        assert row["reason"] == "unsupported_plan" and reused["table"][0]["ms"] == step.span_ms
+
+
 @pytest.mark.parametrize("damage", [
     "duration", "traffic", "layout", "producer", "output", "port_rank", "ranks", "sync", "buffer",
 ])
