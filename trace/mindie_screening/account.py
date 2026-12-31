@@ -52,8 +52,12 @@ def costs(root):
             "attempt_id": first["attempt_id"], "startup": first["startup"],
             "s1": first["s1"]["status"], "s3": measurement.get("status", "not_reached"),
             "s1_comparable": "relative_change" in first["s1"],
+            "s1_local_comparable": any(s.get("local_changes")
+                                       for s in first["s1"].get("operator_steps", [])),
             "s1_scope": first["s1"].get("scope"),
             "s1_changed_files": len(first["s1"].get("source_diff", [])),
+            "s1_metric_coverage": first["s1"].get("metric_coverage", {}),
+            "s1_operator_steps": first["s1"].get("operator_steps", []),
             "s1_failure_side": first["s1"].get("failure_side"),
             "s1_replay_error": first["s1"].get("replay_error"),
             "s1_window_advice": first["s1"].get("window_advice"),

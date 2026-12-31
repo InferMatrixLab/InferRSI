@@ -32,7 +32,7 @@ def predict(case):
                                    else "simulation_unavailable")
             return []
         result = json.loads(Path(run["result_path"]).read_bytes())
-        for name in ("cpu_seconds", "unavailable", "gaps", "resolved_launch"):
+        for name in ("cpu_seconds", "unavailable", "gaps", "resolved_launch", "operator_table"):
             if name in result:
                 case[name] = result[name]
         return result["table"]
@@ -63,8 +63,8 @@ def hotspot(report, config, sku):
 
 def prepare(settings, case, *, report=None, cached=None):
     """Return a small, data-only extension to the task's reviewed evaluation settings."""
-    from inferrsi.harness.executor.serving import _mindie_sim
-    from inferrsi.harness.executor.serving._mindie_sim import step_key
+    from inferrsi.harness.executor.serving import _mindie_ops, _mindie_sim
+    from inferrsi.harness.executor.serving._mindie_ops import step_key
     from inferrsi.harness.records.service_io import same_json
 
     started = time.monotonic()
@@ -87,9 +87,12 @@ def prepare(settings, case, *, report=None, cached=None):
                     version=version("mindie-agent"), inferrsi_version=version("inferrsi"))
     shapes = {step_key(shape): shape for shape in case["steps"]}
     rows = {}
+    operators = {}
     gaps = []
     if cached and same_json({"dp": 1, "expert_parallel": False, **cached["identity"]}, identity):
         rows = {step_key(row): row for row in cached["table"] if step_key(row) in shapes}
+        operators = {step_key(s): s for s in cached.get("operator_table", [])
+                     if step_key(s) in rows}
         gaps = [gap for gap in cached.get("gaps", []) if step_key(gap) in shapes]
     history = case.get("history", {})
     times = [median(values) for values in history.values() if values]
@@ -98,7 +101,7 @@ def prepare(settings, case, *, report=None, cached=None):
     prepared = dict(identity=identity, reuse=case["reuse"], history=history, noise=case["noise"])
     if rows and "resolved_launch" in cached:
         prepared["resolved_launch"] = cached["resolved_launch"]
-    job = dict(identity=identity, steps=missing)
+    job = dict(identity=identity, steps=missing, operator_table=[])
     if missing and not times:
         prepared["deferred"] = dict(python=sys.executable, steps=missing,
                                     estimate_seconds=estimate)
@@ -114,6 +117,13 @@ def prepare(settings, case, *, report=None, cached=None):
                 if name in job:
                     prepared[name] = job[name]
     prepared["table"] = [rows[k] for k in shapes if k in rows]
+    operators.update((step_key(s), s) for s in job["operator_table"])
+    prepared["operator_table"] = []
+    for key in shapes:
+        if key in operators and key in rows:
+            _mindie_ops.retain(prepared["operator_table"], operators[key])
+    if "operator_pairs" in case:
+        prepared["operator_pairs"] = deepcopy(case["operator_pairs"])
     _mindie_sim.merge_step_gaps(prepared, gaps, rows)
     if not prepared["table"] and "deferred" not in prepared and "unavailable" not in prepared:
         if len(prepared.get("gaps", [])) != len(shapes):
@@ -123,6 +133,7 @@ def prepare(settings, case, *, report=None, cached=None):
         prepared["window"] = case["window"]
     if report is not None:
         prepared["hotspot"] = hotspot(report, config, target["sku"])
+    _mindie_ops.validate(prepared)
     prepared["preparation_seconds"] = time.monotonic() - started
     prepared["cpu_seconds"] = time.process_time() - cpu + job.get("cpu_seconds", 0)
     return prepared

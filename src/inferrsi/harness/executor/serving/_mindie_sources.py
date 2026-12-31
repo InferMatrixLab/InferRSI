@@ -1,6 +1,7 @@
 import operator
 from time import monotonic
 
+from ._mindie_ops import STEP_LIMIT
 from .s1_common import analysis, sources
 
 _REGISTRATION = ("direct_register_custom_op", "op_name", "op_func", "torch.ops.vllm.")
@@ -29,7 +30,10 @@ def _condition(expr, inputs):
         if op == "Not":
             return not values[0]
         if op in _TESTS:
-            return _TESTS[op](*values)
+            try:
+                return _TESTS[op](*values)
+            except TypeError:
+                return None
     return None
 
 
@@ -69,7 +73,7 @@ def describe(pair, policy, result, deadline):
     if pair.scan:
         paths = sources.scan(pair.parent, pair.candidate, deadline)
         pair.binding["path_source"] = "scan"
-    inputs = [_inputs(policy["identity"], s) for s in policy["table"][:32]]
+    inputs = [_inputs(policy["identity"], s) for s in policy["table"][:STEP_LIMIT]]
     touched = False
     if entry:
         before, after = sources.pair(pair.parent, pair.candidate, entry, deadline)
@@ -78,8 +82,10 @@ def describe(pair, policy, result, deadline):
                                               exclude=(entry,)):
         if len(files) == 16:
             raise sources.Mismatch("source_limit")
+        callbacks = ("_prepare_local_dp_input", "_finalize_local_dp_output")
         changes = analysis.diff(before or "", after or "", deadline=deadline,
-                                registration=_REGISTRATION)
+                                registration=_REGISTRATION,
+                                callbacks=callbacks if "operator_table" in policy else ())
         kind = "added" if before is None else "deleted" if after is None else "modified"
         row = {"file": rel, "change": kind}
         files.append(row)

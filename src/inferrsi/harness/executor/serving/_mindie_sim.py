@@ -8,6 +8,8 @@ from dataclasses import replace
 from importlib.metadata import version
 from pathlib import Path
 
+from inferrsi.harness.executor.serving import _mindie_ops
+from inferrsi.harness.executor.serving._mindie_ops import step_key
 from inferrsi.harness.executor.serving.hardware import MINDIE_SCHEMA as SCHEMA
 from inferrsi.harness.executor.serving.hardware import (
     launch_options,
@@ -328,10 +330,6 @@ def resolve(sim, identity):
     return scenario
 
 
-def step_key(row):
-    return row["phase"], tuple(row["lengths"]), row.get("prefix", 0)
-
-
 def merge_step_gaps(result, previous, cached_rows):
     if previous:
         gaps = {step_key(g): g for g in (*previous, *result.get("gaps", []))}
@@ -399,9 +397,19 @@ def predict(case):
                 "reason": reason, "operator": op.partition(":")[0],
             })
             continue
-        yield {"phase": shape["phase"], "lengths": list(lengths), "prefix": prefix,
+        row = {"phase": shape["phase"], "lengths": list(lengths), "prefix": prefix,
                "ms": step.span_ms, "bottleneck": step.dominant_bottleneck,
                "calibration": step.calibration.status}
+        if "operator_table" in case and len(case["operator_table"]) < _mindie_ops.STEP_LIMIT:
+            try:
+                summary = _mindie_ops.summarize(step, row)
+                _mindie_ops.validate({"table": [row], "operator_table": [summary]})
+                _mindie_ops.retain(case["operator_table"], summary)
+            except (AttributeError, TypeError, ValueError, IndexError, KeyError, OverflowError):
+                _mindie_ops.retain(case["operator_table"], dict(
+                    phase=row["phase"], lengths=row["lengths"], prefix=prefix,
+                    groups=[], reason="unsupported_plan"))
+        yield row
 
 
 if __name__ == "__main__":
@@ -410,6 +418,8 @@ if __name__ == "__main__":
     case = json.loads(job.read_bytes())
     rows = list(predict(case))
     result = {"table": rows, "cpu_seconds": time.process_time() - started}
+    if "operator_table" in case:
+        result["operator_table"] = case["operator_table"]
     if "resolved_launch" in case:
         result["resolved_launch"] = case["resolved_launch"]
     if "gaps" in case:

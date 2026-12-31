@@ -234,6 +234,64 @@ If step annotations push the receipt over the JSON read limit, S1 marks
 files with omitted symbols as `truncated` and records `partial_source`.
 Required task checks and S3 eligibility remain independent of this detail.
 
+### Read local operator evidence
+
+Preparation collects `operator_table` alongside the six-field step costs, in
+the same CPU worker. Eager and baseline preparation use the same ordered
+lengths, prefix and phase. Reuse follows the step cache identity. Old rows
+without physical evidence remain usable. The scheduler sandbox receives
+only its requests and step costs. Each summary table covers at most 32
+shapes and reserves three quarters of the 4 MiB record budget for other
+data. Check `operator_summary_limit` and `missing_operator_summary` before
+interpreting partial coverage.
+
+For each changed source path, `s1.operator_steps` maps calls and guards to
+physical rows, rank, stream and main or draft layers. It covers attention
+projection and AllReduce, local shared experts, QSA quantization reuse,
+QSA normalization and MRoPE, and TextGR NZ dispatch. A projection joins
+collectives only in its own layers. A shared expert's installed prepare
+callback can expose a short-input fallback. For an already fused kernel,
+there is no second fusion credit.
+
+* `effects` records possible or excluded paths and outstanding assumptions.
+  For matching QKV and index quantizers, `bounds` shows the exposed time
+  of the second quantization per rank and stream. This assumes the same
+  quantization parameters, compatible consumers and full removal on the
+  candidate path. It applies only to the covered baseline work.
+* `local_changes` requires reviewed prices for a one-for-one replacement.
+  To supply these, add an optional `operator_pairs` list to the preparation
+  case. Copy the physical occurrence IDs from the matching step. For example,
+  this synthetic case replaces one call in a layer.
+
+  ```json
+  {
+    "operator_pairs": [{
+      "phase": "prefill", "lengths": [4096], "prefix": 0,
+      "file": "model.py", "symbol": "Layer.forward",
+      "occurrences": ["r0:s0:i0:s0.l0.o_proj"],
+      "costs_us": {"old_projection": "sdk", "new_projection": 80},
+      "source": "reviewed equal-work fixture", "serial": true
+    }]
+  }
+  ```
+
+  The two keys identify the calls in the parent and candidate. Prices
+  are microseconds per occurrence. Only the baseline parent may take its
+  duration from `"sdk"`. Use numeric prices for both implementations when
+  comparing a promoted parent. Supply the reviewed mapping with each new
+  case. It is never copied from a reused table. S1 checks arguments and
+  guards, counts each physical occurrence once and excludes conflicting
+  prices. Set `serial` only for confirmed non-overlapping work. Otherwise
+  set it to false to see separate costs. Sums stay within one step, role,
+  rank and stream. Positive `saved_us` means less time and
+  `relative_change` is candidate time divided by parent time minus one.
+
+`s1.metric_coverage` tracks prefill and decode evidence for TTFT and TPOT
+separately. Step costs alone lack request order, waiting time and output
+token counts. Both service estimates stay unknown. A scheduler window has
+its own advice. Local changes and bounds cannot change admission, device
+authorization or S4 selection.
+
 ## Optional short measurement
 
 For `ascend-hotspot-cold-v2`, use the existing operator evaluation file and
@@ -290,6 +348,8 @@ python -I trace/mindie_screening/account.py SESSION_DIRECTORY
 ```
 
 The report includes the S1 and S3 advice, reasons and relative changes.
+Use `s1_local_comparable`, `s1_operator_steps` and `s1_metric_coverage`
+to inspect local comparisons separately from `s1_comparable` for windows.
 It also counts changed source files and exposes `s1_failure_side` and
 `s1_replay_error` for window failures. Uncovered shapes, invalid decisions
 and worker failures have separate reasons.

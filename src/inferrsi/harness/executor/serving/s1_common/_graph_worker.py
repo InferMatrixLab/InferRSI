@@ -650,9 +650,26 @@ class _Operations(ast.NodeVisitor):
             self.required[name].append({site(node)})
 
 
-def _index(source, entrypoint, registration):
+def _index(source, entrypoint, registration, callbacks):
     tree = ast.parse(source)
     functions = _functions(tree, entrypoint)
+    if callbacks:
+        # Only include local functions explicitly installed on a requested attribute.
+        for owner, function in list(functions.items()):
+            local = {}
+            for stmt in function.body:
+                if local:
+                    for name in _targets(stmt):
+                        local.pop(name, None)
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    local[stmt.name] = stmt
+                elif isinstance(stmt, ast.Assign):
+                    for target in stmt.targets:
+                        if isinstance(target, ast.Attribute) and target.attr in callbacks:
+                            key = owner + "." + target.attr
+                            functions.pop(key, None)
+                            if isinstance(stmt.value, ast.Name) and stmt.value.id in local:
+                                functions[key] = local[stmt.value.id]
     module = [s for s in tree.body if not isinstance(
         s, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
     )]
@@ -662,12 +679,12 @@ def _index(source, entrypoint, registration):
 
 
 def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop, traces=None,
-                registration=None):
+                registration=None, callbacks=()):
     try:
         label = "parent"
-        old, left = _index(parent_source, entrypoint, registration)
+        old, left = _index(parent_source, entrypoint, registration, callbacks)
         label = "candidate"
-        new, right = _index(candidate_source, entrypoint, registration)
+        new, right = _index(candidate_source, entrypoint, registration, callbacks)
     except (SyntaxError, ValueError, RecursionError):
         return {"error": label + "_syntax_error"}
     delta, risks, targets = Counter(), set(), set()

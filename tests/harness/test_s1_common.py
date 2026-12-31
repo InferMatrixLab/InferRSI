@@ -43,6 +43,25 @@ def test_threshold_branch_and_registration_survive_equal_counts(monkeypatch):
     assert [binding[key][0]["args"] for key in ("parent", "candidate")] == [["f"], ["g"]]
 
 
+def test_operator_callback_analysis_only_follows_explicit_local_bindings():
+    source = """
+def install(layer):
+    def local(x):
+        if x.shape[0] < 2048:
+            return prepare_shard(x)
+    layer._prepare_local_dp_input = local
+""" + "# padding" * 512
+    target = source.replace("2048", "4096")
+    kwargs = dict(callbacks=("_prepare_local_dp_input",), deadline=time.monotonic() + 5)
+    assert [s["symbol"] for s in analysis.diff(source, target)["symbols"]] == ["install"]
+    _, symbol = analysis.diff(source, target, **kwargs)["symbols"]
+    assert symbol["symbol"] == "install._prepare_local_dp_input"
+    assert symbol["candidate"][0]["when"] == [["Lt", "x.shape[0]", 4096]]
+    rebound = source.replace("    layer.", "    local = other\n    layer.")
+    rows = analysis.diff(rebound, rebound.replace("2048", "4096"), **kwargs)["symbols"]
+    assert [s["symbol"] for s in rows] == ["install"]
+
+
 def test_returned_predicate_and_short_circuit():
     text = ("ROWS = 2048\ndef supported(x):\n    return 0 < x.shape[0] <= ROWS\n"
             "def run(x):\n    return ok or fallback(x)")
