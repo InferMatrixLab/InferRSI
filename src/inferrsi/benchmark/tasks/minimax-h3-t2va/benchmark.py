@@ -213,7 +213,6 @@ def server_environment(engine, log_path, backend, ipc_root):
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.update(fixed_serve_env(backend))
     if backend == "ascend":
-        env.setdefault("MINDIE_SD_FA_TYPE", "ascend_laser_attention")
         env.setdefault("HF_HUB_OFFLINE", "1")
         env.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
         env.setdefault("PYTORCH_NPU_ALLOC_CONF", "expandable_segments:True")
