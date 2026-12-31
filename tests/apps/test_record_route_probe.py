@@ -7,8 +7,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from inferrsi.apps.cli import main
-from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI
-from inferrsi.knowledge.atomic.checkout import CheckoutRecords, source_root
 
 QUESTION = "How can I verify a recurrent state drafter before enabling speculative decoding?"
 TARGET = dict(backend="cuda", hardware="NVIDIA-B200", model="Qwen3.8-27B", engine="SGLang",
@@ -26,16 +24,20 @@ def cli(*args):
 
 def route():
     task = cli("read", "--task", "task-performance")["name"]
-    relative = f"references/routes/{task.removeprefix('task-')}.json"
-    path = cli("skills", "resource", "inference-task-router", relative)["path"]
-    card = json.loads(Path(path).read_bytes())
-    root = source_root()
-    records = CheckoutRecords(root) if root else AtomicKnowledgeCLI.for_request(None).records
-    index = records.decision_reader().route_items(task, card)
-    keys = index[("Accelerator", "Verify")]
+    guide = cli("skills", "show", "inference-task-router")
+    row, = (line for line in guide["instructions"].splitlines()
+            if line.startswith(f"| `{task}` |"))
+    relative, = (name for name in guide["resources"] if f"({name})" in row)
+    resource = cli("skills", "resource", guide["name"], relative)
+    card = json.loads(Path(resource["path"]).read_bytes())
+    route = resource["record_navigation"]
+    assert route["task"] == task
+    cell, = route["cells"]
+    assert cell["cell"] == ["Accelerator", "Verify"]
+    keys = [tuple(k) for k in cell["candidate_keys"]]
     ref, = (ref for ref, key in keys if key == GATE)
     assert ref.removeprefix("package:") not in QUESTION + json.dumps(card)
-    return records.generation, ref, set(keys)
+    return route["knowledge_generation"], ref, set(keys)
 
 
 def targets():
@@ -79,6 +81,16 @@ def probe(directory):
             assert warnings["trust-only-committed-state"]["verdict"] == "analogue"
         yield {"target": target, "ref": ref, "generation": generation,
                "delivered": sorted(items), "warnings": warnings}
+
+
+def test_other_task_and_explicit_skill_root_remain_path_only():
+    router = "inference-task-router"
+    response = cli("skills", "resource", router, "references/routes/debug.json")
+    assert set(response) == {"path"}
+    root = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
+    alternate = cli("skills", "--root", str(root), "resource", router,
+                    "references/routes/performance.json")
+    assert set(alternate) == {"path"}
 
 
 def test_record_route(tmp_path):

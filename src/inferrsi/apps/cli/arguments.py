@@ -1980,7 +1980,10 @@ def _read_arguments(commands) -> None:
     read.add_argument("--decision-binding", help="Recheck the pinned decision returned by Find")
     read.add_argument("--history", action="store_true",
                       help="Request the original Record at an exact --revision and --layer L3")
-    read.add_argument("--task", help="Read the full procedure for a primary Task")
+    read.add_argument(
+        "--task", help="Read the full procedure for a primary Task. For optional route cards, "
+        "run inferrsi skills show inference-task-router.",
+    )
     read.add_argument("--root", type=Path, help="Skill library root for --task in a checkout")
     read.add_argument(
         "--native", choices=("cann", "vllm-ascend"),

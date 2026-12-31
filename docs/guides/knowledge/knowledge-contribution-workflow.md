@@ -62,9 +62,21 @@ when preparing a [released snapshot](knowledge-layout.md#atomic-library-for-doma
 For a new or edited Record, use schema v2. Declare `searchspace` as a nonempty
 list of distinct resource and stage pairs, for example `[["Accelerator", "Verify"]]`.
 The corresponding task route card can request pairs with `record_cells`.
-Given the primary task name and card, `DecisionReader.route_items` resolves
-these pairs against the reader's visible items. The keys are candidates only.
-Skill links supply no Record coverage. This optional lookup leaves ranking unchanged.
+Use the primary task name to select its listed card from the router.
+
+```sh
+inferrsi read --task task-performance
+inferrsi skills show inference-task-router
+inferrsi skills resource inference-task-router references/routes/performance.json
+```
+
+When a built-in card declares cells, the explicit resource lookup uses
+`DecisionReader.route_items` to return `record_navigation` with its task,
+generation and visible candidate keys. Keys alone grant no action. Use a real
+question and facts with Find, follow its returned `read_args` and compare
+delivered items within the same generation. A missing navigation field leaves
+only the resource path. Explicit skill roots stay separate from installed
+Record indexes. Neither ranking nor the primary task instructions change.
 
 Each item needs `when` conditions or a reason per `unrestricted` dimension
 for model, engine and backend. A concrete Record backend already counts.

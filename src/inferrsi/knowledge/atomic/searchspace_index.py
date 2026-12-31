@@ -48,8 +48,10 @@ def resolve_record_cells(
     task: str, card: dict, index: Mapping[Key, RecordItem],
 ) -> dict[Cell, tuple[Key, ...]]:
     """Join a route to visible Record items only. Candidate keys grant no read authority."""
+    from .package_projection import task_for_route
+
     if (not isinstance(card, dict) or not isinstance(card.get("task"), str)
-            or not card["task"] or task != "task-" + card["task"]):
+            or not task or task != task_for_route(card["task"] + ".json")):
         raise ValueError("Record route belongs to a different task")
     if "record_cells" not in card:
         return {}
