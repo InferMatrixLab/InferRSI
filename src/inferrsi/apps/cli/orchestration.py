@@ -205,6 +205,14 @@ def present(args, receipt: dict) -> dict:
         if not data:
             return receipt
         plan = json.loads(data)
+        if args.session_action == "diagnose" and getattr(args, "command", None) == "session":
+            from .pre_edit import diagnosis_hint
+
+            hint = diagnosis_hint(root, plan, receipt)
+            if hint:
+                agent_trace.observe_guidance(root, args.session_action, hint)
+                return {**receipt, "agent_guidance": hint}
+            return receipt
         hint = guidance(root, args.session_action, receipt, plan, getattr(args, "attempt", None))
         if getattr(args, "command", None) == "session":
             hint = with_baseline(args.session_action, receipt, plan, hint)

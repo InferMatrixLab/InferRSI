@@ -120,8 +120,8 @@ def check(root, plan, state, *, read_only=False):
                 raise ValueError("Diagnostic does not match the retained candidate")
 
 
-def _boundary(plan, state):
-    """Return completed rounds and the next proposal slot under the session lock."""
+def proposal_boundary(plan, state):
+    """Read completed rounds and the next proposal slot from a project or benchmark snapshot."""
     if plan.get("schema_version") == 4:
         from . import _sequential_project as sequential
 
@@ -132,7 +132,7 @@ def _boundary(plan, state):
 
 def capture(root, plan, state, *, requested=False, before_round=None):
     if before_round is None:
-        _, before_round = _boundary(plan, state)
+        _, before_round = proposal_boundary(plan, state)
     policy = plan.get("search_profiling")
     if (not policy or not search.enabled(policy["mode"]) or state["state"] != "active"
             or state.get("pending") or state.get("reference_block_reason")
@@ -202,7 +202,7 @@ def feedback(state, *, before_round):
 
 
 def request(root, plan, state, *, completed):
-    settled, before_round = _boundary(plan, state)
+    settled, before_round = proposal_boundary(plan, state)
     if type(completed) is not int or completed != settled:
         raise ValueError("Request the current retained source after exactly N settled rounds")
     capture(root, plan, state, requested=True, before_round=before_round)
