@@ -20,6 +20,7 @@ metadata:
       "searchspace_not_applicable": "This checklist organizes an experiment; it does not select an optimization for a SearchSpace coordinate.",
       "applicability": {
         "scope": "A fixed-round campaign in which isolated lane edits are evaluated together before the next incumbent is selected.",
+        "prerequisites": "A parallel-round harness and the ability to identify the incumbent, read the campaign receipts, and reserve devices for the declared workload.",
         "input_contract": "An agreed initial tree, a close budget, a planner and lane assignments, an exclusive device pool, a repeatable workload, and the frozen gate parameters.",
         "produced_artifact": "A round ledger backed by completed close receipts, with the evidence and selected incumbent needed to resume the campaign.",
         "refusal_point": "Do not start against an unverified incumbent or advance the campaign without a completed close receipt."
@@ -28,6 +29,10 @@ metadata:
         "Give one planner responsibility for adapting the next assignment from the previous close.",
         "Use the harness receipts to distinguish a completed retain from a round waiting for evidence or devices.",
         "Record the selected incumbent, the paired gate result, and the reason for the next set of directions."
+      ],
+      "validation_plan": [
+        "Match counted rounds to committed close receipts and bind each next assignment to the resulting incumbent.",
+        "Check the joint evidence against the frozen gate and keep queued or refused closes out of the completed count."
       ],
       "limitations": [
         "Applies to the parallel-round harness, not Continuous Lane.",
@@ -72,9 +77,11 @@ Before spending a Round, agree on:
 
 ## Dispatch, then close
 
-Name one planner who reads the frozen incumbent and the last committed result.
-For each assignment record the plan revision, lane scope, reachable code path,
-and a falsifiable prediction about the measured workload. Check that the lane
+Give a dedicated planner the frozen incumbent and the last committed result.
+For a multi-agent Test, keep this role distinct from the operator and lane
+editors; the planner does not need a measurement device. For each assignment
+record the plan revision, lane scope, reachable code path, and a falsifiable
+prediction about the measured workload. Check that the lane
 received the intended scope. An off-path or unchanged submission goes back to
 the planner; it is not evidence that the hypothesis failed. Start any baseline
 work the operator workflow supports while lanes edit, without treating those
@@ -87,11 +94,18 @@ receipt from an unmeasured or unresolved attempt. If the harness reports an
 unsettled or missing receipt, diagnose it and retry through the supported
 workflow in the same Round.
 
-Call joint close only when the submitted tickets have settled. The harness
-chooses the passing overlays, remeasures the stack against the frozen incumbent,
-and decides across the replica evidence. A Lane PASS is not a campaign win. In
-particular, a fast replica cannot override another replica's explicit assess
-`FAIL`.
+Call joint close only when the submitted tickets have settled.
+
+- **Measurement:** if there are passing lane overlays, the harness compares
+  their stack with the frozen incumbent on each fitting device group from the
+  plan that it can lease and qualify. A replica is one such measurement group,
+  not one of the editors.
+- **Decision:** an explicit replica assess `FAIL` vetoes promotion. Missing
+  evidence is not a veto. The harness can promote using the remaining readable
+  assess-`PASS` trials if their complete pairs satisfy the frozen gate and the
+  successor still verifies. Use the
+  [two-group example](../parallel-round-campaign/SKILL.md#interpret-the-joint-decision)
+  to distinguish a short pool from a refused measurement.
 
 ## Resume from the receipt, not the dashboard
 
