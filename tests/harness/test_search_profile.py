@@ -8,6 +8,7 @@ import pytest
 
 from inferrsi.harness.manager import _search_profile as manager
 from inferrsi.harness.profiler import search, search_evidence
+from inferrsi.harness.records.artifact_primitives import digest
 
 
 def test_adaptive_decisions_follow_retained_progress_and_stall_resets():
@@ -33,6 +34,83 @@ def test_adaptive_decisions_follow_retained_progress_and_stall_resets():
     assert search.decide({**policy, "mode": "off"}, [], requested=True) is None
     assert search.decide({**policy, "mode": "first"}, history, requested=True) is None
     assert search.decide({**policy, "mode": "each"}, history) == "each"
+
+
+@pytest.mark.parametrize("direction", [1, -1])
+def test_gain_uses_refreshed_initial_score_across_inconclusive_rounds(direction):
+    policy = search.freeze("auto")["search_profiling"]
+    rows = []
+
+    def add(before, after, *, captured, inconclusive=False):
+        rows.append({"initial_score": 13, "best_score_before": 13 + direction * before,
+                     "score": 13 + direction * after, "captured": captured,
+                     "outcome": "not_eligible" if inconclusive else "adopted",
+                     "inconclusive": inconclusive})
+        return search.decide(policy, rows)
+
+    assert add(2, 2, captured=True, inconclusive=True) is None
+    assert add(2, 4, captured=False) == "advance"
+    assert add(4, 4, captured=True, inconclusive=True) is None
+    assert add(4, 6, captured=False) is None
+    assert add(6, 8, captured=False) == "advance"
+
+
+def test_only_available_captures_reset_the_stall_interval():
+    policy = search.freeze("auto")["search_profiling"]
+    rows = []
+    for index in range(1, 10):
+        # R4 and R5 are inconclusive after the first stall. The collector was unavailable
+        # at R4 and on a separate request at R6. Neither consumes a new stall interval.
+        rows.append({"outcome": "not_eligible", "inconclusive": index in (4, 5),
+                     "score": None, "best_score_before": 10, "captured": index == 1})
+        assert search.decide(policy, rows) == ("stalled" if index in (3, 8) else None)
+    rows[6]["captured"] = True
+    assert search.decide(policy, rows[:-1]) is None
+    assert search.decide(policy, rows) == "stalled"
+    rows[3]["captured"] = True
+    assert search.decide(policy, rows[:4]) is None
+    assert search.decide(policy, rows[:4], requested=True) == "requested"
+
+
+def test_verify_issued_and_pending_boundaries_without_trusting_future_receipts():
+    plan = {**search.freeze("each"), "baseline_sha256": "a" * 64, "round_limit": 3}
+    state = {"rounds": [], "plan_digest": digest(plan), "best": {"sha256": "a" * 64}}
+
+    def receipt(trigger):
+        key = search.binding(state)
+        return {"binding": key, "trigger": trigger, "capture_id": digest(key),
+                "formal_evidence": False, "available": False, "reason": "msprof_unavailable"}
+
+    first = receipt("baseline")
+    state["rounds"].append({
+        "kind": "round", "assessment": {"verdict": "INCONCLUSIVE"},
+        "selection": {"outcome": "interrupted", "score": None, "best_score_before": 10},
+        "best_after": state["best"],
+    })
+    state["search_profiles"] = [first]
+    assert search.verified_schedule(plan, state)
+    state["pending"] = {"kind": "round"}
+    assert not search.verified_schedule(plan, state)
+    second = receipt("each")
+    state["search_profiles"].append(second)
+    assert search.verified_schedule(plan, state)
+    for number in (True, 1, 3):
+        pending = {"kind": "round", "round_number": number}
+        assert not search.verified_schedule(plan, {**state, "pending": pending})
+    for field, value in (("source_sha256", "b" * 64), ("plan_digest", "c" * 64),
+                         ("schema_version", True), ("reference_epoch", 0), ("before_round", 3)):
+        wrong = {**second["binding"], field: value}
+        rebound = {**second, "binding": wrong, "capture_id": digest(wrong)}
+        assert not search.verified_schedule(plan, {**state, "search_profiles": [first, rebound]})
+    for bad in (None, {**second, "binding": None}, {**second, "operators": []},
+                {**second, "trigger": "baseline"}, {**second, "capture_id": "x"},
+                {k: v for k, v in second.items() if k != "available"}):
+        assert not search.verified_schedule(plan, {**state, "search_profiles": [first, bad]})
+    assert not search.verified_schedule(plan, {**state, "search_profiles": [first, second, second]})
+    assert not search.verified_schedule({**plan, "round_limit": 4}, state)
+    unknown = {**plan["search_profiling"], "version": 3}
+    assert not search.verified_schedule({**plan, "search_profiling": unknown}, state)
+    assert search.verified_schedule(plan, {**state, "pending": {"kind": "final"}})
 
 
 def test_profile_uses_existing_vendor_decoder_and_sanitizes_feedback(tmp_path):

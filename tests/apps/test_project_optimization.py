@@ -1269,6 +1269,40 @@ def test_sequential_project_dashboard_receipts_and_delivery(project, capsys, end
     assert any(gap["code"] == "ASSESSMENT_UNAVAILABLE" for gap in malformed["gaps"])
 
 
+@pytest.mark.parametrize("mode, metrics, triggers", [
+    ("first", [9.9], ["baseline"]),
+    ("each", [9.9], ["baseline", "each"]),
+    ("auto", [8, 9.9, 7.9], ["baseline", "advance"]),
+    ("auto", [8, 9.9, 10 / 1.5], ["baseline", "advance", "advance"]),
+])
+def test_inconclusive_proposal_consumes_its_profile_boundary(
+    project, capsys, fake_msprof, mode, metrics, triggers,
+):
+    from inferrsi.harness.profiler import search
+
+    root = project[-1]
+    args = start_arguments(project, direction="minimize", extra=[
+        "--profiling", mode, "--decision", "paired", "--repetitions", "6", "--rounds", "4",
+    ])
+    assert main(approved_start(args, overrides={"protocol.profiling": "yes"})) == 0
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    for metric in metrics:
+        code, _ = submit(project, capsys, metric)
+        assert code == 0
+    plan, state, _ = read_session_records(root)
+    assert state["rounds"][metrics.index(9.9)]["assessment"]["reason"] == "within_noise"
+    receipts = state["search_profiles"]
+    assert [item["trigger"] for item in receipts] == triggers
+    assert fake_msprof.with_suffix(".log").read_text().splitlines() == [
+        item["capture_id"] for item in receipts
+    ]
+    if mode == "auto":
+        assert state["best"]["score"] == pytest.approx(10 / metrics[-1])
+        assert receipts[-1]["binding"]["before_round"] == (4 if len(triggers) == 3 else 2)
+    assert search.verified_schedule(plan, state)
+
+
 def test_sequential_search_profiles_established_reference_and_honors_requests(
         project, capsys, fake_msprof):
     root = project[-1]
@@ -1320,7 +1354,7 @@ def test_sequential_profiles_follow_the_next_proposal(
     assert main(approved_start(args, overrides={"protocol.profiling": "yes"})) == 0
     capsys.readouterr()
     plan = json.loads((root / "plan.json").read_bytes())
-    assert plan["search_profiling"]["version"] == 1
+    assert plan["search_profiling"]["version"] == 2
 
     def session(action, *args):
         assert main(["session", action, "--session", str(root), *args]) == 0

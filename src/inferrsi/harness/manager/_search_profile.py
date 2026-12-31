@@ -143,7 +143,8 @@ def capture(root, plan, state, *, requested=False, before_round=None):
     profiles = state.setdefault("search_profiles", [])
     if profiles and profiles[-1]["binding"] == key:
         return
-    reason = search.decide(policy, search.history(state), requested=requested)
+    history = search.history(state, version=policy["version"])
+    reason = search.decide(policy, history, requested=requested)
     if not reason:
         if requested:
             raise ValueError("Frozen profiling mode disallows another diagnostic")
