@@ -13,7 +13,8 @@ from mindie_screening import account, prepare
 
 from inferrsi.harness.executor import artifact_sandbox
 from inferrsi.harness.executor.serving import _mindie as screening
-from inferrsi.harness.executor.serving import _mindie_sim, _plan
+from inferrsi.harness.executor.serving import _mindie_sim, _mindie_sources, _plan
+from inferrsi.harness.executor.serving.s1_common import analysis
 
 
 @pytest.fixture
@@ -314,10 +315,23 @@ def test_transitive_scheduler_keeps_checks_without_replay(task, tmp_path, monkey
 
 @pytest.mark.parametrize("assignment, expected", [
     ("rows = x.shape[0]", ["excluded", "possible"]),
+    ("rows, other = 4096, 0", ["possible", "possible"]),
+    ("for rows in [4096]: pass", ["unknown", "unknown"]),
+    ("rows, (a, b) = x.shape[0], (1, 2)", ["excluded", "possible"]),
+    ("rows, width = x.shape", ["excluded", "possible"]),
+    ("rows, *_ = x.shape", ["excluded", "possible"]),
+    ("rows, width = 4096, 32; width, rows = rows, width", ["excluded", "excluded"]),
+    ("rows = x.shape[0]; rows, *_ = shape()", ["unknown", "unknown"]),
+    ("rows = x.shape[0]; (rows := 4096)", ["possible", "possible"]),
+    ("rows = x.shape[0]; import local as rows", ["unknown", "unknown"]),
+    ("rows = x.shape[0]\n    with context() as rows: pass", ["unknown", "unknown"]),
+    ("rows = x.shape[0]\n    for _, rows in items: pass", ["unknown", "unknown"]),
     ("rows = x.shape[0] * 2", ["unknown", "unknown"]),
     ("rows: int = get_rows(x)", ["unknown", "unknown"]),
     ("rows = x.shape[0]; rows //= 2", ["unknown", "unknown"]),
     ("if shard: rows = 256", ["unknown", "unknown"]),
+    ("if shard: rows = 4096\n    else: rows = 4096", ["possible", "possible"]),
+    ("if shard: rows = 4096\n    else: rows = 256", ["unknown", "unknown"]),
 ])
 def test_local_assignment_shadows_the_step_shape(task, tmp_path, assignment, expected):
     plan, pending, policy, _ = task
@@ -330,6 +344,53 @@ def test_local_assignment_shadows_the_step_shape(task, tmp_path, assignment, exp
     row, = read(tmp_path, "s1")["s1"]["source_diff"]
     call = row["symbols"][-1]["candidate"][-1]
     assert call["call"] == "fast" and call["step_guards"] == expected
+
+
+def _step_guards(source):
+    facts = analysis.diff("", source, deadline=time.monotonic() + 4)
+    inputs = [_mindie_sources._inputs({"tp": 2}, dict(phase="prefill", lengths=[n]))
+              for n in (1536, 3072)]
+    _mindie_sources._annotate(facts["symbols"], inputs)
+    return {c["call"]: c["step_guards"] for c in facts["symbols"][0]["candidate"]}
+
+
+def test_guard_bindings_follow_python_scopes():
+    guards = _step_guards("""
+def forward(x, rows, tp_size, proj):
+    if rows >= 2048: parameter(x)
+    if tp_size == 4: scalar(x)
+    if num_tokens >= 2048: unbound(x)
+    if proj.tp_size == 4: configured(x)
+    rows = x.shape[0]
+    [inside(x) if rows >= 2048 else None for rows in items]
+    if rows >= 2048: outside(x)
+    match item:
+        case [rows]:
+            if rows >= 2048: captured(x)
+    rows = x.shape[0]
+    try:
+        run()
+    except Failure as rows:
+        if rows >= 2048: handler(x)
+""" + "\n" * 4096)
+    for name in ("parameter", "scalar", "unbound", "inside", "captured", "handler"):
+        assert guards[name] == ["unknown", "unknown"], name
+    assert guards["configured"] == ["excluded", "excluded"]
+    assert guards["outside"] == ["excluded", "possible"]
+
+
+def test_branch_rebinding_keeps_entry_guard_and_sibling_alias():
+    guards = _step_guards("""
+def forward(x):
+    rows = x.shape[0]
+    if rows >= 2048:
+        rows, _ = split(x)
+        return first(x)
+    if rows < 2048:
+        return second(x)
+""")
+    assert guards["first"] == ["excluded", "possible"]
+    assert guards["second"] == ["possible", "excluded"]
 
 
 @pytest.mark.parametrize("mode, expected", [

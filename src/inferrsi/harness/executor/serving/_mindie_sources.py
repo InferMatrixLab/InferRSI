@@ -35,7 +35,7 @@ def _condition(expr, inputs):
 
 def _inputs(identity, step):
     tp, dp = identity["tp"], identity.get("dp", 1)
-    values = {"tp_size": tp, "proj.tp_size": tp, "dp_size": dp}
+    values = {"proj.tp_size": tp}
     for name in ("parallel", "vllm_config.parallel_config"):
         values[name + ".tensor_parallel_size"] = tp
         values[name + ".data_parallel_size"] = dp
@@ -44,8 +44,7 @@ def _inputs(identity, step):
         rows = (sum(lengths) - len(lengths) * step.get("prefix", 0)
                 if step["phase"] == "prefill" else len(lengths))
         if rows > 0:
-            values.update({"rows": rows, "num_tokens": rows, "x.shape[0]": rows,
-                           "hidden_states.shape[0]": rows})
+            values.update({"x.shape[0]": rows, "hidden_states.shape[0]": rows})
     return values
 
 

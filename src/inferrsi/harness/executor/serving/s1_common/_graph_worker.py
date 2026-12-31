@@ -4,7 +4,7 @@ import ast
 import json
 import operator
 import sys
-from collections import Counter, defaultdict
+from collections import ChainMap, Counter, defaultdict
 from enum import IntFlag
 
 
@@ -41,6 +41,8 @@ def _value(node, bindings, depth=0):
     if isinstance(node, ast.Name):
         value = bindings.get(node.id, node.id[:96])
         return "?" if isinstance(value, tuple) else value
+    if isinstance(node, ast.NamedExpr):
+        return child(node.value)
     if isinstance(node, ast.Constant):
         if isinstance(node.value, int) and node.value.bit_length() <= 63:
             return node.value
@@ -66,15 +68,45 @@ def _value(node, bindings, depth=0):
     return "?"
 
 
-def _assignment(node, bindings, conditional=False):
+def _assignment(node, bindings):
     if node is None:
         return ("unbound",)
-    if not conditional and isinstance(node, ast.Name) and node.id in bindings:
+    if isinstance(node, ast.Name) and node.id in bindings:
         return bindings[node.id]
     value = _value(node, bindings)
-    if conditional or value == "?" or isinstance(value, list):
+    if value == "?" or isinstance(value, list):
         return (ast.dump(node),)
     return value
+
+
+def _targets(target):
+    return (n.id for n in ast.walk(target)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
+
+
+def _assignments(node, bindings):
+    assigned = {}
+
+    def unpack(target, value):
+        if isinstance(target, ast.Name):
+            assigned[target.id] = _assignment(value, bindings)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            if (isinstance(value, (ast.Tuple, ast.List)) and len(target.elts) == len(value.elts)
+                    and not any(isinstance(t, ast.Starred) for t in target.elts + value.elts)):
+                for item, expr in zip(target.elts, value.elts):
+                    unpack(item, expr)
+                return
+            assigned.update(dict.fromkeys(_targets(target), (ast.dump(value),)))
+            if isinstance(value, ast.Attribute) and value.attr == "shape":
+                for index, item in enumerate(target.elts):
+                    if isinstance(item, ast.Starred):
+                        break
+                    unpack(item, ast.Subscript(value, ast.Constant(index), ast.Load()))
+
+    targets = node.targets if isinstance(node, ast.Assign) else (node.target,)
+    for target in targets:
+        unpack(target, node.value)
+    return assigned
 
 
 def _register(call, bindings, registration):
@@ -106,10 +138,7 @@ def _bindings(body, registration):
                     name = alias.name if alias.asname else alias.name.split(".")[0]
                 bindings[alias.asname or alias.name.split(".")[0]] = name[:128]
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-            targets = stmt.targets if isinstance(stmt, ast.Assign) else (stmt.target,)
-            for target in targets:
-                if isinstance(target, ast.Name):
-                    bindings[target.id] = _assignment(stmt.value, bindings)
+            bindings.update(_assignments(stmt, bindings))
         elif registration and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
             _register(stmt.value, bindings, registration)
     return bindings
@@ -117,17 +146,17 @@ def _bindings(body, registration):
 
 def _event(node, path, bindings, **fields):
     record = dict(line=node.lineno, **fields)
-    nodes = [node, *(test for test, _ in path)]
+    nodes = [(node, bindings), *((test, scope) for test, _, scope in path)]
     record["_syntax"] = (
-        tuple(map(ast.dump, nodes)),
-        tuple(side for _, side in path),
-        tuple((n.id, bindings[n.id]) for expr in nodes for n in ast.walk(expr)
-              if isinstance(n, ast.Name) and n.id in bindings),
+        tuple(ast.dump(expr) for expr, _ in nodes),
+        tuple(side for _, side, _ in path),
+        tuple((n.id, scope[n.id]) for expr, scope in nodes for n in ast.walk(expr)
+              if isinstance(n, ast.Name) and n.id in scope),
     )
     if path:
         guards = []
-        for guard, branch in path[:6]:
-            test = _value(guard, bindings)
+        for guard, branch, scope in path[:6]:
+            test = _value(guard, scope)
             guards.append(["Not", test] if branch else test)
         if len(path) > 6:
             guards.append("?")
@@ -291,14 +320,23 @@ class _Operations(ast.NodeVisitor):
 
     def _branches(self, guard, *bodies):
         """Merge mutually exclusive sites before counting guaranteed and observed calls."""
-        outer, path = self.required, self.path
+        outer, path, entry = self.required, self.path, self.bindings
         branches, flow = [], _Flow(0)
+        continuing = []
         for i, body in enumerate(bodies):
             self.required = defaultdict(list)
-            self.path = path + ((guard, i),)
-            flow |= self._block(body)
+            self.path = path + ((guard, i, entry),)
+            local = {}
+            self.bindings = ChainMap(local, entry)
+            branch = self._block(body)
+            if branch != _Flow.EXIT:
+                continuing.append(local)
+            flow |= branch
             branches.append(self.required)
-        self.required, self.path = outer, path
+        self.required, self.path, self.bindings = outer, path, entry
+        for name in set().union(*continuing):
+            values = tuple(local.get(name, entry.get(name)) for local in continuing)
+            entry[name] = values[0] if all(v == values[0] for v in values) else values
         for name in set().union(*branches):
             groups = [branch[name] for branch in branches]
             # The nth event is mandatory if every alternative has an nth event.
@@ -310,8 +348,8 @@ class _Operations(ast.NodeVisitor):
                         self.ops[name] += 1
                     else:
                         # Positions identify sites locally. Only guards survive source edits.
-                        guards = path + ((guard, i),)
-                        key = tuple((ast.dump(test), side) for test, side in guards)
+                        guards = path + ((guard, i, entry),)
+                        key = tuple((ast.dump(test), side) for test, side, _ in guards)
                         self.conditional[name, key] += 1
         return flow
 
@@ -395,7 +433,9 @@ class _Operations(ast.NodeVisitor):
 
     def visit_With(self, node):
         for item in node.items:
-            self.visit(item)
+            self.visit(item.context_expr)
+            if item.optional_vars:
+                self.bindings.update(dict.fromkeys(_targets(item.optional_vars), ("with",)))
         return self._block(node.body)
 
     visit_AsyncWith = visit_With
@@ -403,6 +443,8 @@ class _Operations(ast.NodeVisitor):
     def visit_For(self, node):
         guard = node.test if isinstance(node, ast.While) else node.iter
         self.visit(guard)
+        if not isinstance(node, ast.While):
+            self.bindings.update(dict.fromkeys(_targets(node.target), ("loop",)))
         if isinstance(node, ast.While) and isinstance(guard, ast.Constant):
             if not guard.value:
                 return self._block(node.orelse)
@@ -419,7 +461,7 @@ class _Operations(ast.NodeVisitor):
     def visit_Try(self, node):
         body = node.body + node.orelse
         flow = (
-            self._branches(node, body, *(h.body for h in node.handlers))
+            self._branches(node, body, *([h] for h in node.handlers))
             if node.handlers
             else self._block(body)
         )
@@ -428,18 +470,46 @@ class _Operations(ast.NodeVisitor):
 
     visit_TryStar = visit_Try
 
+    def visit_ExceptHandler(self, node):
+        if node.name:
+            self.bindings[node.name] = ("exception",)
+        return self._block(node.body)
+
     def visit_Match(self, node):
         self.visit(node.subject)
-        branches = []
-        for case in node.cases:
-            guard = [case.guard] if case.guard else []
-            branches.append(guard + case.body)
-        return self._branches(node.subject, *branches, [])
+        return self._branches(node.subject, *([case] for case in node.cases), [])
+
+    def visit_match_case(self, node):
+        for pattern in ast.walk(node.pattern):
+            if isinstance(pattern, (ast.MatchAs, ast.MatchStar)) and pattern.name:
+                self.bindings[pattern.name] = ("pattern",)
+            elif isinstance(pattern, ast.MatchMapping) and pattern.rest:
+                self.bindings[pattern.rest] = ("pattern",)
+        if node.guard:
+            self.visit(node.guard)
+        return self._block(node.body)
 
     def visit_ListComp(self, node):
-        self._branches(node.generators[0], list(ast.iter_child_nodes(node)), [])
+        names = {name for gen in node.generators for name in _targets(gen.target)}
+        saved = {name: self.bindings[name] for name in names if name in self.bindings}
+        result = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+        self._branches(node.generators[0], [*node.generators, *result], [])
+        for name in names:
+            self.bindings.pop(name, None)
+        self.bindings.update(saved)
 
     visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_ListComp
+
+    def visit_comprehension(self, node):
+        self.visit(node.iter)
+        self.bindings.update(dict.fromkeys(_targets(node.target), ("loop",)))
+        for test in node.ifs:
+            self.visit(test)
+
+    def visit_Import(self, node):
+        self.bindings.update(_bindings([node], None))
+
+    visit_ImportFrom = visit_Import
 
     def visit_Assign(self, node):
         if isinstance(node.value, ast.Call) and self._tensor_call(node.value):
@@ -448,15 +518,13 @@ class _Operations(ast.NodeVisitor):
             if isinstance(node.value, ast.BinOp):
                 node.value.tensor_result = True
         self.visit(node.value)
-        value = _assignment(node.value, self.bindings, bool(self.path))
-        for target in node.targets:
-            if isinstance(target, ast.Name):
-                self.bindings[target.id] = value
+        self.bindings.update(_assignments(node, self.bindings))
 
     def visit_AnnAssign(self, node):
         self.generic_visit(node)
-        if isinstance(node.target, ast.Name):
-            self.bindings[node.target.id] = _assignment(node.value, self.bindings, bool(self.path))
+        self.bindings.update(_assignments(node, self.bindings))
+
+    visit_NamedExpr = visit_AnnAssign
 
     def visit_AugAssign(self, node):
         self.generic_visit(node)

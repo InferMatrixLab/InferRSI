@@ -66,6 +66,9 @@ def test_keyword_names_are_values_in_private_receipts(tmp_path):
     "def f(x):\n    if mode == 'first': return opaque(x)",
     "def f(x):\n    mode = 'first'\n    return opaque(x, mode)",
     "def f(x):\n    mode = 'first'\n    alias = mode\n    return opaque(x, alias)",
+    "def f(x):\n    if flag: mode = 'first'\n    else: mode = 'b'\n    return opaque(x, mode)",
+    "def f(x):\n    if flag:\n        mode = 'first'\n        alias = mode\n"
+    "        return opaque(x, alias)",
     "MODE = 'first'\ndef f(x): return opaque(x, MODE)",
     "def f(x): return opaque(x, mode='first')",
 ])

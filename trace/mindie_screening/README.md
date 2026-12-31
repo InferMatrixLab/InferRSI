@@ -222,6 +222,9 @@ module-level registration supplies the custom operator's `implementation`.
 `step_guards` follows the prepared table order for up to 32 steps. With DP=1
 the row hypothesis uses uncached prompt tokens for prefill and one row per
 sequence for decode. A guard can be `excluded`, `possible` or `unknown`.
+MindIE uses tensor dimensions and parallel configuration fields, including
+their local aliases. Scalar names such as `rows` alone carry no step value.
+After a branch, a binding stays known if all continuing paths agree.
 Runtime layout, dtype and capture may still prevent execution. Source evidence
 alone supplies neither call frequencies nor a latency estimate.
 If step annotations push the receipt over the JSON read limit, S1 marks
