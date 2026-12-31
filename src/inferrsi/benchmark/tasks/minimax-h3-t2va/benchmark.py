@@ -104,8 +104,12 @@ def _ascend_devices():
     try:
         acl = ct.CDLL("libascendcl.so")
         count = ct.c_uint32()
-        if acl.aclrtGetDeviceCount(ct.byref(count)) or count.value != SPEC["devices"]:
-            raise InfrastructureError("ACL device count does not match the four-card lease")
+        rc = acl.aclrtGetDeviceCount(ct.byref(count))
+        if rc:
+            raise InfrastructureError(f"aclrtGetDeviceCount failed with return code {rc}")
+        if count.value != SPEC["devices"]:
+            raise InfrastructureError(
+                f"ACL device count mismatch: expected {SPEC['devices']}, observed {count.value}")
         devices = []
         for logical in range(count.value):
             physical = ct.c_int(-1)
