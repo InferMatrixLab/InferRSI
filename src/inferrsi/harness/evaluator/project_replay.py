@@ -14,7 +14,7 @@ from ..executor import candidates
 from ..executor._ordinary import inspect_short_reference_check, validate_frozen_files
 from ..records import service_io
 from ..records.artifact_primitives import digest, sha256
-from ..records.evidence import bounded_record_bytes
+from ..records.evidence import bounded_record_bytes, sequential_gate_rule
 from .project import assess_project, assess_project_baseline, assess_project_sequential
 from .reference_guard import REFERENCE_CHECK_UNAVAILABLE
 
@@ -134,6 +134,7 @@ def _load_project_control(root: Path) -> tuple[dict, dict, bool]:
             or manifest.get("plan_digest") != state.get("plan_digest")
         ):
             raise ValueError("Incompatible or changed frozen sequential project records")
+        sequential_gate_rule(plan["comparison"])
         return plan, state, True
     if "service_lifetime" in plan and not isinstance(plan["service_lifetime"], dict):
         raise ValueError("Invalid service_lifetime policy")
@@ -359,6 +360,7 @@ def _replay_sequential_assessment(
             parent_value=record["parent"]["score"] if record.get("parent") else None,
             initial_value=record["initial"]["score"],
             cumulative_regression_limit=settings["cumulative_regression_limit"],
+            gate_rule=sequential_gate_rule(plan["comparison"]),
             final_target=plan.get("performance_target") if kind == "final" else None,
         )
     else:

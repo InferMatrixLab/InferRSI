@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from .optimization_log import read_regular
 
+EXACT_DECIMAL_GATE = "exact_decimal"
 STAGES = ("diagnosis", "knowledge", "search", "execution", "validation", "review")
 
 
@@ -61,6 +62,15 @@ _SENSITIVE_NAME = re.compile(
 _SENSITIVE_PATH = re.compile(
     r"(?i)(?:^|[/._-])(?:password|passwd|token|secret|api[_-]?key|credential|cookie)(?:$|[/._-])"
 )
+
+
+def sequential_gate_rule(comparison: dict) -> str | None:
+    """Only an absent rule identifies a sequential plan with legacy float comparisons."""
+    if "gate_rule" not in comparison:
+        return None
+    if comparison["gate_rule"] != EXACT_DECIMAL_GATE:
+        raise ValueError("Unsupported sequential project gate rule")
+    return EXACT_DECIMAL_GATE
 
 
 def validate_quality_unit(value) -> None:

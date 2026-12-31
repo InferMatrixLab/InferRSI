@@ -4,7 +4,7 @@ import re
 from pathlib import PurePosixPath
 
 from ...harness.records import service_io
-from ...harness.records.evidence import safe_argv
+from ...harness.records.evidence import safe_argv, sequential_gate_rule
 from ...harness.records.usage import normalize_usage
 from ..storage.artifacts import digest
 from .schema import gap, number, timestamp
@@ -829,6 +829,8 @@ def iterative(snapshot, result):
         or any(campaign.get(key) != plan[key] for key in ("comparison", "service_lifetime"))
     ):
         raise ValueError("Incompatible sequential project campaign records")
+    if sequential:
+        sequential_gate_rule(plan["comparison"])
     if digest(plan) != state.get("plan_digest") or campaign.get("plan_digest") != digest(plan):
         raise ValueError("Frozen plan and committed state disagree")
     result["campaign"].update(
