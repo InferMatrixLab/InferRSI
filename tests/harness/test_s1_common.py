@@ -43,6 +43,148 @@ def test_threshold_branch_and_registration_survive_equal_counts(monkeypatch):
     assert [binding[key][0]["args"] for key in ("parent", "candidate")] == [["f"], ["g"]]
 
 
+def test_operator_callback_analysis_only_follows_explicit_local_bindings():
+    source = """
+def install(layer):
+    def local(x):
+        if x.shape[0] < 2048:
+            return prepare_shard(x)
+    layer._prepare_local_dp_input = local
+""" + "\n" * 5000
+    target = source.replace("2048", "4096")
+    kwargs = dict(callbacks=("_prepare_local_dp_input",), deadline=time.monotonic() + 5)
+    assert [s["symbol"] for s in analysis.diff(source, target)["symbols"]] == ["install"]
+    _, symbol = analysis.diff(source, target, **kwargs)["symbols"]
+    assert symbol["symbol"] == "install._prepare_local_dp_input"
+    assert symbol["candidate"][0]["when"] == [["Lt", "x.shape[0]", 4096]]
+    rebound = source.replace("    layer.", "    local = other\n    layer.")
+    rows = analysis.diff(rebound, rebound.replace("2048", "4096"), **kwargs)["symbols"]
+    assert [s["symbol"] for s in rows] == ["install"]
+
+
+@pytest.mark.parametrize("padding", [0, 5000])
+def test_callback_captures_shadowed_values_and_compares_outer_changes(padding):
+    body = """
+LIMIT = 128
+def install(layer):
+    LIMIT = 512
+    def prepare(hidden_states):
+        if hidden_states.shape[0] < LIMIT:
+            return prepare_shard(hidden_states)
+    layer._prepare_local_dp_input = prepare
+""" + "\n" * padding
+    options = dict(callbacks=("_prepare_local_dp_input",), deadline=time.monotonic() + 5)
+    update = body.replace("512", "2048")
+    rows = analysis.diff(body, update, **options)["symbols"]
+    symbol, = [s for s in rows if s["symbol"] == "install._prepare_local_dp_input"]
+    assert symbol["parent"][0]["when"] == [["Lt", "hidden_states.shape[0]", 512]]
+    assert symbol["candidate"][0]["when"] == [["Lt", "hidden_states.shape[0]", 2048]]
+    for changed in (update.replace("LIMIT = 2048", "if enabled: LIMIT = 2048"),
+                    update + "    if enabled: LIMIT = read_limit()\n",
+                    update.replace("install(layer)", "install(layer, LIMIT)")
+                    .replace("    LIMIT = 2048\n", "")):
+        cb = analysis.diff("", changed, **options)["symbols"][-1]
+        assert cb["candidate"][0]["when"][0][-1] == "?"
+
+
+def test_call_arguments_track_signature_changes_without_callback_indexing():
+    before = "def forward(x, /, y, *, flag): return old(x, flag=flag)"
+    after = "def forward(y, /, x, *, flag): return new(x, flag=flag)"
+    symbol, = analysis.diff(before, after)["symbols"]
+    assert all(symbol[side][0]["argument_rebound"] for side in ("parent", "candidate"))
+    renamed = before.replace("y,", "other,").replace("old(", "new(")
+    assert "argument_rebound" not in analysis.diff(before, renamed)["symbols"][0]["candidate"][0]
+
+
+@pytest.mark.parametrize("padding", [0, 5000])
+def test_default_changes_follow_aliases_and_stay_private(padding):
+    before = ("CHUNKS = 1\ndef forward(x, *, chunks=CHUNKS, label='private_a'):\n"
+              "    size = chunks\n    return old(x, size, label)")
+    after = before.replace("CHUNKS = 1", "CHUNKS = 2").replace("old(", "new(")
+    for target in (after, before.replace("private_a", "private_b").replace("old(", "new(")):
+        result = analysis.diff(before, target + "\n" * padding, deadline=time.monotonic() + 5)
+        row = result["symbols"][-1]
+        assert all(row[side][0]["argument_rebound"] for side in ("parent", "candidate"))
+        assert "private_" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(("decorator", "receiver"), [
+    ("", "self, "), ("@staticmethod", ""), ("@classmethod", "cls, "),
+])
+def test_omitted_method_defaults_are_compared_without_exposing_literals(decorator, receiver):
+    src = f"""
+LABEL = 'private_a'
+class Layer:
+    {decorator}
+    def old({receiver}x, label=LABEL): return x
+    {decorator}
+    def new({receiver}x, label='private_b'): return x
+    def forward(self, x): return self.old(x)
+""" + "\n" * 5000
+    result = analysis.diff(src, src.replace("self.old", "self.new"), deadline=time.monotonic() + 5)
+    row, = result["symbols"]
+    assert row["parent"][0]["default_group"] != row["candidate"][0]["default_group"]
+    assert "private_" not in json.dumps(result)
+
+
+def test_caller_parameters_shadow_module_helpers():
+    src = ("def old(x, chunks=1): return x\ndef new(x, chunks=2): return x\n"
+           "def forward(x, old, new): return old(x)")
+    row, = analysis.diff(src, src.replace("return old", "return new"))["symbols"]
+    assert all("default_group" not in row[side][0] for side in ("parent", "candidate"))
+
+
+def test_nested_binding_sites_ignore_blank_lines():
+    source = """
+def forward(x):
+    if enabled:
+        def keep(v): return v
+    else:
+        def keep(v): return quant(v)
+    return keep(x)
+"""
+    assert not analysis.diff(source, "\n" + source, retained_ops=("quant",))["symbols"]
+
+
+def test_callback_origins_stay_private_and_keep_method_names():
+    source = "def forward(x, quant): return "
+    result = analysis.diff(source + "quant(x)", source + "x.new_empty(x)", retained_ops=("quant",))
+    row, = result["symbols"]
+    assert row["parent"][0]["call"] == "?"
+    assert row["candidate"][0]["call"] == "x.new_empty"
+    assert all(not key.startswith("_") for side in ("parent", "candidate")
+               for call in row[side] for key in call)
+
+
+def test_class_and_installed_callback_defaults_use_their_definition_scope():
+    src = """
+WIDTH = 99
+class Layer:
+    WIDTH = 1
+    def forward(self, x, chunks=WIDTH): return old(x, chunks)
+    WIDTH = 99
+def install(layer):
+    WIDTH = 1
+    def prepare(x, chunks=WIDTH * 2): return old(x, chunks)
+    WIDTH = 99
+    layer._prepare_local_dp_input = prepare
+"""
+    target = src.replace("WIDTH = 1", "WIDTH = 2").replace("old(", "new(")
+    result = analysis.diff(src, target, callbacks=("_prepare_local_dp_input",))
+    changed = {row["symbol"] for row in result["symbols"]
+               if any(c.get("argument_rebound") for c in row["candidate"])}
+    assert changed == {"Layer.forward", "install._prepare_local_dp_input"}
+
+
+def test_expanded_helper_calls_respect_the_operation_limit():
+    src = ("def keep(x):\n" + "    other(x)\n" * 513 +
+           "    quant(x)\ndef forward(x):\n    keep(x)\n    return ")
+    for call in ("quant", "other"):
+        result = analysis.diff(src + "x", src + call + "(x)", deadline=time.monotonic() + 5,
+                               retained_ops=("quant",))
+        assert result["truncated"] is (call == "quant")
+
+
 def test_returned_predicate_and_short_circuit():
     text = ("ROWS = 2048\ndef supported(x):\n    return 0 < x.shape[0] <= ROWS\n"
             "def run(x):\n    return ok or fallback(x)")

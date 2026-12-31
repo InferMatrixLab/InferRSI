@@ -91,6 +91,7 @@ OPTIONAL_PROTOCOL_MODULES = {
     "inferrsi.harness.executor.serving._http",
     "inferrsi.harness.executor.serving._image",
     "inferrsi.harness.executor.serving._isolated",
+    "inferrsi.harness.executor.serving._mindie_ops",
     "inferrsi.harness.executor.serving._plan",
     "inferrsi.harness.executor.serving.hardware",
     "inferrsi.harness.executor.serving.profile_receipt",

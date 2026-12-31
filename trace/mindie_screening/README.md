@@ -224,6 +224,8 @@ the row hypothesis uses uncached prompt tokens for prefill and one row per
 sequence for decode. A guard can be `excluded`, `possible` or `unknown`.
 MindIE uses tensor dimensions and parallel configuration fields, including
 their local aliases. Scalar names such as `rows` alone carry no step value.
+In comparisons, `and` and `or` preserve the selected operand. For example,
+`(self.layer_id or 0) < 2` matches layers 0 and 1.
 After a branch, a binding stays known if all continuing paths agree.
 Handlers and loop iterations may observe intermediate assignments. S1 keeps
 those names unknown until reassigned. For `match`, S1 checks supported integer
@@ -233,6 +235,102 @@ alone supplies neither call frequencies nor a latency estimate.
 If step annotations push the receipt over the JSON read limit, S1 marks
 files with omitted symbols as `truncated` and records `partial_source`.
 Required task checks and S3 eligibility remain independent of this detail.
+
+### Read local operator evidence
+
+Preparation collects `operator_table` alongside the six-field step costs, in
+the same CPU worker. Eager and baseline preparation use the same ordered
+lengths, prefix and phase. Reuse follows the step cache identity. Old rows
+without physical evidence remain usable. The scheduler sandbox receives
+only its requests and step costs. Each summary table covers at most 32
+shapes and reserves three quarters of the 4 MiB record budget for other
+data. Check `operator_summary_limit` and `missing_operator_summary` before
+interpreting partial coverage. A price pair must name a requested step.
+If the budget runs out or the worker times out, prepared steps remain
+usable and `gaps` identifies missing steps and their reasons.
+
+For each changed source path, `s1.operator_steps` maps calls and guards to
+physical rows, rank, stream and main or draft layers. It covers attention
+projection and AllReduce, local shared experts, QSA quantization reuse,
+QSA normalization and MRoPE, and TextGR NZ dispatch. S1 checks each
+physical layer before joining a projection to its collectives. The shared
+expert's installed prepare callback uses captured constants to identify
+a short-input fallback. An unresolved local binding cannot inherit the
+value of a global with the same name. An already fused kernel gets no
+second fusion credit.
+
+* `effects` records possible or excluded paths and outstanding assumptions.
+  For matching QKV and index quantizers, `bounds` requires a new reuse
+  path at this shape, model role and layer. A call retained in both
+  versions can already provide reuse. S1 matches the registered operator
+  and its operands across spellings such as `op` and `op.default`, keeping
+  the original guard. Starting at `forward` and module calls, S1 follows
+  local helpers in each version, including nested functions and unchanged
+  callers. Each `via` row binds the actual inputs and combines the guards
+  along one call path. Positional inputs follow their argument slots across
+  renames. A callback supplied by the caller keeps its origin through
+  aliases, helper arguments and closures. A nested function sees captured
+  values at the call site. Same-name definitions keep their own branch
+  guards, and a saved alias still calls the definition it captured.
+  The helper definition contributes no independent invocation. An uncalled
+  definition, a recursive edge or an unresolved helper that could forward
+  the same inputs supplies at most reference evidence. S1 never imports model
+  code. S1 expands literal tuple, list
+  and keyword dictionary arguments. If a retained quantizer might receive
+  the same input but the match is uncertain, only `reference` applies.
+  The bound shows the exposed time of
+  the second quantization per rank and stream. This assumes the same
+  quantization parameters, compatible consumers and full removal on the
+  candidate path. It applies only to the covered baseline work. When
+  dispatch is uncertain, `reference` reports baseline exposure separately.
+  It contributes nothing to `upper_bound_steps` or candidate savings.
+* `local_changes` requires reviewed prices for a one-for-one replacement.
+  To supply these, add an optional `operator_pairs` list to the preparation
+  case. Copy the physical occurrence IDs from the matching step. For example,
+  this synthetic case replaces one call in a layer.
+
+  ```json
+  {
+    "operator_pairs": [{
+      "phase": "prefill", "lengths": [4096], "prefix": 0,
+      "file": "model.py", "symbol": "Layer.forward",
+      "occurrences": ["r0:s0:i0:s0.l0.o_proj"],
+      "costs_us": {"old_projection": "sdk", "new_projection": 80},
+      "source": "reviewed equal-work fixture", "serial": true
+    }]
+  }
+  ```
+
+  The two keys identify the calls in the parent and candidate. Prices
+  are microseconds per occurrence. Only the baseline parent may take its
+  duration from `"sdk"`. Use numeric prices for both implementations when
+  comparing a promoted parent. Supply the reviewed mapping with each new
+  case. It is never copied from a reused table. S1 compares argument
+  bindings, literal types and defaults of caller parameters used in the
+  call. When both callees resolve in the same file, S1 checks the argument
+  bindings and compares defaults for omitted arguments. The `default_group`
+  numbers compare these defaults only within one caller across both versions.
+  S1 reads constants at the function definition, including local aliases
+  and simple integer sums, differences and products. Later assignments
+  do not change those defaults. A call that relies on an unresolved
+  default gets `unconfirmed_replacement`. Explicit arguments override it.
+  If only one callee resolves locally, S1 reports `unconfirmed_replacement`
+  and skips pricing that pair. If neither resolves locally, the reviewed
+  pair and explicit arguments still determine eligibility.
+
+  Each tensor guard needs evidence from
+  the corresponding physical input port. S1 counts each physical occurrence
+  once and excludes conflicting prices. Set `serial` only for confirmed
+  non-overlapping work. Otherwise set it to false to see separate costs.
+  Sums stay within one step, role, rank and stream.
+  Positive `saved_us` means less time and
+  `relative_change` is candidate time divided by parent time minus one.
+
+`s1.metric_coverage` tracks prefill and decode evidence for TTFT and TPOT
+separately. Step costs alone lack request order, waiting time and output
+token counts. Both service estimates stay unknown. A scheduler window has
+its own advice. Local changes and bounds cannot change admission, device
+authorization or S4 selection.
 
 ## Optional short measurement
 
@@ -290,6 +388,8 @@ python -I trace/mindie_screening/account.py SESSION_DIRECTORY
 ```
 
 The report includes the S1 and S3 advice, reasons and relative changes.
+Use `s1_local_comparable`, `s1_operator_steps` and `s1_metric_coverage`
+to inspect local comparisons separately from `s1_comparable` for windows.
 It also counts changed source files and exposes `s1_failure_side` and
 `s1_replay_error` for window failures. Uncovered shapes, invalid decisions
 and worker failures have separate reasons.

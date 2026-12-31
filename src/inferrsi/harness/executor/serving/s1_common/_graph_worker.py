@@ -3,15 +3,24 @@
 import ast
 import json
 import operator
+import os
 import sys
 from collections import ChainMap, Counter, defaultdict, namedtuple
 from enum import IntFlag
 
+if __package__:
+    from . import _call_sites
+else:
+    if __name__ == "__main__":
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import _call_sites
 
-def _functions(source, entrypoint):
+
+def _functions(source, entrypoint, constants=None):
     functions = {}
 
     def collect(body, prefix=""):
+        scope = ChainMap({}, constants) if prefix and constants is not None else constants
         for node in body:
             if isinstance(node, ast.ClassDef):
                 collect(node.body, prefix + node.name + ".")
@@ -19,6 +28,8 @@ def _functions(source, entrypoint):
                 name = prefix + node.name
                 if entrypoint is None or entrypoint in (name, node.name):
                     functions[name] = node
+            if constants is not None:
+                _define(node, scope)
 
     tree = source if isinstance(source, ast.Module) else ast.parse(source)
     collect(tree.body)
@@ -32,6 +43,14 @@ _OPS = {
 
 
 _MAX_TERMS = 16
+_MAX_CALLS = 512
+_Parameter = namedtuple("_Parameter", "name")
+
+
+def _operand(value):
+    if isinstance(value, _Parameter):
+        return value.name
+    return "?" if isinstance(value, tuple) else value
 
 
 def _value(node, bindings, depth=0):
@@ -42,8 +61,7 @@ def _value(node, bindings, depth=0):
         return _value(item, bindings, depth + 1)
 
     if isinstance(node, ast.Name):
-        value = bindings.get(node.id, node.id[:96])
-        return "?" if isinstance(value, tuple) else value
+        return _operand(bindings.get(node.id, node.id[:96]))
     if isinstance(node, ast.NamedExpr):
         return child(node.value)
     if isinstance(node, ast.Constant):
@@ -71,12 +89,23 @@ def _value(node, bindings, depth=0):
     return "?"
 
 
-def _assignment(node, bindings):
-    if node is None:
-        return ("unbound",)
+def _binding(node, bindings):
     if isinstance(node, ast.Name) and node.id in bindings:
         return bindings[node.id]
     value = _value(node, bindings)
+    if isinstance(value, str) and isinstance(node, (ast.Attribute, ast.Subscript)):
+        while isinstance(node, (ast.Attribute, ast.Subscript)):
+            node = node.value
+        origin = bindings.get(node.id) if isinstance(node, ast.Name) else None
+        if isinstance(origin, _Parameter) and origin.name not in ("self", "cls"):
+            return _Parameter(value)
+    return value
+
+
+def _assignment(node, bindings):
+    if node is None:
+        return ("unbound",)
+    value = _binding(node, bindings)
     if value == "?" or isinstance(value, list):
         return (ast.dump(node),)
     return value
@@ -173,6 +202,8 @@ def _bindings(body, registration):
                 else:
                     name = alias.name if alias.asname else alias.name.split(".")[0]
                 bindings[alias.asname or alias.name.split(".")[0]] = name[:128]
+        elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bindings.pop(stmt.name, None)
         elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             bindings.update(_assignments(stmt, bindings))
         elif registration and isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call):
@@ -200,40 +231,106 @@ def _event(node, path, bindings, **fields):
     return record
 
 
-def _call(node, path, bindings):
-    name = _value(node.func, bindings)
+def _positional(args):
+    for arg in args:
+        if isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.Tuple, ast.List)):
+            yield from _positional(arg.value.elts)
+        else:
+            yield arg
+
+
+def _keywords(keywords):
+    for kw in keywords:
+        value = kw.value
+        if kw.arg is None and isinstance(value, ast.Dict) and all(
+            isinstance(k, ast.Constant) and isinstance(k.value, str)
+            and len(k.value) <= 96 and k.value.isidentifier() for k in value.keys
+        ):
+            yield from {k.value: v for k, v in zip(value.keys, value.values)}.items()
+        else:
+            yield (kw.arg or "**")[:96], value
+
+
+def _call(node, path, bindings, name=None):
+    if name is None:
+        name = _value(node.func, bindings)
     record = _event(node, path, bindings, call=name if isinstance(name, str) else "?")
+    if isinstance(name, _Parameter):
+        record["call"] = name.name
+        record["_parameter"] = True
     target = record["call"].removesuffix(".default")
     if "." in target and (impl := bindings.get(target)):
         record["implementation"] = impl
 
-    def argument(item):
+    def argument(item, slot):
         if (isinstance(item, ast.Constant) and isinstance(item.value, str)
                 and len(item.value) <= 96 and item.value.isidentifier()
                 and ("register" in record["call"] or record["call"] == "getattr")):
             return {"literal": item.value}
-        return _value(item, bindings)
+        value = _binding(item, bindings)
+        if isinstance(value, (_Parameter, _call_sites.Choices)):
+            record.setdefault("_bindings", {})[slot] = value
+        return _operand(value)
 
-    if node.args:
-        record["args"] = [argument(x) for x in node.args[:16]]
-    if node.keywords:
-        record["kwargs"] = [[(x.arg or "**")[:96], argument(x.value)] for x in node.keywords[:16]]
-    if len(node.args) > 16 or len(node.keywords) > 16:
+    args = []
+    for arg in _positional(node.args):
+        args.append(argument(arg, len(args)))
+        if isinstance(arg, ast.Starred) or len(args) > 16:
+            break
+    kwargs = list(_keywords(node.keywords))
+    if args:
+        record["args"] = args[:16]
+    if kwargs:
+        record["kwargs"] = [[k, argument(v, k)] for k, v in kwargs[:16]]
+    if len(args) > 16 or len(kwargs) > 16:
         record["truncated"] = True
     return record
 
 
-def _distinct(rows, other):
-    def key(row):
-        return tuple((k, v if k == "_syntax" else repr(v)) for k, v in row.items() if k != "line")
-
-    left = Counter(map(key, other))
-    for row in rows:
-        token = key(row)
-        if left[token]:
-            left[token] -= 1
-        else:
-            yield {k: v for k, v in row.items() if k != "_syntax"}
+def _expand_calls(root, functions, module, registration, retained_ops, reached):
+    external = []
+    if root.owner is None:
+        return external, False
+    pending = [(root, [], {root.owner}, functions, {})]
+    count = 0
+    while pending:
+        current, guards, stack, scope, closures = pending.pop()
+        fn = current.owner
+        if current.nested:
+            scope = ChainMap(current.nested, scope)
+        for call in current.calls:
+            path = guards + call.get("when", [])
+            retained = _call_sites.operator_name(call, registration) in retained_ops
+            if call.get("_parameter"):
+                if retained:
+                    call["call"] = "?"
+                external.append(dict(call, when=path))
+                continue
+            if retained:
+                if current is not root:
+                    root.calls.append(dict(call, via=fn.qualified[:192], when=path))
+                continue
+            target, supplied = _call_sites.local_call(call, fn.qualified, scope)
+            if target is None or target in stack or supplied is None:
+                key = call.get("call", "").partition(".")[0]
+                if (target is not None or key in fn.parameters or key in fn.imports
+                        or key in ("?", "self", "cls") or key.startswith("type(")):
+                    external.append(dict(call, when=path))
+                continue
+            reached.add(target)
+            visitor = _Operations(False, {}, target)
+            visible = closures
+            if id(call) in current.captures:
+                visible = ChainMap(dict.fromkeys(current.nested, current.captures[id(call)]),
+                                   closures)
+            env = visible.get(target.qualified, module)
+            visitor.bindings = ChainMap(supplied, dict.fromkeys(target.parameters, "?"), env)
+            visitor._block(target.body)
+            count += len(visitor.calls)
+            if count > _MAX_CALLS:
+                return external, True
+            pending.append((visitor, path, stack | {target}, scope, visible))
+    return external, False
 
 
 def hazard(call):
@@ -279,7 +376,10 @@ _COMPARISONS = {
 
 
 class _Operations(ast.NodeVisitor):
-    def __init__(self, contiguous_is_noop, trace):
+    def __init__(self, contiguous_is_noop, trace, owner=None):
+        self.owner = owner
+        self.nested = {}
+        self.captures = {}
         self.calls = []
         self.bindings = {}
         self.ops = Counter()
@@ -309,7 +409,7 @@ class _Operations(ast.NodeVisitor):
 
     def analyze(self, node):
         for decorator in node.decorator_list:
-            if len(self.calls) > 512:
+            if len(self.calls) > _MAX_CALLS:
                 break
             if isinstance(decorator, ast.Call):
                 self.calls.append(dict(_call(decorator, (), self.bindings), unmodeled=True))
@@ -319,6 +419,8 @@ class _Operations(ast.NodeVisitor):
                                        line=decorator.lineno, unmodeled=True))
         names = {n.arg for n in ast.walk(node.args) if isinstance(n, ast.arg)}
         self.bindings = {k: v for k, v in self.bindings.items() if k not in names}
+        if self.owner is not None:
+            self.bindings.update({k: _Parameter(k[:96]) for k in node.parameters})
         self.tensors = {
             a.arg for a in node.args.args if a.annotation and "Tensor" in ast.unparse(a.annotation)
         }
@@ -374,15 +476,13 @@ class _Operations(ast.NodeVisitor):
             self.bindings = ChainMap(local, entry)
             branch = self._block(body)
             if branch != _Flow.EXIT:
-                continuing.append(local)
+                continuing.append((local, tuple(g.when for g in self.path[len(path):])))
             flow |= branch
             # Freeze only paths with sites, before the next case extends its prefix.
             key = tuple((ast.dump(g.node), g.side) for g in self.path) if self.required else ()
             branches.append((key, self.required))
         self.required, self.path, self.bindings = outer, path, entry
-        for name in set().union(*continuing):
-            values = tuple(local.get(name, entry.get(name)) for local in continuing)
-            entry[name] = values[0] if all(v == values[0] for v in values) else values
+        _call_sites.merge_bindings(entry, continuing, self.nested)
         for name in set().union(*(branch for _, branch in branches)):
             groups = [branch[name] for _, branch in branches]
             # The nth event is mandatory if every alternative has an nth event.
@@ -397,14 +497,20 @@ class _Operations(ast.NodeVisitor):
         return flow
 
     def visit_FunctionDef(self, node):
-        # A nested function definition does not execute its body.
-        pass
+        if self.owner is not None and not isinstance(node, ast.Lambda):
+            node.qualified = f"{self.owner.qualified}.<locals>.{node.name}"
+            if node.qualified in self.nested:
+                node.qualified += f"@{len(self.nested)}"
+            node.imports = self.owner.imports
+            node.parameters = _parameters(node, {})
+            self.nested[node.qualified] = node
+            self.bindings[node.name] = node.qualified
 
     visit_AsyncFunctionDef = visit_FunctionDef
     visit_Lambda = visit_FunctionDef
 
     def visit_Return(self, node):
-        if len(self.calls) <= 512 and isinstance(
+        if len(self.calls) <= _MAX_CALLS and isinstance(
             node.value, (ast.BoolOp, ast.Compare, ast.UnaryOp)
         ):
             self.calls.append(_event(node, self.path, self.bindings,
@@ -633,8 +739,15 @@ class _Operations(ast.NodeVisitor):
         self.generic_visit(node)
         name = getattr(node.func, "attr", getattr(node.func, "id", ""))
         known = self._tensor_call(node)
-        if len(self.calls) <= 512:
-            record = _call(node, self.path, self.bindings)
+        target = _binding(node.func, self.bindings)
+        for callee, guards in _call_sites.callees(target):
+            if len(self.calls) > _MAX_CALLS:
+                break
+            record = _call(node, self.path, self.bindings, callee)
+            if guards:
+                record.setdefault("when", []).extend(guards)
+            if self.nested and _call_sites.uses_closure(record, self.nested):
+                self.captures[id(record)] = dict(self.bindings)
             if not known and not hazard(node):
                 record["unmodeled"] = True
             self.calls.append(record)
@@ -650,33 +763,149 @@ class _Operations(ast.NodeVisitor):
             self.required[name].append({site(node)})
 
 
-def _index(source, entrypoint, registration):
+_UNKNOWN = object()
+_ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}
+
+
+def _constant(node, scope):
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        return scope.get(node.id, _UNKNOWN)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        value = _constant(node.operand, scope)
+        if type(value) in (int, float):
+            return -value
+    if isinstance(node, ast.BinOp) and (op := _ARITHMETIC.get(type(node.op))):
+        left, right = _constant(node.left, scope), _constant(node.right, scope)
+        if all(type(v) is int and v.bit_length() <= 63 for v in (left, right)):
+            return op(left, right)
+    return _UNKNOWN
+
+
+def _define(stmt, scope):
+    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        stmt.parameters = _parameters(stmt, scope)
+    if isinstance(stmt, ast.AnnAssign) and stmt.value is None:
+        return
+    updates = dict.fromkeys(_targets(stmt), _UNKNOWN)
+    if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+        value = _constant(stmt.value, scope)
+        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+        for target in targets:
+            if isinstance(target, ast.Name):
+                updates[target.id] = value
+    scope.update(updates)
+
+
+def _parameters(fn, bindings):
+    args = fn.args
+    positional = args.posonlyargs + args.args
+    slots = {a.arg: ("positional", i) for i, a in enumerate(positional)}
+    slots.update({a.arg: ("posonly", i) for i, a in enumerate(args.posonlyargs)})
+    slots.update({a.arg: ("keyword", a.arg) for a in args.kwonlyargs})
+    defaults = [None] * (len(positional) - len(args.defaults)) + args.defaults
+    for param, default in zip(positional + args.kwonlyargs, defaults + args.kw_defaults):
+        if default is not None:
+            value = _constant(default, bindings)
+            slots[param.arg] += (None if value is _UNKNOWN else repr(value),)
+    if args.vararg:
+        slots[args.vararg.arg] = ("args", len(positional))
+    if args.kwarg:
+        slots[args.kwarg.arg] = ("kwargs",)
+    return slots
+
+
+def _capture(owner, callback, install, module, constants):
+    names = owner.parameters.keys() | set(_targets(*owner.body))
+    local = dict.fromkeys(names, ("unknown",))
+    scope = ChainMap(dict.fromkeys(names, _UNKNOWN), constants)
+    before = True
+    for stmt in owner.body:
+        if stmt is install:
+            before = False
+        if before:
+            _define(stmt, scope)
+        if before and isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            local.update(_assignments(stmt, ChainMap(local, module)))
+        else:
+            local.update(dict.fromkeys(_targets(stmt), ("unknown",)))
+    return {n.id: local[n.id] for n in ast.walk(callback)
+            if isinstance(n, ast.Name) and n.id in local}
+
+
+def _callbacks(functions, module, callbacks, constants):
+    captures = {}
+    for owner, function in list(functions.items()):
+        local = {}
+        for stmt in function.body:
+            if local:
+                for name in _targets(stmt):
+                    local.pop(name, None)
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                local[stmt.name] = stmt
+            elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                for target in targets:
+                    if not isinstance(target, ast.Attribute) or target.attr not in callbacks:
+                        continue
+                    key = owner + "." + target.attr
+                    functions.pop(key, None)
+                    captures.pop(key, None)
+                    if isinstance(stmt.value, ast.Name) and stmt.value.id in local:
+                        functions[key] = local[stmt.value.id]
+                        captures[key] = _capture(function, functions[key], stmt, module, constants)
+    return captures
+
+
+def _index(source, entrypoint, registration, callbacks, retained_ops):
     tree = ast.parse(source)
-    functions = _functions(tree, entrypoint)
+    constants = {}
+    functions = _functions(tree, entrypoint, constants)
     module = [s for s in tree.body if not isinstance(
         s, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
     )]
+    bindings = _bindings(tree.body, registration)
+    captures = _callbacks(functions, bindings, callbacks, constants) if callbacks else {}
     if entrypoint is None:
         functions["<module>"] = ast.Module(body=module, type_ignores=[])
-    return functions, _bindings(module, registration)
+        functions["<module>"].parameters = {}
+    if retained_ops:
+        namespaces = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                namespaces.add((node.module or "").partition(".")[0])
+            elif isinstance(node, ast.Import):
+                namespaces.update(a.name.partition(".")[0] for a in node.names)
+        for name, fn in functions.items():
+            fn.qualified = name
+            fn.imports = namespaces
+    return functions, bindings, captures
 
 
 def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop, traces=None,
-                registration=None):
+                registration=None, callbacks=(), retained_ops=()):
+    if not any(op in parent_source or op in candidate_source for op in retained_ops):
+        retained_ops = ()
     try:
         label = "parent"
-        old, left = _index(parent_source, entrypoint, registration)
+        options = entrypoint, registration, callbacks, retained_ops
+        old, left, old_captures = _index(parent_source, *options)
         label = "candidate"
-        new, right = _index(candidate_source, entrypoint, registration)
+        new, right, new_captures = _index(candidate_source, *options)
     except (SyntaxError, ValueError, RecursionError):
         return {"error": label + "_syntax_error"}
     delta, risks, targets = Counter(), set(), set()
     rebound = {k for k in left.keys() | right.keys() if left.get(k) != right.get(k)}
     attributes = {key.rsplit(".", 1)[-1] for key in rebound if "." in key}
     facts, truncated, remaining = [], False, 32768
+    reached, definitions = set(), []
     for name in sorted(old.keys() | new.keys()):
+        root = bool(retained_ops) and (entrypoint is not None or
+                                       name.rsplit(".", 1)[-1] in ("forward", "<module>"))
         same = name in old and name in new and ast.dump(old[name]) == ast.dump(new[name])
-        if same and not (rebound and any(
+        skip = not root and same and old_captures.get(name) == new_captures.get(name)
+        if skip and not (rebound and any(
             (isinstance(n, ast.Name) and n.id in rebound)
             or (isinstance(n, ast.Attribute) and n.attr in attributes)
             for n in ast.walk(old[name])
@@ -684,15 +913,15 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
             continue
         conditional = Counter()
         pair = []
-        for functions, scope, sign, trace in zip(
-            (old, new), (left, right), (-1, 1), traces or ({}, {})
+        for functions, scope, captures, sign, trace in zip(
+            (old, new), (left, right), (old_captures, new_captures), (-1, 1), traces or ({}, {})
         ):
-            visitor = _Operations(contiguous_is_noop, trace)
-            pair.append(visitor.calls)
+            visitor = _Operations(contiguous_is_noop, trace, functions.get(name) if root else None)
+            pair.append(visitor)
             if name not in functions:
                 continue
             fn = functions[name]
-            visitor.bindings = scope.copy()
+            visitor.bindings = scope | captures.get(name, {})
             if name == "<module>":
                 visitor._block(fn.body)
                 continue
@@ -704,12 +933,34 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
             for counts, total in ((visitor.ops, delta), (visitor.conditional, conditional)):
                 total.update({op: sign * n for op, n in counts.items()})
         risks.update(op for (op, _), n in conditional.items() if n > 0)
-        before, after = pair
+        before, after = pair[0].calls, pair[1].calls
         if not truncated:
             row = {"symbol": name[:192]}
-            for key, items, other in (("parent", before, after), ("candidate", after, before)):
+            a, b = {}, {}
+            if name in old and name in new and name != "<module>":
+                a, b = old[name].parameters, new[name].parameters
+            changed_params = a.keys() ^ b.keys()
+            changed_params.update(k for k in a.keys() & b.keys()
+                                  if a[k] != b[k] or a[k][-1] is None)
+            groups = {}
+            external = None
+            if root:
+                external, partial = _expand_calls(pair[0], old, left, registration,
+                                                  retained_ops, reached)
+                _, missing = _expand_calls(pair[1], new, right, registration, retained_ops, reached)
+            changes = _call_sites.compare(before, after, (a, b), registration, retained_ops,
+                                          external)
+            for key, params, functions in (("parent", a, old), ("candidate", b, new)):
                 row[key] = []
-                for item in _distinct(items, other):
+                for item in changes[key]:
+                    if _call_sites.operator_name(item, registration) in retained_ops:
+                        if not root:
+                            item["definition"] = True
+                            definitions.append((functions[name], item))
+                        elif partial or missing:
+                            item["truncated"] = True
+                    _call_sites.bind_arguments(item, name, params, functions,
+                                               changed_params, groups)
                     remaining -= len(json.dumps(item))
                     if remaining < 0 or len(row[key]) >= 64:
                         truncated = True
@@ -717,7 +968,11 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
                     row[key].append(item)
             if row["parent"] or row["candidate"] or not same:
                 facts.append(row)
-            truncated |= len(facts) >= 64 or max(len(before), len(after)) > 512
+            truncated |= len(facts) >= 64 or max(len(before), len(after)) > _MAX_CALLS
+    for fn, item in definitions:
+        if fn not in reached:
+            del item["definition"]
+            item.setdefault("when", []).append("?")
     target = next(iter(targets)) if len(targets) == 1 else None
     return {
         "delta": {op: n for op, n in delta.items() if n},

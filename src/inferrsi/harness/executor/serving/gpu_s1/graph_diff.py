@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ... import artifact_sandbox
-from ..s1_common import _graph_worker, analysis
+from ..s1_common import _call_sites, _graph_worker, analysis
 from ..s1_common.replay import DriverError, dependency_tree, endpoint
 from .contracts import OpDeltaOverlay, graph_cliffs, normalize_dtype
 from .genz_adapter import dtype_bytes as activation_bytes
@@ -92,7 +92,7 @@ def _trace_pair(config, sources, job, deadline):
                     deadline,
                     site=site,
                     driver=Path(__file__).with_name("_fake_trace_worker.py"),
-                    helpers=(Path(_graph_worker.__file__),),
+                    helpers=(Path(_graph_worker.__file__), Path(_call_sites.__file__)),
                 )
             )
             for _ in sources

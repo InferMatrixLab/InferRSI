@@ -240,6 +240,7 @@ def test_source_receipt_fits_s3_reader(task, tmp_path):
     result = screening.io.read(screening._path(tmp_path, pending, "s1"))["s1"]
     assert result["status"] == "completed" and result["advice"] == "unknown"
     assert result["required_task_checks"] == checks and "partial_source" in result["gaps"]
+    assert "operator_receipt_limit" in result["gaps"] and "operator_steps" not in result
     assert "relative_change" not in result
     files = result["source_diff"]
     assert {row["file"] for row in files} == set(paths)
@@ -353,6 +354,22 @@ def _step_guards(source):
     _mindie_sources._annotate(facts["symbols"], inputs)
     return {c["call"]: c["step_guards"] for c in facts["symbols"][0]["candidate"]
             if "call" in c and "step_guards" in c}
+
+
+def test_guard_truth_is_distinct_from_the_value_used_in_comparisons():
+    guards = _step_guards("""
+def forward(x):
+    if x.shape[0] or unknown: present(x)
+    if unknown or x.shape[0]: fallback(x)
+    if unknown and 0: excluded(x)
+    if (x.shape[0] or unknown) >= 2048: large(x)
+    if (unknown or x.shape[0]) >= 2048: uncertain(x)
+    if not (unknown and 0): inverted(x)
+""")
+    assert guards["present"] == guards["fallback"] == guards["inverted"] == ["possible"] * 2
+    assert guards["excluded"] == ["excluded"] * 2
+    assert guards["large"] == ["excluded", "possible"]
+    assert guards["uncertain"] == ["unknown"] * 2
 
 
 def test_guard_bindings_follow_python_scopes():

@@ -188,6 +188,8 @@ def cold_device(settings):
 
 def validate_mindie(settings):
     """Check prepared evidence against the service deployment before any device use."""
+    from . import _mindie_ops
+
     policy = settings["mindie_screening"]
     conditions = settings["conditions"]
     config = conditions["effective_config"]
@@ -233,6 +235,7 @@ def validate_mindie(settings):
                     or not service_io.finite_number(deferred["estimate_seconds"])
                     or deferred["estimate_seconds"] < 0):
                 raise ValueError("Invalid deferred MindIE preparation")
+        _mindie_ops.validate(policy)
         if policy.get("short_measurement"):
             hotspot = policy["hotspot"]
             if (settings["protocol_id"] != "ascend-hotspot-cold-v2"

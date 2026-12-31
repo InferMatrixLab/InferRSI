@@ -1,9 +1,11 @@
 import operator
 from time import monotonic
 
+from ._mindie_ops import STEP_LIMIT
 from .s1_common import analysis, sources
 
 _REGISTRATION = ("direct_register_custom_op", "op_name", "op_func", "torch.ops.vllm.")
+QUANTIZERS = ("ascend_qsa_shared_dynamic_quant", "_qsa_shared_dynamic_quant_with_output")
 _TESTS = {
     "Eq": operator.eq, "NotEq": operator.ne, "Gt": operator.gt,
     "GtE": operator.ge, "Lt": operator.lt, "LtE": operator.le,
@@ -11,25 +13,42 @@ _TESTS = {
 
 
 def _condition(expr, inputs):
+    if isinstance(expr, list) and expr[0] in ("And", "Or"):
+        stop = expr[0] == "Or"
+        result = not stop
+        for term in expr[1:]:
+            state = _condition(term, inputs)
+            if state is stop:
+                return stop
+            if state is None:
+                result = None
+        return result
+    value = _operand(expr, inputs)
+    return None if value is None else bool(value)
+
+
+def _operand(expr, inputs):
     if isinstance(expr, int):
         return expr
     if isinstance(expr, str):
         return inputs.get(expr)
     op, *parts = expr
-    values = [_condition(term, inputs) for term in parts]
-    if op == "And":
-        if False in values:
-            return False
-        return None if None in values else True
-    if op == "Or":
-        if any(values):
-            return True
-        return None if None in values else False
-    if None not in values:
-        if op == "Not":
-            return not values[0]
-        if op in _TESTS:
-            return _TESTS[op](*values)
+    if op in ("And", "Or"):
+        for term in parts[:-1]:
+            value = _operand(term, inputs)
+            if value is None or bool(value) == (op == "Or"):
+                return value
+        return _operand(parts[-1], inputs)
+    if op == "Not":
+        state = _condition(parts[0], inputs)
+        return None if state is None else not state
+    if op in _TESTS:
+        left, right = (_operand(term, inputs) for term in parts)
+        if left is not None and right is not None:
+            try:
+                return _TESTS[op](left, right)
+            except TypeError:
+                return None
     return None
 
 
@@ -69,7 +88,7 @@ def describe(pair, policy, result, deadline):
     if pair.scan:
         paths = sources.scan(pair.parent, pair.candidate, deadline)
         pair.binding["path_source"] = "scan"
-    inputs = [_inputs(policy["identity"], s) for s in policy["table"][:32]]
+    inputs = [_inputs(policy["identity"], s) for s in policy["table"][:STEP_LIMIT]]
     touched = False
     if entry:
         before, after = sources.pair(pair.parent, pair.candidate, entry, deadline)
@@ -78,8 +97,11 @@ def describe(pair, policy, result, deadline):
                                               exclude=(entry,)):
         if len(files) == 16:
             raise sources.Mismatch("source_limit")
+        callbacks = ("_prepare_local_dp_input", "_finalize_local_dp_output")
         changes = analysis.diff(before or "", after or "", deadline=deadline,
-                                registration=_REGISTRATION)
+                                registration=_REGISTRATION,
+                                retained_ops=QUANTIZERS if "operator_table" in policy else (),
+                                callbacks=callbacks if "operator_table" in policy else ())
         kind = "added" if before is None else "deleted" if after is None else "modified"
         row = {"file": rel, "change": kind}
         files.append(row)

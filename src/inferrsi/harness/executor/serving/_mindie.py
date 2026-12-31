@@ -8,7 +8,7 @@ from statistics import median
 
 from ...records import service_io as io
 from ...records.atomic_json import atomic_write_json, durable_write_json
-from . import _mindie_sim, _mindie_sources
+from . import _mindie_effects, _mindie_ops, _mindie_sim, _mindie_sources
 from .s1_common import replay, sources
 
 
@@ -21,6 +21,9 @@ def _write(root, attempt, name, data, *, started=None):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     record = {"attempt_id": attempt["attempt_id"], **data}
     result = record.get("s1", {})
+    if result.get("operator_steps") and sources.receipt_bytes(record) > io.JSON_SIZE_LIMIT:
+        del result["operator_steps"], result["metric_coverage"]
+        result["gaps"].append("operator_receipt_limit")
     if result.get("source_diff") and sources.receipt_bytes(record) > io.JSON_SIZE_LIMIT:
         if "partial_source" not in result["gaps"]:
             result["gaps"].append("partial_source")
@@ -81,7 +84,10 @@ def _prepare_missing(root, pending, policy, seconds, deadline):
     steps = spec["steps"]
     if spec["estimate_seconds"]:
         steps = steps[:int((limit - started) / spec["estimate_seconds"])]
-    atomic_write_json(job, {"identity": policy["identity"], "steps": steps})
+    inputs = {"identity": policy["identity"], "steps": steps}
+    if "operator_table" in policy:
+        inputs["operator_table"] = []
+    atomic_write_json(job, inputs)
     command = (spec["python"], "-I", "-B", _mindie_sim.__file__, str(job), "{result}")
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="", ASCEND_RT_VISIBLE_DEVICES="")
     launch = LaunchRecord(directory / "launch-simulation.json", command, fingerprint=False)
@@ -141,7 +147,17 @@ def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None
             start = time.monotonic()
             try:
                 prepared = _prepare_missing(root, pending, policy, seconds, deadline)
-                _mindie_sim.merge_step_gaps(prepared, policy.get("gaps"), policy["table"])
+                if "operator_table" in prepared:
+                    try:
+                        _mindie_ops.validate(dict(prepared, identity=policy["identity"]))
+                    except (KeyError, TypeError, AttributeError, ValueError):
+                        del prepared["operator_table"]
+                        prepared["operator_gap"] = "invalid_operator_summary"
+                partial = policy["table"] or prepared.get("table") or policy.get("operator_pairs")
+                _mindie_sim.merge_step_gaps(
+                    prepared, policy.get("gaps"), policy["table"],
+                    requested=policy["deferred"]["steps"] if partial else (),
+                )
             except (OSError, ValueError):
                 prepared = {"unavailable": "preparation_error"}
             group["preparation_seconds"] += time.monotonic() - start
@@ -150,6 +166,11 @@ def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None
     group["attempts"].append(pending["attempt_id"])
     insort(group[mode], seconds)
     insort(group["steady"], steady)
+    prepared = group.get("prepared", {})
+    if (prepared.get("operator_table")
+            and sources.receipt_bytes({"groups": groups}) > io.JSON_SIZE_LIMIT):
+        del prepared["operator_table"]
+        prepared["operator_gap"] = "operator_summary_limit"
     durable_write_json(path, {"groups": groups})
 
 
@@ -197,6 +218,13 @@ def _prediction(root, plan, pending, policy, buckets, deadline, admission=None):
             return dict(result, status="inconclusive", reason="deadline")
         except (KeyError, ValueError, TypeError, OSError, RecursionError):
             return dict(result, status="inconclusive", reason="unavailable_input")
+        if "operator_table" in policy and result["source_diff"]:
+            try:
+                _mindie_effects.describe(policy, result, pending["parent"], deadline)
+            except TimeoutError:
+                return dict(result, status="inconclusive", reason="deadline")
+            except (KeyError, ValueError, TypeError, AttributeError, IndexError, ArithmeticError):
+                result["gaps"].append("invalid_operator_summary")
         if policy.get("window"):
             if scheduler and not touched:
                 result["gaps"].append("scheduler_entry_unchanged")
@@ -288,6 +316,10 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False, task_checks=Non
         else:
             _, _, group = _series(root, plan, pending)
             prepared = group.get("prepared", {})
+            if "operator_table" in policy:
+                policy = dict(policy, operator_table=policy["operator_table"]
+                              + prepared.get("operator_table", []),
+                              operator_gap=prepared.get("operator_gap"))
             policy = dict(policy, table=policy["table"] + prepared.get("table", []),
                           gaps=prepared.get("gaps", policy.get("gaps", [])),
                           preparation_seconds=group.get("preparation_seconds",

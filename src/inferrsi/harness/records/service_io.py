@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -105,6 +106,11 @@ def screening_workload_id(plan: dict) -> str:
         "conditions": plan.get("conditions"),
         "evaluation_settings": plan.get("evaluation_settings"),
     })
+
+
+def receipt_bytes(record):
+    payload = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    return len(payload.replace("\n", os.linesep).encode())
 
 
 def same_json(left, right):
