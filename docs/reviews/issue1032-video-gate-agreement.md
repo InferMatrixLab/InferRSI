@@ -221,3 +221,66 @@ hashes and the same aggregate (0.7943814020). The timing comparison gives
 no estimate of model inference speedup or false acceptance on different
 outputs. Audio quality and pre-encoding tensors were not assessed in these
 sessions. Formal H3 acceptance remains `INCONCLUSIVE`.
+
+## Recomputing H3 scores for seed 1104
+
+Company policy prevents us from sharing the videos. The
+[anonymized CPU VBench scores](issue1032-h3-seed1104.json) let reviewers
+recompute the aggregates in the [50-request experiment](https://github.com/InferMatrixLab/InferRSI/pull/1501#issuecomment-7799130422).
+They cannot verify the source media, frame checks or scorer outputs
+independently. H3 acceptance remains **INCONCLUSIVE**.
+
+This run compared a 10-step baseline with a 4-step candidate. L2 rejected
+the first request. Both sides were still scored offline on the entire
+custom target to check the decision. Request numbers 1–50 denote paired
+positions in this run only. The December 23 sessions used seed 1231 and
+different inputs. Only the normalization parameters and weights in the
+[scoring table](issue1032-video-receipts.json) are reused below.
+
+| First requests | Baseline | Candidate | Relative loss | Within 1% on aggregate alone |
+|---:|---:|---:|---:|:---|
+| 5 | 0.7772179420 | 0.8288715312 | −6.645959% | Yes |
+| 12 | 0.7730945118 | 0.7879618533 | −1.923095% | Yes |
+| 22 | 0.7697442177 | 0.7712889810 | −0.200685% | Yes |
+| 50 | 0.8079961521 | 0.7883911074 | +2.426378% | No |
+
+Each row of the JSON contains the request number and two raw scores.
+There are 110 pairs across eight dimensions. Average only the requests
+rated for each dimension. An absent rating contributes no observation,
+whereas a false motion detection counts as zero. Imaging quality uses
+a 0–100 scale. Run this Python snippet from the repository root.
+
+```python
+import json
+from pathlib import Path
+from statistics import fmean
+
+root = Path("docs/reviews")
+scores = json.loads((root / "issue1032-h3-seed1104.json").read_text(encoding="utf-8"))
+rules = json.loads((root / "issue1032-video-receipts.json").read_text(encoding="utf-8"))["scoring"]
+
+
+def aggregate(n, column):
+    groups = {name: [] for name in rules["group_weights"]}
+    for name, (group, low, high, weight, divisor) in rules["dimensions"].items():
+        rows = scores["video_results"][name]
+        value = fmean(row[column] for row in rows if row[0] <= n) / divisor
+        groups[group].append((weight, (value - low) / (high - low)))
+    total = 0
+    for group, weight in rules["group_weights"].items():
+        values = groups[group]
+        total += weight * sum(w * x for w, x in values) / sum(w for w, x in values)
+    return total / sum(rules["group_weights"].values())
+
+
+for n in (5, 12, 22, 50):
+    baseline, candidate = aggregate(n, 1), aggregate(n, 2)
+    loss = 100 * (1 - candidate / baseline)
+    print(f"{n:2d} {baseline:.10f} {candidate:.10f} {loss:+.6f}%")
+```
+
+Only four of the first 22 requests contributed to dynamic degree.
+Request 3 added a motion detection on the candidate side. Request 33
+offset it with a baseline-only detection. The prefixes overlap and
+illustrate order sensitivity for one candidate. They cannot estimate
+how often a screen would accept a bad candidate.
