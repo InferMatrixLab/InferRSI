@@ -331,6 +331,19 @@ def test_omni_preflight_rejects_inaccessible_relay(tmp_path, monkeypatch):
         omni._prepare_agent_relay(["codex", "exec", "-"], tmp_path, tmp_path / "campaign", {})
 
 
+def test_publication_downloads_from_its_experiment():
+    uploader = Path(__file__).resolve().parents[2] / ".buildkite/upload_pipeline.py"
+    pipeline = runpy.run_path(str(uploader))["pipeline_for"]({})
+    jobs = {job["key"]: job for group in pipeline["steps"] for job in group["steps"]}
+    publishers = [job for key, job in jobs.items() if key.endswith("-publish")]
+    assert publishers
+    for job in publishers:
+        experiment = job["env"]["EXPERIMENT_STEP"]
+        assert experiment == job["depends_on"]
+        task = jobs[experiment]["env"]["INFERRSI_TEST_AGENT_TASK"]
+        assert job["env"]["INFERRSI_TEST_AGENT_TASK"] == task
+
+
 def test_benchmark_jobs_share_omni_sandbox():
     uploader = Path(__file__).resolve().parents[2] / ".buildkite/upload_pipeline.py"
     pipeline = runpy.run_path(str(uploader))["pipeline_for"]({})

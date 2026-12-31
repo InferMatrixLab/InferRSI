@@ -33,7 +33,6 @@ if [ -f "$cache/tip" ] && restore_tip; then
 fi
 
 fetch_snapshot() {
-    # Only proxy public, immutable objects. The host resolves main on GitHub.
     url=$(git config --get remote.origin.url)
     case "$url" in
         https://github.com/vllm-project/vllm-omni.git|https://github.com/Bounty-hunter/vllm-omni)

@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import Counter
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -317,7 +318,9 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
         "extra_cli_args": ["--deploy-config", "deploy.yaml"],
         "update": {"platforms.npu.stages.0.kv_cache_memory_bytes": 12 * 1024**3},
     }
-    params = {**bench["expected_params"], "max_concurrency": [bench["concurrency"]]}
+    params = {**bench["expected_params"], "max_concurrency": [bench["concurrency"]],
+              "dataset_source": {"manifest": "en/meta.lst"}, "result_validation": {"smoke": True}}
+    monkeypatch.setenv("ACC_BENCH_RESULT_DIR", "inherited")
     case = {"test_name": name, "server_params": server, "benchmark_params": [params]}
     (frozen / "cases.json").write_text(json.dumps([case]))
     (tmp_path / "diagnostic-profiling.json").write_text(json.dumps(task["profiling"]))
@@ -352,6 +355,7 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
             return
         directory = Path(env["INFERRSI_OMNI_RECEIPTS"])
         (config,) = json.loads((directory / "case.json").read_bytes())
+        assert env["ACC_BENCH_RESULT_DIR"] == "inherited"
         launch = config["server_params"]
         args = launch["extra_cli_args"]
         assert launch["update"] == server["update"]
@@ -397,6 +401,7 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
         assert replay["num_prompts"] == [8] and replay["max_concurrency"] == [64]
         assert "seed_tts_wer_eval" not in replay
         assert "require_speculative_stage" not in replay
+        assert replay["result_validation"] == params["result_validation"]
         (directory / "pytest.xml").write_text("<testsuite><testcase /></testsuite>")
         (directory / "service-source-1.json").write_text("{}")
 
@@ -409,6 +414,7 @@ def test_minicpm_scopes_profiler_to_stages_only_during_replay(
         return
     summary = trial.profile_snapshot(tmp_path, tmp_path / "profiles", tmp_path, None)
     assert len(attempts) == (2 if incomplete else 1)
+    assert "reduced_counters" not in summary and "npu_level0" not in summary
     assert parsed[-5:] == ["stage-0", "stage-1", "stage-1", "stage-2", "stage-2"]
     if incomplete == "parser":
         log = (attempts[0] / "pytest.log").read_text()
@@ -905,6 +911,27 @@ def test_hunyuan_warms_up_before_profile(tmp_path, monkeypatch, completed):
     assert args[-1] == "2"
 
 
+def test_hunyuan_profile_marks_reduced_counters(tmp_path, monkeypatch):
+    task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    frozen = tmp_path / "upstream-omni"
+    frozen.mkdir()
+    (frozen / "cases.json").write_text('[{"test_name": "sample"}]')
+    (tmp_path / "diagnostic-profiling.json").write_text(json.dumps(task["profiling"]))
+    monkeypatch.setattr(trial, "run_upstream", lambda *args, **kw: None)
+    monkeypatch.setattr(trial, "_check_profile_cleanup", lambda: None)
+    timings = Counter(MatMul=12), Counter(MatMul=4)
+    monkeypatch.setattr(omni_profile, "read_kernels", lambda *args: timings)
+    result = tmp_path / "profile.json"
+    monkeypatch.setattr(sys, "argv", [
+        "trial", "profile-snapshot", str(result), "--snapshot", str(tmp_path),
+        "--protocol", str(tmp_path),
+    ])
+    trial.main()
+    summary = json.loads(result.read_bytes())
+    assert summary["npu_level0"] is True and summary["reduced_counters"] is True
+    assert summary["kernels"] == [{"name": "MatMul", "count": 4, "total_us": 12}]
+
+
 @pytest.mark.parametrize("count", [3, 4, 5])
 def test_hunyuan_offline_worker_timings(tmp_path, monkeypatch, count):
     task = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
@@ -932,14 +959,13 @@ def test_hunyuan_offline_worker_timings(tmp_path, monkeypatch, count):
     assert durations == {"MatMul": 12} and calls == {"MatMul": 4}
 
 
-@pytest.mark.parametrize("missing_coverage", [False, True])
-def test_minicpm_freezes_upstream_seed_tts_c64(tmp_path, monkeypatch, missing_coverage):
+@pytest.mark.parametrize("variant", ["upstream", "dataset_source", "missing_coverage"])
+def test_minicpm_freezes_upstream_seed_tts_c64(tmp_path, monkeypatch, variant):
     task = json.loads((Path(__file__).parent / "task/minicpmo-4-5-agent.json").read_bytes())
     bench = task["omni_bench"]
     source = tmp_path / "source"
     config = source / upstream_omni.CONFIGS / "test_minicpmo_4_5_a3_2card.json"
     config.parent.mkdir(parents=True)
-    # C64 from vllm-project/vllm-omni at d98d58285c93, independent of local expected_params.
     params = {
         "dataset_name": "seed-tts", "dataset_path": "zhaochenyang20/seed-tts-eval",
         "backend": "openai-chat-omni", "endpoint": "/v1/chat/completions",
@@ -961,7 +987,9 @@ def test_minicpm_freezes_upstream_seed_tts_c64(tmp_path, monkeypatch, missing_co
             "request_throughput": 15.898, "mean_audio_ttfp_ms": 2182.9001, "mean_audio_rtf": 0.9549,
         }},
     }
-    if missing_coverage:
+    if variant == "dataset_source":
+        params["dataset_source"] = {"manifest": "en/meta.lst"}
+    if variant == "missing_coverage":
         del params["require_seed_tts_sim_coverage"]
     config.write_text(json.dumps([{
         "test_name": "test_minicpmo_4_5_a3_2card",
@@ -980,7 +1008,7 @@ def test_minicpm_freezes_upstream_seed_tts_c64(tmp_path, monkeypatch, missing_co
             concurrency=bench["concurrency"], expected_params=bench["expected_params"],
         )
 
-    if missing_coverage:
+    if variant == "missing_coverage":
         with pytest.raises(ValueError, match="Unexpected require_seed_tts_sim_coverage"):
             freeze()
         return

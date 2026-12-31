@@ -128,7 +128,6 @@ def test_turbo_snapshot_is_reusable_offline(tmp_path, mirror):
                     "commit", "-qm", "suite"], cwd=repo, check=True)
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
 
-    # Route only the selected transport to a local repository. Never contact a real proxy.
     route = "https://gh-proxy.org/" + url if mirror else url
     env = {**os.environ, "GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_COUNT": "1",
            "GIT_CONFIG_KEY_0": f"url.{repo.as_uri()}.insteadOf", "GIT_CONFIG_VALUE_0": route}

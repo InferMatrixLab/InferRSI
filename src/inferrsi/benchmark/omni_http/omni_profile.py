@@ -46,9 +46,8 @@ def pytest_runtest_call(item):
                 # the other replicas are still recording on the same stage.
                 options["profiler_kwargs"] = {"on_trace_ready": None}
                 if stage is None and item.config.getoption("--inferrsi-npu-level0"):
-                    # Avoid Level1 kernel metadata collection on the 910 SHMEM barrier.
                     options["profiler_kwargs"]["experimental_config"] = None
-                    print("[omni-profile] Requesting NPU Level0 for SHMEM", flush=True)
+                    print("[omni-profile] Requesting NPU Level0 (reduced counters)", flush=True)
             body = json.dumps(options).encode()
             request = Request(f"http://{host}:{port}/{action}_profile", data=body, method="POST",
                               headers={"Content-Type": "application/json"})

@@ -178,6 +178,7 @@ The agent aims to halve mean audio RTF.
 The independent retest must reduce mean audio RTF by at least 5% against the
 local baseline. Mean audio TTFP must not increase. Audio throughput and request
 throughput must not decrease. Per-round profiling runs separately from timing.
+The [C64 regression fixture source](https://github.com/vllm-project/vllm-omni/blob/d98d58285c936959ae9645b55ee9e2491c374139/tests/dfx/perf/tests/test_minicpmo_4_5_a3_2card.json) uses the original Seed-TTS parameters without `dataset_source`.
 The C64 runner scores all requests with Whisper large-v3 and WavLM base-plus
 on logical NPU 0. After measurement, `quality.seed_tts_passed` checks every
 scored sample against the committed initial baseline. Mean WER must not
@@ -395,7 +396,8 @@ then captures two requests. The warmup report is kept outside the measured repor
 Both attempts request NPU Level0 by sending `experimental_config: null` to
 `/start_profile`. This avoids Level1 kernel metadata collection at the 910
 SHMEM barrier while preserving the copy engine. Level0 exposes fewer hardware
-counters. Each worker still synchronizes its NPU around profiler start and stop.
+counters. The round profile records `npu_level0: true` and `reduced_counters: true`.
+Each worker still synchronizes its NPU around profiler start and stop.
 Timed inference and image accuracy checks use the unmodified worker.
 The first capture records tensor shapes. If collection fails, the existing retry
 disables shape recording to help diagnose crashes during SHMEM communication.
