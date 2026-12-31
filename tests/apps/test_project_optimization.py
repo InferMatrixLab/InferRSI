@@ -1269,6 +1269,87 @@ def test_sequential_project_dashboard_receipts_and_delivery(project, capsys, end
     assert any(gap["code"] == "ASSESSMENT_UNAVAILABLE" for gap in malformed["gaps"])
 
 
+def test_sequential_export_reconciles_committed_search_history(project, capsys):
+    from inferrsi.apps.delivery import read_bundle
+
+    repo, _, _, root = project
+    guard = root.with_name("guard.json")
+    guard.write_text(json.dumps({"max_rounds_without_refresh": 3}), encoding="utf-8")
+    args = start_arguments(project, comparison=None, extra=["--reference-guard", str(guard)])
+    assert main(approved_start(args)) == 0
+    assert main(["session", "baseline", "--session", str(root)]) == 0
+    assert main(diagnosis_args(root, "session")) == 0
+    usage = root.with_name("usage.json")
+    for number, metric in enumerate((12, 11), 1):
+        (repo / "config.json").write_text(json.dumps({"metric": metric}), encoding="utf-8")
+        usage.write_text(json.dumps({
+            "input_tokens": 4 * number, "cached_input_tokens": 0, "output_tokens": number,
+        }), encoding="utf-8")
+        assert main([
+            "session", "round", "--directory", str(root), "--candidate", str(repo),
+            "--hypothesis", "Synthetic candidate", "--usage-export", str(usage),
+        ]) == 0
+    assert main(["session", "final", "--session", str(root), "--reason", "Done"]) == 0
+    capsys.readouterr()
+    path = root / "state.json"
+    original = path.read_bytes()
+    state = json.loads(original)
+    baseline, first, second, final = state["attempts"]
+    one, two = state["rounds"]
+    assert not second["selected"]
+    output = root.with_name("export")
+    export = ["export", "--input", str(root), "--output", str(output)]
+
+    def reject(number, *, attempts=state["attempts"], rounds=state["rounds"]):
+        damaged = json.dumps({**state, "attempts": attempts, "rounds": rounds})
+        path.write_text(damaged, encoding="utf-8")
+        assert main(export) == 2
+        receipt = json.loads(capsys.readouterr().out)
+        assert receipt["status"] == "error" and receipt["execution_preserved"]
+        assert receipt["error"] == (
+            f"Sequential search history mismatch at round {number}. No output was published."
+        )
+        assert not output.exists()
+        assert path.read_text(encoding="utf-8") == damaged
+
+    assert main(["export", "--input", str(root), "--output", str(root.with_name("valid"))]) == 0
+    capsys.readouterr()
+    original_usage = read_bundle(root.with_name("valid"))["usage"]["tokens"]
+    assert original_usage["coverage"] == "complete"
+    assert original_usage["value"]["total_tokens"] == 15
+
+    reject(2, attempts=[baseline, first, final])
+    reject(2, attempts=[baseline, first, second, second, final])
+    # Positions come from the slots, even if the copied attempt names another round.
+    reject(2, attempts=[baseline, first, first, final])
+    reject(1, attempts=[baseline, second, second, final])
+    reject(1, attempts=[baseline, first, second, second, final],
+           rounds=[{**one, "terminal": False}, two])
+    reject(2, attempts=[baseline, first, {**first, "round_number": 999}, final])
+    reject(1, attempts=[baseline, second, first, final])
+    reject(1, rounds=[{**one, "attempt_ids": two["attempt_ids"]},
+                      {**two, "attempt_ids": one["attempt_ids"]}])
+    reject(2, attempts=[baseline, first, {**second, "attempt_id": first["attempt_id"]}, final],
+           rounds=[one, {**two, "attempt_ids": one["attempt_ids"]}])
+    # The provenance index spans references, search and Final.
+    reject(2, attempts=[baseline, first, {**second, "attempt_id": baseline["attempt_id"]}, final],
+           rounds=[one, {**two, "attempt_ids": [baseline["attempt_id"]]}])
+    reject(2, rounds=[one])
+    reject(2, rounds=[one, {**two, "terminal": False}])
+    reject(2, rounds=[one, {**two, "round_number": 1}])
+    reject(1, rounds=[{**one, "number": True}, two])
+
+    path.write_bytes(original)
+    (root / second["path"] / "observation.json").unlink()
+    assert main(export) == 0
+    result = read_bundle(output)
+    assert result["acceptance"]["delivery_accepted"]
+    assert result["execution"]["completed_rounds"] == 2
+    assert result["rounds"][1]["assessment_provenance"]["verification"] == "unverified"
+    tokens = result["usage"]["tokens"]
+    assert tokens["coverage"] == "partial" and tokens["value"]["total_tokens"] == 5
+
+
 @pytest.mark.parametrize("mode, metrics, triggers", [
     ("first", [9.9], ["baseline"]),
     ("each", [9.9], ["baseline", "each"]),
