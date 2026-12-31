@@ -203,6 +203,7 @@ def _collect_live(plan, output, *, service_identity, **kwargs):
 def sse_service(
     *,
     chunked=False,
+    single_delta=False,
     finish_reason="stop",
     extra_finish=None,
     finish_peers=(),
@@ -308,6 +309,8 @@ def sse_service(
                     ]
                 )
 
+            if single_delta:
+                chunks = [{"content": "The"}]
             for idx, delta in enumerate(chunks):
                 if idx > 0 and itl_delay_s > 0:
                     time.sleep(itl_delay_s)
@@ -520,6 +523,23 @@ def test_server_tokenize_mode_calibrates_via_tokenize_endpoint(tmp_path):
         )
     assert result["status"] == "collected"
     assert result["cohorts"][0]["metrics"]["needle_recall"] == 1.0
+
+
+def test_identical_length_response_is_admitted_only_for_diagnostics(tmp_path):
+    plan = _prepare_synthetic(tmp_path, profile="a2-box")
+    with sse_service(single_delta=True, finish_reason="length", completion_tokens_override=1) as (
+        url, received,
+    ):
+        ident = _write_identity(plan, tmp_path, "ident.json", port=_url_port(url), profile="a2-box")
+        args = dict(endpoint=url, model="qwen4-35B", timeout=5, service_identity=ident)
+        diagnostic = _collect_live(
+            plan, tmp_path / "diagnostic", profile_capture=contextlib.nullcontext(), **args,
+        )
+        assert diagnostic == {"status": "profiled"}
+        assert len(received) == 1 and not (tmp_path / "diagnostic/result.json").exists()
+        trial = _collect_live(plan, tmp_path / "scored", **args)
+    assert trial["status"] == "request_failure"
+    assert "Expected finish_reason='stop'" in trial["cohorts"][0]["warmups"][0]["error_detail"]
 
 
 def _collect_finish_stream(tmp_path, **stream):
@@ -1242,8 +1262,8 @@ def test_launcher_asset_verification_and_dry_run_profiles(tmp_path):
     (candidate_dir / "vllm_ascend").mkdir(parents=True)
     (candidate_dir / "vllm_ascend" / "__init__.py").write_text("", encoding="utf-8")
 
-    for profile, vis in (("a2", "6,7"), ("a3", "0,1"), ("a5", "2")):
-        opt_in = profile != "a2"
+    for profile, vis in (("a2", "6,7"), ("a2-box", "6,7"), ("a3", "0,1"), ("a5", "2")):
+        opt_in = profile not in ("a2", "a2-box")
         plan = _prepare_synthetic(
             tmp_path,
             name=f"prepared-{profile}",
@@ -1271,6 +1291,21 @@ def test_launcher_asset_verification_and_dry_run_profiles(tmp_path):
         for args in (cmd, ident["serve_args"]):
             assert "--no-enable-prefix-caching" in args
             assert "--enable-prefix-caching" not in args
+            assert args.count("--profiler-config") == int(profile == "a2-box")
+        if profile == "a2-box":
+            flag = cmd.index("--profiler-config") + 1
+            launcher._bind_profiler_directory(cmd, ident_path)
+            config = json.loads(cmd[flag])
+            assert config["profiler"] == "torch" and config["ignore_frontend"] is True
+            assert config["torch_profiler_with_stack"] is False
+            assert config["torch_profiler_with_memory"] is False
+            directory = tmp_path / (ident_path.name + ".traces")
+            assert config["torch_profiler_dir"] == str(directory.resolve())
+            assert directory.is_dir() and "{trace_dir}" in ident["serve_args"][flag - 7]
+            with pytest.raises(FileExistsError):
+                launcher._bind_profiler_directory(
+                    cmd[:7] + ident["serve_args"], ident_path,
+                )
         assert env_ov["PYTHONPATH"].startswith(str(candidate_dir.resolve()))
         assert ident["profile"] == profile
         assert ident["image_digest"] == _TEST_IMAGE_DIGEST
@@ -1286,6 +1321,15 @@ def test_launcher_rejects_prefix_caching_override(tmp_path, flag):
     plan = _prepare_synthetic(tmp_path)
     with pytest.raises(ValueError, match="prefix caching"):
         _write_identity(plan, tmp_path, "identity.json", extra_serve_args=[flag])
+
+
+@pytest.mark.parametrize("flag", [
+    "--profiler-config", "--profiler_config={}", "--profiler-config.torch_profiler_dir=other",
+])
+def test_box_profile_is_frozen(tmp_path, flag):
+    plan = _prepare_synthetic(tmp_path, profile="a2-box")
+    with pytest.raises(ValueError, match="profiler-config"):
+        _write_identity(plan, tmp_path, "id.json", profile="a2-box", extra_serve_args=[flag])
 
 
 @pytest.mark.parametrize(

@@ -168,8 +168,10 @@ def _retain_failure_logs(directory, service, offsets):
 
 
 class NativeRound:
-    def __init__(self, root, directory, plan, pending, *, trial_stack=None):
+    def __init__(self, root, directory, plan, pending, *, trial_stack=None, capture=None):
         self.trial_stack = trial_stack
+        self.capture = capture
+        self.profiling = capture is not None
         self.root, self.directory, self.plan, self.pending = root, directory, plan, pending
         self.policy = plan["round_execution"]
         self.deadline = pending["evaluation_deadline"]
@@ -226,6 +228,16 @@ class NativeRound:
              "--no-ext-diff", "--name-only", "-z", commit, tree, "--"], timeout=30,
         ).split(b"\0")
         changed = [os.fsdecode(name) for name in changed if name]
+        if self.profiling and not changed:
+            # A baseline diagnostic has no patch to install. Keep the verified
+            # parent resident so the first candidate can use the same workers.
+            with self._activate(
+                profile, base, candidate, None, changed, requests, reference=True,
+            ) as live:
+                if live is None:
+                    raise BoxSearchError("Reference profile admission failed")
+                yield live
+            return
         if delta is not None:
             with self._activate(profile, base, candidate, delta, changed, requests) as live:
                 if live is not None:
@@ -247,7 +259,7 @@ class NativeRound:
             raise BoxSearchError("Unable to verify both resident and Zygote retirement")
         if self.policy["box"] == "on" or self.policy.get("box_zygote") == "on":
             raise BoxSearchError("Required native Box could not launch this service")
-        if self.trial_stack is None:
+        if self.profiling or self.trial_stack is None:
             raise BoxSearchError("Cold fallback requires a managed trial lifetime")
         # _measure_box returns *before* the ordinary launcher runs. Its context
         # cannot own the cold lease. Transfer it to the outer benchmark child.
@@ -259,14 +271,15 @@ class NativeRound:
 
     @contextmanager
     def _activate(self, profile, base, candidate, delta, changed, requests, reason=None,
-                  *, service_failure=None):
-        one_shot = delta is None
+                  *, service_failure=None, reference=False):
+        one_shot = delta is None and not reference
         loaded = candidate if one_shot else base
         workspace = Path(loaded["source_repo"])
         proxy, owner = self._acquire(profile, loaded)
         evidence = {}
         route = {
-            "requested": "restart" if one_shot else "hot_patch", "reason": reason,
+            "requested": "reference" if reference else ("restart" if one_shot else "hot_patch"),
+            "reason": reason,
             "service_id": proxy.service_id, "resident_reused": proxy.reused,
             "started_at": time.time(), "evidence": evidence,
         }
@@ -279,7 +292,7 @@ class NativeRound:
         try:
             pending = {
                 "path": self.pending["path"], "attempt_id": self.pending["attempt_id"],
-                **candidate, "parent": base, "role": "candidate",
+                **candidate, "parent": base, "role": "reference" if reference else "candidate",
                 "box_delta": delta.payload() if delta else None,
             }
             expected = {"attempt_id": pending["attempt_id"], "revision": candidate["revision"]}
@@ -317,13 +330,14 @@ class NativeRound:
                     raise BoxSearchError("Serving endpoint is not bound to the loaded source")
                 route["zygote"] = endpoint.get("zygote", {})
                 zroute = service.get("zygote_route") or route["zygote"].get("last_route", {})
-                mode = "hot_patch"
+                mode = "reference" if reference else "hot_patch"
                 if one_shot:
                     mode = "warm_restart" if zroute.get("mode") == "zygote" else "cold_restart"
                 route.update(mode=mode, ready_at=time.time(), pid=process.pid,
                              workers=endpoint["boot_workers"], launch_route=zroute)
                 self._write("measuring")
-                scope = proxy.begin_stage("measure-benchmark", self.end, requests=requests)
+                stage = "profile-active" if self.profiling else "measure-benchmark"
+                scope = proxy.begin_stage(stage, self.end, requests=requests)
                 if scope is None:
                     raise BoxSearchError("Missing benchmark request audit")
                 started = service.get("started_at") or route["started_at"]
@@ -336,8 +350,10 @@ class NativeRound:
                     ).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 }
                 logs = _log_offsets(proxy.directory)
-                definition = {"id": "measure-benchmark"}
+                definition = {"id": stage}
                 try:
+                    if self.profiling:
+                        live["profile_capture"] = self.capture(proxy, scope[0], self.end)
                     yield live
                 except BaseException as exc:
                     failure = exc

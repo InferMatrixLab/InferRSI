@@ -389,7 +389,8 @@ def validate_arguments(arguments: list[str]) -> dict:
         "task_id": policy["task_id"],
         **({"box_ineligible_reason": "prepare an a2-box baseline with standard serving flags"}
            if (policy["profile"] != "a2-box" or args.extra_serve_arg or args.port
-               or args.host != "127.0.0.1" or policy["max_cached_prefix_tokens"] != 0) else {}),
+               or args.host != "127.0.0.1" or policy["max_cached_prefix_tokens"] != 0)
+           else {"box_profile": "ttft-first-token-v1"}),
         "baseline_vllm_ascend_commit": commit,
         "prepared": str(prepared),
         "repo": str(repo),
@@ -560,12 +561,13 @@ def _verify_graph_workers(evidence, pids):
                     raise ValueError("Inconsistent graph sizes across workers or rollback")
 
 
-def _verify_box(output, proof, receipt, candidate, identity, policy, tree):
+def _verify_box(output, proof, receipt, candidate, identity, policy, tree, *, diagnostic=False):
     """Only the managed search executor can admit version-two checkout evidence."""
     path = output / "box-receipt.json"
     if (not proof or proof != json.loads(path.read_bytes())
             or proof.get("version") != 1 or proof.get("adapter") != "ascend_ttft"
-            or proof.get("mode") not in {"hot_patch", "warm_restart", "cold_restart"}
+            or (proof.get("mode") not in {"hot_patch", "warm_restart", "cold_restart"}
+                and not (diagnostic and proof.get("mode") == "reference"))
             or proof.get("cleanup_verified") is not True
             or type(proof.get("pid")) is not int or proof["pid"] != identity["launch_pid"]
             or proof.get("candidate_sha256") != sha_file(candidate)
@@ -581,8 +583,13 @@ def _verify_box(output, proof, receipt, candidate, identity, policy, tree):
         raise ValueError("Box fallback repeated measurement or failed to retire")
     route = routes[-1]
     audit = route["audit"]
-    samples = json.loads((output / "candidate/result.json").read_bytes())["cohorts"]
-    count = sum(len(c["requests"]) + len(c["warmups"]) for c in samples)
+    if diagnostic:
+        if audit.get("stage") != "profile-active":
+            raise ValueError("Missing profile stage audit")
+        count = 1
+    else:
+        samples = json.loads((output / "candidate/result.json").read_bytes())["cohorts"]
+        count = sum(len(c["requests"]) + len(c["warmups"]) for c in samples)
     if (route["pid"] != proof["pid"] or route["mode"] != proof["mode"]
             or audit.get("verified") is not True or audit.get("requests_required") != count
             or not count or audit.get("completed_requests_delta") != count
@@ -596,6 +603,14 @@ def _verify_box(output, proof, receipt, candidate, identity, policy, tree):
             or any(w.get("prefix_cache_enabled") is not False for w in workers)):
         raise ValueError("Box did not verify the zero-cache worker group")
     evidence = route["evidence"]
+    if diagnostic and proof["mode"] == "reference":
+        if (route["disposition"] != "idle_ready" or evidence.get("patch_id")
+                or evidence["activation"]["revision"] != proof["commit"]
+                or evidence["activation"]["identity"]["activation_id"] != audit["activation_id"]
+                or evidence["source_before"] != evidence["source_after"]
+                or evidence["handoff"]["patch_stack"] != []):
+            raise ValueError("Profile did not restore the verified reference")
+        return
     if proof["mode"] != "hot_patch":
         warm = route["launch_route"].get("mode") == "zygote"
         if (warm != (proof["mode"] == "warm_restart") or route.get("resident_reused")
@@ -631,7 +646,9 @@ def _verify_box(output, proof, receipt, candidate, identity, policy, tree):
         raise ValueError("Box hot measurement lacks all-rank activation and rollback evidence")
 
 
-def evaluate_measurement(output: Path, candidate: Path, settings: dict, *, proof=None) -> dict:
+def evaluate_measurement(
+    output: Path, candidate: Path, settings: dict, *, proof=None, diagnostic=False,
+) -> dict:
     prepared = Path(settings["prepared"])
     if _collect_tree_hashes(prepared) != settings["prepared_files"]:
         raise ValueError("Prepared task files changed after freeze")
@@ -678,7 +695,8 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict, *, proof
     ):
         raise ValueError("Checkout receipt does not match candidate patch or identity")
     if receipt["schema_version"] == 2:
-        _verify_box(output, proof, receipt, candidate, cand_ident, policy, expected_tree)
+        _verify_box(output, proof, receipt, candidate, cand_ident, policy, expected_tree,
+                    diagnostic=diagnostic)
     elif (
         cand_ident.get("service_lifetime") == "box"
         or (proof and proof.get("mode") not in {"independent_final", "cold"})
@@ -692,6 +710,19 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict, *, proof
         raise ValueError("Candidate vllm_ascend_source git state mismatches submitted patch")
     if bool(patch) and cand_src.get("source_tree_sha256") == base_src.get("source_tree_sha256"):
         raise ValueError("Non-empty patch did not change hashed vllm_ascend source tree")
+
+    if diagnostic:
+        sample = json.loads((output / "candidate/profile.json").read_bytes())
+        if (receipt["schema_version"] != 2 or (proof["mode"] == "reference" and patch)
+                or cand_ident["serve_args"] != base_ident["serve_args"]
+                or sample["phase"] != "profile" or sample["success"] is not True
+                or sample["usage"]["completion_tokens"] != 1 or sample["cached_tokens"] != 0
+                or sample["first_token_ns"] != sample["last_token_ns"]
+                or sample["finish_reason"] not in ("length", "stop")
+                or abs(sample["usage"]["prompt_tokens"] - policy["target_prompt_tokens"])
+                > policy["prompt_token_tolerance"]):
+            raise ValueError("Invalid single-token Box diagnostic")
+        return {"status": "profiled", "devices": cand_ident["devices"]}
 
     rc, assess_report, stderr = _run_benchmark_cli(
         [

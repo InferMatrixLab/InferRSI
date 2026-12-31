@@ -67,12 +67,12 @@ def verify_transactions(root, directory, receipt):
             raise ValueError("Unverified Box route")
         ledger.verify(route["transactions"])
     files = {Path(ref["path"]).relative_to(attempt).as_posix(): ref["sha256"] for ref in refs}
-    if receipt["mode"] in ("hot_patch", "warm_restart", "cold_restart"):
+    if receipt["mode"] in ("hot_patch", "reference", "warm_restart", "cold_restart"):
         if not routes:
             raise ValueError("Missing Box serving route")
         last = routes[-1]
         restart = None
-        if receipt["mode"] != "hot_patch":
+        if receipt["mode"] in ("warm_restart", "cold_restart"):
             warm = last["launch_route"].get("mode") == "zygote"
             if (receipt["mode"] != last["mode"] or last["pid"] != receipt["pid"]
                     or warm != (receipt["mode"] == "warm_restart")
@@ -83,7 +83,7 @@ def verify_transactions(root, directory, receipt):
                 "launch_route": last["launch_route"], "zygote": last["zygote"],
             }
         files.update(ledger.verify_witness(last["workers"], last["evidence"], restart=restart))
-    if receipt["mode"] == "hot_patch":
+    if receipt["mode"] in ("hot_patch", "reference"):
         evidence = routes[-1]["evidence"]
         settlements = {
             (ref["transaction_id"], ref["operation_id"]): ref["path"]
@@ -94,6 +94,8 @@ def verify_transactions(root, directory, receipt):
             ("install", "install"), ("evaluation_reset", "reset_state"),
             ("check", "check"), ("uninstall", "uninstall"), ("idle_reset", "reset_state"),
         ):
+            if receipt["mode"] == "reference" and stage in ("install", "check", "uninstall"):
+                continue
             event = evidence[stage]
             key = event["transaction_id"], event["operation_id"]
             if key in seen or key not in settlements:

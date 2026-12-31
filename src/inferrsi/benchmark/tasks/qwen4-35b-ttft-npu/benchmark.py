@@ -778,7 +778,11 @@ def _request(
             raise ValueError("Missing terminal SSE [DONE] sentinel")
         if record["first_token_ns"] is None or record["last_token_ns"] is None:
             raise ValueError("No non-empty token delta received")
-        if record["finish_reason"] != "stop":
+        if phase == "profile":
+            if (payload["max_tokens"] != 1 or record["finish_reason"] not in ("length", "stop")
+                    or len(token_timestamps_ns) != 1):
+                raise ValueError("Expected one token in the diagnostic stream")
+        elif record["finish_reason"] != "stop":
             raise ValueError(f"Expected finish_reason='stop', got {record['finish_reason']!r}")
         if not output_text.strip():
             raise ValueError("Decoded content output is empty")
@@ -791,7 +795,9 @@ def _request(
             raise ValueError("Invalid usage.prompt_tokens")
         if type(completion_tokens) is not int or completion_tokens <= 0:
             raise ValueError("Invalid usage.completion_tokens")
-        _check_completion_limit(completion_tokens, case_row["max_tokens"], request_id)
+        _check_completion_limit(
+            completion_tokens, 1 if phase == "profile" else case_row["max_tokens"], request_id
+        )
 
         cached_tokens = _extract_cached_tokens(usage)
         record["usage"] = {
@@ -833,7 +839,8 @@ def _request(
         else:
             record["chunk_itl_median_ms"] = 0.0
 
-        record["needle_matched"] = _matches_needle(case_row["needle_value"], output_text)
+        if phase != "profile":
+            record["needle_matched"] = _matches_needle(case_row["needle_value"], output_text)
         record["success"] = True
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
         end_ns = time.perf_counter_ns()
@@ -1070,6 +1077,7 @@ def collect(
     tokenizer_path: Path | None = None,
     trial_nonce: str | None = None,
     max_requests: int | None = None,
+    profile_capture=None,
 ) -> dict:
     """Collect cold-prefill 128K SSE timing and Needle recall from a caller-managed service."""
     if not positive(timeout):
@@ -1125,7 +1133,6 @@ def collect(
         "cohorts": [],
         "status": "running",
     }
-    write(output / "result.json", document)
 
     def build_payload(row: dict, request_id: str) -> tuple[dict, dict]:
         messages, meta = build_calibrated_prompt(
@@ -1149,6 +1156,25 @@ def collect(
         }
         return payload, meta
 
+    if profile_capture is not None:
+        # Prepare the normal calibrated prompt before arming either worker.
+        # This diagnostic never produces a trial or any quality / TPOT score.
+        row = selected_workload[0]
+        payload, meta = build_payload(row, "c1-r0")
+        payload["max_tokens"] = 1
+        with profile_capture:
+            sample = _request(
+                endpoint, payload, output=output, request_id="profile", case_row=row,
+                phase="profile", prompt_meta=meta, policy=policy, timeout=timeout,
+            )
+        after = _attest_live_session(
+            verified_ident, timeout=timeout, not_before_utc=session_before["observed_utc"],
+        )
+        if after["challenge"] == session_before["challenge"]:
+            raise ValueError("Duplicate profile session challenge")
+        return {"status": "profiled" if sample["success"] else "request_failure"}
+
+    write(output / "result.json", document)
     for concurrency in policy["concurrencies"]:
         cohort: dict = {"concurrency": concurrency, "warmups": [], "requests": []}
         document["cohorts"].append(cohort)
@@ -2411,13 +2437,16 @@ def _measure_box(
     if identity["serve_args"] != reference["serve_args"]:
         raise ValueError("Box serving arguments differ from the clean baseline")
     path = output / "candidate-identity.json"
+    profiling = getattr(box, "profiling", False)
     requests = (len(workload) + policy["warmups"]) * len(policy["concurrencies"])
     with box.open(
         command=command, env=env, identity=identity, parent=prepare_parent,
-        engine=engine, tree=tree, commit=commit, requests=requests,
+        engine=engine, tree=tree, commit=commit, requests=1 if profiling else requests,
         service_failure=_ServiceFailure,
     ) as live:
         if live is None:
+            if profiling:
+                raise RuntimeError("Profile requires the managed service")
             return None
         proc = live["process"]
         url = live["endpoint"]
@@ -2444,8 +2473,9 @@ def _measure_box(
                 prepared, output / "candidate", endpoint=url + "/v1/chat/completions",
                 model=model, timeout=collect_timeout_seconds, service_identity=path,
                 tokenizer_path=tokenizer_path or model_path,
+                **({"profile_capture": live["profile_capture"]} if profiling else {}),
             )
-            if collected.get("status") != "collected":
+            if collected.get("status") != ("profiled" if profiling else "collected"):
                 if collected.get("status") == "request_failure":
                     raise _ServiceFailure("Candidate failed a managed request")
                 raise RuntimeError("Managed collection did not complete")
@@ -2704,6 +2734,9 @@ def evaluate(
                {"cleanup_confirmed": True, "launcher_exit_code": launcher_rc}),
         }
         write(output / "checkout-receipt.json", receipt)
+
+        if measured and getattr(box, "profiling", False):
+            return 0, {"status": "profiled", "formal_evidence": False}
 
         assess_report = assess(
             prepared,

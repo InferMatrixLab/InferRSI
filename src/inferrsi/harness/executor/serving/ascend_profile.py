@@ -1,0 +1,153 @@
+"""Collect one unscored first-token request on the packaged Ascend Box."""
+
+from __future__ import annotations
+
+import csv
+import json
+import runpy
+import subprocess
+import time
+from contextlib import contextmanager
+from functools import partial
+from pathlib import Path
+
+from ...profiler.capture import validate_trace_directory
+from ...profiler.search_evidence import worker_statistics
+from ...records.artifact_primitives import sha256
+from ...records.atomic_json import atomic_write_json
+from ...records.optimization_log import read_regular
+from ...records.service_io import safe_path
+from .._ordinary import validate_frozen_files
+from .packaged_ascend import NativeRound, _lease_devices
+
+
+def _clock_offset():
+    """Bracket the epoch offset of the replay's process-wide Linux monotonic clock."""
+    left = time.perf_counter_ns()
+    epoch = time.time_ns()
+    right = time.perf_counter_ns()
+    return epoch - right, epoch - left
+
+
+def _ttft_window(record, started, stopped, before, after):
+    # The task records perf_counter_ns. CANN exports decimal epoch microseconds.
+    # A wall-clock step between samples invalidates the common offset.
+    low, high = max(before[0], after[0]), min(before[1], after[1])
+    dispatch = record["dispatch_ns"]
+    first = record["first_token_ns"]
+    last = record["last_token_ns"]
+    if (low > high or any(type(v) is not int for v in (dispatch, first, last))
+            or not started <= dispatch < first <= last <= stopped):
+        raise ValueError("Missing or unaligned TTFT window")
+    return {"dispatch_ns": dispatch, "first_token_ns": first,
+            "epoch_offset_ns": (low + high) // 2, "offset_range_ns": high - low}
+
+
+def _take_traces(source, target):
+    """Separate the worker CANN directories from framework metadata before export."""
+    workers = {}
+    seen_devices = set()
+    for path in source.rglob("*"):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise ValueError("Invalid Box profile output")
+    for worker in source.iterdir():
+        if not worker.is_dir() or not worker.name.endswith("_ascend_pt"):
+            raise ValueError("Unexpected Ascend profiler output")
+        captures = list(worker.glob("PROF_*"))
+        if len(captures) != 1 or not captures[0].is_dir():
+            raise ValueError("Expected one CANN capture per worker")
+        capture = captures[0]
+        devices = list(capture.glob("device_*"))
+        if len(devices) != 1 or not devices[0].is_dir():
+            raise ValueError("Expected one device per CANN capture")
+        device = int(devices[0].name.removeprefix("device_"))
+        info = json.loads(read_regular(devices[0] / f"info.json.{device}", 65536))
+        if device in seen_devices or int(info["devices"]) != device:
+            raise ValueError("Duplicate or inconsistent CANN device")
+        seen_devices.add(device)
+        destination = target / capture.name
+        if destination.exists():
+            raise ValueError("Duplicate CANN capture")
+        workers[destination] = (device, int(info["pid"]))
+        capture.rename(destination)
+    return workers
+
+
+def _matches_workers(captures, workers):
+    """Keep every PID paired with its own logical or mapped physical device."""
+    logical = {int(w["device"].removeprefix("npu:")): w["pid"] for w in workers}
+    observed = dict(captures.values())
+    if len(observed) != len(workers) or len(logical) != len(workers):
+        return False
+    if logical.keys() == observed.keys():
+        return logical == observed
+    # In a container CANN may export physical IDs while torch reports local ones.
+    if set(logical) != set(range(len(workers))):
+        return False
+    leases = _lease_devices(len(workers), {})
+    physical = {int(d.removeprefix("npu-")): logical[i] for i, d in enumerate(leases)}
+    return physical == observed
+
+
+@contextmanager
+def _capture(traces, bounds, proxy, stage, end):
+    receipt = proxy.profile_start(stage, end)
+    try:
+        bounds.update(started=time.perf_counter_ns(), before=_clock_offset())
+        yield
+    finally:
+        bounds.update(after=_clock_offset(), stopped=time.perf_counter_ns())
+        proxy.profile_stop(stage, end)
+        source = validate_trace_directory(proxy.directory, receipt["trace_directory"])
+        bounds["workers"] = _take_traces(source, traces)
+        if not proxy.profile_drain(stage, end)["drained"]:
+            raise ValueError("Unconfirmed Box profile drain")
+
+
+def run(directory, plan, binding, command, traces, tool):
+    """Run the frozen task with the same parent, admission and rollback as a round."""
+    root = directory.parents[1]
+    frozen = root / "frozen"
+    settings = plan["evaluation_settings"]
+    validate_frozen_files(frozen, plan["frozen_files"])
+    validate_frozen_files(Path(settings["prepared"]), settings["prepared_files"])
+    candidate = directory / plan["candidate_name"]
+    if sha256(candidate) != binding["source_sha256"]:
+        raise ValueError("Profile candidate differs from the retained input")
+    deadline, *args = command
+    pending = {
+        "kind": "diagnostic", "path": directory.relative_to(root).as_posix(),
+        "attempt_id": directory.name, "candidate_sha256": binding["source_sha256"],
+        "async_round": False, "evaluation_deadline": float(deadline),
+    }
+    bounds = {}
+
+    box = NativeRound(root, directory, plan, pending, capture=partial(_capture, traces, bounds))
+    task = runpy.run_path(str(frozen / "benchmark.py"), init_globals={"task_box": box})
+    if task["main"](args):
+        return {"available": False, "reason": "replay_failed"}
+    proof = json.loads(read_regular(directory / "box-execution.json", 4 << 20))
+    output = directory / "measurement"
+    protocol = runpy.run_path(str(frozen / "optimization.py"))
+    verified = protocol["evaluate_measurement"](
+        output, candidate, settings, proof=proof, diagnostic=True,
+    )
+    if verified["status"] != "profiled":
+        raise ValueError("Unverified single-token diagnostic")
+    record = json.loads(read_regular(safe_path(output, "candidate/profile.json"), 65536))
+    workers = bounds.pop("workers")
+    if (len(workers) != verified["devices"]
+            or not _matches_workers(workers, proof["routes"][-1]["workers"])):
+        return {"available": False, "reason": "incomplete_device_coverage"}
+    devices = {path: device for path, (device, _) in workers.items()}
+    window = _ttft_window(record, **bounds)
+    try:
+        subprocess.run([tool, "--export=on", "--type=all", f"--output={traces}"], check=True)
+        result, details = worker_statistics(traces, devices, window)
+        if details is not None:
+            atomic_write_json(directory / "ttft-operators.json", details)
+        return result
+    except subprocess.CalledProcessError:
+        return {"available": False, "reason": "profile_export_failed"}
+    except (ValueError, OSError, csv.Error):
+        return {"available": False, "reason": "operator_timing_unavailable"}

@@ -3,6 +3,7 @@
 import json
 import subprocess
 import time
+from contextlib import contextmanager
 from dataclasses import asdict
 from types import SimpleNamespace
 from uuid import uuid4
@@ -13,6 +14,7 @@ from inferrsi.benchmark.registry import describe_task
 from inferrsi.harness.executor.serving import box_resident as resident
 from inferrsi.harness.executor.serving import packaged
 from inferrsi.harness.executor.serving import packaged_ascend as native
+from inferrsi.harness.executor.serving.box_search import NativeVllmBoxSearch
 from inferrsi.harness.records.artifact_primitives import sha256
 from inferrsi.harness.records.box_transactions import (
     AttemptTransactions,
@@ -122,6 +124,9 @@ def target(tmp_path, monkeypatch):
                 evidence["cold_loaded"] = True
                 if trial.startup_error:
                     raise native.BoxSearchError("service failed to start")
+            elif pending["role"] == "reference":
+                assert pending["box_delta"] is None and self.loaded["revision"] == commit
+                evidence.update(_record(trial.ledger, "evaluation_reset", "reset_state"))
             else:
                 assert pending["box_delta"]["base_hashes"].keys() == {"vllm_ascend.operations"}
                 if trial.unresolved:
@@ -158,15 +163,16 @@ def target(tmp_path, monkeypatch):
 
         def begin_stage(self, stage, deadline, *, requests):
             trial.measures.append((stage, requests))
-            return "scope"
+            return ("scope",)
 
         def finish_stage(self, scope, outcome, deadline, definition):
-            assert scope == "scope"
+            assert scope == ("scope",)
             definition["box_request_audit"] = {"verified": outcome["status"] == "completed"}
 
         def settle_round(self, evidence, *, keep):
             assert keep is False
-            evidence.update(_record(trial.ledger, "uninstall", "uninstall"))
+            if "install" in evidence:
+                evidence.update(_record(trial.ledger, "uninstall", "uninstall"))
             evidence.update(_record(trial.ledger, "idle_reset", "reset_state"))
 
     def acquire(root, plan, loaded, profile, lease, formal, caller_lock_path,
@@ -203,6 +209,82 @@ def test_hot_round_verifies_the_tree_and_restores_the_parent(target, reuse):
     path.write_bytes(path.read_bytes() + b"\n")
     with pytest.raises(ValueError):
         packaged.verify_transactions(target.root, target.directory, proof)
+
+
+def test_reference_binds_unpatched_launch_and_all_rank_resets(target):
+    launch = target.launch
+    spec = native.graph_profile(
+        launch["command"], launch["env"], PROFILE, policy_digest="a" * 64,
+        protocol_digest="b" * 64,
+    )
+    service = NativeVllmBoxSearch(target.directory, spec, target.box.settings, None)
+    service.formal = True
+    service._load_parent(launch["engine"], launch["commit"])
+    workers = [{"pid": 100 + i, "rank": i, "device": f"npu:{i}"} for i in range(2)]
+    service._lab = SimpleNamespace(startup={"workers": workers})
+    participants = {f"workers/rank{w['rank']}": dict(w) for w in workers}
+    reset = {
+        "identity": asdict(service.start_identity), "operation_id": uuid4().hex,
+        "transaction_id": uuid4().hex, "phase": "committed", "code": "ok",
+        "operation": "reset_state",
+        "details": {"source_hashes": {}, "patch_stack": [], "participants": participants},
+    }
+    service.box = SimpleNamespace(
+        identity=service.start_identity, isolated=False, reset=lambda _: reset,
+    )
+    pending = {"parent": {"revision": launch["commit"]}, "box_delta": None}
+    evidence = {}
+    service._activate_reference(pending, evidence)
+    assert evidence["workers"] == workers
+    assert evidence["activation"]["revision"] == launch["commit"]
+    assert evidence["activation"]["modules"] == {} and "check" not in evidence
+    participants["workers/rank1"]["pid"] += 1
+    with pytest.raises(native.BoxSearchError, match="worker ranks"):
+        service._activate_reference(pending, {})
+    service.parent_stack.append("unexpected")
+    with pytest.raises(native.BoxSearchError, match="unmodified"):
+        service._activate_reference(pending, {})
+
+
+@pytest.mark.parametrize("reference", [True, False])
+@pytest.mark.parametrize("fail_stop", [True, False])
+def test_profile_uses_a_separate_one_request_stage(target, reference, fail_stop):
+    events = []
+
+    @contextmanager
+    def capture(proxy, stage, end):
+        assert stage == "scope"
+        events.append("start")
+        yield
+        events.append("stop")
+        if fail_stop:
+            raise RuntimeError("stop failed")
+
+    if reference:
+        target.launch["tree"] = _git(target.launch["engine"], "rev-parse", "HEAD^{tree}")
+    old = target.box
+    box = native.NativeRound(old.root, old.directory, old.plan, old.pending, capture=capture)
+
+    def run():
+        with box.open(**{**target.launch, "requests": 1}) as live:
+            with live["profile_capture"]:
+                events.append("request")
+        return live["receipt"]
+
+    if fail_stop:
+        with pytest.raises(RuntimeError, match="stop failed"):
+            run()
+        proof = json.loads((target.directory / "box-execution.json").read_bytes())
+        assert proof["mode"] == "failed" and proof["cleanup_verified"]
+        assert target.closures == [False]
+    else:
+        proof = run()
+        assert proof["mode"] == ("reference" if reference else "hot_patch")
+        assert target.closures == [True]
+        files = packaged.verify_transactions(target.root, target.directory, proof)
+        assert len(files) == (5 if reference else 11)
+    assert target.measures == [("profile-active", 1)]
+    assert events == ["start", "request", "stop"]
 
 
 @pytest.mark.parametrize("warm", [True, False])

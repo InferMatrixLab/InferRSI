@@ -9,13 +9,16 @@ import math
 import re
 from collections import Counter
 from fractions import Fraction
+from itertools import islice
 
 from ..records.optimization_log import read_regular
 from ..records.profile_evidence import DecoderVersion, raw_limit
+from ..records.service_io import safe_path
 from .capture import collect_traces
 from .decoders import decode_bytes
-from .decoders.archive import accumulate_msprof_devices
+from .decoders.archive import MAX_TRACES, accumulate_msprof_devices
 
+MSPROF_TTFT = "torch-npu-ttft-op-summary-v1"
 _MSPROF_SEARCH = "msprof-search-v2"
 _MAX_NAMES = 65_536
 _TOP = 16
@@ -23,7 +26,7 @@ _TOP = 16
 
 class _Operators:
     def __init__(self, decoder):
-        self.global_ranking = decoder == _MSPROF_SEARCH
+        self.global_ranking = decoder in (_MSPROF_SEARCH, MSPROF_TTFT)
         self.totals = Counter()
         self.calls = Counter()
 
@@ -75,6 +78,162 @@ def _csv_rows(directory, checksum):
                 yield name, float(row.get("Task Duration(us)") or "nan"), 1
 
 
+def _csv_files(directory, patterns, checksum):
+    """Read only the chosen reports, within the shared raw byte budget."""
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError("Invalid trace directory")
+    remaining = raw_limit(DecoderVersion.MSPROF)
+    matches = ((path, p) for p in patterns for path in directory.rglob(p))
+    limit = MAX_TRACES * len(patterns)
+    paths = sorted(islice(matches, limit + 1))
+    if len(paths) > limit:
+        raise ValueError("Too many operator reports")
+    for path, pattern in paths:
+        path = safe_path(directory, path.relative_to(directory).as_posix())
+        data = read_regular(path, remaining)
+        remaining -= len(data)
+        if remaining < 0:
+            raise ValueError("Oversized profile output")
+        checksum.update(hashlib.sha256(data).digest())
+        with io.TextIOWrapper(io.BytesIO(data), encoding="utf-8-sig", newline="") as stream:
+            yield path.parent, pattern, csv.DictReader(stream)
+
+
+def _nanoseconds(value):
+    # Never round an epoch timestamp through a binary float.
+    match = re.fullmatch(r"([0-9]{1,17})(?:[.]([0-9]{1,3}))?", (value or "").strip())
+    if not match:
+        raise ValueError("Invalid msprof microseconds")
+    return 1000 * int(match[1]) + int((match[2] or "").ljust(3, "0"))
+
+
+def _statistics(report, expected, communication):
+    """Record full-window counts and times before clipping any individual task."""
+    for row in report:
+        key = _op_key(row, communication)
+        count = int(row.get("Count") or "0")
+        duration = _nanoseconds(row.get("Total Time(us)"))
+        if count <= 0 or not duration:
+            raise ValueError("Invalid msprof statistic")
+        calls, total, rows = expected.get(key, (0, 0, 0))
+        expected[key] = calls + count, total + duration, rows + 1
+        if len(expected) > _MAX_NAMES:
+            raise ValueError("Too many operator types")
+
+
+def _consistent_totals(observed, expected):
+    if observed.keys() != expected.keys():
+        return False
+    for key, (calls, total) in observed.items():
+        count, duration, rows = expected[key]
+        # CANN rounds individual events and summary rows independently to ns.
+        # Each value contributes at most half a nanosecond of rounding error.
+        if calls != count or 2 * abs(total - duration) > calls + rows:
+            return False
+    return True
+
+
+def _op_key(row, communication):
+    name = (row.get("OP Type") or row.get("Op Type") or "").strip()
+    if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.:+-]{0,127}", name):
+        raise ValueError("Invalid msprof operator type")
+    return name, communication
+
+
+def _events(report, start, end):
+    observed, calls, durations = {}, Counter(), Counter()
+    before = after = clipped = 0
+    for row in report:
+        communication = row.get("Task Type") == "COMMUNICATION"
+        # CANN also reports a backing kernel for each logical HCCL collective.
+        # The collective has no hardware task ID. Check counts against its CSV.
+        if communication and row.get("Task ID") != "N/A":
+            continue
+        key = _op_key(row, communication)
+        begin = _nanoseconds(row.get("Task Start Time(us)"))
+        duration = _nanoseconds(row.get("Task Duration(us)"))
+        if not duration:
+            raise ValueError("Missing task duration")
+        count, total = observed.get(key, (0, 0))
+        observed[key] = count + 1, total + duration
+        if len(observed) > _MAX_NAMES:
+            raise ValueError("Too many operator types")
+        finish = begin + duration
+        if finish <= start:
+            before += 1
+        elif begin >= end:
+            after += 1
+        else:
+            overlap = min(end, finish) - max(start, begin)
+            clipped += overlap < duration
+            durations[key] += overlap
+            calls[key] += 1
+    operators = [{"name": key[0], "communication": key[1], "calls": calls[key],
+                  "total_ns": duration} for key, duration in durations.most_common()]
+    return observed, {"operators": operators, "excluded_before": before,
+                      "excluded_after": after, "clipped": clipped}
+
+
+def _device_rows(report, devices):
+    for row in report:
+        device = int(row.get("Device_id") or "-1")
+        if device < 0:
+            raise ValueError("Invalid msprof device")
+        devices.add(device)
+        yield row
+
+
+def worker_statistics(directory, capture_devices, window):
+    """Intersect device activities with [dispatch, first token) before ranking."""
+    start = window["dispatch_ns"] + window["epoch_offset_ns"]
+    end = window["first_token_ns"] + window["epoch_offset_ns"]
+    if end <= start:
+        raise ValueError("Invalid TTFT window")
+    checksum = hashlib.sha256(json.dumps(window, sort_keys=True).encode())
+    expected, observed, details, sources = {}, {}, {}, {}
+    patterns = ("op_statistic*.csv", "communication_statistic*.csv", "op_summary*.csv")
+    missing = {"available": False, "reason": "incomplete_device_coverage"}
+    for worker, family, report in _csv_files(directory, patterns, checksum):
+        devices = set()
+        rows = _device_rows(report, devices)
+        if family == "op_summary*.csv":
+            observed[worker], details[worker] = _events(rows, start, end)
+        else:
+            _statistics(rows, expected.setdefault(worker, {}), family.startswith("comm"))
+        if len(devices) != 1:
+            raise ValueError("Expected one active device per report")
+        device = devices.pop()
+        # Bind the CSV to the raw PROF_* directory that produced it. Comparing
+        # only the set of IDs would accept two workers' swapped exports.
+        if capture_devices.get(worker.parent) != device:
+            return missing, None
+        previous, families = sources.setdefault(worker, (device, set()))
+        if previous != device or family in families:
+            raise ValueError("Duplicate or inconsistent worker report")
+        families.add(family)
+
+    devices = sorted(d for d, _ in sources.values())
+    families = {frozenset(group) for _, group in sources.values()}
+    if (len(sources) != len(capture_devices) or len(set(devices)) != len(capture_devices)
+            or families != {frozenset(patterns)}
+            or set(details) != set(sources)
+            or any(not _consistent_totals(observed[w], expected[w]) for w in sources)
+            or any({op["communication"] for op in d["operators"]} != {True, False}
+                   for d in details.values())):
+        return missing, None
+    by_device = [{"device": sources[w][0], **detail} for w, detail in details.items()]
+    by_device.sort(key=lambda item: item["device"])
+    all_ops = [op for rank in by_device for op in rank["operators"]]
+    totals = _Operators(MSPROF_TTFT)
+    for op in all_ops:
+        totals.add(op["name"], op["total_ns"] / 1000, op["calls"])
+    operators = totals.ranked()
+    return ({"available": True, "backend": "torch_npu", "decoder": MSPROF_TTFT,
+             "raw_sha256": checksum.hexdigest(), "operators": operators, "devices": devices,
+             "ttft_ns": end - start, "communication": True},
+            {"window": window, "devices": by_device})
+
+
 def read_capture(path):
     """Treat invalid collector output as a gap. Do not forward arbitrary child fields."""
     invalid = {"available": False, "reason": "invalid_diagnostic_output"}
@@ -85,11 +244,12 @@ def read_capture(path):
         item = json.loads(raw)
         if item.get("available") is False and item.get("reason") in (
                 "msprof_unavailable", "nsys_unavailable", "operator_timing_unavailable",
-                "replay_failed"):
+                "replay_failed", "incomplete_device_coverage", "profile_export_failed"):
             return {"available": False, "reason": item["reason"]}
         if (item["available"] is not True or (item["backend"], item["decoder"]) not in (
                 ("msprof", DecoderVersion.MSPROF), ("msprof", "msprof-op-summary-csv-v1"),
-                ("msprof", _MSPROF_SEARCH), ("nsys", DecoderVersion.NSYS_V2))
+                ("msprof", _MSPROF_SEARCH), ("nsys", DecoderVersion.NSYS_V2),
+                ("torch_npu", MSPROF_TTFT))
                 or not re.fullmatch(r"[0-9a-f]{64}", item["raw_sha256"])
                 or not 0 < len(item["operators"]) <= _TOP):
             return invalid
@@ -107,6 +267,15 @@ def read_capture(path):
                     or (omitted and len(item["operators"]) != _TOP)):
                 return invalid
             expected["omitted_operator_names"] = omitted
+        if item["decoder"] == MSPROF_TTFT:
+            devices = item["devices"]
+            if (type(item["ttft_ns"]) is not int or item["ttft_ns"] <= 0
+                    or item["communication"] is not True or not isinstance(devices, list)
+                    or not 0 < len(devices) <= MAX_TRACES
+                    or any(type(d) is not int or d < 0 for d in devices)
+                    or devices != sorted(set(devices))):
+                return invalid
+            expected.update(devices=devices, ttft_ns=item["ttft_ns"], communication=True)
         if item != expected:
             return invalid
         return item

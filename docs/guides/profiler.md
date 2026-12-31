@@ -97,6 +97,39 @@ sanitized device names also yield no partial totals. Earlier `msprof-tar-v1`
 search receipts retain their original rows and order, with omissions unknown.
 CSV-only and Nsight receipts keep their existing formats.
 
+### Qwen4 TTFT on a resident Ascend Box
+
+Prepare a fresh `a2-box` reference and use the task's standard serving
+arguments. The profile includes vLLM's `--profiler-config` on both arms.
+It leaves worker profiling idle until a diagnostic is due. A retained
+baseline uses the clean parent. A retained patch follows the ordinary
+Box admission, all-rank check and rollback. Each diagnostic verifies the
+service and worker identities and the request count. A compatible resident
+can then serve the next round.
+
+The controller calls `/start_profile` and `/stop_profile` around one
+calibrated C1 prompt with `max_tokens=1` and prefix caching disabled.
+The task requires exactly one generated token and accepts `length` for
+this request. The separate scored trial still uses the full workload,
+natural termination, Needle recall and decode TPOT. A diagnostic has
+no score and cannot replace a trial.
+
+Ascend daemon workers may leave raw CANN data. The controller moves each
+worker's capture to the diagnostic directory and drains the resident
+trace directory. The evaluation environment must provide `msprof` for
+offline export. Each worker PID and device ID is bound to its raw CANN
+directory before export. The `torch-npu-ttft-op-summary-v1` decoder checks
+each report's device ID against that directory and reconciles full-window
+counts and durations with device compute and communication statistics.
+It rejects zero-duration events and allows half a nanosecond per rounded
+event and summary row. Each logical collective counts once.
+The decoder intersects the device intervals with
+`[dispatch, first token)` using integer nanoseconds. Missing devices,
+misaligned clocks and incomplete reports yield no ranking. Detailed
+per-device aggregates stay in `ttft-operators.json`. Feedback includes the
+top 16 by total duration across devices. Overlapping operations can make
+the sum larger than wall time.
+
 A missing collector, unusable export or verified failed replay yields an
 unavailable receipt. Preserve the formal score and use measured evidence
 that exists. If termination cannot be confirmed, the retained launch marker

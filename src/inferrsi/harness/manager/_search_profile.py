@@ -3,6 +3,7 @@
 import json
 import time
 
+from ..executor._profile_child import resident_ttft
 from ..executor.search_profile import replay
 from ..profiler import search
 from ..records.artifact_primitives import digest
@@ -178,7 +179,9 @@ def capture(root, plan, state, *, requested=False, before_round=None):
         item = {
             "binding": key, "capture_id": digest(key), "trigger": reason,
             "elapsed_seconds": time.monotonic() - started, "formal_evidence": False,
-            "coverage": "full_replay_including_setup_and_overlapping_operators", **result,
+            "coverage": ("dispatch_to_first_token" if resident_ttft(plan)
+                         else "full_replay_including_setup_and_overlapping_operators"),
+            **result,
         }
         if requested and (attempts := _baseline_resubmissions(state, item)):
             item["after_observation_sha256"] = attempts[-1]["observation_sha256"]
