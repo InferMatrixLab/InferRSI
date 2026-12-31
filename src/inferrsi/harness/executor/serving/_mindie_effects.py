@@ -8,8 +8,7 @@ from .s1_common._graph_worker import operator_name
 
 _CALLS = {
     "_overlap_replicated_mlp": "shared_expert",
-    "ascend_qsa_shared_dynamic_quant": "qsa_quant",
-    "_qsa_shared_dynamic_quant_with_output": "qsa_quant",
+    **dict.fromkeys(_mindie_sources.QUANTIZERS, "qsa_quant"),
     "split_qkv_rmsnorm_mrope": "qsa_norm_rope",
     "split_qkv_rmsnorm_mrope_npu": "qsa_norm_rope",
     "_textgr_decomposed_mix": "textgr_nz",

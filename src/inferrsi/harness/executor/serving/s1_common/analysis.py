@@ -7,8 +7,9 @@ from . import _graph_worker
 
 
 def diff(parent, candidate, entrypoint=None, contiguous_is_noop=False, traces=None, *,
-         deadline=None, registration=None, callbacks=()):
-    args = (parent, candidate, entrypoint, contiguous_is_noop, traces, registration, callbacks)
+         deadline=None, registration=None, callbacks=(), retained_ops=()):
+    args = (parent, candidate, entrypoint, contiguous_is_noop, traces, registration, callbacks,
+            retained_ops)
     if deadline is not None and time.monotonic() >= deadline:
         raise TimeoutError
     if deadline is None or sum(map(len, args[:2])) <= 4096:

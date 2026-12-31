@@ -157,9 +157,10 @@ def install(layer):
 def test_expanded_helper_calls_respect_the_operation_limit():
     src = ("def keep(x):\n" + "    other(x)\n" * 513 +
            "    quant(x)\ndef forward(x):\n    keep(x)\n    return ")
-    result = analysis.diff(src + "x", src + "quant(x)", deadline=time.monotonic() + 5,
-                           registration=("register", "name", "fn", "ops."))
-    assert result["truncated"]
+    for call in ("quant", "other"):
+        result = analysis.diff(src + "x", src + call + "(x)", deadline=time.monotonic() + 5,
+                               retained_ops=("quant",))
+        assert result["truncated"] is (call == "quant")
 
 
 def test_returned_predicate_and_short_circuit():

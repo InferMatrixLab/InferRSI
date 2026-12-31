@@ -5,6 +5,7 @@ from ._mindie_ops import STEP_LIMIT
 from .s1_common import analysis, sources
 
 _REGISTRATION = ("direct_register_custom_op", "op_name", "op_func", "torch.ops.vllm.")
+QUANTIZERS = ("ascend_qsa_shared_dynamic_quant", "_qsa_shared_dynamic_quant_with_output")
 _TESTS = {
     "Eq": operator.eq, "NotEq": operator.ne, "Gt": operator.gt,
     "GtE": operator.ge, "Lt": operator.lt, "LtE": operator.le,
@@ -99,6 +100,7 @@ def describe(pair, policy, result, deadline):
         callbacks = ("_prepare_local_dp_input", "_finalize_local_dp_output")
         changes = analysis.diff(before or "", after or "", deadline=deadline,
                                 registration=_REGISTRATION,
+                                retained_ops=QUANTIZERS if "operator_table" in policy else (),
                                 callbacks=callbacks if "operator_table" in policy else ())
         kind = "added" if before is None else "deleted" if after is None else "modified"
         row = {"file": rel, "change": kind}

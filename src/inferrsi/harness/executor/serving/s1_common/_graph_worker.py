@@ -234,7 +234,7 @@ def operator_name(call, registration):
     return name
 
 
-def _distinct(rows, other, registration, owner, parameters, helpers, module):
+def _distinct(rows, other, registration, retained_ops, owner, parameters, helpers, module):
     def event_key(row):
         return tuple((k, v if k == "_syntax" else repr(v)) for k, v in row.items() if k != "line")
 
@@ -252,14 +252,13 @@ def _distinct(rows, other, registration, owner, parameters, helpers, module):
                 kept.append(row)
         else:
             changes.append({k: v for k, v in row.items() if k != "_syntax"})
-    wanted = {operands(row) for row in changes if "call" in row}
+    wanted = {operands(row) for row in changes if operator_name(row, registration) in retained_ops}
     unchanged = defaultdict(list)
     expanded = 0
     for call in kept:
         guards = call.get("when", [])
-        if (key := operands(call)) in wanted:
-            unchanged[key].append(guards)
-        if not registration or not wanted:
+        unchanged[operands(call)].append(guards)
+        if not wanted:
             continue
         fn, supplied = _local_call(call, owner, parameters, helpers)
         if fn is None:
@@ -826,7 +825,7 @@ def _index(source, entrypoint, registration, callbacks):
 
 
 def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop, traces=None,
-                registration=None, callbacks=()):
+                registration=None, callbacks=(), retained_ops=()):
     try:
         label = "parent"
         old, left, old_captures = _index(parent_source, entrypoint, registration, callbacks)
@@ -888,7 +887,9 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
                 ("candidate", after, before, b, new),
             ):
                 row[key] = []
-                for item in _distinct(items, other, registration, name, params, helpers, left):
+                changes = _distinct(items, other, registration, retained_ops, name, params,
+                                    helpers, left)
+                for item in changes:
                     callee, supplied = _local_call(item, name, params, functions)
                     if callee is not None:
                         defaults = tuple(sorted(v for k, v in callee.parameters.items()
