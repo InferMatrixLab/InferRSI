@@ -8,6 +8,7 @@ from ...harness.records.evidence import safe_argv
 from ...harness.records.usage import normalize_usage
 from ..storage.artifacts import digest
 from .schema import gap, number, timestamp
+from .snapshot import SnapshotChanged
 
 
 def assessment(result, value, ref, *, scope=None, claim_id=None):
@@ -485,8 +486,29 @@ def _reference_files(snapshot, attempt):
         yield snapshot.file(directory + "/" + name, "measurement", expected)
 
 
+def _refresh_results(snapshot, refresh, steps):
+    """A result may itself declare attached evidence that must survive the merge."""
+    assessment = refresh["assessment"]
+    files = assessment["evidence_files"]
+    parent = {}
+    for step in steps:
+        path = "execution/" + step["id"] + "/result.json"
+        document, ref = snapshot.object(refresh["path"] + "/" + path, "measurement", files[path])
+        if not files[path] or document is None or not snapshot.verified([ref]):
+            return False
+        evidence = {path: files[path]}
+        for name, checksum in document.get("retained_evidence", {}).items():
+            attached = str(PurePosixPath(path).parent / name)
+            if not checksum or files.get(attached) != checksum:
+                return False
+            evidence[attached] = checksum
+        if step["side"] == "candidate":
+            parent.update(evidence)
+    return bool(parent) and parent == assessment["parent_assessment"]["evidence_files"]
+
+
 def _refresh_measurements(snapshot, plan, refresh):
-    """Reconcile the two measured sides with the frozen steps and the actual receipt."""
+    """Bind both sides of the actual execution to the frozen plan and retained assessment."""
     from ...harness.executor import _ordinary
 
     execution, ref = snapshot.object(refresh["path"] + "/execution/execution.json", "execution",
@@ -495,31 +517,35 @@ def _refresh_measurements(snapshot, plan, refresh):
             or execution["status"] != "completed"):
         return False
     _, steps = _ordinary._project_execution_steps(plan["evaluation_settings"], refresh)
-    if [s["id"] for s in execution["steps"]] != [s["id"] for s in steps]:
+    if ([s["id"] for s in execution["steps"]] != [s["id"] for s in steps]
+            or not _refresh_results(snapshot, refresh, steps)):
         return False
     files = refresh["assessment"]["evidence_files"]
-    parent = refresh["assessment"]["parent_assessment"]["evidence_files"]
-    if not parent or any(not value or files.get(path) != value for path, value in parent.items()):
-        return False
-    # A legacy execution has neither the version marker nor the receipt.
-    if "execution_receipt_version" in refresh or "execution_receipt" in execution:
-        receipt = execution["execution_receipt"]
-        binding = _ordinary._binding(plan, refresh)
-        version = refresh.get("execution_receipt_version", _ordinary.RECEIPT_VERSION)
-        if (not service_io.same_json(version, _ordinary.RECEIPT_VERSION)
-                or not service_io.same_json({k: receipt[k] for k in binding}, binding)):
+    if plan["comparison"]["reference_guard"].get("short_check") is not None:
+        probe = execution["short_check"]
+        path = "execution/short-check/result.json"
+        if (not service_io.same_json(probe, refresh["assessment"]["reference_guard"])
+                or probe["receipt_path"] != refresh["path"] + "/" + path
+                or not files[path] or probe["receipt_sha256"] != files[path]):
             return False
-        checked = list(steps)
-        if "short_check" in execution:
-            checked.insert(0, {"id": "short-check", "phase": "short-check"})
-        for step, row in zip(checked, receipt["steps"], strict=True):
-            path = "execution/" + step["id"] + "/result.json"
-            if (step["id"] != row["id"] or step["phase"] != row["phase"]
-                    or row["result"]["path"] != path or row["result"]["sha256"] != files[path]):
-                return False
-    for step in steps:
+        steps.insert(0, {"id": "short-check", "phase": "short-check"})
+    elif "short_check" in execution or "reference_guard" in refresh["assessment"]:
+        return False
+
+    # Legacy executions have neither the version marker nor the receipt.
+    if "execution_receipt_version" not in refresh and "execution_receipt" not in execution:
+        return True
+    receipt = execution["execution_receipt"]
+    binding = _ordinary._binding(plan, refresh)
+    version = refresh.get("execution_receipt_version", _ordinary.RECEIPT_VERSION)
+    if (not service_io.same_json(version, _ordinary.RECEIPT_VERSION)
+            or not service_io.same_json({k: receipt[k] for k in binding}, binding)):
+        return False
+    for step, row in zip(steps, receipt["steps"], strict=True):
         path = "execution/" + step["id"] + "/result.json"
-        if not files[path] or (step["side"] == "candidate" and parent[path] != files[path]):
+        if (step["id"] != row["id"] or step["phase"] != row["phase"]
+                or row["result"]["path"] != path or row["result"]["sha256"] != files[path]
+                or (step["id"] == "short-check" and row["result"]["state"] != "present")):
             return False
     return True
 
@@ -640,8 +666,9 @@ def _verified_post_final_refresh(snapshot, result, plan, state, index):
         # observation can still use the labelled cache in the delivery history.
         _sequential_project._verify_selection(plan, state)
         assessment = final["assessment"]
-        if (assessment["verdict"] == "PASS" or "baseline_score" in assessment) and not (
-                service_io.same_json(assessment.get("baseline_score"), initial["score"])):
+        compared = assessment["verdict"] == "PASS" or "speedup" in assessment
+        if (compared or "baseline_score" in assessment) and not service_io.same_json(
+                assessment.get("baseline_score"), initial["score"]):
             return False
         if (state["requires_current_conditions_acceptance"] is not False
                 or refresh["assessment"]["verdict"] != "PASS"
@@ -661,6 +688,8 @@ def _verified_post_final_refresh(snapshot, result, plan, state, index):
             return False
         return (_verified_incumbent(snapshot, result, plan, attempts, index)
                 and _verified_retry_chain(snapshot, result, plan, attempts, len(attempts) - 1))
+    except SnapshotChanged:
+        raise  # Retry the entire snapshot if an input changed while it was being read.
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         return False
 

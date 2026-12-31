@@ -581,7 +581,8 @@ def test_refresh_binds_the_successful_execution_and_parent_measurement(one_shot)
     _refresh_after_blocked_final(c, retry=True)
     c.run(manager.FinalizeSession)
     original = (c.root / "state.json").read_bytes()
-    for case in ("stale-receipt", "missing-parent", "wrong-parent", "missing-both", "legacy"):
+    for case in ("stale-receipt", "missing-parent", "wrong-parent", "missing-both",
+                 "short-digest", "short-omitted", "undeclared-attachment", "legacy"):
         committed = json.loads(original)
         failed, refresh = committed["attempts"][-3:-1]
         folder = c.root / refresh["path"]
@@ -597,6 +598,23 @@ def test_refresh_binds_the_successful_execution_and_parent_measurement(one_shot)
             parent[measurement] = "0" * 64
         elif case == "missing-both":
             del assessment["evidence_files"][measurement], parent[measurement]
+        elif case == "short-digest":
+            execution["short_check"]["receipt_sha256"] = "0" * 64
+        elif case == "short-omitted":
+            del execution["short_check"], assessment["reference_guard"]
+            execution["execution_receipt"]["steps"].pop(0)
+            del assessment["evidence_files"]["execution/short-check/result.json"]
+            committed["reference_guard_state"]["short_check_anchor"] = None
+        elif case == "undeclared-attachment":
+            quality = "execution/parent-quality-candidate/result.json"
+            source = folder / quality
+            before = source.read_bytes()
+            value = {**json.loads(before), "retained_evidence": {"proof.txt": "1" * 64}}
+            source.write_text(json.dumps(value))
+            parent[quality] = assessment["evidence_files"][quality] = sha256(source)
+            for step in execution["execution_receipt"]["steps"]:
+                if step["result"]["path"] == quality:
+                    step["result"]["sha256"] = sha256(source)
         else:
             del refresh["execution_receipt_version"], execution["execution_receipt"]
         # Keep both cached copies and their digests in sync to isolate the binding.
@@ -608,6 +626,8 @@ def test_refresh_binds_the_successful_execution_and_parent_measurement(one_shot)
         refresh["observation_sha256"] = sha256(obs)
         if case != "legacy":
             _check_refresh_rejected(c.root, committed)
+            if case == "undeclared-attachment":
+                source.write_bytes(before)
         else:
             (c.root / "state.json").write_text(json.dumps(committed))
             _, result, _ = delivery.project(c.root, export_id="check")
