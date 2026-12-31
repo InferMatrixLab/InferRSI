@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -719,13 +720,16 @@ def test_duplicate_diagnostic_after_refresh_preserves_original_evidence(one_shot
             c.run(manager.SessionStatus)
 
     # Reproduce the old writer in this disposable session. Both files match their bindings.
+    correct = deepcopy(profiles[-2])
     baseline = profiles[-2]
     baseline["binding"]["before_round"] = 3
     receipt = _write_profile(c.root, baseline)
     interleaved = [profiles[i] for i in (0, 2, 1, 3)]
-    path.write_text(json.dumps({**state, "search_profiles": interleaved}))
-    with pytest.raises(ValueError, match="Diagnostic receipt changed"):
-        c.run(manager.SessionStatus)
+    extra = [*profiles[:2], correct, *profiles[2:]]
+    for invalid in (interleaved, extra):
+        path.write_text(json.dumps({**state, "search_profiles": invalid}))
+        with pytest.raises(ValueError, match="Diagnostic receipt changed"):
+            c.run(manager.SessionStatus)
     path.write_text(json.dumps(state))
     original = path.read_bytes(), receipt.read_bytes()
     for request in (manager.SessionStatus, manager.RecoverSession, manager.FinalizeSession):

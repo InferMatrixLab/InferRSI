@@ -39,12 +39,15 @@ def _refresh_duplicate(plan, state, previous, item):
         return False
     key = item["binding"]
     epoch = key["reference_epoch"]
+    profiles = state["search_profiles"]
     adopted = attempts[-1]
     slot = key["before_round"] - 1
     mode = plan["search_profiling"]["mode"]
     return (
         type(epoch) is int and epoch > 0 and epoch == state["reference_epoch"]
-        and item is state["search_profiles"][-1]
+        # The misplaced baseline opened this epoch and the duplicate ended it.
+        and item is profiles[-1]
+        and (len(profiles) == 2 or profiles[-3]["binding"]["reference_epoch"] != epoch)
         and (mode, item.get("trigger")) in (("auto", "advance"), ("each", "each"))
         and previous["binding"]["source_sha256"] != key["source_sha256"]
         and adopted["kind"] == "round" and adopted["selected"]
