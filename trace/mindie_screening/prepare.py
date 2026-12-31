@@ -86,6 +86,7 @@ def prepare(settings, case, *, report=None, cached=None):
                     protocol_id=settings["protocol_id"],
                     version=version("mindie-agent"), inferrsi_version=version("inferrsi"))
     shapes = {step_key(shape): shape for shape in case["steps"]}
+    _mindie_ops.validate_pairs(case.get("operator_pairs", []), shapes)
     rows = {}
     operators = {}
     gaps = []
@@ -119,12 +120,16 @@ def prepare(settings, case, *, report=None, cached=None):
     prepared["table"] = [rows[k] for k in shapes if k in rows]
     operators.update((step_key(s), s) for s in job["operator_table"])
     prepared["operator_table"] = []
+    used = 0
     for key in shapes:
         if key in operators and key in rows:
-            _mindie_ops.retain(prepared["operator_table"], operators[key])
+            used = _mindie_ops.retain(prepared["operator_table"], operators[key], used)
     if "operator_pairs" in case:
         prepared["operator_pairs"] = deepcopy(case["operator_pairs"])
-    _mindie_sim.merge_step_gaps(prepared, gaps, rows)
+    _mindie_sim.merge_step_gaps(
+        prepared, gaps, rows,
+        requested=missing if times and (rows or "unavailable" in prepared) else (),
+    )
     if not prepared["table"] and "deferred" not in prepared and "unavailable" not in prepared:
         if len(prepared.get("gaps", [])) != len(shapes):
             raise ValueError("No prepared step fits the budget. Reuse a compatible table.")

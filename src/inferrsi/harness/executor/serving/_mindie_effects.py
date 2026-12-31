@@ -8,7 +8,6 @@ from . import _mindie_sources
 from ._mindie_ops import ROLES, STEP_LIMIT, step_key
 
 _CALLS = {
-    "npu_mm_all_reduce_base": "attention_projection",
     "_overlap_replicated_mlp": "shared_expert",
     "ascend_qsa_shared_dynamic_quant": "qsa_quant",
     "_qsa_shared_dynamic_quant_with_output": "qsa_quant",
@@ -25,23 +24,47 @@ _NEEDS = {
 }
 
 
+def _site(path, symbol, call):
+    owner, _, leaf = symbol.rpartition(".")
+    name = call.get("call", "").removesuffix(".default")
+    if name in ("torch_npu.npu_mm_all_reduce_base", "npu_mm_all_reduce_base"):
+        if leaf == "_attention_mm_ar":
+            return "attention_projection", "x"
+        attention = owner.endswith("Attention") or path.rsplit("/", 1)[-1] == "attention.py"
+        if attention and leaf in ("projection", "o_proj", "out_proj"):
+            return "attention_projection", None
+    if leaf == "_can_mix_textgr_nz" and "predicate" in call:
+        return "textgr_nz", "hidden_states"
+    if leaf == "_combine_textgr" and name == "_textgr_decomposed_mix":
+        return "textgr_nz", "residual"
+    if leaf == "_main_fused_norm_rope_eligible" and name == "qkv.is_contiguous":
+        return "qsa_norm_rope", "qkv"
+    if leaf == "_prepare_local_dp_input" and (
+        name == "prepare_shard" or name.endswith("._prepare_local_dp_input")
+    ):
+        return "shared_expert", "hidden_states"
+    if name.startswith("torch.ops.vllm.") and call.get("implementation"):
+        name = call["implementation"]
+    return _CALLS.get(name.removeprefix("torch.ops.vllm.")), None
+
+
 def _sites(files):
-    sites = defaultdict(list)
+    sites = defaultdict(lambda: defaultdict(list))
     for file in files:
         for symbol in file.get("symbols", []):
-            leaf = symbol["symbol"].rsplit(".", 1)[-1]
+            key = file["file"], symbol["symbol"]
             for side in ("parent", "candidate"):
                 for call in symbol[side]:
-                    name = call.get("call", "").rsplit(".", 1)[-1]
-                    kind = _CALLS.get(name)
-                    if leaf == "_can_mix_textgr_nz" and "predicate" in call:
-                        kind = "textgr_nz"
-                    if leaf == "_main_fused_norm_rope_eligible" and name == "is_contiguous":
-                        kind = "qsa_norm_rope"
-                    if leaf == "_prepare_local_dp_input" and name == "prepare_shard":
-                        kind = "shared_expert"
-                    if kind:
-                        sites[kind].append((side, call))
+                    kind, operand = _site(*key, call)
+                    if not kind:
+                        continue
+                    entries = sites[kind][key]
+                    entries.append((side, call, operand))
+                    if kind == "qsa_quant":
+                        # A retained call can already cover this input on both paths.
+                        for when in call.get("unchanged_when", ()):
+                            kept = dict(call, when=when)
+                            entries.extend((s, kept, operand) for s in ("parent", "candidate"))
     return sites
 
 
@@ -58,18 +81,69 @@ def _rows(group):
         return shape[-2] if group["op"].endswith(".hc_gate_mix") else shape[0]
 
 
-def _inputs(identity, group):
-    # A physical input can be sharded or padded, even for a single global request.
-    shape = group["shape"]
-    values = {"proj.tp_size": identity["tp"]}
-    if (rows := _rows(group)) is not None:
-        for name in ("x", "hidden_states", "qkv", "residual"):
-            values[name + ".shape[0]"] = rows
+def _inputs(identity, group, call, operand=None, *, layer=None):
+    values = {"proj.tp_size": identity["tp"], "torch.bfloat16": "bf16",
+              "self.is_mtp": group["role"] != "main", "self.layer_id": layer}
+    args = [operand] if operand else call.get("args", ())
+    for name, port in zip(args, (group, *group.get("other_inputs", ()))):
+        if not isinstance(name, str) or "?" in name:
+            continue
+        if shape := port["shape"]:
+            values[name + ".shape[0]"] = _rows(group) if port is group else shape[0]
             values[name + ".ndim"] = len(shape)
-    if dtype := group["dtype"]:
-        values.update({"x.dtype": dtype, "qkv.dtype": dtype, "hidden_states.dtype": dtype,
-                       "torch.bfloat16": "bf16"})
+        if port["dtype"]:
+            values[name + ".dtype"] = port["dtype"]
     return values
+
+
+def _projection_comms(active, communications):
+    layers = {uid.removesuffix(g["op"]) for g in active for uid in g["instances"]}
+    for group in communications:
+        matched = {uid: c for uid, c in group["instances"].items()
+                   if uid.removesuffix(group["op"]) in layers}
+        if matched:
+            yield dict(group, instances=matched)
+
+
+def _dispatch(calls, group, identity, layer):
+    states = {"parent": False, "candidate": False}
+    for side, call, operand in calls:
+        if states[side] is True:
+            continue
+        value = _guard(call, _inputs(identity, group, call, operand, layer=layer))
+        if value is not False:
+            states[side] = value
+    return states["parent"], states["candidate"]
+
+
+def _layer(uid, group):
+    return int(uid.removesuffix("." + group["op"]).rsplit(".l", 1)[1])
+
+
+def _quant_scope(sites, groups, identity, allow_bound):
+    active, added, uncertain = [], [], []
+    for group in groups:
+        for uid, cost in group["instances"].items():
+            layer = _layer(uid, group)
+            paths = [_dispatch(calls, group, identity, layer) for calls in sites.values()]
+            if all(a is b and a is not None for a, b in paths):
+                continue
+            one = dict(group, instances={uid: cost})
+            active.append(one)
+            if any(a is True for a, _ in paths) or all(b is False for _, b in paths):
+                continue
+            if all(a is False for a, _ in paths) and any(b is True for _, b in paths):
+                added.append(one)
+            else:
+                uncertain.append(one)
+    if not allow_bound:
+        return active, {"reason": "unconfirmed_parent_work"}
+    evidence = {}
+    if bounds := _quant_costs(added, "upper_bound_us"):
+        evidence.update(bounds=bounds, assumption="remove_duplicate_index_quant")
+    if reference := _quant_costs(uncertain, "exposed_us"):
+        evidence.update(reference=reference, reason="unconfirmed_dispatch")
+    return active, evidence or {"reason": "unconfirmed_duplicate_quant"}
 
 
 def _scope(kind, sites, identity, groups, index, *, allow_bound):
@@ -84,31 +158,22 @@ def _scope(kind, sites, identity, groups, index, *, allow_bound):
         groups = [g for g in groups if g["op"] in projections]
         if not groups:
             return {"status": "unknown", "reason": "missing_projection"}
-    active, candidate = [], []
-    fallback = None
-    for side, call in sites:
-        if (side == "candidate" and call.get("call") == "prepare_shard"
-                and "step_guards" in call):
-            fallback = call["step_guards"][index]
-    for group in groups:
-        inputs = _inputs(identity, group)
-        if any(side == "candidate" and _guard(call, inputs) is not False for side, call in sites):
-            candidate.append(group)
-            active.append(group)
-        elif any(side == "parent" and _guard(call, inputs) is not False for side, call in sites):
-            active.append(group)
+    evidence = {}
+    if kind == "qsa_quant":
+        active, evidence = _quant_scope(sites, groups, identity, allow_bound)
+    else:
+        active = [g for g in groups if any(
+            state is not False for calls in sites.values()
+            for state in _dispatch(calls, g, identity, None)
+        )]
     if not active:
-        return dict(status="excluded", reason="step_guard",
+        return dict(status="excluded",
+                    reason="no_dispatch_change" if kind == "qsa_quant" else "step_guard",
                     rows=sorted({r for g in groups if (r := _rows(g)) is not None}))
     if communications:
-        layers = {uid.removesuffix(g["op"]) for g in active for uid in g["instances"]}
-        for g in communications:
-            matched = {uid: c for uid, c in g["instances"].items()
-                       if uid.removesuffix(g["op"]) in layers}
-            if matched:
-                active.append(dict(g, instances=matched))
+        active.extend(_projection_comms(active, communications))
     names = sorted({g["op"] for g in active})
-    effect = dict(status="scope", operations=names,
+    effect = dict(evidence, status="scope", operations=names,
                   instances=sum(len(g["instances"]) for g in active),
                   rows=sorted({r for g in active if (r := _rows(g)) is not None}),
                   ranks=sorted({g["rank"] for g in active}),
@@ -121,25 +186,21 @@ def _scope(kind, sites, identity, groups, index, *, allow_bound):
         if None not in traffic and io.positive_number(total := sum(traffic)):
             effect["reference_link_bytes"] = total
     if kind == "shared_expert":
-        if fallback:
-            effect["shard_fallback"] = fallback
+        for (_, symbol), calls in sites.items():
+            if symbol.endswith("._prepare_local_dp_input"):
+                for side, call, _ in calls:
+                    if side == "candidate" and "step_guards" in call:
+                        effect["shard_fallback"] = call["step_guards"][index]
         if "shared_allgather" not in names:
             effect["reason"] = "missing_shared_gather"
     if kind == "qsa_norm_rope" and any(
         g["kernel"] == "split_qkv_rmsnorm_mrope_kernel" for g in active
     ):
         effect["reason"] = "already_fused"
-    if kind == "qsa_quant" and candidate:
-        if not allow_bound:
-            effect["reason"] = "unconfirmed_parent_work"
-        elif bounds := _quant_bounds(candidate):
-            effect.update(bounds=bounds, assumption="remove_duplicate_index_quant")
-        else:
-            effect["reason"] = "unconfirmed_duplicate_quant"
     return effect
 
 
-def _quant_bounds(groups):
+def _quant_costs(groups, field):
     """Only the second quantization of the same input could disappear."""
     inputs = {}
     for group in groups:
@@ -156,12 +217,13 @@ def _quant_bounds(groups):
             if (not first or not cost.get("exposed_us") or not group["kernel"]
                     or not group["shape"] or not group["dtype"]
                     or not group.get("outputs") or not group.get("consumer_ports")
-                    or any(first.get(k) != group[k] for k in (
-                        "kernel", "producer", "dtype", "shape", "outputs", "consumer_ports"
+                    or any(first.get(k) != group.get(k) for k in (
+                        "kernel", "producer", "dtype", "shape", "other_inputs",
+                        "outputs", "consumer_ports"
                     ))):
                 continue
             bounds[group["rank"], group["stream"]] += cost["exposed_us"]
-    return [dict(rank=rank, stream=stream, upper_bound_us=value)
+    return [{"rank": rank, "stream": stream, field: value}
             for (rank, stream), value in sorted(bounds.items()) if io.positive_number(value)]
 
 
@@ -173,13 +235,13 @@ def _replacement(pair, symbols):
     names = []
     for side in ("parent", "candidate"):
         calls = [c for c in symbol[side] if c.get("call") in pair["costs_us"]]
-        if len(calls) != 1 or calls[0].get("truncated"):
+        if len(calls) != 1 or calls[0].get("truncated") or calls[0].get("argument_rebound"):
             return
         names.append(calls[0])
     before, after = names
     args = [*before.get("args", ()), *(value for _, value in before.get("kwargs", ()))]
-    if (before["call"] == after["call"] or before.get("args") != after.get("args")
-            or before.get("kwargs") != after.get("kwargs")
+    if (before["call"] == after["call"]
+            or not all(io.same_json(before.get(k), after.get(k)) for k in ("args", "kwargs"))
             or any(not isinstance(v, (int, str)) or isinstance(v, str) and "?" in v
                    for v in args)):
         return
@@ -200,7 +262,8 @@ def _prices(pairs, symbols, groups, identity, baseline):
                 gaps.add("no_matching_operator")
                 continue
             group, cost = instances[uid]
-            if not all(_guard(c, _inputs(identity, group)) is True for c in calls):
+            layer = _layer(uid, group)
+            if not all(_guard(c, _inputs(identity, group, c, layer=layer)) is True for c in calls):
                 gaps.add("unconfirmed_dispatch")
                 continue
             old, new = (pair["costs_us"][c["call"]] for c in calls)

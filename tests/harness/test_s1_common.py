@@ -62,6 +62,40 @@ def install(layer):
     assert [s["symbol"] for s in rows] == ["install"]
 
 
+@pytest.mark.parametrize("padding", [0, 5000])
+def test_callback_captures_shadowed_values_and_compares_outer_changes(padding):
+    body = """
+LIMIT = 128
+def install(layer):
+    LIMIT = 512
+    def prepare(hidden_states):
+        if hidden_states.shape[0] < LIMIT:
+            return prepare_shard(hidden_states)
+    layer._prepare_local_dp_input = prepare
+""" + "#" * padding + "\n"
+    options = dict(callbacks=("_prepare_local_dp_input",), deadline=time.monotonic() + 5)
+    update = body.replace("512", "2048")
+    rows = analysis.diff(body, update, **options)["symbols"]
+    symbol, = [s for s in rows if s["symbol"] == "install._prepare_local_dp_input"]
+    assert symbol["parent"][0]["when"] == [["Lt", "hidden_states.shape[0]", 512]]
+    assert symbol["candidate"][0]["when"] == [["Lt", "hidden_states.shape[0]", 2048]]
+    for changed in (update.replace("LIMIT = 2048", "if enabled: LIMIT = 2048"),
+                    update + "    if enabled: LIMIT = read_limit()\n",
+                    update.replace("install(layer)", "install(layer, LIMIT)")
+                    .replace("    LIMIT = 2048\n", "")):
+        cb = analysis.diff("", changed, **options)["symbols"][-1]
+        assert cb["candidate"][0]["when"][0][-1] == "?"
+
+
+def test_call_arguments_track_signature_changes_without_callback_indexing():
+    before = "def forward(x, /, y, *, flag): return old(x, flag=flag)"
+    after = "def forward(y, /, x, *, flag): return new(x, flag=flag)"
+    symbol, = analysis.diff(before, after)["symbols"]
+    assert all(symbol[side][0]["argument_rebound"] for side in ("parent", "candidate"))
+    renamed = before.replace("y,", "other,").replace("old(", "new(")
+    assert "argument_rebound" not in analysis.diff(before, renamed)["symbols"][0]["candidate"][0]
+
+
 def test_returned_predicate_and_short_circuit():
     text = ("ROWS = 2048\ndef supported(x):\n    return 0 < x.shape[0] <= ROWS\n"
             "def run(x):\n    return ok or fallback(x)")

@@ -243,21 +243,27 @@ without physical evidence remain usable. The scheduler sandbox receives
 only its requests and step costs. Each summary table covers at most 32
 shapes and reserves three quarters of the 4 MiB record budget for other
 data. Check `operator_summary_limit` and `missing_operator_summary` before
-interpreting partial coverage.
+interpreting partial coverage. A price pair must name a requested step.
+If the budget runs out or the worker times out, prepared steps remain
+usable and `gaps` identifies missing steps and their reasons.
 
 For each changed source path, `s1.operator_steps` maps calls and guards to
 physical rows, rank, stream and main or draft layers. It covers attention
 projection and AllReduce, local shared experts, QSA quantization reuse,
 QSA normalization and MRoPE, and TextGR NZ dispatch. A projection joins
-collectives only in its own layers. A shared expert's installed prepare
-callback can expose a short-input fallback. For an already fused kernel,
-there is no second fusion credit.
+collectives only in its own layers. The shared expert's installed prepare
+callback uses captured constants to identify a short-input fallback.
+Unresolved bindings remain unknown. For an already fused kernel, there
+is no second fusion credit.
 
 * `effects` records possible or excluded paths and outstanding assumptions.
-  For matching QKV and index quantizers, `bounds` shows the exposed time
-  of the second quantization per rank and stream. This assumes the same
+  For matching QKV and index quantizers, `bounds` requires a new reuse
+  path at this shape, model role and layer. It shows the exposed time of
+  the second quantization per rank and stream. This assumes the same
   quantization parameters, compatible consumers and full removal on the
-  candidate path. It applies only to the covered baseline work.
+  candidate path. It applies only to the covered baseline work. When
+  dispatch is uncertain, `reference` reports baseline exposure separately.
+  It contributes nothing to `upper_bound_steps` or candidate savings.
 * `local_changes` requires reviewed prices for a one-for-one replacement.
   To supply these, add an optional `operator_pairs` list to the preparation
   case. Copy the physical occurrence IDs from the matching step. For example,
@@ -279,10 +285,12 @@ there is no second fusion credit.
   are microseconds per occurrence. Only the baseline parent may take its
   duration from `"sdk"`. Use numeric prices for both implementations when
   comparing a promoted parent. Supply the reviewed mapping with each new
-  case. It is never copied from a reused table. S1 checks arguments and
-  guards, counts each physical occurrence once and excludes conflicting
-  prices. Set `serial` only for confirmed non-overlapping work. Otherwise
-  set it to false to see separate costs. Sums stay within one step, role,
+  case. It is never copied from a reused table. S1 compares argument
+  bindings and literal types. Each tensor guard needs evidence from
+  the corresponding physical input port. S1 counts each physical occurrence
+  once and excludes conflicting prices. Set `serial` only for confirmed
+  non-overlapping work. Otherwise set it to false to see separate costs.
+  Sums stay within one step, role,
   rank and stream. Positive `saved_us` means less time and
   `relative_change` is candidate time divided by parent time minus one.
 

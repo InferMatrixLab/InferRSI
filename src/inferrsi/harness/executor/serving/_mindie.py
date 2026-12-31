@@ -149,11 +149,15 @@ def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None
                 prepared = _prepare_missing(root, pending, policy, seconds, deadline)
                 if "operator_table" in prepared:
                     try:
-                        _mindie_ops.validate(prepared)
+                        _mindie_ops.validate(dict(prepared, identity=policy["identity"]))
                     except (KeyError, TypeError, AttributeError, ValueError):
                         del prepared["operator_table"]
                         prepared["operator_gap"] = "invalid_operator_summary"
-                _mindie_sim.merge_step_gaps(prepared, policy.get("gaps"), policy["table"])
+                partial = policy["table"] or prepared.get("table") or policy.get("operator_pairs")
+                _mindie_sim.merge_step_gaps(
+                    prepared, policy.get("gaps"), policy["table"],
+                    requested=policy["deferred"]["steps"] if partial else (),
+                )
             except (OSError, ValueError):
                 prepared = {"unavailable": "preparation_error"}
             group["preparation_seconds"] += time.monotonic() - start

@@ -37,6 +37,10 @@ def _cost(receipt, node):
     return {"source": "physical_plan"}
 
 
+def _layout(tensor):
+    return tuple(tensor.physical_shape), getattr(tensor.dtype, "value", tensor.dtype)
+
+
 def summarize(step, row):
     """Group equal layouts, keeping each physical occurrence and its own charge."""
     result = {k: row[k] for k in ("phase", "lengths", "prefix")}
@@ -63,9 +67,8 @@ def summarize(step, row):
             uid = f"r{rank}:s{stage}:i{index}:{name}"
             node = nodes.get(uid)
             symbol = getattr(node, "kernel_symbol", "") or kernel.abi_binding.aclnn_symbol
-            layout = kernel.inputs[0] if kernel.inputs else None
-            shape = tuple(layout.physical_shape) if layout else ()
-            dtype = getattr(layout.dtype, "value", layout.dtype) if layout else ""
+            shape, dtype = _layout(kernel.inputs[0]) if kernel.inputs else ((), "")
+            extra = tuple(map(_layout, kernel.inputs[1:]))
             prefix = name[:-len(op)]
             origin = [s.removeprefix(prefix) for s in kernel.source_logical_ids]
             fields = dict(role=role, rank=rank, op=op, kernel=symbol, stream=kernel.stream_id,
@@ -81,32 +84,51 @@ def summarize(step, row):
                                                 if p.producer_op_id == name]
             layout_key = tuple((k, tuple(v) if isinstance(v, list) else v)
                                for k, v in fields.items())
-            group = groups.setdefault(layout_key, dict(fields, instances={}))
+            group = groups.setdefault((layout_key, extra), dict(fields, instances={}))
+            if extra and not group["instances"]:
+                group["other_inputs"] = [dict(shape=list(s), dtype=d) for s, d in extra]
             group["instances"][uid] = _cost(receipts.get(key), node)
     return dict(result, groups=list(groups.values()))
 
 
-def retain(table, summary):
-    """Reserve room for the original step table and the surrounding service record."""
+def retain(table, summary, used):
+    """Only serialize the new row. Singleton lists include the enclosing indentation."""
     if len(table) >= STEP_LIMIT:
-        return
-    if sources.receipt_bytes([*table, summary]) > _MAX_BYTES:
-        summary = dict(summary, groups=summary["groups"].copy(), reason="operator_summary_limit")
-        while sources.receipt_bytes([*table, summary]) > _MAX_BYTES:
-            if not summary["groups"]:
-                return
-            del summary["groups"][len(summary["groups"]) // 2:]
+        return used
+    while used + (size := sources.receipt_bytes([summary])) > _MAX_BYTES:
+        groups = summary["groups"]
+        if not groups:
+            return used
+        summary = dict(summary, groups=groups[:len(groups) // 2], reason="operator_summary_limit")
     table.append(summary)
+    return used + size
+
+
+def _valid_layout(layout):
+    return (isinstance(layout["dtype"], str) and isinstance(layout["shape"], list)
+            and all(type(n) is int and n >= 0 for n in layout["shape"]))
+
+
+def _valid_cost(cost):
+    source = cost.get("source")
+    if source == "physical_plan":
+        return len(cost) == 1
+    if source == "explain_map":
+        return len(cost) == 2 and io.positive_number(cost.get("duration_us"))
+    return (source == "evaluated_origin" and "duration_us" in cost
+            and all(io.finite_number(v) and v >= 0 for k, v in cost.items() if k != "source")
+            and cost.get("exposed_us", 0) <= cost["duration_us"] + 1e-6)
 
 
 def validate(policy):
     """Validate optional operator evidence independently of the six-field cost rows."""
     if "operator_table" not in policy and "operator_pairs" not in policy:
         return
-    if (not isinstance(policy.get("operator_table"), list)
-            or not isinstance(policy.get("operator_pairs", []), list)):
+    if not isinstance(policy.get("operator_table"), list):
         raise ValueError("Invalid MindIE operator evidence")
     steps = {step_key(row) for row in policy["table"]}
+    identity = policy["identity"]
+    world_size = identity["tp"] * identity.get("dp", 1)
     seen = set()
     for summary in policy.get("operator_table", []):
         key = step_key(summary)
@@ -117,13 +139,20 @@ def validate(policy):
         seen.add(key)
         ids = set()
         for group in summary["groups"]:
-            if (type(group["rank"]) is not int or group["rank"] < 0
+            if (type(group["rank"]) is not int or not 0 <= group["rank"] < world_size
                     or type(group["stream"]) is not int
-                    or not isinstance(group["kernel"], str) or not isinstance(group["shape"], list)
-                    or not isinstance(group["dtype"], str)
-                    or not all(type(n) is int and n >= 0 for n in group["shape"])
+                    or not isinstance(group["kernel"], str) or not _valid_layout(group)
+                    or not isinstance(group.get("other_inputs", []), list)
+                    or not all(map(_valid_layout, group.get("other_inputs", [])))
                     or not group["instances"]):
                 raise ValueError("Invalid MindIE kernel layout")
+            for field in ("producer", "outputs", "consumer_ports"):
+                if field not in group:
+                    continue
+                values = group[field]
+                if (not isinstance(values, list) or field == "producer" and len(values) != 2
+                        or not all(isinstance(v, str) and v for v in values)):
+                    raise ValueError("Invalid MindIE operator port")
             for uid, cost in group["instances"].items():
                 rank, stage, index, name = uid.split(":", 3)
                 match = _LAYER.fullmatch(name)
@@ -131,19 +160,23 @@ def validate(policy):
                         or not re.fullmatch(r"i\d+", index) or not match
                         or (match[1] or "main.").rstrip(".") != group["role"]
                         or match[2] != group["op"] or group["op"] not in _OPERATIONS
-                        or cost.get("source") not in ("physical_plan", "evaluated_origin",
-                                                      "explain_map")
-                        or any(not io.finite_number(v) or v < 0
-                               for k, v in cost.items() if k != "source")
-                        or cost.get("exposed_us", 0) > cost.get("duration_us", 0) + 1e-6):
+                        or not _valid_cost(cost)):
                     raise ValueError("Invalid MindIE operator occurrence")
                 ids.add(uid)
 
     steps.update(step_key(s) for s in policy.get("deferred", {}).get("steps", []))
     steps.update(step_key(s) for s in policy.get("gaps", []))
-    for pair in policy.get("operator_pairs", []):
+    validate_pairs(policy.get("operator_pairs", []), steps)
+
+
+def validate_pairs(pairs, steps):
+    if not isinstance(pairs, list):
+        raise ValueError("Invalid MindIE operator evidence")
+    for pair in pairs:
+        key = step_key(pair)
         prices = pair["costs_us"]
-        if (step_key(pair) not in steps or type(pair["serial"]) is not bool
+        if (key not in steps or type(key[2]) is not int or any(type(n) is not int for n in key[1])
+                or type(pair["serial"]) is not bool
                 or not all(isinstance(pair[k], str) and pair[k]
                            for k in ("file", "symbol", "source"))
                 or not isinstance(prices, dict) or len(prices) != 2

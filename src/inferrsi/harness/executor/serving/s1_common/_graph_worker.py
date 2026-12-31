@@ -227,13 +227,24 @@ def _distinct(rows, other):
     def key(row):
         return tuple((k, v if k == "_syntax" else repr(v)) for k, v in row.items() if k != "line")
 
+    def operands(row):
+        return row["call"], row.get("implementation"), repr((row.get("args"), row.get("kwargs")))
+
     left = Counter(map(key, other))
+    unchanged = defaultdict(list)
+    changes = []
     for row in rows:
         token = key(row)
         if left[token]:
             left[token] -= 1
+            if "call" in row:
+                unchanged[operands(row)].append(row.get("when", []))
         else:
-            yield {k: v for k, v in row.items() if k != "_syntax"}
+            changes.append({k: v for k, v in row.items() if k != "_syntax"})
+    for row in changes:
+        if "call" in row and (guards := unchanged.get(operands(row))):
+            row["unchanged_when"] = guards
+        yield row
 
 
 def hazard(call):
@@ -650,41 +661,77 @@ class _Operations(ast.NodeVisitor):
             self.required[name].append({site(node)})
 
 
+def _parameters(fn):
+    args = fn.args
+    slots = {a.arg: ("positional", i) for i, a in enumerate(args.posonlyargs + args.args)}
+    slots.update({a.arg: ("posonly", i) for i, a in enumerate(args.posonlyargs)})
+    slots.update({a.arg: ("keyword", a.arg) for a in args.kwonlyargs})
+    if args.vararg:
+        slots[args.vararg.arg] = ("args", len(args.posonlyargs + args.args))
+    if args.kwarg:
+        slots[args.kwarg.arg] = ("kwargs",)
+    return slots
+
+
+def _capture(owner, callback, install, module):
+    # A local shadows its global even when its value cannot be resolved.
+    local = dict.fromkeys(set(_parameters(owner)) | set(_targets(*owner.body)), ("unknown",))
+    before = True
+    for stmt in owner.body:
+        if stmt is install:
+            before = False
+        if before and isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+            local.update(_assignments(stmt, ChainMap(local, module)))
+        else:
+            local.update(dict.fromkeys(_targets(stmt), ("unknown",)))
+    return {n.id: local[n.id] for n in ast.walk(callback)
+            if isinstance(n, ast.Name) and n.id in local}
+
+
+def _callbacks(functions, module, callbacks):
+    captures = {}
+    for owner, function in list(functions.items()):
+        local = {}
+        for stmt in function.body:
+            if local:
+                for name in _targets(stmt):
+                    local.pop(name, None)
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                local[stmt.name] = stmt
+            elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                for target in targets:
+                    if not isinstance(target, ast.Attribute) or target.attr not in callbacks:
+                        continue
+                    key = owner + "." + target.attr
+                    functions.pop(key, None)
+                    captures.pop(key, None)
+                    if isinstance(stmt.value, ast.Name) and stmt.value.id in local:
+                        functions[key] = local[stmt.value.id]
+                        captures[key] = _capture(function, functions[key], stmt, module)
+    return captures
+
+
 def _index(source, entrypoint, registration, callbacks):
     tree = ast.parse(source)
     functions = _functions(tree, entrypoint)
-    if callbacks:
-        # Only include local functions explicitly installed on a requested attribute.
-        for owner, function in list(functions.items()):
-            local = {}
-            for stmt in function.body:
-                if local:
-                    for name in _targets(stmt):
-                        local.pop(name, None)
-                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    local[stmt.name] = stmt
-                elif isinstance(stmt, ast.Assign):
-                    for target in stmt.targets:
-                        if isinstance(target, ast.Attribute) and target.attr in callbacks:
-                            key = owner + "." + target.attr
-                            functions.pop(key, None)
-                            if isinstance(stmt.value, ast.Name) and stmt.value.id in local:
-                                functions[key] = local[stmt.value.id]
     module = [s for s in tree.body if not isinstance(
         s, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
     )]
+    bindings = _bindings(module, registration)
+    captures = _callbacks(functions, bindings, callbacks) if callbacks else {}
     if entrypoint is None:
         functions["<module>"] = ast.Module(body=module, type_ignores=[])
-    return functions, _bindings(module, registration)
+    return functions, bindings, captures
 
 
 def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop, traces=None,
                 registration=None, callbacks=()):
     try:
         label = "parent"
-        old, left = _index(parent_source, entrypoint, registration, callbacks)
+        old, left, old_captures = _index(parent_source, entrypoint, registration, callbacks)
         label = "candidate"
-        new, right = _index(candidate_source, entrypoint, registration, callbacks)
+        new, right, new_captures = _index(candidate_source, entrypoint, registration, callbacks)
     except (SyntaxError, ValueError, RecursionError):
         return {"error": label + "_syntax_error"}
     delta, risks, targets = Counter(), set(), set()
@@ -693,7 +740,7 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
     facts, truncated, remaining = [], False, 32768
     for name in sorted(old.keys() | new.keys()):
         same = name in old and name in new and ast.dump(old[name]) == ast.dump(new[name])
-        if same and not (rebound and any(
+        if same and old_captures.get(name) == new_captures.get(name) and not (rebound and any(
             (isinstance(n, ast.Name) and n.id in rebound)
             or (isinstance(n, ast.Attribute) and n.attr in attributes)
             for n in ast.walk(old[name])
@@ -701,15 +748,15 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
             continue
         conditional = Counter()
         pair = []
-        for functions, scope, sign, trace in zip(
-            (old, new), (left, right), (-1, 1), traces or ({}, {})
+        for functions, scope, captures, sign, trace in zip(
+            (old, new), (left, right), (old_captures, new_captures), (-1, 1), traces or ({}, {})
         ):
             visitor = _Operations(contiguous_is_noop, trace)
             pair.append(visitor.calls)
             if name not in functions:
                 continue
             fn = functions[name]
-            visitor.bindings = scope.copy()
+            visitor.bindings = scope | captures.get(name, {})
             if name == "<module>":
                 visitor._block(fn.body)
                 continue
@@ -724,9 +771,18 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
         before, after = pair
         if not truncated:
             row = {"symbol": name[:192]}
+            moved = set()
+            if not same and name in old and name in new and name != "<module>":
+                a, b = _parameters(old[name]), _parameters(new[name])
+                moved = {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
             for key, items, other in (("parent", before, after), ("candidate", after, before)):
                 row[key] = []
                 for item in _distinct(items, other):
+                    if moved:
+                        args = [*item.get("args", ()), *(v for _, v in item.get("kwargs", ()))]
+                        if any(isinstance(v, str) and v.split(".")[0].split("[")[0] in moved
+                               for v in args):
+                            item["argument_rebound"] = True
                     remaining -= len(json.dumps(item))
                     if remaining < 0 or len(row[key]) >= 64:
                         truncated = True

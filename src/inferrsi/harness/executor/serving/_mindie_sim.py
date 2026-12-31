@@ -330,7 +330,7 @@ def resolve(sim, identity):
     return scenario
 
 
-def merge_step_gaps(result, previous, cached_rows):
+def merge_step_gaps(result, previous, cached_rows, *, requested=()):
     if previous:
         gaps = {step_key(g): g for g in (*previous, *result.get("gaps", []))}
         for row in result.get("table", []):
@@ -338,6 +338,14 @@ def merge_step_gaps(result, previous, cached_rows):
         result["gaps"] = list(gaps.values())
     if cached_rows and result.get("unavailable") == "unsupported_steps":
         del result["unavailable"]
+    if requested:
+        covered = {step_key(r) for r in (*result.get("table", []), *result.get("gaps", []))}
+        reason = result.get("unavailable", "preparation_budget")
+        for step in requested:
+            if step_key(step) not in covered:
+                result.setdefault("gaps", []).append(dict(
+                    phase=step["phase"], lengths=step["lengths"], prefix=step.get("prefix", 0),
+                    reason="preparation_budget" if reason == "unsupported_steps" else reason))
 
 
 def predict(case):
@@ -365,6 +373,7 @@ def predict(case):
             f"{group}.{key}": value for group, keys in fields.items() for key in keys
             if (value := getattr(getattr(spec, group), key, sim.UNSET)) is not sim.UNSET
         }
+    used = 0
     for shape in case["steps"]:
         lengths = tuple(shape["lengths"])
         prefix = shape.get("prefix", 0)
@@ -403,12 +412,12 @@ def predict(case):
         if "operator_table" in case and len(case["operator_table"]) < _mindie_ops.STEP_LIMIT:
             try:
                 summary = _mindie_ops.summarize(step, row)
-                _mindie_ops.validate({"table": [row], "operator_table": [summary]})
-                _mindie_ops.retain(case["operator_table"], summary)
+                _mindie_ops.validate(dict(identity=identity, table=[row], operator_table=[summary]))
+                used = _mindie_ops.retain(case["operator_table"], summary, used)
             except (AttributeError, TypeError, ValueError, IndexError, KeyError, OverflowError):
-                _mindie_ops.retain(case["operator_table"], dict(
-                    phase=row["phase"], lengths=row["lengths"], prefix=prefix,
-                    groups=[], reason="unsupported_plan"))
+                summary = dict(phase=row["phase"], lengths=row["lengths"], prefix=prefix,
+                               groups=[], reason="unsupported_plan")
+                used = _mindie_ops.retain(case["operator_table"], summary, used)
         yield row
 
 
