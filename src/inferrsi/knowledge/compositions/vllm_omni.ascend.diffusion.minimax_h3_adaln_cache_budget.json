@@ -1,0 +1,202 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MiniMax-H3 adaLN projection cache budget: a 256 MiB default holds 14 of 50 steps and restages the rest",
+    "summary": "At its 256 MiB default, the adaLN projection cache is estimated to hold about 14 of 50 schedule steps for this MiniMax-H3 recipe, implying that later steps stage the offloaded weights again. Two same-session Ascend 910B1 comparisons of base against base plus the 2048 MiB budget measured 283.474 s to 213.224 s and 267.378 s to 214.691 s, with video and audio bit-identical to base. An earlier comparison of 261.03 s to 215.38 s is not conclusive because its baseline moved to 290.5 s in a later session.",
+    "applicability": {
+      "hardware": [
+        "4x Ascend 910B1, 50-step T2VA resident recipe with AdaLN host offload and a 2048 MiB projection cache"
+      ],
+      "software": [
+        "vLLM-Omni base 01f5a2e29",
+        "The 261.03 s / 215.38 s row was measured at 239562dd1; the two later sessions ran the stack of base plus #11898",
+        "Two commits after that measurement (48388e924 stager hoist, 905f90ae9 LoRA guard) were not re-benchmarked"
+      ],
+      "models": [
+        "MiniMax-H3 T2VA"
+      ],
+      "conditions": [
+        "1344x768, 50 steps, seed 1101, t2va, audio_flow_shift 3.0, USP4, AdaLN host offload",
+        "cache-config minimax_h3_adaln_cache true, minimax_h3_adaln_offload true; the only varied key is minimax_h3_adaln_cache_mb at 256 (default) versus 2048",
+        "First row: one session, 1 warmup + 3 measured per arm",
+        "Later rows: two sessions, base against base plus the 2048 MiB budget, video and audio bit-identical to base in both"
+      ]
+    },
+    "limitations": [
+      "Ascend 910B1 only. Another NPU needs its own measurement, and the H200 HSDP observation is carried by case.h3-rejected-directions because a backend: ascend record does not appear in a --backend cuda search.",
+      "The 261.03 s figure belongs to one session whose baseline did not reproduce; do not quote it as the gain. The supported deltas are the two later same-session sessions.",
+      "The two later sessions compared base against the stack of base plus the 2048 MiB budget on NPU, where the other slices in the campaign are SM90-only and do not run.",
+      "The cache budget is a different mechanism from the CUDA schedule-cache record: that entry precomputes finite-schedule tables and can release projection weights, this one sizes the resident projection cache."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "upstream_reported"
+    },
+    "repo": "vllm_omni",
+    "backend": "ascend",
+    "scenario": "diffusion.video_generation",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "214ef61d8a71c81c3c6c4608c2ba6a66b0e56d5a",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.json",
+        "sha256": "3876c7b5765c73827fcba2a0606bb7395f7ae2f61d9f011457500ef6aa0424db"
+      },
+      {
+        "id": "pr-11898",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/11898",
+        "type": "upstream_report",
+        "authors": [
+          "Dong1017"
+        ],
+        "locator": "UTF-8 body, Performance evidence: the 4x Ascend 910B1 table and the paragraph after it",
+        "content_sha256": "2b2a8cc01a5e89ffadf7284d88a04f2f1fffc105ff92cca8b5834355372c92be"
+      },
+      {
+        "id": "pr-11902",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/11902",
+        "type": "upstream_report",
+        "authors": [
+          "Dong1017"
+        ],
+        "locator": "UTF-8 body, Known issue: the two later NPU sessions without this pull request",
+        "content_sha256": "3c348aba1a7ae403963700013dd426812e5992f472717a0ff2dc7394d812ff56"
+      }
+    ],
+    "attribution": [
+      {
+        "id": "pr-11898",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/11898",
+        "type": "upstream_report",
+        "authors": [
+          "Dong1017"
+        ],
+        "locator": "UTF-8 body, Performance evidence: the 4x Ascend 910B1 table and the paragraph after it",
+        "content_sha256": "2b2a8cc01a5e89ffadf7284d88a04f2f1fffc105ff92cca8b5834355372c92be"
+      },
+      {
+        "id": "pr-11902",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/11902",
+        "type": "upstream_report",
+        "authors": [
+          "Dong1017"
+        ],
+        "locator": "UTF-8 body, Known issue: the two later NPU sessions without this pull request",
+        "content_sha256": "3c348aba1a7ae403963700013dd426812e5992f472717a0ff2dc7394d812ff56"
+      }
+    ],
+    "id": "vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget",
+    "entrypoint": "record.json",
+    "required_resources": [
+      "record.json"
+    ],
+    "composition": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "nodes": {
+        "original": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.original",
+          "revision": "sha256:42bcc51f0255c667c4c0ff0bdd4420064f30a6276b599a024a3495a7899f6db4"
+        },
+        "identity": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.original.identity",
+          "revision": "sha256:f8e72e8505b70833cf6d4bf5dd6a0029c9906fb930b5cff00854bd0f5a1dd3b4"
+        },
+        "summary": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.original.summary",
+          "revision": "sha256:b24cc9964ad39113f02633f59dfe47a5acd58f9da1222a3eaa39fa905b04c504"
+        },
+        "claim-same-session": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.original.claim-same-session",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:b7c213e60655c033b5c825b8c1b4f076a5ce63f7a674a9408730a6e696642aee"
+        },
+        "claim-budget-coverage": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.original.claim-budget-coverage",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:7e5ff6d04721861f683ed78e1f1f3af0998f9436ea33db25d6e47124105490f6"
+        },
+        "claim-first-comparison": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.original.claim-first-comparison",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:71f58889eafe30c454b34d4efc90a45a7deb78dfb115e6e4d6471fcdbe2c6501"
+        },
+        "actions": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.original.actions",
+          "requires": [
+            "when",
+            "status"
+          ],
+          "revision": "sha256:d76f85223654fd7c2e723c4fb93f80c8c2f4bf314804ea5cf548dd151f1881ac"
+        },
+        "validation": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.original.validation",
+          "revision": "sha256:796b0c7c2384d83a89913847da68b3a4c4b29915eed11fd87df6805e88e1056c"
+        },
+        "status": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.original.status",
+          "revision": "sha256:5c7e18cbaf94a8f598e1e144bedfbe7e0e90221f23d6b60fcbb33510fe46cd59"
+        },
+        "when": {
+          "ref": "package:vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.original.when",
+          "revision": "sha256:1f0d4493203c05d18a5230e13aaf8b47ff472817d7ef9439ebb802c7e54219ed"
+        }
+      },
+      "routes": {
+        "navigate": {
+          "layer": "L0",
+          "required": [
+            "identity",
+            "summary",
+            "status"
+          ]
+        },
+        "decide": {
+          "layer": "L1",
+          "required": [
+            "summary",
+            "claim-same-session",
+            "claim-budget-coverage",
+            "claim-first-comparison",
+            "actions",
+            "validation"
+          ]
+        },
+        "act": {
+          "layer": "L2",
+          "required": [
+            "actions",
+            "validation"
+          ]
+        },
+        "source": {
+          "layer": "L3",
+          "required": [
+            "original"
+          ]
+        }
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "record_node": "original"
+    }
+  }
+}
