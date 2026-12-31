@@ -18,24 +18,42 @@ def _receipt(directory):
     return json.loads(path.read_bytes())
 
 
-def _misplaced_baseline(state, item):
-    """The legacy writer counted an open proposal twice across a reference refresh."""
+def _baseline_resubmissions(state, item):
+    """Find attempts that could make an old refresh baseline look current."""
     key = item["binding"]
     epoch = key["reference_epoch"]
     if not epoch or item.get("trigger") != "baseline":
-        return False
-    # Only the first capture after refresh can be misplaced. After an inconclusive
-    # resubmission, v1 may request another baseline for the next slot.
-    first = next(p for p in state["search_profiles"]
-                 if p["binding"]["reference_epoch"] == epoch)
+        return []
+    # Only the first receipt of a refreshed epoch could have been written for
+    # the open slot. v1 can choose "baseline" again after an inconclusive retry.
+    first = next((p for p in state["search_profiles"]
+                  if p["binding"]["reference_epoch"] == epoch), item)
     if first["capture_id"] != item["capture_id"]:
-        return False
+        return []
     prior_slot = key["before_round"] - 1
     rounds = [a for a in state["attempts"]
               if a["kind"] == "round" and a["round_number"] == prior_slot]
-    return (any(a["reference_epoch"] < epoch and a["assessment"]["verdict"] == "INCONCLUSIVE"
-                for a in rounds)
-            and any(a["reference_epoch"] == epoch for a in rounds))
+    if not any(a["reference_epoch"] < epoch and a["assessment"]["verdict"] == "INCONCLUSIVE"
+               for a in rounds):
+        return []
+    return [a for a in rounds if a["reference_epoch"] == epoch]
+
+
+def _misplaced_baseline(state, item):
+    return "after_observation_sha256" not in item and bool(_baseline_resubmissions(state, item))
+
+
+def _verify_resubmission(state, item):
+    # Refresh may have published the new epoch but stopped before collecting.
+    # A later request can then be the first baseline. Link it to a verified
+    # observation without changing the binding or relabelling an old receipt.
+    if "after_observation_sha256" in item and not any(
+        a["observation_sha256"] == item["after_observation_sha256"]
+        and a["assessment"]["verdict"] == "INCONCLUSIVE"
+        and a["best_after"]["sha256"] == item["binding"]["source_sha256"]
+        for a in _baseline_resubmissions(state, item)
+    ):
+        raise ValueError("Diagnostic receipt changed")
 
 
 def _refresh_duplicate(plan, state, previous, item):
@@ -83,6 +101,7 @@ def check(root, plan, state, *, read_only=False):
             if (type(epoch) is not int or not 0 <= epoch <= state["reference_epoch"]
                     or (prior and epoch < prior["binding"]["reference_epoch"])):
                 raise ValueError("Diagnostic receipt changed")
+            _verify_resubmission(state, item)
         if (prior and epoch == prior["binding"]["reference_epoch"]
                 and index <= prior["binding"]["before_round"]):
             if (index == prior["binding"]["before_round"]
@@ -139,8 +158,10 @@ def capture(root, plan, state, *, requested=False, before_round=None):
     if directory.exists():
         # Recovery after the receipt was committed, before state publication.
         item = _receipt(directory)
-        if item["binding"] != key or item["trigger"] != reason:
+        if digest(item.get("binding")) != digest(key) or item.get("trigger") != reason:
             raise ValueError("Mismatched retained profile")
+        if plan.get("schema_version") == 4:
+            check(root, plan, {**state, "search_profiles": [*profiles, item]})
     else:
         directory.mkdir(mode=0o700)
         marker = directory.parent / "inflight.json"
@@ -155,6 +176,9 @@ def capture(root, plan, state, *, requested=False, before_round=None):
             "elapsed_seconds": time.monotonic() - started, "formal_evidence": False,
             "coverage": "full_replay_including_setup_and_overlapping_operators", **result,
         }
+        if requested and (attempts := _baseline_resubmissions(state, item)):
+            item["after_observation_sha256"] = attempts[-1]["observation_sha256"]
+            _verify_resubmission(state, item)
         durable_write_json(directory / "receipt.json", item, exclusive=True)
         marker.unlink()
     profiles.append(item)

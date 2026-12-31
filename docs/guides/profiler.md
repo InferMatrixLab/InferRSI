@@ -50,6 +50,12 @@ receipt has `before_round: 2`, and `--round 1` requests that receipt in
 receipt even if the retained source is unchanged. An explicit `--retry-of`
 within the same epoch keeps the original round number.
 
+After an inconclusive resubmission, the number of completed rounds can
+still be 1 while the next proposal is round 3. The frozen policy can call
+its diagnostic a baseline again. If refresh stopped before collection, a
+new first receipt requested at this boundary records the preceding
+observation digest to distinguish it from an earlier misplaced baseline.
+
 Older sequential sessions may report `Duplicate diagnostic slot after reference refresh`.
 The previous writer could assign the same round number to the refreshed
 baseline and the diagnostic after adopting the resubmitted candidate.
