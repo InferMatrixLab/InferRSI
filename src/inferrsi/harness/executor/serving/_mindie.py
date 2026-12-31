@@ -84,7 +84,7 @@ def _prepare_missing(root, pending, policy, seconds, deadline):
     steps = spec["steps"]
     if spec["estimate_seconds"]:
         steps = steps[:int((limit - started) / spec["estimate_seconds"])]
-    inputs = {"identity": policy["identity"], "steps": steps}
+    inputs = {"identity": policy["identity"], "steps": steps, "deadline": limit}
     if "operator_table" in policy:
         inputs["operator_table"] = []
     atomic_write_json(job, inputs)
@@ -95,9 +95,7 @@ def _prepare_missing(root, pending, policy, seconds, deadline):
                           include_cleanup=True, record_launch=lambda _: launch)
     if run.get("cleanup_verified") is not True:
         return {"unavailable": "preparation_cleanup_unverified"}
-    if run["status"] != "completed":
-        return {"unavailable": "simulation_" + run["status"]}
-    return io.read(trial / "result.json")
+    return _mindie_sim.worker_result(run)
 
 
 def is_baseline(plan, pending):
@@ -147,31 +145,29 @@ def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None
             start = time.monotonic()
             try:
                 prepared = _prepare_missing(root, pending, policy, seconds, deadline)
+                _mindie_ops.validate_rows(prepared, policy["deferred"]["steps"])
                 if "operator_table" in prepared:
                     try:
                         _mindie_ops.validate(dict(prepared, identity=policy["identity"]))
                     except (KeyError, TypeError, AttributeError, ValueError):
                         del prepared["operator_table"]
                         prepared["operator_gap"] = "invalid_operator_summary"
-                partial = policy["table"] or prepared.get("table") or policy.get("operator_pairs")
-                _mindie_sim.merge_step_gaps(
-                    prepared, policy.get("gaps"), policy["table"],
-                    requested=policy["deferred"]["steps"] if partial else (),
-                )
-            except (OSError, ValueError):
+            except (OSError, ValueError, KeyError, TypeError):
                 prepared = {"unavailable": "preparation_error"}
+            _mindie_sim.merge_step_gaps(
+                prepared, policy.get("gaps"), _mindie_ops.completed(policy),
+                requested=policy["deferred"]["steps"],
+            )
             group["preparation_seconds"] += time.monotonic() - start
             group["cpu_seconds"] += prepared.get("cpu_seconds", 0)
             group["prepared"] = prepared
     group["attempts"].append(pending["attempt_id"])
     insort(group[mode], seconds)
     insort(group["steady"], steady)
-    prepared = group.get("prepared", {})
-    if (prepared.get("operator_table")
-            and sources.receipt_bytes({"groups": groups}) > io.JSON_SIZE_LIMIT):
-        del prepared["operator_table"]
-        prepared["operator_gap"] = "operator_summary_limit"
-    durable_write_json(path, {"groups": groups})
+    history = {"groups": groups}
+    if not _mindie_ops.trim_receipt(history, *(g.get("prepared", {}) for g in groups)):
+        raise ValueError("MindIE history exceeds the receipt size limit")
+    durable_write_json(path, history)
 
 
 def _budget(group, policy, mode):
@@ -231,6 +227,8 @@ def _prediction(root, plan, pending, policy, buckets, deadline, admission=None):
             scheduler = touched
         if result["source_diff"] and "model_graph_unmodeled" not in result["gaps"]:
             result["gaps"].append("unmodeled_source")
+    if not table:
+        return dict(result, status="inconclusive", reason="no_schedulable_step")
     if "R1_kernel" in buckets and policy.get("hotspot"):
         result.update(hotspot=policy["hotspot"], reason="kernel_implementation_unmodeled")
         if not current_schema:
@@ -238,6 +236,8 @@ def _prediction(root, plan, pending, policy, buckets, deadline, admission=None):
         if comparison is None or not scheduler or not policy.get("window"):
             return result
     if scheduler and (window := policy.get("window")):
+        fields = ("phase", "lengths", "prefix", "ms", "bottleneck", "calibration")
+        table = [{k: row[k] for k in fields if k in row} for row in table]
         parent = pending["parent"]
         candidate = (comparison.candidate if comparison else
                      io.safe_path(io.safe_path(root, pending["path"]), plan["candidate_name"]))
@@ -317,24 +317,33 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False, task_checks=Non
             _, _, group = _series(root, plan, pending)
             prepared = group.get("prepared", {})
             if "operator_table" in policy:
-                policy = dict(policy, operator_table=policy["operator_table"]
-                              + prepared.get("operator_table", []),
-                              operator_gap=prepared.get("operator_gap"))
+                operators = policy["operator_table"]
+                if extra := prepared.get("operator_table"):
+                    combined = _mindie_ops.representatives([*operators, *extra])
+                    operators = _mindie_ops.retain_steps(combined.values())
+                policy = dict(policy, operator_table=operators,
+                              verification=policy.get("verification", [])
+                              + prepared.get("verification", []),
+                              operator_gap=prepared.get("operator_gap", policy.get("operator_gap")))
             policy = dict(policy, table=policy["table"] + prepared.get("table", []),
                           gaps=prepared.get("gaps", policy.get("gaps", [])),
                           preparation_seconds=group.get("preparation_seconds",
                                                         policy["preparation_seconds"]))
+            if prepared:
+                _mindie_ops.validate_rows({k: policy.get(k, []) for k in (
+                    "table", "verification", "gaps")})
             budget = _budget(group, policy, mode)
             available = min(budget, pending["evaluation_deadline"] - time.time())
             deadline = start + available - min(0.05, available * 0.1)
-            if not policy["table"]:
+            if not (_mindie_ops.completed(policy) or policy.get("operator_table")):
                 result = _skip(prepared.get("unavailable", policy.get("unavailable", "no_table")))
             elif time.monotonic() >= deadline:
                 result = _skip("insufficient_budget")
             else:
                 result = _prediction(root, plan, pending, policy, buckets, deadline, admission)
                 if time.monotonic() >= deadline:
-                    keep = ("comparison", "source_diff", "gaps", "buckets", "failure_side")
+                    keep = ("comparison", "source_diff", "step_guard_basis", "gaps",
+                            "buckets", "failure_side")
                     result = {k: result[k] for k in keep if k in result}
                     result.update(status="inconclusive", reason="deadline", advice="unknown")
     except (KeyError, ValueError, TypeError, OSError, ArithmeticError, IndexError, AttributeError):

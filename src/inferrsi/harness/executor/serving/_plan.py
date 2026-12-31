@@ -223,18 +223,16 @@ def validate_mindie(settings):
                        for mode, samples in policy["history"].items())
                 or type(policy.get("short_measurement", False)) is not bool
                 or not isinstance(policy["table"], list)
-                or not (policy["table"] or policy.get("deferred") or policy.get("unavailable"))
-                or not all(service_io.positive_number(row["ms"])
-                           and row["phase"] in ("decode", "prefill") and row["lengths"]
-                           and all(type(n) is int and n > 0 for n in row["lengths"])
-                           and type(row["prefix"]) is int and row["prefix"] >= 0
-                           for row in policy["table"])):
+                or not (_mindie_ops.completed(policy) or policy.get("deferred")
+                        or policy.get("unavailable"))):
             raise ValueError("Invalid MindIE deployment or cost table")
         if deferred := policy.get("deferred"):
             if (not Path(deferred["python"]).is_absolute() or not deferred["steps"]
                     or not service_io.finite_number(deferred["estimate_seconds"])
                     or deferred["estimate_seconds"] < 0):
                 raise ValueError("Invalid deferred MindIE preparation")
+            for step in deferred["steps"]:
+                _mindie_ops.request_fields(step)
         _mindie_ops.validate(policy)
         if policy.get("short_measurement"):
             hotspot = policy["hotspot"]
