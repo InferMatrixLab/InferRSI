@@ -4,10 +4,12 @@ The host creates and observes the conversation. This module never launches an
 Agent CLI, infers task success, or claims to enforce a native host's deadline.
 """
 
+import hashlib
 import json
 import math
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 
 from ..records.artifact_primitives import digest, file_lock, sha256
@@ -29,11 +31,16 @@ def _text(value, name):
     return value
 
 
-def _export(path):
+def _export_bytes(path):
     with Path(path).open("rb") as stream:
         raw = stream.read(MAX_EXPORT_BYTES + 1)
     if len(raw) > MAX_EXPORT_BYTES:
         raise ValueError("Host export exceeds 2 MiB")
+    return raw
+
+
+def _export(path):
+    raw = _export_bytes(path)
     value = json.loads(raw)
     if not isinstance(value, dict):
         raise ValueError("Host export must be a JSON object")
@@ -47,19 +54,40 @@ def _retain(root, raw):
     return {"path": name, "sha256": sha256(root / name)}
 
 
-def _verify_retained(root, records, label):
+def _check_host_sequence(records, native):
+    # Check the entire ledger before forwarding any declaration to the caller.
+    if (native is not None and not records) or (native is None and len(records) > 1):
+        raise ValueError("Malformed retained host receipt sequence")
+    for index, record in enumerate(records):
+        creation = native is not None and index == 0
+        kind = ("caller_exported_native_creation" if creation
+                else "caller_exported_native_observation")
+        if not isinstance(record, dict) or record.get("kind") != kind:
+            raise ValueError("Malformed retained host receipt kind")
+
+
+def _verify_retained(root, records, label, *, observe=None, native=None):
     if not isinstance(records, list):
         raise ValueError(f"Malformed retained {label} list")
+    if observe is not None:
+        _check_host_sequence(records, native)
     for record in records:
         if not (isinstance(record, dict) and all(
             isinstance(record.get(key), str) and record[key] for key in ("path", "sha256")
         )):
             raise ValueError(f"Malformed retained {label} reference")
-        if sha256(root / record["path"]) != record["sha256"]:
+        path = root / record["path"]
+        if observe is not None and record.get("kind") == "caller_exported_native_observation":
+            # Decode the very bytes we check. Never reopen the path after validation.
+            raw = _export_bytes(path)
+            if hashlib.sha256(raw).hexdigest() != record["sha256"]:
+                raise ValueError(f"Retained {label} changed")
+            observe(raw, native)
+        elif sha256(path) != record["sha256"]:
             raise ValueError(f"Retained {label} changed")
 
 
-def _load(root):
+def _load(root, *, observe=None):
     request = json.loads((root / "request.json").read_text(encoding="utf-8"))
     state = json.loads((root / "state.json").read_text(encoding="utf-8"))
     if digest(request) != state["request_digest"]:
@@ -70,7 +98,8 @@ def _load(root):
         if sha256(source["path"]) != source["sha256"]:
             raise ValueError("Frozen Agent input changed")
     receipts = state.get("receipts")
-    _verify_retained(root, receipts, "host receipt")
+    _verify_retained(root, receipts, "host receipt", observe=observe,
+                     native=state["native_session"])
     last_observation = None
     for record in reversed(receipts):
         if record.get("kind") == "caller_exported_native_observation":
@@ -153,6 +182,60 @@ def agent_session_status(root: Path, *, read_only: bool = False) -> dict:
         return _view(root, *_load(root))
 
 
+def _check_observation(value):
+    if not isinstance(value.get("state"), str) or value["state"] not in OBSERVED_STATES:
+        raise ValueError("Unknown native observation state")
+    if not isinstance(value.get("native_receipt"), dict) or not value["native_receipt"]:
+        raise ValueError("Observation requires the exported native_receipt")
+
+
+def _check_observation_binding(value, native):
+    if not isinstance(native, dict) or any(
+        key not in native or value.get(key) != native[key]
+        for key in ("host", "session_id", "host_id")
+    ):
+        raise ValueError("Observation does not identify the bound native session")
+
+
+def read_agent_session_evidence(root: Path, *, decode, on_completed, read_only=False):
+    """Read one job snapshot and its latest terminal observation for internal verification.
+
+    Fold completed observations into caller-local state. Only use it on successful
+    return. Private host exports never become part of the public status view.
+    """
+    latest = None
+
+    def observe(raw, native):
+        nonlocal latest
+        value = decode(raw)
+        if not isinstance(value, dict):
+            raise ValueError("Host export must be a JSON object")
+        _check_observation(value)
+        if (latest is not None and latest["state"] in AGENT_TERMINAL_STATES
+                and latest["state"] != value["state"]):
+            raise ValueError("A terminal native session cannot change state in this job")
+        if native is None:
+            if (value["state"] != "failed" or value.get("creation_outcome") != "not_created"
+                    or value.get("session_id") is not None or value.get("usage") is not None):
+                raise ValueError("Unbound job requires a definite not_created failure receipt")
+            _text(value.get("host"), "host")
+        else:
+            _check_observation_binding(value, native)
+        if value["state"] == "completed":
+            on_completed(value)
+        latest = value
+
+    root = root.resolve()
+    with nullcontext() if read_only else _locked(root):
+        request, state = _load(root, observe=observe)
+        if latest is not None and latest["state"] != state["state"]:
+            raise ValueError("Latest observation does not match the native job state")
+        if latest is None and state["state"] in AGENT_TERMINAL_STATES:
+            raise ValueError("Terminal native job requires an observation")
+        view = _view(root, request, state)
+    return view, latest if view["state"] in AGENT_TERMINAL_STATES else None
+
+
 def dispatch_agent_session(root: Path) -> dict:
     """Reserve exactly one native creation attempt before calling the host tool."""
     root = root.resolve()
@@ -210,10 +293,7 @@ def record_agent_session(root: Path, *, observation: Path, artifacts=()) -> dict
     """Retain an explicit host observation; completed execution is not task acceptance."""
     root = root.resolve()
     raw, value = _export(observation)
-    if value.get("state") not in OBSERVED_STATES:
-        raise ValueError("Unknown native observation state")
-    if not isinstance(value.get("native_receipt"), dict) or not value["native_receipt"]:
-        raise ValueError("Observation requires the exported native_receipt")
+    _check_observation(value)
     usage = value.get("usage")
     if usage is not None:
         normalized = normalize_usage(usage)
@@ -233,8 +313,8 @@ def record_agent_session(root: Path, *, observation: Path, artifacts=()) -> dict
                     or value.get("session_id") is not None or usage is not None or artifacts):
                 raise ValueError("Unbound job requires a definite not_created failure receipt")
             _text(value.get("host"), "host")
-        elif any(value.get(key) != native[key] for key in ("host", "session_id", "host_id")):
-            raise ValueError("Observation does not identify the bound native session")
+        else:
+            _check_observation_binding(value, native)
         if state["state"] in AGENT_TERMINAL_STATES and value["state"] != state["state"]:
             raise ValueError("A terminal native session cannot change state in this job")
         previous_usage = (state.get("last_observed_usage") or {}).get("usage")
