@@ -9,9 +9,19 @@ the pinned vLLM-Omni v0.34.0 revision.
 
 ## Measurement
 
-Generate a fresh v2 reference on either backend. On Ascend, every server uses
-`HCCL_DETERMINISTIC=true` to keep reduction order stable. The reference binds
-this setting in `serve_env` and the workload fingerprint.
+Every Ascend launch sets `HCCL_DETERMINISTIC=true` for stable reduction order
+and `MINDIE_SD_FA_TYPE=ascend_laser_attention` for attention selection. The
+import probe and server receive these values even when the caller supplies
+empty or conflicting values. The caller and CUDA launches retain their
+original settings. The reference records both settings in `serve_env` and
+the workload fingerprint. These describe launch policy. Actual kernel
+dispatch also depends on input metadata.
+
+Generate a fresh v2 reference in a new directory when upgrading to this
+Ascend task. An incompatible reference stops evaluation before any workload
+and leaves the candidate unscored. Keep earlier sessions with their original
+runtime, frozen task files and reference. Do not infer or backfill a missing
+selector or rescore past runs. Existing CUDA v2 references remain compatible.
 
 The evaluator times `POST /v1/videos/sync` through complete MP4 delivery.
 Use one warmup and three timed requests per scenario at 1344×768, seed 1101:

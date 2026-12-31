@@ -23,6 +23,7 @@ SCENARIOS = [item["id"] for item in SPEC["scenarios"]]
 AUDIO = {name: hashlib.sha256(("pcm-" + name).encode()).hexdigest() for name in SCENARIOS}
 NPU_DEVICES = ["npu:0", "npu:1", "npu:2", "npu:3"]
 GPU_DEVICES = [f"GPU-abcdef{index:02d}-0000-0000-0000-000000000000" for index in range(4)]
+ASCEND_ENV = {"HCCL_DETERMINISTIC": "true", "MINDIE_SD_FA_TYPE": "ascend_laser_attention"}
 FIXED_REVISION = "06a28821a7f72bdb436c3df656b10f67fded0846"
 FIXED_MODEL_REVISION = "12253298adb81e36757eabebb81d2ba1c0cc70cc"
 
@@ -47,9 +48,10 @@ def git_repo(path):
     path.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True)
     (path / "vllm_omni").mkdir()
+    (path / "vllm_omni" / "__init__.py").touch()
     (path / "vllm_omni" / "a.py").write_text("VALUE = 1\n", encoding="utf-8")
     (path / "README.md").write_text("engine\n", encoding="utf-8")
-    subprocess.run(["git", "add", "--", "vllm_omni/a.py", "README.md"], cwd=path, check=True)
+    subprocess.run(["git", "add", "--", "vllm_omni", "README.md"], cwd=path, check=True)
     env = {**os.environ, "GIT_AUTHOR_NAME": "fixture", "GIT_COMMITTER_NAME": "fixture",
            "GIT_AUTHOR_EMAIL": "fixture@example.com", "GIT_COMMITTER_EMAIL": "fixture@example.com"}
     subprocess.run(["git", "commit", "-q", "-m", "base"], env=env, cwd=path, check=True)
@@ -88,7 +90,7 @@ def make_reference(root, commit, medians=(100., 200.)):
         "devices": list(NPU_DEVICES),
         "build": {"commit": commit, "describe": commit[:12]},
         "serve_args": PROTOCOL.serve_defaults("ascend"),
-        "serve_env": {"HCCL_DETERMINISTIC": "true"},
+        "serve_env": ASCEND_ENV,
         "reference_videos": videos,
         "audio_sha256": dict(AUDIO),
     }
@@ -261,15 +263,22 @@ def test_invalid_reference(engine, key, value, message):
     assert settings_for(task, reference, repo, model)["repo"] == str(repo.resolve())
 
 
+def workload_digest(serve_env=None):
+    keys = ("request", "scenarios", "serve_defaults", "serve_by_backend")
+    workload = {k: SPEC[k] for k in keys}
+    if serve_env:
+        workload["serve_env"] = serve_env
+    canonical = json.dumps(workload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 def test_legacy_workload_is_valid_only_for_cuda(engine):
     _, _, _, _, _, reference = engine
     path = reference / "reference.json"
     doc = json.loads(path.read_bytes())
     doc.pop("serve_env", None)
     # Before the HCCL pin, both backends used this same fingerprint.
-    keys = ("request", "scenarios", "serve_defaults", "serve_by_backend")
-    legacy = json.dumps({k: SPEC[k] for k in keys}, sort_keys=True, separators=(",", ":"))
-    doc["workload_sha256"] = hashlib.sha256(legacy.encode()).hexdigest()
+    doc["workload_sha256"] = workload_digest()
     assert doc["workload_sha256"] != PROTOCOL.workload_sha256("ascend")
     write_json(path, doc)
     with pytest.raises(ValueError, match="regenerate"):
@@ -277,6 +286,38 @@ def test_legacy_workload_is_valid_only_for_cuda(engine):
     doc.update(devices=GPU_DEVICES, serve_args=PROTOCOL.serve_defaults("cuda"))
     write_json(path, doc)
     assert PROTOCOL.reference_static(reference)["devices"] == GPU_DEVICES
+
+
+@pytest.mark.parametrize("damage", ["old_hash", "missing_selector", "conflict", "empty", "old"])
+def test_ascend_reference_rejected_before_workload(engine, bench, monkeypatch, capsys, damage):
+    root, repo, _, task, model, reference = engine
+    settings = settings_for(task, reference, repo, model)
+    path = reference / "reference.json"
+    doc = json.loads(path.read_bytes())
+    if damage in ("old_hash", "old"):
+        doc["workload_sha256"] = workload_digest({"HCCL_DETERMINISTIC": "true"})
+    if damage in ("missing_selector", "old"):
+        del doc["serve_env"]["MINDIE_SD_FA_TYPE"]
+    if damage in ("conflict", "empty"):
+        doc["serve_env"]["MINDIE_SD_FA_TYPE"] = "fused_attn_score" if damage == "conflict" else ""
+    write_json(path, doc)
+    before = sha(path)
+    with pytest.raises(ValueError, match="regenerate the reference"):
+        settings_for(task, reference, repo, model)
+
+    output, candidate = root / "measurement", root / "candidate.py"
+    candidate.write_text("''")
+    argv = ["benchmark.py", "--repo", str(repo), "--model", str(model), "--reference",
+            str(reference), "--candidate", str(candidate), "--output-dir", str(output)]
+    monkeypatch.setattr(bench, "require_media_tools", lambda: pytest.fail("reached preflight"))
+    monkeypatch.setattr(bench, "start_server", lambda *a, **kw: pytest.fail("started a server"))
+    for extra in ([], ["--diagnostic-only"]):
+        monkeypatch.setattr(sys, "argv", argv + extra)
+        with pytest.raises(SystemExit) as exc:
+            bench.main()
+        assert exc.value.code == 1 and "regenerate the reference" in capsys.readouterr().err
+        assert not output.exists() and sha(path) == before
+    assert_inconclusive(PROTOCOL.assess(root, settings, {"status": "failed", "returncode": 1}))
 
 
 def test_missing_reference_inputs(engine):
@@ -821,7 +862,7 @@ def test_static_checkout_allows_scoped_patch_and_serve_override(engine, bench):
 
 
 @pytest.fixture
-def cli_service(engine, bench, monkeypatch):
+def cli_inputs(engine, bench, monkeypatch):
     _, _, _, _, model, _ = engine
     first = next(iter(bench.SPEC["model_sha256"]))
     monkeypatch.setitem(bench.SPEC, "model_sha256", {
@@ -844,9 +885,6 @@ def cli_service(engine, bench, monkeypatch):
 
     monkeypatch.setattr(bench, "probe_mp4", fake_probe)
     monkeypatch.setattr(PROTOCOL, "probe_mp4", fake_probe)
-    start = Mock(side_effect=lambda *a, **k: (object(), PROTOCOL.serve_defaults(k["backend"])))
-    monkeypatch.setattr(bench, "start_server", start)
-    monkeypatch.setattr(bench, "stop_server", lambda proc: None)
     monkeypatch.setattr(bench, "run_request", fake_request)
 
     def fake_metric(reference, candidate, filter_name, pattern):
@@ -855,7 +893,86 @@ def cli_service(engine, bench, monkeypatch):
         return "inf" if reference == candidate or candidate.name.startswith("quality2_") else 45.
 
     monkeypatch.setattr(PROTOCOL, "ffmpeg_metric", fake_metric)
-    return start, times
+    return times
+
+
+@pytest.fixture
+def cli_service(bench, monkeypatch, cli_inputs):
+    start = Mock(side_effect=lambda *a, **k: (object(), PROTOCOL.serve_defaults(k["backend"])))
+    monkeypatch.setattr(bench, "start_server", start)
+    monkeypatch.setattr(bench, "stop_server", lambda proc: None)
+    return start, cli_inputs
+
+
+@pytest.mark.parametrize("initial,retest", [
+    (None, "fused_attn_score"), ("ascend_laser_attention", ""),
+    ("fused_attn_score", None), ("", "ascend_laser_attention"),
+])
+def test_cli_ascend_and_cuda_child_environments(
+        engine, bench, monkeypatch, cli_inputs, initial, retest):
+    root, repo, _, _, model, _ = engine
+    candidate = root / "candidate.py"
+    candidate.write_text(repr(repo_patch(repo, {"vllm_omni/a.py": "VALUE = 2\n"})))
+    port = 19800
+    observed = []
+    popen = subprocess.Popen
+
+    def settings(env):
+        return {key: env[key] for key in ASCEND_ENV if key in env}
+
+    def launch(argv, **options):
+        if argv[0] != sys.executable:
+            return popen(argv, **options)  # Git
+        child = settings(options["env"])
+        if argv[1:3] == ["-B", "-c"]:
+            observed.append(("import", child))
+            return popen(argv, **options)  # Real import probe against the fixture checkout.
+        assert argv[1:4] == ["-m", "vllm_omni.entrypoints.cli.main", "serve"]
+        observed.append((int(argv[argv.index("--port") + 1]), child))
+        return Mock(pid=1234)
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+    monkeypatch.setattr(bench, "_PROC", root)
+    monkeypatch.setattr(bench, "require_free_port", lambda port: None)
+    monkeypatch.setattr(bench, "_wait_ready", lambda *a: None)
+    monkeypatch.setattr(bench, "stop_server", lambda proc: shutil.rmtree(proc._h3_ipc_root))
+    monkeypatch.setenv("HCCL_DETERMINISTIC", "false")
+    for phase, inherited, requests, ports in [
+        ("reference", initial, 4, [port]),
+        ("round", initial, 6, [port, port + 1]),
+        ("diagnostic", initial, 1, [port]),
+        ("retest", retest, 6, [port, port + 1]),
+    ]:
+        if inherited is None:
+            monkeypatch.delenv("MINDIE_SD_FA_TYPE", raising=False)
+        else:
+            monkeypatch.setenv("MINDIE_SD_FA_TYPE", inherited)
+        parent = settings(os.environ)
+        for backend, devices in (("ascend", NPU_DEVICES), ("cuda", GPU_DEVICES)):
+            monkeypatch.setattr(bench, "device_uuids", Mock(return_value=devices))
+            reference, output = root / backend / "reference", root / backend / phase
+            argv = ["benchmark.py", "--repo", str(repo), "--model", str(model),
+                    "--output-dir", str(output), "--port", str(port)]
+            if phase != "reference":
+                argv.extend(["--candidate", str(candidate), "--reference", str(reference)])
+            if phase == "diagnostic":
+                argv.append("--diagnostic-only")
+            monkeypatch.setattr(sys, "argv", argv)
+            cli_inputs.update({name: [100. if phase == "reference" else 90.] * requests
+                               for name in SCENARIOS})
+            observed.clear()
+            assert bench.main() == 0 and not any(cli_inputs.values())
+            expected = ASCEND_ENV if backend == "ascend" else parent
+            assert observed == [(step, expected) for p in ports for step in ("import", p)]
+            assert settings(os.environ) == parent
+            doc = json.loads((reference / "reference.json").read_bytes())
+            if backend == "ascend":
+                assert doc["serve_env"] == ASCEND_ENV
+                assert doc["workload_sha256"] == workload_digest(ASCEND_ENV)
+            else:
+                assert "serve_env" not in doc and doc["workload_sha256"] == workload_digest()
+            if phase in ("round", "retest"):
+                assert json.loads((output / "result.json").read_bytes())["eligible"]
 
 
 def test_reference_and_candidate_cli_run_with_stubbed_service(
@@ -878,7 +995,7 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(
     assert document["e2e"] == {"8step": 100.0, "50step": 200.0}
     assert document["build"]["commit"] == commit
     assert document["devices"] == NPU_DEVICES
-    assert document["serve_env"] == {"HCCL_DETERMINISTIC": "true"}
+    assert document["serve_env"] == ASCEND_ENV
     assert document["audio_sha256"] == AUDIO
     assert set(document["reference_videos"]) == set(SCENARIOS)
 

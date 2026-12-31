@@ -101,8 +101,10 @@ def sha_file(path, *, copy_to=None):
 
 
 def fixed_serve_env(backend):
-    # TP reduction order can change BF16 text embeddings even with a fixed seed.
-    return {"HCCL_DETERMINISTIC": "true"} if backend == "ascend" else {}
+    if backend != "ascend":
+        return {}
+    # A fixed seed does not fix TP reduction order or the attention path within FLASH_ATTN.
+    return {"HCCL_DETERMINISTIC": "true", "MINDIE_SD_FA_TYPE": "ascend_laser_attention"}
 
 
 def workload_sha256(backend):
@@ -314,7 +316,8 @@ def reference_static(reference):
     if doc.get("serve_env", {}) != fixed_serve_env(backend):
         raise ValueError("Incompatible serve_env; regenerate the reference with this task")
     if doc["workload_sha256"] != workload_sha256(backend):
-        raise ValueError("reference.json was produced for another workload")
+        raise ValueError("reference.json was produced for another workload. "
+                         "Please regenerate the reference with this task")
     if doc.get("serve_args") != serve_defaults(backend):
         raise ValueError("reference.json serve_args disagree with the frozen defaults")
     build = doc.get("build")
