@@ -138,3 +138,32 @@ def test_captured_skill_rollout_respects_the_frozen_knowledge_condition():
     assert check.kinds == "case,record"
     assert check.no_external
     assert check.query.endswith("constraint pitfall")
+
+
+def test_managed_service_templates_preserve_scope_and_use_record_decisions():
+    hosts = (
+        POLICY_FILES[0],
+        ROOT / "plugins/workswarm/inferrsi/skills/inferrsi/SKILL.md",
+    )
+    cli = parser()
+    for host in hosts:
+        text = host.read_text(encoding="utf-8")
+        service = text.split("### Service sessions", 1)[1].split("\n### ", 1)[0]
+        assert "service_reuse" in service and "knowledge_allowed" in text
+        assert "native_preflight.status" in service and "skip retrieval" in service
+        assert "recommended_find_args" in service and "read_args" in service
+        sealed, source = service.split("`source_guide_ready`", 1)
+        assert "`guide_ready`" in sealed
+        for body, expected in ((sealed, {("record", "action"), ("record", "mechanism")}),
+                               (source, {("skill", None)})):
+            routes = set()
+            for raw in _CODE_SPAN.findall(body):
+                if not raw.startswith("find "):
+                    continue
+                args = cli.parse_args(shlex.split(_PLACEHOLDER.sub("placeholder", raw)))
+                assert args.session == Path("placeholder") and args.no_external, host
+                assert args.conditions == (Path("placeholder") if args.purpose else None)
+                assert args.external_source is None and args.platform is None
+                assert not args.decision_cards and args.input is None
+                routes.add((args.kinds, args.purpose))
+            assert routes == expected, host
