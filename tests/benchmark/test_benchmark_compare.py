@@ -2900,6 +2900,41 @@ def test_managed_profile_schedule_after_recovery(
             assert not rejected["eligible"] and rejected["gaps"] == [policy_gap]
 
 
+def test_missing_each_diagnostic_survives_mislabeled_packaged_round(
+        experiment, fake_msprof, interrupt_round):
+    from inferrsi.harness.profiler import search
+
+    pair = _optimizer_pair(experiment, "--python", sys.executable, "--rounds", "3",
+                           "--profiling", "each")
+    managed = pair[1]["trials"][0]["id"]
+    launches = fake_msprof.with_suffix(".log")
+
+    def submit(argv):
+        assert main(argv) == 0
+        candidate = Path(argv[argv.index("--candidate") + 1])
+        candidate.write_text("FACTOR = 3\n")
+        assert interrupt_round(argv) == 0
+        candidate.write_text("FACTOR = 4\n")
+        return main(argv)
+
+    campaign, arm = finish(pair, managed, knowledge=True, round_submit=submit)
+    plan, state, _ = manager.read_session_records(campaign)
+    expected = {"Missing verified candidate assessments",
+                "Diagnostic receipts differ from the frozen profiling policy"}
+    assert set(arm["gaps"]) == expected
+    assert [p["binding"]["before_round"] for p in state["search_profiles"]] == [1, 2]
+    before = launches.read_bytes()
+    for kind in ("final", "unknown", "round"):
+        state["rounds"][2]["kind"] = kind
+        assert not search.verified_schedule(plan, state)
+        (campaign / "state.json").write_text(json.dumps(state))
+        report = _document(operation(pair, "report"))
+        result, = [row for row in report["trials"] if row["id"] == managed]
+        assert not result["eligible"] and not result["metrics_comparable"]
+        assert set(result["gaps"]) == expected
+    assert launches.read_bytes() == before
+
+
 def test_managed_async_profile_arrives_at_settlement_and_excludes_final(experiment, fake_msprof):
     task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
     policy = {"box": "off", "adapter": "python_worker", "async_overlap": True}

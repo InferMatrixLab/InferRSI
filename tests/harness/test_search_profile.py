@@ -55,6 +55,23 @@ def test_gain_uses_refreshed_initial_score_across_inconclusive_rounds(direction)
     assert add(6, 8, captured=False) == "advance"
 
 
+@pytest.mark.parametrize("initial", [10, 0, -2])
+def test_late_initial_score_does_not_overwrite_a_capture_or_replay_baseline(initial):
+    policy = search.freeze("auto")["search_profiling"]
+    anchor = initial + 2
+    rows = [{"initial_score": None, "best_score_before": anchor, "captured": True,
+             "inconclusive": True}]
+    assert search.decide(policy, rows) is None
+    rows.append({"initial_score": initial, "best_score_before": anchor, "captured": False,
+                 "score": initial + 2.5, "outcome": "adopted"})
+    assert search.decide(policy, rows) == "advance"
+    rows.append({"initial_score": initial, "best_score_before": initial + 2.5, "captured": False,
+                 "score": initial + 3, "outcome": "adopted"})
+    assert search.decide(policy, rows) is None
+    rows[-1]["score"] = initial + 4
+    assert search.decide(policy, rows) == "advance"
+
+
 def test_only_available_captures_reset_the_stall_interval():
     policy = search.freeze("auto")["search_profiling"]
     rows = []
@@ -89,6 +106,8 @@ def test_verify_issued_and_pending_boundaries_without_trusting_future_receipts()
     })
     state["search_profiles"] = [first]
     assert search.verified_schedule(plan, state)
+    for invalid in (None, {}, {"kind": "refresh"}, {"kind": "baseline"}):
+        assert not search.verified_schedule(plan, {**state, "rounds": [invalid]})
     state["pending"] = {"kind": "round"}
     assert not search.verified_schedule(plan, state)
     second = receipt("each")

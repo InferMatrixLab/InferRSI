@@ -40,8 +40,9 @@ class _Progress:
     due: str | None = "baseline"
 
     def settle(self, row, interval):
-        if self.due == "baseline":
-            self.initial = self.anchor = row.get("initial_score", row["best_score_before"])
+        # A proposal can be interrupted before the baseline objective is measured.
+        if self.initial is None:
+            self.initial = row.get("initial_score", row["best_score_before"])
         if row["captured"]:
             self.anchor, self.stalls = row["best_score_before"], 0
         self.due = None
@@ -230,7 +231,11 @@ def _verified_schedule(plan, state, policy):
             raise ValueError("Unexpected proposal number")
         return False
 
+    # Only sequential attempts mix proposals with reference and final events.
+    kinds = ("baseline", "refresh", "round", "final") if sequential else ("round",)
     for record in state.get("attempts", state["rounds"]):
+        if not isinstance(record, dict) or record.get("kind") not in kinds:
+            return False
         kind, verdict = record["kind"], record["assessment"]["verdict"]
         if kind in ("baseline", "refresh") and verdict == "PASS":
             if source is not None:

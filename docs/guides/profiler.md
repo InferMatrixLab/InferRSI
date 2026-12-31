@@ -17,7 +17,9 @@ identity. Other comparison focuses keep their existing behavior.
 
 New plans freeze search policy v2. Each submitted proposal consumes its
 boundary, including a round that ends as `INCONCLUSIVE`. That outcome does
-not advance the score or count as a stall. A retry in the same reference
+not advance the score or count as a stall. If an interruption precedes the
+first measurement, the first measured baseline supplies the initial score
+without repeating the baseline diagnostic. A retry in the same reference
 epoch uses the original slot. A new epoch starts with its own baseline.
 
 The first adoption in an epoch triggers `advance`. Subsequent adoptions

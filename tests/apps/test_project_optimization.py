@@ -1303,6 +1303,54 @@ def test_inconclusive_proposal_consumes_its_profile_boundary(
     assert search.verified_schedule(plan, state)
 
 
+def test_point_profile_uses_first_measured_baseline_after_interruption(
+    project, capsys, fake_msprof, monkeypatch,
+):
+    from inferrsi.harness import executor
+    from inferrsi.harness.profiler import search
+    from inferrsi.harness.records.artifact_primitives import digest
+
+    root = project[-1]
+    args = start_arguments(project, extra=["--profiling", "auto", "--decision", "point",
+                                           "--rounds", "5"])
+    assert main(approved_start(args, overrides={"protocol.profiling": "yes"})) == 0
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+
+    def interrupt(*args):
+        raise KeyboardInterrupt("before dispatch")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(executor, "execute_ordinary", interrupt)
+        with pytest.raises(KeyboardInterrupt, match="before dispatch"):
+            submit(project, capsys, 11)
+    recover = ["session", "recover", "--directory", str(root)]
+    assert main(recover) == 2
+    assert main([*recover, "--confirm-domain-empty"]) == 0
+    capsys.readouterr()
+    for metric in (12, 13):
+        assert submit(project, capsys, metric)[0] == 0
+
+    # An extra advance at 13 has the right source, but the gain has not doubled.
+    plan, state, _ = read_session_records(root)
+    profiles = state["search_profiles"]
+    assert [p["binding"]["before_round"] for p in profiles] == [1, 3]
+    assert search.verified_schedule(plan, state)
+    key = search.binding(state)
+    extra = {**profiles[-1], "binding": key, "capture_id": digest(key)}
+    assert not search.verified_schedule(plan, {**state, "search_profiles": [*profiles, extra]})
+
+    assert submit(project, capsys, 14)[0] == 0
+    plan, state, _ = read_session_records(root)
+    assert [r["selection"]["best_score_before"] for r in state["rounds"]] == [None, 10, 12, 13]
+    profiles = state["search_profiles"]
+    assert [p["binding"]["before_round"] for p in profiles] == [1, 3, 5]
+    assert fake_msprof.with_suffix(".log").read_text().splitlines() == [
+        item["capture_id"] for item in profiles
+    ]
+    assert search.verified_schedule(plan, state)
+
+
 def test_sequential_search_profiles_established_reference_and_honors_requests(
         project, capsys, fake_msprof):
     root = project[-1]
