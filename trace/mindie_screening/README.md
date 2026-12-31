@@ -12,7 +12,9 @@ Use the [MindIE environment](../../docs/examples/mindie-diagnosis.md) with
 the full simulator installed. Use the same InferRSI revision for the installed
 package and the preparation scripts. The prepared identity records the installed
 InferRSI build version and MindIE-Agent version. Changing either invalidates
-cached step costs. Choose the deployment first. The example
+cached step costs. Run preparation with `python -I` so the CLI and worker
+resolve package versions in the same isolated environment. Choose the
+deployment first. The example
 `window.json` describes one decode window and its retained baseline decisions.
 Use actual workload shapes in descending order of expected use. Replace the
 illustrative counts and noise fraction with values for the task.
@@ -280,7 +282,8 @@ to the workload. Each distinct shape needs only one table entry.
   per-rank valid and allocated counts by DP replica. `ranks` identifies the
   graph representatives actually returned. In a physical occurrence
   `r1:s0:i2:embedding`, replica 1 runs stage 0 on die 2. Physical groups
-  use the die as their rank. Charge the global span once.
+  use the die as their rank. Legacy groups can encode rank in the leading
+  `r` component with `i0`. Charge the global span once.
   Local tensor rows can change across a gather or split.
 * Verification lengths are contexts. Omit `accepted_tokens` for unknown
   acceptance. Zero is an explicit count. `advanced_tokens` describes SDK
@@ -296,16 +299,24 @@ to the workload. Each distinct shape needs only one table entry.
   draft unavailable in the SDK catalog. Its gap preserves the other requests.
   Deployment, identity and unexpected worker errors still fail the batch.
 * On the trusted side, `_mindie_ops.unpack(entry)` expands a bounded,
-  compressed JSON payload into `groups` and `graph`. Each physical graph
-  retains occurrence IDs, tensor ports, compute and traffic, data and control
-  dependencies, stream synchronization and kernel intervals.
+  compressed JSON payload into `groups` and `graph`. Packing each step as a
+  unit compresses repeated layer layouts and occurrence names. Each physical
+  graph retains occurrence IDs, tensor ports, compute and traffic, data and
+  control dependencies, stream synchronization and kernel intervals.
   `_mindie_ops.replay_parent(graph)` checks the recorded arrivals and returns
-  the parent boundary in nanoseconds. Residual waits apply only to the
-  recorded execution. Size limits discard graph evidence as a unit.
+  the parent boundary in nanoseconds. The SDK rounds start and end times
+  independently, so the interval can differ from the reported duration
+  by up to one nanosecond. Residual waits apply only to the recorded
+  execution. Size limits discard graph evidence as a unit.
   Missing graph details (`incomplete_parent_graph`) and contradictory
   intervals or replay (`inconsistent_parent_graph`) retain the independent
   step timing and available shape. Neither supplies local prices or bounds.
-  Legacy summaries without kernel intervals remain readable.
+  Legacy summaries without kernel intervals retain their timing and scope.
+* For each physical data edge, S1 checks the producer occurrence, output
+  name and dtype. A view can change the shape. An empty producer with
+  rank `-1` denotes an implicit ABI operand.
+  Older graphs may omit the persistent buffer catalog. Neither an implicit
+  operand nor a buffer establishes a shared producer output.
 
 For each changed source path, `s1.operator_steps` maps calls and guards to
 physical rows, rank, stream and main or draft layers. It covers attention
@@ -319,7 +330,12 @@ second fusion credit.
 
 * `effects` records possible or excluded paths and outstanding assumptions.
   For matching QKV and index quantizers, `bounds` requires a new reuse
-  path at this shape, model role and layer. A call retained in both
+  path at this shape, model role and layer. Both `bounds` and `reference`
+  require a validated physical graph showing that the two quantizers read
+  the same producer occurrence and output on that die. The group tuple
+  `["norm", "x"]` names the producer and the quantizer's input. It cannot
+  distinguish `norm.normalized` from `norm.residual`. A legacy step with
+  only groups contributes zero to `upper_bound_steps`. A call retained in both
   versions can already provide reuse. S1 matches the registered operator
   and its operands across spellings such as `op` and `op.default`, keeping
   the original guard. Starting at `forward` and module calls, S1 follows

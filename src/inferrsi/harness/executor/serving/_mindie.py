@@ -165,7 +165,6 @@ def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None
     insort(group[mode], seconds)
     insort(group["steady"], steady)
     history = {"groups": groups}
-    # Retire old graphs first. Keep every epoch's accounting and timing rows.
     if not _mindie_ops.trim_receipt(history, *(g.get("prepared", {}) for g in groups)):
         raise ValueError("MindIE history exceeds the receipt size limit")
     durable_write_json(path, history)

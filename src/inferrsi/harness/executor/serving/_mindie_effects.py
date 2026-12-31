@@ -141,26 +141,28 @@ def _instance_paths(sites, groups, identity, deadline):
             yield dict(group, instances={uid: cost}), paths
 
 
-def _quant_scope(instances, allow_bound, graph):
+def _quant_scope(instances, graph):
     active, added, uncertain = [], [], []
     for one, paths in instances:
         if all(a is b and a is not None for a, b in paths):
             continue
         active.append(one)
+        if not graph or not one.get("producer"):
+            continue
         if any(a is True for a, _ in paths) or all(b is False for _, b in paths):
             continue
-        if allow_bound and graph and one.get("producer"):
-            # The cached group names the consumer input. Resolve the validated edge per instance.
-            uid, = one["instances"]
-            node = graph["nodes"][uid]
-            port = node["inputs"][0]
-            producer = uid.rsplit(":", 1)[0] + ":" + port["producer"]
-            one["producer"] = (producer, port["output"]) if producer in node["data"] else None
+        uid, = one["instances"]
+        node = graph["nodes"][uid]
+        port = node["inputs"][0]
+        producer = uid.rsplit(":", 1)[0] + ":" + port["producer"]
+        if producer not in node["data"]:
+            continue
+        one["source_output"] = (producer, port["output"])
         if all(a is False for a, _ in paths) and any(b is True for _, b in paths):
             added.append(one)
         else:
             uncertain.append(one)
-    if not allow_bound:
+    if not graph:
         return active, {"reason": "unconfirmed_parent_work"}
     evidence = {}
     if bounds := _quant_costs(added, "upper_bound_us"):
@@ -170,7 +172,7 @@ def _quant_scope(instances, allow_bound, graph):
     return active, evidence or {"reason": "unconfirmed_duplicate_quant"}
 
 
-def _scope(kind, sites, identity, groups, index, deadline, *, graph, allow_bound):
+def _scope(kind, sites, identity, groups, index, deadline, *, baseline_graph):
     if kind == "attention_projection" and identity["tp"] != 2:
         return {"status": "excluded", "reason": "requires_tp2"}
     if not groups:
@@ -185,7 +187,7 @@ def _scope(kind, sites, identity, groups, index, deadline, *, graph, allow_bound
     evidence = {}
     instances = _instance_paths(sites, groups, identity, deadline)
     if kind == "qsa_quant":
-        active, evidence = _quant_scope(instances, allow_bound, graph)
+        active, evidence = _quant_scope(instances, baseline_graph)
     else:
         active = [one for one, paths in instances
                   if any(state is not False for pair in paths for state in pair)]
@@ -232,7 +234,7 @@ def _quant_costs(groups, field):
             inputs[uid.removesuffix(".qkv_quant")] = group
     bounds = defaultdict(float)
     for group in groups:
-        if group["op"] != "index_wq_quant" or not group.get("producer"):
+        if group["op"] != "index_wq_quant" or not group.get("source_output"):
             continue
         for uid, cost in group["instances"].items():
             first = inputs.get(uid.removesuffix(".index_wq_quant"))
@@ -240,7 +242,7 @@ def _quant_costs(groups, field):
                     or not group["shape"] or not group["dtype"]
                     or not group.get("outputs") or not group.get("consumer_ports")
                     or any(first.get(k) != group.get(k) for k in (
-                        "kernel", "producer", "dtype", "shape", "other_inputs",
+                        "kernel", "source_output", "dtype", "shape", "other_inputs",
                         "outputs", "consumer_ports"
                     ))):
                 continue
@@ -356,9 +358,12 @@ def describe(policy, result, parent, deadline):
                 data[field] = summary[field]
         if "groups" not in summary:
             data["reason"] = policy.get("operator_gap") or "missing_operator_summary"
+        baseline_graph = None
         if summary.get("logical"):
             data["isolated_samples"] = [g["sample"] for g in groups if "sample" in g]
             data["price_gaps"] = sorted({g["gap"] for g in groups if "gap" in g})
+        elif baseline and complete:
+            baseline_graph = summary.get("graph")
         for kind, matches in sites.items():
             by_role = defaultdict(list)
             for group in groups:
@@ -366,8 +371,7 @@ def describe(policy, result, parent, deadline):
                     by_role[group["role"]].append(group)
             for role, selected in (by_role or {"main": []}).items():
                 effect = _scope(kind, matches, identity, selected, index, deadline,
-                                graph=summary.get("graph"),
-                                allow_bound=baseline and complete and not summary.get("logical"))
+                                baseline_graph=baseline_graph)
                 data["effects"].append(dict(effect, change=kind, role=role))
         pairs = [p for p in policy.get("operator_pairs", []) if step_key(p) == key]
         if pairs and complete and not summary.get("logical"):

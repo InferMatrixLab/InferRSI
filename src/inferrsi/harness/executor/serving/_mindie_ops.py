@@ -26,7 +26,6 @@ STEP_ERRORS = {
     "logical_obligation_bijection_mismatch", "unmodeled_operator_mechanism",
     "speculative_tokens_exceed_companion_limit", "request_prompt_exceeds_max_model_len",
 }
-# Availability errors from the SDK's optional draft lookup.
 DRAFT_GAPS = {
     "catalog_draft_missing", "catalog_draft_mode_missing", "catalog_draft_mode_unavailable",
 }
@@ -93,7 +92,6 @@ def analysis_rows(policy):
 
 
 def resolved_shape(step):
-    # SDK per_rank arrays index DP replicas, not TP peers.
     result = {k: getattr(step, k) for k in (
         "active_tokens", "padded_tokens", "capture_mode", "capture_bucket", "verify_width",
     )}
@@ -125,7 +123,6 @@ def _port(port):
 
 
 def _check_interval(node, span, duration_us, exposed_us):
-    # The SDK rounds the two endpoints independently to nanoseconds.
     start, end = node["start_ns"], node["end_ns"]
     duration, exposed = node["duration_ns"], node["exposed_ns"]
     if (any(type(t) is not int for t in (start, end, duration, exposed, span))
@@ -338,7 +335,6 @@ def logical_summary(sim, graph, row):
                 ranks=[rank for rank, _ in graph.nodes_by_rank])
 
 
-# Compress repeated layer layouts and occurrence names as one complete graph per step.
 def pack(summary):
     payload = json.dumps([request_fields(summary), summary["groups"], summary["graph"]],
                          allow_nan=False, separators=(",", ":")).encode()
@@ -482,19 +478,18 @@ def _validate_ports(graph, uid, node, rank, logical):
             raise ValueError("Invalid MindIE producer rank")
     for port in node["inputs"]:
         producer = port["producer"]
-        if producer == "" and port["producer_rank"] == -1:  # Implicit ABI operand
+        if producer == "" and port["producer_rank"] == -1:
             continue
         if prefix + producer in graph["nodes"]:
             _check_output(graph, node, prefix + producer, port["output"], port)
         elif "buffers" in graph:
             if graph["buffers"].get(str(rank), {}).get(producer) != port["dtype"]:
                 raise ValueError("Invalid MindIE buffer")
-        elif not producer.startswith(f"r{rank}:"):  # Older receipts omit the buffer catalog.
+        elif not producer.startswith(f"r{rank}:"):
             raise ValueError("Missing MindIE producer")
 
 
 def _check_output(graph, node, producer, output, port):
-    # A view can change the shape. The SDK binds by output name and dtype.
     if producer not in node["data"] or not output:
         raise ValueError("Missing MindIE producer dependency")
     matches = [p["dtype"] for p in graph["nodes"][producer]["outputs"] if p["name"] == output]
@@ -662,7 +657,6 @@ def validate_summary(summary, identity, row):
                 raise ValueError("Invalid MindIE operator port")
         locations = {_location(group["rank"], identity["tp"], logical)}
         if legacy:
-            # Legacy groups used the leading component as the rank.
             locations.add((f"r{group['rank']}", "i0"))
         for uid, cost in group["instances"].items():
             replica, stage, die, name = uid.split(":", 3)

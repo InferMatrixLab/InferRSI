@@ -205,16 +205,15 @@ def forward(residual, x):
 def _attention_mm_ar(x):
     torch_npu.npu_mm_all_reduce_base(x)
 """)
-    ops = ("attention.hc_up", "qkv_quant", "index_wq_quant", "qkv", "index_wq", "rope",
-           "shared.down", "o_proj", "sp_post_attn_reduce_scatter")
+    ops = ("attention.hc_up", "rope", "shared.down", "o_proj", "sp_post_attn_reduce_scatter")
     policy["operator_table"] = []
     for row, rows in zip(policy["table"], (4096, 4)):
-        info = _mindie_ops.summarize(_operator_step(*ops, rows=rows), row)
-        info["groups"].extend(_mindie_ops.summarize(
-            _operator_step("rope", role="draft_prefill."), row)["groups"])
+        step = _operator_step(*_QUANT_OPS, *ops, rows=rows)
         if rows == 4:
-            next(g for g in info["groups"] if g["op"] == "qkv_quant")["producer"][0] = "other"
-        policy["operator_table"].append(info)
+            _, other, qkv_quant, *_ = step.physical_plan.kernels_by_rank[0][1]
+            qkv_quant.input_ports[0].producer_op_id = other.occurrence_key[-1]
+        draft = _operator_step("rope", role="draft_prefill.")
+        policy["operator_table"].append(_quant_summary(row, step, draft))
     screening.predict(tmp_path, plan, pending)
     result = read(tmp_path, "s1")["s1"]
     first, second = [{(e["change"], e["role"]): e for e in s["effects"]}
@@ -581,8 +580,7 @@ def test_guards_need_the_actual_operand_port(task, tmp_path, port, operand, pric
 ])
 def test_quant_bounds_require_new_dispatch_at_this_shape(task, tmp_path, before, after, bound):
     plan, pending, policy, _ = _operator_case(task, tmp_path)
-    step = _operator_step("qkv_quant", "index_wq_quant", "qkv", "index_wq")
-    policy["operator_table"] = [_mindie_ops.summarize(step, policy["table"][0])]
+    policy["operator_table"] = [_quant_summary(policy["table"][0])]
     for folder, limit in [("baseline", before), ("attempt", after)]:
         (tmp_path / folder / "candidate/model.py").write_text(
             f"def forward(x):\n    if x.shape[0] >= {limit}: "
@@ -601,8 +599,7 @@ def test_quant_bounds_require_new_dispatch_at_this_shape(task, tmp_path, before,
 
 def _check_quant_result(task, tmp_path, before, after, evidence):
     plan, pending, policy, _ = _operator_case(task, tmp_path)
-    step = _operator_step("qkv_quant", "index_wq_quant", "qkv", "index_wq")
-    policy["operator_table"] = [_mindie_ops.summarize(step, policy["table"][0])]
+    policy["operator_table"] = [_quant_summary(policy["table"][0])]
     (tmp_path / "baseline/candidate/model.py").write_text(before)
     (tmp_path / "attempt/candidate/model.py").write_text(after)
     screening.predict(tmp_path, plan, pending)
@@ -982,11 +979,9 @@ def test_quant_scope_distinguishes_main_draft_and_layer(task, tmp_path):
     (tmp_path / "attempt/candidate/model.py").write_text(
         "def forward(self, x):\n    if self.is_mtp and self.layer_id == 1:\n"
         "        return ascend_qsa_shared_dynamic_quant(x)")
-    ops = ("qkv_quant", "index_wq_quant", "qkv", "index_wq")
-    summary = policy["operator_table"][0]
-    for role in ("", "mtp."):
-        step = _operator_step(*ops, layers=2, role=role)
-        summary["groups"].extend(_mindie_ops.summarize(step, summary)["groups"])
+    policy["operator_table"] = [_quant_summary(
+        policy["table"][0], _operator_step(*_QUANT_OPS, layers=2),
+        _operator_step(*_QUANT_OPS, layers=2, role="mtp."))]
     screening.predict(tmp_path, plan, pending)
     row, = read(tmp_path, "s1")["s1"]["operator_steps"]
     main, draft = row["effects"]
@@ -1007,8 +1002,8 @@ def test_quant_dispatch_uses_short_circuit_operand_values(task, tmp_path, guard,
     plan, pending, policy, _ = _operator_case(task, tmp_path)
     (tmp_path / "attempt/candidate/model.py").write_text(
         f"def forward(self, x):\n    if {guard}: return ascend_qsa_shared_dynamic_quant(x)")
-    step = _operator_step("qkv_quant", "index_wq_quant", "qkv", "index_wq", layers=4)
-    policy["operator_table"] = [_mindie_ops.summarize(step, policy["table"][0])]
+    step = _operator_step(*_QUANT_OPS, layers=4)
+    policy["operator_table"] = [_quant_summary(policy["table"][0], step)]
     screening.predict(tmp_path, plan, pending)
     result = read(tmp_path, "s1")["s1"]
     effect, = result["operator_steps"][0]["effects"]
@@ -1019,10 +1014,10 @@ def test_quant_dispatch_uses_short_circuit_operand_values(task, tmp_path, guard,
 
 def test_quant_bounds_require_matching_extra_input_layouts(task, tmp_path):
     plan, pending, policy, _ = _operator_case(task, tmp_path, "ascend_qsa_shared_dynamic_quant(x)")
-    step = _operator_step("qkv_quant", "index_wq_quant", "qkv", "index_wq")
-    step.physical_plan.kernels_by_rank[0][1][0].inputs.append(
-        SimpleNamespace(physical_shape=(128,), dtype="fp32"))
-    policy["operator_table"] = [_mindie_ops.summarize(step, policy["table"][0])]
+    step = _operator_step(*_QUANT_OPS)
+    _, _, qkv_quant, *_ = step.physical_plan.kernels_by_rank[0][1]
+    qkv_quant.inputs.append(SimpleNamespace(physical_shape=(128,), dtype="fp32"))
+    policy["operator_table"] = [_quant_summary(policy["table"][0], step)]
     screening.predict(tmp_path, plan, pending)
     effect, = read(tmp_path, "s1")["s1"]["operator_steps"][0]["effects"]
     assert "bounds" not in effect and effect["reason"] == "unconfirmed_duplicate_quant"
@@ -1340,46 +1335,64 @@ def test_tp2_dp2_keeps_both_representative_dies_and_one_span(replica, die):
                               operator_table=[_mindie_ops.pack(summary)]))
 
 
-def _tp2_quant_step():
-    def port(name, dtype="bf16", producer="", output=""):
+_QUANT_OPS = ("norm", "other", "qkv_quant", "index_wq_quant", "qkv", "index_wq")
+
+
+def _quant_step(*parts, duration_ns=100_000, exposed_ns=90_000):
+    def port(name, shape, dtype="bf16", producer="", output=""):
         return SimpleNamespace(port_name=name, producer_op_id=producer, producer_port_name=output,
                                producer_rank=-1, dtype=dtype, storage_format="ND",
-                               physical_shape=(4096, 128), logical_shape=(4096, 128),
+                               physical_shape=shape, logical_shape=shape,
                                scale_plane="none", scale_shape=(), scale_dtype="")
 
-    step = SimpleNamespace(span_ns=600, span_ms=0.0006, dominant_bottleneck="compute",
-                           calibration=SimpleNamespace(status="uncalibrated"),
-                           physical_plan=SimpleNamespace(kernels_by_rank=[]),
-                           evaluated_origin=SimpleNamespace(kernels=[], stream_sync_edges=[]))
-    for rank in (0, 1):
-        die = _operator_step("norm", "other", "qkv_quant", "index_wq_quant", "qkv", "index_wq",
-                             rank=rank)
-        kernels = die.physical_plan.kernels_by_rank[0][1]
-        costs = die.evaluated_origin.kernels
-        step.physical_plan.kernels_by_rank.append((rank, kernels))
-        step.evaluated_origin.kernels.extend(costs)
-        norm, other, qkv_quant, index_quant, qkv, index = kernels
-        for source in (norm, other):
-            source.input_ports = [port("x")]
-            source.output_ports = [port("normalized"), port("residual")]
-        for quant, projection in ((qkv_quant, qkv), (index_quant, index)):
-            quant.input_ports = [port("x", "bf16", norm.occurrence_key[-1], "normalized")]
-            quant.output_ports = [port("payload", "int8")]
-            projection.inputs[0].dtype = "int8"
-            projection.input_ports = [port("payload", "int8", quant.occurrence_key[-1], "payload")]
-            projection.output_ports = [port("output")]
-        for i, (k, c) in enumerate(zip(kernels, costs)):
+    by_rank, costs = {}, []
+    for part in parts:
+        (rank, kernels), = part.physical_plan.kernels_by_rank
+        rank_kernels = by_rank.setdefault(rank, [])
+        for k, c in zip(kernels, part.evaluated_origin.kernels):
+            name = k.occurrence_key[-1]
+            shape = k.inputs[0].physical_shape
+            producer = k.input_ports[0].producer_op_id
+            if name.endswith("_quant"):
+                k.input_ports = [port("x", shape, "bf16", producer, "normalized")]
+                k.input_ports.extend(port("scale", t.physical_shape, t.dtype) for t in k.inputs[1:])
+                k.output_ports = [port("payload", shape, "int8")]
+            elif name.endswith((".qkv", ".index_wq")):
+                k.inputs[0].dtype = "int8"
+                k.input_ports = [port("payload", shape, "int8", producer, "payload")]
+                k.output_ports = [port("output", shape)]
+            else:
+                k.input_ports = [port("x", shape)]
+                k.output_ports = [port("output", shape)]
+                if name.endswith((".norm", ".other")):
+                    k.output_ports = [port("normalized", shape), port("residual", shape)]
             k.data_deps = [p.producer_op_id for p in k.input_ports if p.producer_op_id]
             k.control_deps = []
             k.capture_mode = "eager"
             k.hccl_group = k.stream_overlap = SimpleNamespace(present=False)
-            vars(c).update(start_ns=i * 100, end_ns=(i + 1) * 100, duration_ns=100, exposed_ns=80,
-                           duration_us=0.1, exposed_us=0.08,
+            start = len(rank_kernels) * duration_ns
+            vars(c).update(start_ns=start, end_ns=start + duration_ns, duration_ns=duration_ns,
+                           exposed_ns=exposed_ns, duration_us=duration_ns / 1000,
+                           exposed_us=exposed_ns / 1000,
                            implementation_id=k.abi_binding.aclnn_symbol,
                            host_submit_ns=0, descriptor_issue_ns=0, vector_ops=512,
                            hbm_read_bytes=128, hbm_write_bytes=128, host_dma_bytes=0,
                            issued_work=SimpleNamespace(present=False))
-    return step
+            rank_kernels.append(k)
+            costs.append(c)
+    span = max(map(len, by_rank.values())) * duration_ns
+    return SimpleNamespace(span_ns=span, span_ms=span / 1e6, dominant_bottleneck="compute",
+                           calibration=SimpleNamespace(status="uncalibrated"),
+                           physical_plan=SimpleNamespace(kernels_by_rank=list(by_rank.items())),
+                           evaluated_origin=SimpleNamespace(kernels=costs, stream_sync_edges=[]))
+
+
+def _quant_summary(row, *parts):
+    step = _quant_step(*parts) if parts else _quant_step(_operator_step(*_QUANT_OPS))
+    row["ms"] = step.span_ms
+    summary = _mindie_ops.summarize(step, row)
+    assert "graph" in summary
+    return summary
 
 
 @pytest.mark.parametrize("change,ranks", [
@@ -1392,7 +1405,8 @@ def test_quant_reuse_matches_physical_output_per_die(task, tmp_path, monkeypatch
     case.pop("window")
     case.update(tp=2, steps=[dict(phase="prefill", lengths=[4096])])
     sim = _step_sdk(monkeypatch)
-    step = _tp2_quant_step()
+    step = _quant_step(_operator_step(*_QUANT_OPS), _operator_step(*_QUANT_OPS, rank=1),
+                       duration_ns=100, exposed_ns=80)
     norm, other, _, index_quant, _, _ = step.physical_plan.kernels_by_rank[1][1]
     port, = index_quant.input_ports
     if change == "output":
@@ -1483,7 +1497,7 @@ def test_receipt_before_replay_and_reuse(task, tmp_path, monkeypatch, damage):
     step.calibration = SimpleNamespace(status="uncalibrated")
     step.dominant_bottleneck = "compute"
     receipt = step.evaluated_origin.kernels[2]
-    receipt.duration_us = 0.0897  # Independent endpoint rounding.
+    receipt.duration_us = 0.0897
     if damage == "duration":
         receipt.duration_us, receipt.duration_ns = 0.12, 120
     elif damage == "exposure":
@@ -1522,7 +1536,53 @@ def test_receipt_before_replay_and_reuse(task, tmp_path, monkeypatch, damage):
                                  else "inconsistent_parent_graph")
 
 
-def test_parent_graph_loss_cannot_enable_legacy_quant_bounds(task, tmp_path):
+@pytest.mark.parametrize("source", ["frozen", "cache", "history"])
+@pytest.mark.parametrize("guard", ["", " if enabled else old(x)"], ids=["confirmed", "uncertain"])
+def test_legacy_quant_groups_keep_timing_and_scope_without_output_evidence(
+    task, tmp_path, monkeypatch, source, guard,
+):
+    plan, pending, policy, _ = _operator_case(
+        _tp2(task), tmp_path, "ascend_qsa_shared_dynamic_quant(x)" + guard)
+    settings = plan["evaluation_settings"]
+    del policy["operator_pairs"]
+    request = dict(phase="prefill", lengths=[4096], prefix=0)
+    timing = dict(request, ms=0.0006, bottleneck="compute", calibration="uncalibrated")
+    cost = dict(duration_us=0.1, exposed_us=0.08, compute_ops=0, hbm_total_bytes=384,
+                link_bytes=0, source="evaluated_origin")
+    summary = dict(request, groups=[
+        dict(role="main", rank=0, op=op, kernel="DynamicQuant", stream=0, shape=[4096, 96],
+             dtype="bf16", origins=[op], producer=["norm", "x"], outputs=["int8"],
+             consumer_ports=["q"], instances={f"r0:s0:i0:s0.l0.{op}": cost})
+        for op in ("qkv_quant", "index_wq_quant")
+    ])
+    policy.update(table=[timing], operator_table=[summary])
+    predict = Mock(side_effect=AssertionError("unexpected SDK call"))
+    monkeypatch.setattr(prepare, "predict", predict)
+    monkeypatch.setattr(_mindie_sim, "predict", predict)
+    if source == "cache":
+        case = dict(task[3], tp=2, steps=[request])
+        del case["window"]
+        settings["mindie_screening"] = policy = prepare.prepare(settings, case, cached=policy)
+        assert policy["operator_table"] == [summary]
+    elif source == "history":
+        path, groups, group = screening._series(tmp_path, plan, pending)
+        group["prepared"] = dict(operator_table=[summary])
+        path.parent.mkdir(exist_ok=True)
+        durable_write_json(path, dict(groups=groups))
+        policy["operator_table"] = []
+    _plan.validate_mindie(settings)
+    screening.predict(tmp_path, plan, pending)
+    predict.assert_not_called()
+    result = read(tmp_path, "s1")["s1"]
+    effect, = result["operator_steps"][0]["effects"]
+    assert policy["table"] == [timing] and result["advice"] == "unknown"
+    assert effect["status"] == "scope" and effect["instances"] == 2
+    assert "bounds" not in effect and "reference" not in effect
+    coverage = result["metric_coverage"]["ttft"]
+    assert coverage["scoped_steps"] == 1 and coverage["upper_bound_steps"] == 0
+
+
+def test_incomplete_parent_graph_with_groups_is_invalid(task, tmp_path):
     plan, pending, policy, _ = _operator_case(task, tmp_path)
     step = _operator_step("qkv_quant", "index_wq_quant", "qkv", "index_wq")
     summary = _mindie_ops.summarize(step, policy["table"][0])
@@ -1533,6 +1593,7 @@ def test_parent_graph_loss_cannot_enable_legacy_quant_bounds(task, tmp_path):
     screening.predict(tmp_path, plan, pending)
     result = read(tmp_path, "s1")["s1"]
     assert result["metric_coverage"]["ttft"]["upper_bound_steps"] == 0
+    assert result["operator_steps"][0]["reason"] == "invalid_operator_summary"
     assert result["operator_steps"][0]["effects"][0]["status"] == "unknown"
 
 
@@ -1677,7 +1738,6 @@ def test_sdk_worker_keeps_requests_around_unsupported_verify(tmp_path):
     evaluation.write_text(json.dumps(settings))
 
     def prepare_cli(name, workload, *args):
-        # Resolve package metadata in the same isolated interpreter as the worker.
         request, output = tmp_path / "case.json", tmp_path / name
         request.write_text(json.dumps(workload))
         subprocess.run([sys.executable, "-I", "-B", prepare.__file__, evaluation, request, output,
