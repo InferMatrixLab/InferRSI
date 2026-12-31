@@ -87,19 +87,20 @@ def verified_schedule(plan, state):
     return True
 
 
-def feedback(state):
+def feedback(state, *, before_round=None):
     """Only the session's bounded, path-free evidence is delivered to either agent."""
     profiles = state.get("search_profiles")
-    if profiles and state["state"] == "active" and profiles[-1]["binding"] == binding(state):
+    if (profiles and state["state"] == "active"
+            and profiles[-1]["binding"] == binding(state, before_round=before_round)):
         return {"profiling": profiles[-1]}
     return {}
 
 
-def binding(state):
+def binding(state, *, before_round=None):
     return {
         "schema_version": 1,
         "plan_digest": state["plan_digest"],
-        "before_round": len(state["rounds"]) + 1,
+        "before_round": len(state["rounds"]) + 1 if before_round is None else before_round,
         "reference_epoch": state.get("reference_epoch"),
         "source_sha256": state["best"]["sha256"],
     }

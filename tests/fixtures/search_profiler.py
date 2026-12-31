@@ -18,6 +18,8 @@ def fake_msprof(tmp_path, monkeypatch):
         "from pathlib import Path\n"
         "out = Path(sys.argv[1].split('=', 1)[1])\n"
         "assert out.name == 'traces' and out.parent.parent.name == 'search-profiles'\n"
+        "with Path(__file__).with_suffix('.log').open('a') as log:\n"
+        "    print(out.parent.name, file=log)\n"
         "subprocess.run(sys.argv[2:], check=True)\n"
         "(out/'op_summary_1.csv').write_text("
         "'Op Type,Task Duration(us)\\nMatMul,12.5\\nMatMul,7.5\\nAdd,1\\n')\n",

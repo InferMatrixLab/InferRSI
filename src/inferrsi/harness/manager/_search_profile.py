@@ -18,6 +18,32 @@ def _receipt(directory):
     return json.loads(path.read_bytes())
 
 
+def _refresh_duplicate(plan, state, previous, item):
+    """Identify the old baseline and adoption pair for a reused sequential slot."""
+    attempts = state.get("attempts")
+    if plan.get("schema_version") != 4 or not attempts or previous.get("trigger") != "baseline":
+        return False
+    key = item["binding"]
+    epoch = key["reference_epoch"]
+    adopted = attempts[-1]
+    slot = key["before_round"] - 1
+    mode = plan["search_profiling"]["mode"]
+    return (
+        type(epoch) is int and epoch > 0 and epoch == state["reference_epoch"]
+        and item is state["search_profiles"][-1]
+        and (mode, item.get("trigger")) in (("auto", "advance"), ("each", "each"))
+        and previous["binding"]["source_sha256"] != key["source_sha256"]
+        and adopted["kind"] == "round" and adopted["selected"]
+        and adopted["round_number"] == slot and adopted["reference_epoch"] == epoch
+        and adopted["candidate_sha256"] == key["source_sha256"]
+        and adopted["parent"]["attempt_id"] == state["initial_reference"]["attempt_id"]
+        and adopted["parent"]["sha256"] == previous["binding"]["source_sha256"]
+        and any(a["kind"] == "round" and a["round_number"] == slot
+                and a["reference_epoch"] < epoch and a["assessment"]["verdict"] == "INCONCLUSIVE"
+                for a in attempts)
+    )
+
+
 def check(root, plan, state, *, read_only=False):
     """An incomplete launch is never evidence of a free allocation."""
     parent = root / "search-profiles"
@@ -31,11 +57,19 @@ def check(root, plan, state, *, read_only=False):
         epoch = key["reference_epoch"]
         if (key["plan_digest"] != state["plan_digest"] or digest(key) != item["capture_id"]
                 or item["formal_evidence"] is not False or type(index) is not int
-                or not previous.get(epoch, 0) < index <= len(state["rounds"]) + 1
+                or not 0 < index <= len(state["rounds"]) + 1
                 or index > plan["round_limit"]
                 or digest(_receipt(search.directory(root, key))) != digest(item)):
             raise ValueError("Diagnostic receipt changed")
-        previous[epoch] = index
+        prior = previous.get(epoch)
+        if prior and index <= (last := prior["binding"]["before_round"]):
+            if index == last and _refresh_duplicate(plan, state, prior, item):
+                raise ValueError(
+                    "Duplicate diagnostic slot after reference refresh. "
+                    "Preserve this session and start a new one."
+                )
+            raise ValueError("Diagnostic receipt changed")
+        previous[epoch] = item
         if "attempts" not in state:
             expected = (plan["baseline_sha256"] if index == 1
                         else state["rounds"][index - 2]["best_after"]["sha256"])
@@ -43,15 +77,27 @@ def check(root, plan, state, *, read_only=False):
                 raise ValueError("Diagnostic does not match the retained candidate")
 
 
-def capture(root, plan, state, *, requested=False):
+def _boundary(plan, state):
+    """Return completed rounds and the next proposal slot under the session lock."""
+    if plan.get("schema_version") == 4:
+        from . import _sequential_project as sequential
+
+        return sequential.completed_rounds(state), sequential.next_round_number(state)
+    settled = len(state["rounds"])
+    return settled, settled + 1
+
+
+def capture(root, plan, state, *, requested=False, before_round=None):
+    if before_round is None:
+        _, before_round = _boundary(plan, state)
     policy = plan.get("search_profiling")
     if (not policy or not search.enabled(policy["mode"]) or state["state"] != "active"
             or state.get("pending") or state.get("reference_block_reason")
-            or len(state["rounds"]) >= plan["round_limit"]):
+            or state.get("cleanup_unconfirmed") or before_round > plan["round_limit"]):
         if requested:
             raise ValueError("No eligible diagnostic before the next round")
         return
-    key = search.binding(state)
+    key = search.binding(state, before_round=before_round)
     profiles = state.setdefault("search_profiles", [])
     if profiles and profiles[-1]["binding"] == key:
         return
@@ -60,6 +106,10 @@ def capture(root, plan, state, *, requested=False):
         if requested:
             raise ValueError("Frozen profiling mode disallows another diagnostic")
         return
+    # Never publish a conflicting slot, even if a prior session stopped mid-refresh.
+    if any(p["binding"]["reference_epoch"] == key["reference_epoch"]
+           and p["binding"]["before_round"] >= before_round for p in profiles):
+        raise ValueError("Diagnostic receipt changed")
     directory = search.directory(root, key)
     directory.parent.mkdir(mode=0o700, exist_ok=True)
     check(root, plan, state)
@@ -89,7 +139,8 @@ def capture(root, plan, state, *, requested=False):
 
 
 def request(root, plan, state, *, completed):
-    if type(completed) is not int or completed != len(state["rounds"]):
+    settled, before_round = _boundary(plan, state)
+    if type(completed) is not int or completed != settled:
         raise ValueError("Request the current retained source after exactly N settled rounds")
-    capture(root, plan, state, requested=True)
-    return search.feedback(state)
+    capture(root, plan, state, requested=True, before_round=before_round)
+    return search.feedback(state, before_round=before_round)

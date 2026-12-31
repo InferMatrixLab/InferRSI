@@ -108,7 +108,10 @@ def test_profile_never_uses_final_reserve_or_runs_on_pending_or_terminal(tmp_pat
     state = {"state": "active", "rounds": [], "best": {"path": "source", "sha256": "a" * 64},
              "plan_digest": "b" * 64, "deadline": time.time() + 30}
     (tmp_path / "source").write_text("retained")
-    for update in ({"state": "completed"}, {"pending": {"kind": "round"}}, {"rounds": [{}, {}]}):
+    for update in (
+        {"state": "completed"}, {"pending": {"kind": "round"}}, {"rounds": [{}, {}]},
+        {"cleanup_unconfirmed": {"stage": "l1_probe"}}, {"reference_block_reason": "stale"},
+    ):
         with pytest.raises(ValueError, match="eligible"):
             manager.capture(tmp_path, plan, {**state, **update}, requested=True)
     item = manager.request(tmp_path, plan, state, completed=0)["profiling"]
@@ -116,6 +119,13 @@ def test_profile_never_uses_final_reserve_or_runs_on_pending_or_terminal(tmp_pat
     assert manager.request(tmp_path, plan, state, completed=0)["profiling"] == item
     with pytest.raises(ValueError, match="settled rounds"):
         manager.request(tmp_path, plan, state, completed=1)
+    with pytest.raises(ValueError, match="receipt changed"):
+        manager.check(tmp_path, plan, {**state, "plan_digest": "c" * 64})
+    # A second source at this slot must fail before a new receipt is written.
+    other = {**state, "best": {**state["best"], "sha256": "d" * 64}}
+    with pytest.raises(ValueError, match="receipt changed"):
+        manager.request(tmp_path, plan, other, completed=0)
+    assert not search.directory(tmp_path, search.binding(other)).exists()
     path = search.directory(tmp_path, item["binding"]) / "receipt.json"
     path.write_text("{}")
     with pytest.raises(ValueError, match="receipt changed"):
