@@ -455,6 +455,42 @@ def save_redacted_log(log, path, *, private_values=None):
     return True
 
 
+def codex_failure_summary(output, offset):
+    end = output.seek(0, os.SEEK_END)
+    try:
+        output.seek(max(offset, end - 65536))
+        lines = output.read(65536).decode("utf-8", errors="replace").splitlines()
+    finally:
+        output.seek(0, os.SEEK_END)
+    for line in reversed(lines):
+        if line.lstrip().startswith("{"):
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if event.get("type") not in ("turn.failed", "error"):
+                continue
+            error = event.get("error", event)
+            line = str(error.get("message", "")) if isinstance(error, dict) else str(error)
+        status = re.search(
+            r"(?i)\b(?:HTTP(?:/\d(?:\.\d)?)?|status(?: code)?)[:= ]+([45]\d\d)\b", line,
+        )
+        if status:
+            return f"provider HTTP {status[1]}"
+        for pattern, category in (
+            ("unauthorized|invalid api key|authentication failed", "authentication failed"),
+            ("rate.limit|quota exceeded|usage limit", "rate or quota limit"),
+            ("timed out|timeout", "timeout"),
+            ("connection (refused|reset)|dns error|stream disconnected", "connection error"),
+            ("permission denied|operation not permitted", "permission denied"),
+            ("no space left", "disk full"),
+            ("sandbox|bubblewrap", "sandbox error"),
+        ):
+            if re.search(pattern, line, re.I):
+                return category
+    return "unclassified failure; inspect the redacted agent log"
+
+
 def codex_usage(log):
     from inferrsi.harness.records.usage import normalize_usage, usage_totals
 
@@ -539,7 +575,7 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
     history = []
     recovery_attempt = None
 
-    with log.open("wb") as output:
+    with log.open("w+b") as output:
         while True:
             offset = output.tell()
             returncode = _run_agent_turn(
@@ -547,6 +583,9 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
                 deadline, search_deadline, timeout, cli, campaign, mailbox, final_initiators,
                 history, profile, profile_evidence, stage,
             )
+            if returncode and Path(command[0]).stem == "codex":
+                detail = codex_failure_summary(output, offset)
+                print(f"Codex exited with code {returncode}: {detail}", flush=True)
             status = _session_status(cli, campaign, project, environment, deadline, timeout)
             if status["state"] == "completed":
                 return None, final_initiators
@@ -649,7 +688,7 @@ def run_agent(command, prompt, log, project, environment, sandbox_env, timeout, 
     )
     print(summary, flush=True)
     if returncode:
-        raise subprocess.CalledProcessError(returncode, command)
+        raise subprocess.CalledProcessError(returncode, command[:1])
     return summary, final_initiators
 
 

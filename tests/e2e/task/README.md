@@ -178,6 +178,7 @@ The agent aims to halve mean audio RTF.
 The independent retest must reduce mean audio RTF by at least 5% against the
 local baseline. Mean audio TTFP must not increase. Audio throughput and request
 throughput must not decrease. Per-round profiling runs separately from timing.
+The [C64 regression fixture source](https://github.com/vllm-project/vllm-omni/blob/d98d58285c936959ae9645b55ee9e2491c374139/tests/dfx/perf/tests/test_minicpmo_4_5_a3_2card.json) uses the original Seed-TTS parameters without `dataset_source`.
 The C64 runner scores all requests with Whisper large-v3 and WavLM base-plus
 on logical NPU 0. After measurement, `quality.seed_tts_passed` checks every
 scored sample against the committed initial baseline. Mean WER must not
@@ -200,6 +201,25 @@ worker labels and bounded parser error excerpts. Timed runs omit profiling.
 When `INFERRSI_E2E_PR_FORK`
 is set, `minicpmo-4-5-agent-a2-publish` downloads only this experiment's
 manifest and patch and publishes a draft independently of Qwen-Image.
+
+### Qwen3-Omni 30B A3B on four Ascend 910B2 devices
+
+The `qwen3-omni-agent-a2` job shares the Omni image build and runs
+the upstream `test_qwen3_omni_datasets_npu_async_prefix` Seed-TTS C32 case.
+The upstream hardware label is A3. Measure the baseline and candidates on
+the same four 910B2 devices. The Thinker uses logical devices 0 and 1,
+Talker and Code2Wav share device 2, and Whisper and WavLM use device 3.
+Keep async chunking, Thinker prefix caching and the upstream English
+manifest and checksum. Use the shared model and dataset cache.
+
+The four-round search targets half the baseline mean audio RTF. The
+independent retest requires at least 5% lower mean RTF, no regression
+in TTFP or either throughput, and complete WER and speaker similarity
+coverage for all 1,088 samples with no quality regression. Only the eight
+requests per stage in the separate profiling replay omit scoring. Expect
+two Thinker workers and one each for Talker and Code2Wav. The
+`qwen3-omni-agent-a2-publish` job uses the shared `INFERRSI_E2E_PR_FORK`
+setting and only this experiment's artifacts.
 
 ### Packaged benchmarks in RSI Test
 
@@ -373,10 +393,12 @@ Each run measures its own baseline on the allocated 910B2 devices.
 The independent retest requires at least 5% lower mean HTTP E2E latency
 and no throughput regression. Each diagnostic replay warms up one request before starting the profiler,
 then captures two requests. The warmup report is kept outside the measured reports.
-On both capture attempts, each diffusion worker synchronizes its NPU before
-and after starting and stopping the profiler to avoid a SHMEM barrier crash.
-This synchronization applies only to profiling replays. Timed inference and
-image accuracy checks use the unmodified worker.
+Both attempts request NPU Level0 by sending `experimental_config: null` to
+`/start_profile`. This avoids Level1 kernel metadata collection at the 910
+SHMEM barrier while preserving the copy engine. Level0 exposes fewer hardware
+counters. The round profile records `npu_level0: true` and `reduced_counters: true`.
+Each worker still synchronizes its NPU around profiler start and stop.
+Timed inference and image accuracy checks use the unmodified worker.
 The first capture records tensor shapes. If collection fails, the existing retry
 disables shape recording to help diagnose crashes during SHMEM communication.
 Both attempts log the setting and require the same four workers and kernel timings.

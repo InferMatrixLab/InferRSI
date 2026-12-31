@@ -305,7 +305,10 @@ def profile_snapshot(snapshot, directory, protocol, deadline):
             finally:
                 _check_profile_cleanup()
         if not failed:
-            return kernel_summary(scenarios)
+            summary = kernel_summary(scenarios)
+            if profile.get("npu_level0") and "offline_workers" in profile:
+                summary.update(npu_level0=True, reduced_counters=True)
+            return summary
         pending = failed
         if not attempt:
             print(f"Retrying incomplete profiles: {', '.join(pending)}", flush=True)

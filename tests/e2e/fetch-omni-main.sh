@@ -7,6 +7,8 @@ checkout=$1
 revision=$2
 cache=$3
 cd "$checkout"
+case "$revision" in *[!0-9a-f]*) exit 2 ;; esac
+[ "${#revision}" = 40 ] || exit 2
 
 restore_tip() {
     tip=$(cat "$cache/tip") || return 1
@@ -30,8 +32,27 @@ if [ -f "$cache/tip" ] && restore_tip; then
     if [ "$tip" = "$revision" ]; then exit 0; fi
 fi
 
-sh "$retry" -c http.lowSpeedLimit=128 -c http.lowSpeedTime=180 \
-    fetch --no-tags --depth=1 origin "$revision"
+fetch_snapshot() {
+    url=$(git config --get remote.origin.url)
+    case "$url" in
+        https://github.com/vllm-project/vllm-omni.git|https://github.com/Bounty-hunter/vllm-omni)
+            for proxy in https://gh-proxy.com/ https://gh-proxy.org/; do
+                echo "Fetching Omni snapshot $revision via $proxy"
+                if timeout 120 git -c http.version=HTTP/1.1 -c credential.helper= \
+                    -c http.extraHeader= -c transfer.fsckObjects=true \
+                    fetch --no-tags --no-recurse-submodules --depth=1 "$proxy$url" "$revision" &&
+                    git cat-file -e "$revision^{commit}"; then
+                    return 0
+                fi
+            done
+            echo "Omni mirrors unavailable, falling back to origin" >&2
+            ;;
+    esac
+    sh "$retry" -c http.lowSpeedLimit=128 -c http.lowSpeedTime=180 \
+        fetch --no-tags --depth=1 origin "$revision"
+}
+fetch_snapshot
+git fsck --full --no-dangling "$revision"
 git update-ref refs/remotes/origin/main "$revision"
 
 # Store only the latest snapshot, without Git config, hooks or shared alternates.

@@ -14,6 +14,7 @@ from xml.etree import ElementTree
 
 RUNNER = "tests/dfx/perf/scripts/run_benchmark.py"
 CONFIGS = "tests/dfx/perf/tests"
+QWEN3_OMNI_SEED_TTS = "test_qwen3_omni_datasets_npu_async_prefix"
 
 SOURCE_CHECK = '''
 import importlib.util
@@ -63,6 +64,21 @@ def _select_baseline(baseline, index, count, case_name):
                 metrics[name] = [value]
             if type(value) is not int and not (type(value) is float and math.isfinite(value)):
                 raise ValueError(f"{field} must be numeric and finite")
+
+
+def _require_qwen3_omni_audio(params):
+    source = params.get("dataset_source", {})
+    validation = params.get("result_validation", {})
+    limits = validation.get("accuracy_baseline", {})
+    if (source.get("repo") != "zhaochenyang20/seed-tts-eval"
+            or source.get("manifest") != "en/meta.lst"
+            or [source.get("count")] != params["num_prompts"]
+            or validation.get("accuracy") is not True or validation.get("smoke", False)
+            or validation.get("require_audio") is not True
+            or not {"max_seed_tts_mean_wer", "min_seed_tts_mean_sim"} <= limits.keys()):
+        raise ValueError("Expected full English Seed-TTS accuracy validation")
+    params.get("benchmark_env", {}).pop("ACC_BENCH_RESULT_DIR", None)
+    params.setdefault("require_seed_tts_sim_coverage", True)
 
 
 def freeze_runner(project, destination, names, model_id, *, serve_args=None, concurrency=None,
@@ -127,6 +143,8 @@ def freeze_runner(project, destination, names, model_id, *, serve_args=None, con
             case["benchmark_params"] = [params]
         if expected_params:
             for params in case["benchmark_params"]:
+                if case["test_name"] == QWEN3_OMNI_SEED_TTS:
+                    _require_qwen3_omni_audio(params)
                 for key, value in expected_params.items():
                     if params.get(key) != value:
                         raise ValueError(f"Unexpected {key} in {case['test_name']}")
@@ -227,10 +245,10 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
                 # A short replay may accept zero draft tokens. Keep decoding
                 # enabled and enforce token acceptance on the scored run only.
                 params.pop("require_speculative_stage", None)
-                # The diagnostic replay profiles generation only. Scoring models
-                # would add unrelated operators to the MiniCPM trace.
                 if params.pop("seed_tts_wer_eval", False):
                     params.pop("require_seed_tts_sim_coverage", None)
+                    if name == QWEN3_OMNI_SEED_TTS:
+                        params["result_validation"].update(accuracy=False, accuracy_baseline={})
                     params["benchmark_env"].update(SEED_TTS_WER_EVAL="0", SEED_TTS_SIM_EVAL="0")
             shutil.copyfile(Path(__file__).with_name("omni_profile.py"), runner / "omni_profile.py")
             profile_args = ["-p", "omni_profile"]
@@ -250,12 +268,16 @@ def run_upstream(snapshot, output, frozen, *, profile=None, deadline=None,
             "INFERRSI_OMNI_SOURCE": str(snapshot.resolve()),
             "INFERRSI_OMNI_RECEIPTS": str(directory),
         }
+        if name == QWEN3_OMNI_SEED_TTS:
+            environment.pop("ACC_BENCH_RESULT_DIR", None)
         offline = profile is not None and "offline_workers" in profile
         if offline:
             workers = profile["offline_workers"]
             if stages or type(workers) is not int or workers < 1:
                 raise ValueError("offline_workers requires a positive count and a single engine")
             profile_args.append("--inferrsi-offline-profile")
+            if profile.get("npu_level0"):
+                profile_args.append("--inferrsi-npu-level0")
         if stages or offline:
             # Without a trace callback torch_npu retains raw captures only when
             # ASCEND_WORK_PATH is set. Never share it across attempts.

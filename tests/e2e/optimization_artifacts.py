@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import stat
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -58,6 +59,36 @@ class RunTiming:
         }
 
 
+def _artifact_owner(directory):
+    if directory == Path("buildkite-artifacts") and os.name == "posix" and os.geteuid() == 0:
+        owner = Path.cwd().stat()
+        if owner.st_uid != 0:
+            return owner
+    return None
+
+
+def _handoff_artifacts(directory, owner):
+    uid = os.geteuid()
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    folder = os.open(directory, flags | os.O_DIRECTORY)
+    try:
+        for name in os.listdir(folder):
+            info = os.stat(name, dir_fd=folder, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != uid:
+                continue
+            fd = os.open(name, flags, dir_fd=folder)
+            try:
+                current = os.fstat(fd)
+                if os.path.samestat(info, current) and current.st_nlink == 1:
+                    os.fchown(fd, owner.st_uid, owner.st_gid)
+            finally:
+                os.close(fd)
+        if os.fstat(folder).st_uid == uid:
+            os.fchown(folder, owner.st_uid, owner.st_gid)
+    finally:
+        os.close(folder)
+
+
 @contextmanager
 def record_metrics(path, metrics):
     timing = RunTiming()
@@ -66,7 +97,16 @@ def record_metrics(path, metrics):
     finally:
         metrics["timing"] = timing.summary()
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        try:
+            path.write_text(json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        finally:
+            try:
+                owner = _artifact_owner(path.parent)
+                if owner is not None:
+                    _handoff_artifacts(path.parent, owner)
+            except OSError as error:
+                print(f"Buildkite artifact ownership transfer failed (errno {error.errno})",
+                      flush=True)
 
 
 def metric_prefix(task, *, started=None):

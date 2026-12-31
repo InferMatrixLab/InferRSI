@@ -129,6 +129,25 @@ SH
 
 ARG TURBO_TEST_URL
 ARG QWEN_REVISION
+RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh \
+    --mount=type=bind,source=fetch-omni-main.sh,target=/tmp/fetch-omni-main.sh \
+    --mount=type=tmpfs,target=/tmp/turbo-source \
+    --mount=type=cache,id=inferrsi-omni-turbo,target=/tmp/omni-turbo,sharing=locked \
+    set -eu; \
+    if [ -n "$QWEN_REVISION" ]; then \
+        source=/tmp/turbo-source; \
+        git init -q "$source"; \
+        git -C "$source" remote add origin "$TURBO_TEST_URL"; \
+        sh /tmp/fetch-omni-main.sh "$source" "$QWEN_REVISION" /tmp/omni-turbo; \
+        suite=/opt/inferrsi/turbo-suite; \
+        mkdir -p "$suite"; \
+        git -C "$source" archive "$QWEN_REVISION" tests > /tmp/turbo-tests.tar; \
+        tar -xf /tmp/turbo-tests.tar -C "$suite"; \
+        rm /tmp/turbo-tests.tar; \
+        test -f "$suite/tests/e2e/accuracy/qwen_image_21/run_accuracy.py"; \
+        printf '%s\n' "$QWEN_REVISION" > "$suite/revision"; \
+    fi
+
 ARG VLLM_OMNI_COMMIT
 ARG VLLM_OMNI_TRACK_MAIN=0
 ARG VLLM_OMNI_BRANCH=main
@@ -152,18 +171,6 @@ RUN --mount=type=bind,source=git-retry.sh,target=/tmp/git-retry.sh \
         git -C "$checkout" checkout --detach "$VLLM_OMNI_COMMIT"; \
         git -C "$checkout" fsck --connectivity-only --no-dangling; \
         test "$(git -C "$checkout" rev-parse HEAD)" = "$VLLM_OMNI_COMMIT"; \
-        if [ -n "$QWEN_REVISION" ]; then \
-            if [ "$QWEN_REVISION" != "$VLLM_OMNI_COMMIT" ]; then \
-                fetch_upstream --depth=1 "$TURBO_TEST_URL" "$QWEN_REVISION"; \
-            fi; \
-            suite=/opt/inferrsi/turbo-suite; \
-            mkdir -p "$suite"; \
-            git -C "$checkout" archive "$QWEN_REVISION" tests > /tmp/turbo-tests.tar; \
-            tar -xf /tmp/turbo-tests.tar -C "$suite"; \
-            rm /tmp/turbo-tests.tar; \
-            test -f "$suite/tests/e2e/accuracy/qwen_image_21/run_accuracy.py"; \
-            printf '%s\n' "$QWEN_REVISION" > "$suite/revision"; \
-        fi; \
     fi
 
 # Check Code2Wav and English Seed-TTS without an NPU or weights.

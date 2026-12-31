@@ -39,6 +39,14 @@ steps:
         mirror_hardwares: 910B2_2
         env:
           INFERRSI_TEST_AGENT_TASK: &minicpm_task tests/e2e/task/minicpmo-4-5-agent.json
+      - <<: *omni_agent
+        label: "Qwen3-Omni 30B A3B · Seed-TTS C32 · Ascend 910B2 × 4"
+        key: &qwen3_omni_step qwen3-omni-agent-a2
+        mirror_hardwares: 910B2_4
+        env:
+          INFERRSI_TEST_AGENT_TASK: &qwen3_omni_task tests/e2e/task/qwen3-omni-agent.json
+          SEED_TTS_EVAL_DEVICE: "npu:3"
+          SEED_TTS_SIM_DEVICE: "npu:3"
       - label: "Build HunyuanImage E2E image with verified IT2I inputs"
         key: build-hunyuan-image-3-agent-a2
         depends_on: build-qwen-image-agent-a2
@@ -90,6 +98,13 @@ steps:
         env:
           INFERRSI_TEST_AGENT_TASK: *minicpm_task
           EXPERIMENT_STEP: *minicpm_step
+      - <<: *omni_publish
+        label: "Qwen3-Omni 30B A3B · Seed-TTS C32 · Publish PR"
+        key: qwen3-omni-agent-a2-publish
+        depends_on: *qwen3_omni_step
+        env:
+          INFERRSI_TEST_AGENT_TASK: *qwen3_omni_task
+          EXPERIMENT_STEP: *qwen3_omni_step
       - <<: *omni_publish
         label: "HunyuanImage 3.0 Distil · DiT SP4 C1 · Publish PR"
         key: hunyuan-image-3-agent-a2-publish
