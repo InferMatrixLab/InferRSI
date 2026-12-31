@@ -60,6 +60,49 @@ def test_ascend_logical_lease_is_not_the_physical_card_identity(bench, acl):
         bench.device_uuids()
 
 
+@pytest.mark.parametrize("rc,output", [(7, None), (7, 4), (7, 3), (-7, None)])
+def test_failed_acl_count_ignores_output(monkeypatch, bench, acl, rc, output):
+    import ctypes
+
+    class UnreadableCount(ctypes.c_uint32):
+        @property
+        def value(self):
+            pytest.fail("a failed ACL query has no valid count")
+
+    def fail(ptr):
+        if output is not None:
+            ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint32))[0] = output
+        return rc
+
+    monkeypatch.setattr(ctypes, "c_uint32", UnreadableCount)
+    acl.aclrtGetDeviceCount = fail
+    acl.aclrtGetPhyDevIdByLogicDevId = Mock()
+    with pytest.raises(bench.InfrastructureError) as exc:
+        bench.device_uuids()
+    assert str(exc.value) == f"aclrtGetDeviceCount failed with return code {rc}"
+    acl.aclrtGetPhyDevIdByLogicDevId.assert_not_called()
+
+
+@pytest.mark.parametrize("observed", [3, 8, 0])
+def test_unexpected_acl_count_stops_before_mapping(bench, acl, observed):
+    acl.physical = list(range(observed))
+    acl.aclrtGetPhyDevIdByLogicDevId = Mock()
+    with pytest.raises(bench.InfrastructureError) as exc:
+        bench.device_uuids()
+    assert str(exc.value) == f"ACL device count mismatch: expected 4, observed {observed}"
+    acl.aclrtGetPhyDevIdByLogicDevId.assert_not_called()
+
+
+@pytest.mark.parametrize("missing", ["library", "symbol"])
+def test_unavailable_acl_count_requires_runtime(monkeypatch, bench, acl, missing):
+    import ctypes
+
+    loader = Mock(side_effect=OSError) if missing == "library" else Mock(return_value=object())
+    monkeypatch.setattr(ctypes, "CDLL", loader)
+    with pytest.raises(bench.InfrastructureError, match="requires the ACL runtime"):
+        bench.device_uuids()
+
+
 @pytest.mark.parametrize("npu,cuda", [("", ""), ("0,0,1,2", ""), ("0,1,2", ""),
                                      ("0,1,2,3", "0,1,2,3")])
 def test_invalid_leases(monkeypatch, bench, acl, npu, cuda):
