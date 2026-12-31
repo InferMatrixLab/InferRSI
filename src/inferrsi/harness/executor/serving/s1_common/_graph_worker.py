@@ -747,7 +747,7 @@ class _Operations(ast.NodeVisitor):
             if guards:
                 record.setdefault("when", []).extend(guards)
             if self.nested and _call_sites.uses_closure(record, self.nested):
-                self.captures[id(record)] = self.bindings.copy()
+                self.captures[id(record)] = dict(self.bindings)
             if not known and not hazard(node):
                 record["unmodeled"] = True
             self.calls.append(record)

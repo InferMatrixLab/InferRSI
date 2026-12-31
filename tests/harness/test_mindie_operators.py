@@ -847,6 +847,29 @@ def test_nested_quant_capture_uses_the_value_at_invocation(task, tmp_path, value
 
 
 @pytest.mark.parametrize("padding", [0, 5000])
+@pytest.mark.parametrize(("before", "after", "body", "evidence"), [
+    ("True", "False", "Q(v) if captured else v", "excluded"),
+    ("False", "True", "Q(v) if captured else v", "bounds"),
+    ("callback", "identity", "captured(v)", "reference"),
+    ("identity", "callback", "captured(v)", "bounds"),
+    ("x", "other", "Q(captured)", "excluded"),
+    ("other", "x", "Q(captured)", "bounds"),
+])
+def test_guarded_closure_captures_at_invocation(
+    task, tmp_path, padding, before, after, body, evidence,
+):
+    source = ("\n" * padding + "def identity(v): return v\n"
+              "def forward(x, other, callback):\n"
+              f"    captured = {before}\n"
+              f"    def keep(v): return {body}\n"
+              "    result = {} if x.shape[0] >= 1024 else x\n"
+              f"    captured = {after}\n"
+              "    return result").replace("Q(", "ascend_qsa_shared_dynamic_quant(")
+    _check_quant_result(task, tmp_path, source.format("keep(x)"),
+                        source.format("ascend_qsa_shared_dynamic_quant(x)"), evidence)
+
+
+@pytest.mark.parametrize("padding", [0, 5000])
 @pytest.mark.parametrize(("invoke", "evidence"), [
     ("keep(x, callback)", "reference"),
     ("keep(fn=alias, v=x)", "reference"),
