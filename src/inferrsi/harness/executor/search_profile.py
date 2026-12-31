@@ -26,7 +26,7 @@ def _workload(root, directory, plan, deadline):
         command, env = project_invocation(
             root, directory / "execution", plan,
             {"argv": plan["evaluation_settings"]["measure_command"], "side": "candidate"},
-            source, baseline, sequential=plan["schema_version"] == 4,
+            source, baseline, deadline=deadline, sequential=plan["schema_version"] == 4,
         )
         return command, source, env
 

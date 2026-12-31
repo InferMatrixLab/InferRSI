@@ -1,16 +1,14 @@
 """Incremental generation, supervised scoring and independently replayable stopping."""
 
-import os
 import random
-import sys
 import uuid
 from collections import Counter
 from fractions import Fraction
 
 from .artifacts import atomic_write_json, sha256
-from .validators import vbench, vbench_context
+from .validators import vbench, vbench_context, vbench_device
 from .validators import vbench_sequential as seq
-from .video_quality import execute, run_stage
+from .video_quality import execute, generate_request, run_stage
 
 
 def _frozen(path, value):
@@ -66,6 +64,8 @@ def observe_block(plan, directory, binding, scope, index):
                 or not (directory / request["media"]).is_file()):
             raise ValueError("Missing, duplicated or changed sequential generation input")
         _receipt(directory, stage)
+        result = vbench.read_object(directory / "steps" / stage / "result.json")
+        vbench_device.validate_generation(plan, result, binding)
         outputs[output] = request["id"]
         by_prompt.setdefault(request["prompt"], []).append(output)
     metadata = [{**e, "video_list": by_prompt[e["prompt_en"]]} for e in plan["metadata"]
@@ -151,21 +151,10 @@ def execute_sequential(plan, protocol, source, directory, binding, baseline_dir,
     engine = seq.Decision(plan, base, base_values, order, allocation)
     schedule = seq.blocks(plan, order)
     by_id = {r["id"]: r for r in plan["requests"]}
-    python = python or sys.executable
-    environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     for index, scope in enumerate(schedule):
         for key in scope["request_ids"]:
-            request = by_id[key]
-            stage = "generate-" + key
-            path = directory / (stage + ".json")
-            payload = {**request, "generation": plan["generation"], "identity": binding,
-                       "output": str((directory / request["media"]).resolve())}
-            _frozen(path, payload)
-            (directory / request["media"]).parent.mkdir(parents=True, exist_ok=True)
-            run_stage(source, binding, directory, stage,
-                      [python, str(protocol / "adapter/generate.py"), "--candidate", str(source),
-                       "--request", str(path), "--result", "{result}"],
-                      protocol=protocol, launch=launch, deadline=deadline, environment=environment)
+            generate_request(plan, protocol, source, directory, binding, by_id[key],
+                             launch=launch, deadline=deadline, python=python)
         if len(engine.seen) + len(scope["request_ids"]) == len(plan["requests"]):
             break  # The last batch needs the exact scorer only; preserve its deadline budget.
         scope_path = directory / "scopes" / f"{index:06d}.json"
@@ -255,14 +244,18 @@ def assess_sequential(plan, baseline_dir, directory, baseline_binding, binding):
                              f"steps/score-batch-{index:06d}/result.json"})
             for r in plan["requests"]:
                 if r["id"] in scope["request_ids"]:
-                    required.update({r["media"], "generate-" + r["id"] + ".json",
-                                     "steps/generate-" + r["id"] + "/execution.json"})
+                    stage = "generate-" + r["id"]
+                    required.update({r["media"], stage + ".json",
+                                     f"steps/{stage}/execution.json", f"steps/{stage}/result.json"})
+        if not required <= evidence.keys():
+            raise ValueError("Sequential completion lacks complete stopping evidence")
+        for index, scope in enumerate(schedule[:count]):
             scores, rows = observe_block(plan, directory, binding, scope, index)
             engine.add(scope, scores, rows)
             actual = engine.result()
             if index < count - 1 and actual["verdict"] != "INCONCLUSIVE":
                 raise ValueError("Completion did not stop at its first qualifying prefix")
-        if (not required <= set(evidence) or actual != completion["assessment"]
+        if (actual != completion["assessment"]
                 or actual["verdict"] == "INCONCLUSIVE" or actual["generation_requests_saved"] <= 0):
             raise ValueError("Sequential completion lacks matching complete stopping evidence")
         return {**result, **actual, "baseline_identity": baseline_binding,

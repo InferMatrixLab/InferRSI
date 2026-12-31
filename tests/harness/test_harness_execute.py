@@ -73,6 +73,7 @@ OPTIONAL_PROTOCOL_MODULES = {
     "inferrsi.harness.evaluator.project",
     "inferrsi.harness.evaluator.project_objectives",
     "inferrsi.harness.evaluator.project_replay",
+    "inferrsi.harness.evaluator.project_runtime",
     "inferrsi.harness.evaluator.reference_guard",
     "inferrsi.harness.evaluator.s4",
     "inferrsi.harness.evaluator.service",

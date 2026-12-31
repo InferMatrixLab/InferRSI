@@ -101,9 +101,13 @@ def _assess(objective, goal, calibration, *, defer=False, baseline=None, advisor
             headroom = float(estimate)
         except OverflowError:
             headroom = str(estimate)
+    retention_only = (
+        not measured and "scenario" not in objective
+        and target == 0 and objective.get("role") == "candidate_retention"
+    )
     if gain <= 0 or threshold > gain:
         verdict = "outside_attainable_range"
-    elif (measured or spread > 0) and not exceeds_noise:
+    elif (measured or spread > 0) and not exceeds_noise and not retention_only:
         verdict = "indistinguishable_from_baseline"
     else:
         verdict = "supported"
@@ -197,6 +201,7 @@ def review_one_shot_targets(path, frozen, *, baseline, device_scope, comparison,
         "unit": settings["metric_unit"],
         "direction": settings["direction"], "threshold_type": "relative_percent",
         "aggregate": "median", "gain_threshold": settings["min_improvement_pct"],
+        "role": "candidate_retention" if comparison == "reference_then_candidate" else "goal",
     }
     return review_targets(path, context, [objective])
 

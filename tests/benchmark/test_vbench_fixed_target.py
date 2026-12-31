@@ -94,7 +94,7 @@ def quality_fixture(tmp_path, monkeypatch):
         "a=p.parse_args(); r=json.loads(Path(a.request).read_text())\n"
         "config=json.loads((Path(a.candidate)/'config.json').read_text())\n"
         "Path(r['output']).write_text(json.dumps(config))\n"
-        "Path(a.result).write_text(json.dumps({'identity':r['identity']}))\n")
+        "Path(a.result).write_text(json.dumps({'identity':r['identity'],'inference_device':'cpu'}))\n")
     (adapter / "measure.py").write_text(
         "import json,sys\nfrom pathlib import Path\n"
         "v=json.loads((Path(sys.argv[1])/'config.json').read_text())\n"
@@ -115,7 +115,7 @@ def quality_fixture(tmp_path, monkeypatch):
                         str(Path(__file__).parents[1] / "fixtures/vbench_score.py"))
     monkeypatch.delenv("VBENCH_CACHE_DIR", raising=False)
     profile = tmp_path / "profile.json"
-    write_json(profile, {"generation": {"steps": 20, "layout": "batch1"},
+    write_json(profile, {"generation": {"steps": 20, "layout": "batch1", "device": "cpu"},
                          "media_contract": make_plan()["media_contract"],
                          "provenance": {"model": "synthetic fixture",
                                         "fixture_runtime": str(runtime)},
@@ -361,22 +361,31 @@ def test_retained_copies_assess_without_original_directories(quality_fixture, tm
             request["id"] for request in plan["requests"]]
 
 
+@pytest.mark.parametrize("device", ["cpu", "cuda:1", "npu:0"])
 @pytest.mark.parametrize("lazy_editable", [False, True])
 def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture, monkeypatch,
-                                                               lazy_editable):
+                                                               lazy_editable, device):
+    from inferrsi.benchmark.validators import vbench_device
+
     protocol, _, candidate, _, directory = quality_fixture
+    monkeypatch.setattr(vbench_device, "qualify", lambda plan: None)
     directory.mkdir()
     plan = vbench.read(protocol / "quality.json")
     binding = identity(plan, candidate, phase="search", attempt="r1")
     write_json(directory / "identity.json", binding)
     write_json(directory / "metadata.json", plan["metadata"])
+    plan["device"] = device
+    plan["generation"]["device"] = device
+    write_json(protocol / "quality.json", plan)
+    binding = identity(plan, candidate, phase="search", attempt="r1")
+    write_json(directory / "identity.json", binding)
     calls = []
     bindings, _ = vbench_context.fixed_bindings(plan, protocol)
     upstream = types.ModuleType("vbench")
     for dimension in vbench.DIMENSIONS:
         module = types.ModuleType("vbench." + dimension)
 
-        def compute(metadata_path, device, submodules, dimension=dimension):
+        def compute(metadata_path, selected, submodules, dimension=dimension):
             if lazy_editable and "lazy_vbench_dependency" not in sys.modules:
                 spec = importlib.util.spec_from_file_location("lazy_vbench_dependency", dependency)
                 loaded = importlib.util.module_from_spec(spec)
@@ -384,7 +393,7 @@ def test_upstream_worker_receives_full_target_once_per_dimension(quality_fixture
                 spec.loader.exec_module(loaded)
             entries = vbench.read(metadata_path)
             assert len(entries) == plan["prompt_count"]
-            assert device == "cpu"
+            assert selected == device
             assert submodules == bindings[dimension]
             calls.append(dimension)
             return 0.9, []
