@@ -47,6 +47,7 @@ from ._service_controller import (
     release_service_resources,
     unbind_service_sessions,
 )
+from ._service_stages import active_service_stage
 from ._session import (
     MissingManagedReferenceGuard,
     delegation_host_available,
@@ -65,6 +66,7 @@ from .search.engine import EngineSearchPlan, read_engine_search, run_engine_sear
 
 __all__ = [
     "proposal_boundary",
+    "active_service_stage",
     "bind_service_sessions", "measure_service_control", "recover_service_control",
     "native_service_lease", "release_service_resources", "unbind_service_sessions",
     "candidate_draft", "delegation_host_available", "draft_host_available",

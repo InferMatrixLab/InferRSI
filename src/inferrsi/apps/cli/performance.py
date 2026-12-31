@@ -9,6 +9,14 @@ from ...harness.records.artifact_primitives import digest
 from ...optimization import performance
 
 
+def operator_focus(profile: dict) -> performance.OperatorFocus:
+    """Harness already ordered the bounded summary by aggregate duration."""
+    op = profile["operators"][0]
+    return performance.OperatorFocus(
+        profile["capture_id"], profile["coverage"], op["name"], op["calls"], op["total_us"]
+    )
+
+
 def _baseline(receipt: dict, plan: dict) -> performance.Baseline:
     best = receipt["best"]
     epoch = receipt.get("reference_epoch")
@@ -26,11 +34,7 @@ def _baseline(receipt: dict, plan: dict) -> performance.Baseline:
         stale = (digest(profile["binding"]) != capture or profile["capture_id"] != capture
                  or profile["trigger"] != "baseline" or profile["formal_evidence"] is not False)
         if not stale and profile["available"] is True:
-            # Harness already ordered the bounded, path-free summary by aggregate duration.
-            op = profile["operators"][0]
-            focus = performance.OperatorFocus(
-                profile["capture_id"], profile["coverage"], op["name"], op["calls"], op["total_us"]
-            )
+            focus = operator_focus(profile)
     return performance.Baseline(source, epoch, selection["metric"], selection["direction"],
                                 focus, stale)
 

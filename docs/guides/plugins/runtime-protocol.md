@@ -169,6 +169,42 @@ record. Guidance alone writes no marker. It considers only the first eligible
 delivery of the material within the proposal using retained Read receipts.
 Consequently, switching settings mid-proposal can suppress or repeat a check.
 
+After a [settled attempt](../../../src/inferrsi/optimization/README.md#after-settlement),
+a host with `INFERRSI_AGENT_GUIDANCE=1` and Trace off can request
+`agent_guidance.optimization` beside the original fields. Set
+`INFERRSI_AGENT_SETTLEMENT_ADVICE=1` in the environment of the individual
+`session round` command. The setting has no effect without guidance and
+is never saved in the plan. Omit it for the original untraced response.
+With guidance and Trace both enabled, a settling round or an authoritative
+`session wait` can carry the assessment beside `receipt` automatically.
+Only a committed, current result qualifies. A submission,
+timeout or measurement preview can still carry normal progress. A request
+for a measurement may already return a settled result. Check `reached` and
+`authoritative`. With or without an explicit `--attempt`, the returned
+attempt must match the current settled record. An explicit ID must also match.
+An asynchronous round can settle during its first poll. That round uses
+the same checks as a settled wait and can deliver the assessment immediately.
+A subsequent wait with the same trace settings cannot repeat it. A multistage
+pre-check can also commit a rejection before launching the worker. In that
+case the round returns the assessment directly and no wait is required.
+Feedback requires an active session. After a reference refresh, a failed
+attempt may leave `submit_current_conditions_candidate` as the next action.
+The assessment can suggest a check while both time and rounds remain.
+The service still requires acceptance under the current conditions.
+
+A traced delivery reserves one offer per attempt and reference in the same
+journal as a Read. Missing, truncated or busy journals and changed host
+settings have the same limitations. A first eligible wait after enabling the
+switches may be the first recorded offer. Guidance alone adds no wait marker
+and leaves wait output unchanged. Reading status, old rounds and earlier
+reference epochs cannot cause a new settlement recommendation. A wait on a
+different runtime retains the recorded result without a new assessment.
+The first eligible benchmark wait checks installed sources against the frozen
+runtime identity, then checks that the session is still current. This local
+scan can take longer than displaying the receipt. A recorded offer for the
+same attempt and reference skips the scan on repeat. A missing marker never
+grants permission to issue a suggestion.
+
 For `session status --session DIR`, read the original status in `receipt` if the
 wrapper is present. The adjacent `agent_guidance` object carries `schema_version: 1`,
 evidence sources and optional suggestions. A missing hint returns the original

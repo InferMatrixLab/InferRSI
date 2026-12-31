@@ -1,0 +1,558 @@
+"""Current, settled attempts drive feedback. A change of incumbent is optional."""
+
+import json
+from copy import deepcopy
+
+import pytest
+
+from inferrsi.apps.cli import main
+from inferrsi.harness.records import agent_trace
+from tests.apps.test_optimization_session import round_arguments, start_args
+from tests.apps.test_optimization_session import task as task
+from tests.apps.test_project_optimization import project as project
+from tests.apps.test_project_optimization import start_arguments
+from tests.fixtures.campaign_intake import approved_start
+from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.search_profiler import fake_msprof as fake_msprof
+
+
+def _run(capsys, args):
+    assert main(args) == 0
+    view = json.loads(capsys.readouterr().out)
+    return view.get("receipt", view), view.get("agent_guidance", {}).get("optimization")
+
+
+@pytest.mark.parametrize("sequential", [False, True])
+@pytest.mark.parametrize("static", [False, True])
+def test_same_retained_source_still_gets_a_new_assessment(
+    project, capsys, monkeypatch, fake_msprof, sequential, static,
+):
+    candidate, _, _, root = project
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    extra = ["--profiling", "auto"]
+    if static:
+        extra.extend(["--candidate-pre-check", "l0"])
+    if sequential:
+        guard = root.with_name("guard.json")
+        guard.write_text(json.dumps({"max_rounds_without_refresh": 3}), encoding="utf-8")
+        extra.extend(["--reference-guard", str(guard)])
+    args = start_arguments(project, comparison=None if sequential else "abba", extra=extra)
+    _run(capsys, approved_start(args, overrides={"protocol.profiling": "yes"}))
+    if sequential:
+        _run(capsys, ["session", "baseline", "--session", str(root)])
+    _run(capsys, diagnosis_args(root, "session"))
+    outcomes = []
+    for score in (20, 15, 25):
+        (candidate / "config.json").write_text(json.dumps({"metric": score}), encoding="utf-8")
+        receipt, update = _run(capsys, ["session", "round", "--session", str(root),
+                                       "--candidate", str(candidate),
+                                       "--hypothesis", "One synthetic configuration change"])
+        assert update["source"] == receipt["best"]["sha256"]
+        assert update["measurement"]["value"] == score
+        assert update["reference_epoch"] == receipt.get("reference_epoch")
+        assert update["round"] == receipt["completed_rounds"]
+        outcomes.append(update)
+    win, loss, last = outcomes
+    assert win["selected"] and win["reason"] == "advanced"
+    assert win["focus"]["name"] and win["focus"]["capture_id"]
+    assert loss["source"] == win["source"] and loss["attempt_id"] != win["attempt_id"]
+    assert not loss["selected"] and loss["reason"] == "incumbent_retained"
+    assert loss["verdict"] == ("FAIL" if sequential else "PASS")
+    assert loss["measurement"]["retained_value"] == 20
+    if sequential:
+        assert loss["measurement"]["change_basis"] == "relative_percent"
+        assert loss["measurement"]["initial_change"] == 50
+        assert loss["measurement"]["parent_change"] == -25
+    assert loss["focus"] is None and loss["advice"]["falsifier"]
+    assert last["selected"] and last["advice"] is None
+    assert not _run(capsys, ["session", "status", "--session", str(root)])[1]
+    assert not _run(capsys, ["session", "status", "--session", str(root),
+                             "--round-receipt", "2"])[1]
+
+
+def _start(capsys, task, root, asynchronous=False):
+    if asynchronous:
+        execution = {"box": "off", "async_overlap": True, "adapter": "python_worker"}
+        (task / "task.json").write_text(json.dumps({"round_execution": execution}))
+    _run(capsys, ["session", "start", "benchmark", *start_args(task, root)[3:]])
+    _run(capsys, diagnosis_args(root, "session"))
+
+
+@pytest.mark.parametrize("guidance, legacy", [("0", False), ("1", True)])
+def test_settlement_request_requires_guidance_and_the_primary_session_cli(
+    task, tmp_path, capsys, monkeypatch, guidance, legacy,
+):
+    root = tmp_path / "session"
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "0")
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", guidance)
+    monkeypatch.setenv("INFERRSI_AGENT_SETTLEMENT_ADVICE", "1")
+    _start(capsys, task, root)
+    args = round_arguments(root, 2)
+    receipt, update = _run(capsys, args if legacy else args[1:])
+    assert receipt["latest_observation"]["assessment"]["verdict"] == "PASS"
+    assert update is None and not (root / agent_trace.FILENAME).exists()
+
+
+@pytest.mark.parametrize("knowledge", ["on", "off"])
+def test_untraced_round_advice_is_a_per_call_request(
+    task, tmp_path, capsys, monkeypatch, knowledge,
+):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "0")
+    root = tmp_path / "session"
+    _run(capsys, ["session", "start", "benchmark", *start_args(task, root)[3:],
+                  "--knowledge", knowledge])
+    _run(capsys, diagnosis_args(root, "session"))
+    before = (root / "plan.json").read_bytes()
+    for score, setting in [(2, "true"), (3, "1"), (4, None)]:
+        args = round_arguments(root, score)[1:]
+        if setting is None:
+            monkeypatch.delenv("INFERRSI_AGENT_SETTLEMENT_ADVICE")
+        else:
+            monkeypatch.setenv("INFERRSI_AGENT_SETTLEMENT_ADVICE", setting)
+        assert main(args) == 0
+        result = json.loads(capsys.readouterr().out)
+        assert result["latest_observation"]["assessment"]["verdict"] == "PASS"
+        if setting == "1":
+            assert result["agent_guidance"]["optimization"]["measurement"]["value"] == score
+            assert "knowledge" not in result["agent_guidance"]
+        else:
+            assert "agent_guidance" not in result
+        assert not (root / agent_trace.FILENAME).exists()
+        assert (root / "plan.json").read_bytes() == before
+
+
+@pytest.mark.parametrize("mode", ["00", "01", "10", "11"])
+def test_synchronous_feedback_respects_the_host_and_quality_gate(
+    task, tmp_path, monkeypatch, capsys, mode,
+):
+    root = tmp_path / "session"
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", mode[0])
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", mode[1])
+    # The stock failure has no quality observation. Supply one only on the next attempt.
+    with (task / "benchmark.py").open("a", encoding="utf-8") as stream:
+        stream.write(
+            "if value == 3:\n"
+            "    failed = dict(status='completed', verdict='FAIL', score=value, "
+            "quality_passed=False, eligible=False)\n"
+            "    (output/'result.json').write_text(json.dumps(failed))\n"
+        )
+    _start(capsys, task, root)
+    monkeypatch.setenv("INFERRSI_AGENT_SETTLEMENT_ADVICE", "1" if mode == "10" else "0")
+    unknown, gap = _run(capsys, round_arguments(root, 0)[1:])
+    assert unknown["latest_observation"]["assessment"]["verdict"] == "FAIL"
+    if mode[0] == "1":
+        assert gap["quality_passed"] is None and gap["reason"] == "evidence_gap"
+    receipt, update = _run(capsys, round_arguments(root, 3)[1:])
+    assert receipt["latest_observation"]["assessment"]["quality_passed"] is False
+    assert (root / agent_trace.FILENAME).exists() is (mode == "11")
+    if mode[0] == "0":
+        assert update is None
+    else:
+        assert update["reason"] == "quality_failed"
+        assert not update["selected"] and update["advice"]["condition"] == "correctness"
+
+
+def test_wait_rechecks_the_snapshot_after_verifying_the_runtime(
+    task, tmp_path, monkeypatch, capsys,
+):
+    from inferrsi.apps.cli import evaluation_window
+    from inferrsi.harness import manager
+
+    root = tmp_path / "session"
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    _start(capsys, task, root, asynchronous=True)
+    submitted, _ = _run(capsys, round_arguments(root, 2)[1:])
+    args = ["session", "wait", "--session", str(root), "--until", "settled"]
+    original = manager.session_runtime_identity
+    snapshot = evaluation_window.snapshot
+    scanned = False
+
+    def verify():
+        nonlocal scanned
+        value = original()
+        scanned = True
+        return value
+
+    def advancing(*a):
+        state = snapshot(*a)
+        return {**state, "pending": {"round": 2}} if scanned else state
+
+    with monkeypatch.context() as busy:
+        busy.setattr(manager, "session_runtime_identity", verify)
+        busy.setattr(evaluation_window, "snapshot", advancing)
+        first, skipped = _run(capsys, args)
+        assert scanned and first["verdict"] == "PASS" and skipped is None
+    # The original wait wrote ordinary guidance only. A fresh read can still offer.
+    second, update = _run(capsys, args)
+    assert second["observation"] == first["observation"]
+    assert update["attempt_id"] == submitted["attempt_id"]
+
+
+@pytest.mark.parametrize("explicit_first", [False, True])
+def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
+    task, tmp_path, monkeypatch, capsys, explicit_first,
+):
+    root = tmp_path / "session"
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    _start(capsys, task, root, asynchronous=True)
+    from inferrsi.harness import manager
+
+    identity = manager.session_runtime_identity
+    scans = []
+
+    def counted():
+        scans.append(True)
+        return identity()
+
+    monkeypatch.setattr(manager, "session_runtime_identity", counted)
+    for score in (2, 1.5):
+        submission, update = _run(capsys, round_arguments(root, score)[1:])
+        assert submission["status"] == "submitted" and update is None
+        implicit = ["session", "wait", "--session", str(root), "--until", "settled"]
+        explicit = [*implicit, "--attempt", submission["attempt_id"]]
+        first, other = (explicit, implicit) if explicit_first else (implicit, explicit)
+        scans.clear()
+        if score == 2:
+            # A historical benchmark wait still returns the stored verdict. Its receipt
+            # lacks the read_only field that normally accompanies a runtime mismatch.
+            from inferrsi.harness.manager import _runtime
+
+            with monkeypatch.context() as old:
+                old.setattr(_runtime, "files", lambda _: tmp_path)
+                stale, skipped = _run(capsys, first)
+                assert stale["authoritative"] and stale["reached"] == "settled"
+                assert stale["verdict"] == "PASS" and skipped is None
+                assert len(scans) == 1
+                scans.clear()
+            # Observing that copy must not consume the matching runtime's first offer.
+        result, update = _run(capsys, first)
+        assert result["authoritative"] is True and result["reached"] == "settled"
+        assert update["attempt_id"] == submission["attempt_id"]
+        assert update["reason"] == ("advanced" if score == 2 else "incumbent_retained")
+        assert len(scans) == 1
+        token = update["attempt_id"]
+        assert agent_trace.guidance_already_offered(root, ("settlement", None, token))
+        assert not agent_trace.guidance_already_offered(root, ("settlement", 1, token))
+        assert not agent_trace.guidance_already_offered(root, ("read", None, token))
+        before = (root / "state.json").read_bytes()
+        for wait in (other, first):
+            again, repeat = _run(capsys, wait)
+            assert again["observation"] == result["observation"] and repeat is None
+        assert len(scans) == 1  # A reserved offer needs no further runtime scan.
+        assert (root / "state.json").read_bytes() == before
+        if score == 2:
+            previous = explicit
+    assert _run(capsys, previous)[1] is None
+    from inferrsi.apps.cli.settlement import current_settlement
+
+    plan = json.loads((root / "plan.json").read_bytes())
+    stamp = result["attempt_id"]
+
+    def preview(value):
+        return current_settlement(root, plan, "wait", value, stamp)
+
+    assert len(scans) == 1
+    assert preview(result)["attempt_id"] == stamp
+    assert len(scans) == 2  # An independent preview still verifies the runtime.
+    for key, value in (("reached", "measured"), ("authoritative", False), ("timed_out", True),
+                       ("exit_code", 2),
+                       ("attempt_id", "0"*32), ("reference_epoch", 1), ("pending", {"round": 3})):
+        assert preview({**result, key: value}) is None
+    mismatched = deepcopy(result)
+    mismatched["latest_observation"]["assessment"]["score"] = 99
+    assert preview(mismatched) is None
+    assert current_settlement(root, plan, "wait", result, "b" * 32) is None
+
+
+@pytest.mark.parametrize("failure", ["import", "presentation"])
+def test_optional_settlement_failure_preserves_provisional_guidance(tmp_path, monkeypatch, failure):
+    import sys
+    from types import SimpleNamespace
+
+    from inferrsi.apps.cli import orchestration, settlement
+
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    plan = {"task_source": "project", "knowledge_allowed": True}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    stamp = "d" * 32
+    args = SimpleNamespace(session=tmp_path, command="session",
+                           session_action="wait", attempt=stamp)
+    receipt = {"attempt_id": stamp, "authoritative": False, "round_number": 1,
+               "progress": {"attempt_id": stamp, "round_number": 1, "stage": "measured",
+                            "authoritative": False, "verdict": None, "schema_version": 1,
+                            "clock": "time.time"}}
+    original = orchestration.guidance(tmp_path, "wait", receipt, plan, stamp)
+    assert original["progress"] == "provisional"
+    assert "wait_for_settlement" in original["suggestions"]
+    if failure == "import":
+        monkeypatch.setitem(sys.modules, settlement.__name__, None)
+    else:
+        monkeypatch.setattr(settlement, "offer", lambda *a: 1 / 0)
+    assert orchestration.present(args, receipt) == {"receipt": receipt, "agent_guidance": original}
+
+
+@pytest.mark.parametrize("overlap", [False, True])
+def test_packaged_rejection_before_execution_is_a_settled_round(
+    task, tmp_path, capsys, monkeypatch, overlap,
+):
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    if overlap:
+        execution = {"box": "off", "async_overlap": True, "adapter": "python_worker"}
+        (task / "task.json").write_text(json.dumps({"round_execution": execution}))
+    root = tmp_path / "session"
+    path = "scheduler/policy.py"
+    policy = {"version": 1, "allow": [{"path": path, "setting": "quantization", "value": "awq"}]}
+    (task / "s0-precision.json").write_text(json.dumps(policy))
+    _run(capsys, ["session", "start", "benchmark", *start_args(task, root)[3:],
+                  "--multistage", "--candidate-target-path", path])
+    _run(capsys, diagnosis_args(root, "session"))
+    command = round_arguments(root, 2)[1:]
+    (root / "work/candidate.py").write_text("FACTOR = 2\nquantization = 'int4'\n")
+    receipt, update = _run(capsys, command)
+    latest = receipt["latest_observation"]
+    assert latest["pre_check"]["verdict"] == "FAIL" and latest["execution"] is None
+    assert latest["assessment"]["status"] == "candidate_failure"
+    assert receipt["completed_rounds"] == 1
+    assert update and update["verdict"] == "FAIL" and update["quality_passed"] is None
+    assert update["reason"] == "evidence_gap" and update["advice"]["condition"] == "pre_check"
+    assert _run(capsys, ["session", "status", "--session", str(root)])[1] is None
+
+
+@pytest.mark.parametrize("sequential", [False, True])
+def test_project_rejection_before_execution_has_no_metric(project, capsys, monkeypatch, sequential):
+    candidate, _, _, root = project
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "0")
+    extra = ["--multistage"]
+    if sequential:
+        guard = root.with_name("guard.json")
+        guard.write_text(json.dumps({"max_rounds_without_refresh": 3}))
+        extra.extend(["--reference-guard", str(guard)])
+    args = start_arguments(project, comparison=None if sequential else "abba", extra=extra)
+    _run(capsys, approved_start(args, overrides={"protocol.profiling": "no"}))
+    if sequential:
+        _run(capsys, ["session", "baseline", "--session", str(root)])
+    _run(capsys, diagnosis_args(root, "session"))
+    monkeypatch.setenv("INFERRSI_AGENT_SETTLEMENT_ADVICE", "1")
+    (candidate / "engine.py").write_text("def invalid(:\n")
+    receipt, update = _run(capsys, ["session", "round", "--session", str(root),
+                                    "--candidate", str(candidate),
+                                    "--hypothesis", "Check an edit"])
+    latest = receipt["latest_observation"]
+    assert latest["pre_check"]["verdict"] == "FAIL" and latest["execution"] is None
+    assert latest["assessment"]["status"] == "candidate_failure"
+    assert receipt["completed_rounds"] == 1
+    assert update and update["quality_passed"] is None and update["measurement"]["value"] is None
+    assert update["advice"]["condition"] == "pre_check"
+
+
+def _staged_service(tmp_path):
+    from inferrsi.harness.records import service_io
+
+    stamp = "a" * 32
+    path = "frozen/formal.json"
+    formal = {"protocol_id": "formal-v2", "ranking": ["throughput"]}
+    (tmp_path / "frozen").mkdir()
+    (tmp_path / path).write_text(json.dumps(formal))
+    stage = {"stage_id": "formal", "stage_protocol": path, "protocol_id": formal["protocol_id"]}
+    transitions = [{"stage_id": "formal", "settings": formal, "stage_protocol": path}]
+    plan = {"task_source": "project", "schema_version": service_io.ATTEMPT_PLAN_SCHEMA,
+            "selection": {"ranking": ["latency"]}, "stage_transitions": transitions,
+            "round_limit": 4, "evaluation_settings": {"protocol_id": "initial",
+            "staged_evaluation": {"initial_stage_id": "quick"}}}
+    switch = {"kind": "refresh", "attempt_id": "e" * 32, "execution": {},
+              "switch_target": "formal", "assessment": {"verdict": "PASS"},
+              "stage_protocol": path}
+    context = {"reference_epoch": 1, "conditions": {"id": "live"}}
+    best = {**context, "attempt_id": "c" * 32, "revision": "before",
+            "measurements": {"values": {"throughput": 80}}}
+    metrics = {"throughput": {"value": 70, "unit": "req/s", "parent_change": -12.5,
+                              "thresholds": {"threshold_type": "relative_percent"}}}
+    latest = {**stage, **context, "kind": "round", "execution": {},
+              "path": f"rounds/round-2/attempt-{stamp}",
+              "round_number": 2, "attempt_id": stamp, "async_round": True, "selected": False,
+              "best_after": best, "assessment": {"verdict": "FAIL", "quality_passed": True,
+                                                "performance": {"metrics": metrics}}}
+    shared = {**stage, **context, "state": "active",
+              "requires_current_conditions_acceptance": False,
+              "best": best, "initial_reference": best, "comparison_parent": best}
+    slot = {"terminal": True, "stage_id": "formal", "number": 2, "reference_epoch": 1,
+            "attempt_ids": [stamp]}
+    state = {**shared, "schema_version": 2, "rounds": [{}, slot], "attempts": [switch, latest],
+             "stagnation": {"events": []}, "final": None, "pending": None,
+             "stage_transitions": transitions, "stage_index": 1}
+    receipt = {**shared, "round_number": 2, "attempt_id": stamp, "completed_rounds": 2,
+               "latest_observation": latest, "observation": latest, "reached": "settled",
+               "authoritative": True, "remaining_search_seconds": 60, "round_limit": 4,
+               "next_action": "edit_candidate_and_submit_round"}
+    return plan, state, receipt
+
+
+def _service_direct_receipt(state, receipt):
+    from inferrsi.harness.manager.static_round_view import public_static_round_record
+    from inferrsi.harness.records import service_observations
+
+    view = service_observations.selection_view(state, state["attempts"][-1:])
+    direct = {k: v for k, v in receipt.items()
+              if k not in {"observation", "authoritative", "reached", "attempt_id"}}
+    return {**direct, "latest_observation": public_static_round_record(view["attempts"][-1]),
+            "best": view["best"]}
+
+
+@pytest.mark.parametrize("quality,condition", [(True, "offsets"), (False, "correctness")])
+@pytest.mark.parametrize("wait", [False, True])
+def test_failed_attempt_after_service_refresh_can_retry(tmp_path, quality, condition, wait):
+    from inferrsi.apps.cli.guidance import search_available
+    from inferrsi.apps.cli.settlement import current_settlement
+
+    plan, state, receipt = _staged_service(tmp_path)
+    state["requires_current_conditions_acceptance"] = True
+    receipt.update(requires_current_conditions_acceptance=True,
+                   next_action="submit_current_conditions_candidate")
+    latest = state["attempts"][-1]
+    latest["assessment"]["quality_passed"] = quality
+    if not wait:
+        del latest["async_round"]
+        receipt = _service_direct_receipt(state, receipt)
+    (tmp_path / "state.json").write_text(json.dumps(state))
+
+    def assess(**changes):
+        return current_settlement(tmp_path, plan, "wait" if wait else "round",
+                                  {**receipt, **changes}, latest["attempt_id"])
+
+    assert not search_available(receipt)  # No new pre-wait or component suggestions.
+    review = assess()
+    assert review["search_available"] and not review["selected"]
+    assert review["advice"]["condition"] == condition
+    assert assess(requires_current_conditions_acceptance=False) is None
+    assert assess(reference_block_reason="refresh_required") is None
+    assert assess(state="paused") is None
+    assert assess(remaining_search_seconds=0)["advice"] is None
+    assert assess(next_action="switch_evaluation_stage")["advice"] is None
+    assert assess(next_action="refresh_reference")["advice"] is None
+    plan["round_limit"] = receipt["completed_rounds"]
+    assert assess(round_limit=plan["round_limit"])["advice"] is None
+
+
+@pytest.mark.parametrize("recovery", ["use_recorded_runtime_version", "restore_frozen_runtime"])
+def test_read_only_service_wait_cannot_consume_an_offer(tmp_path, monkeypatch, recovery):
+    from inferrsi.apps.cli.settlement import offer
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    plan, state, receipt = _staged_service(tmp_path)
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    assert offer(tmp_path, plan, "wait", {**receipt, "next_action": recovery}) is None
+    assert not (tmp_path / agent_trace.FILENAME).exists()
+    assert offer(tmp_path, plan, "wait", receipt)["optimization"]["search_available"]
+
+
+@pytest.mark.parametrize("requested_async", [False, True])
+def test_committed_precheck_rejection_needs_no_worker(tmp_path, requested_async):
+    from inferrsi.apps.cli.settlement import current_settlement
+
+    plan, state, receipt = _staged_service(tmp_path)
+    plan["candidate_pre_check"] = "multistage"
+    record = state["attempts"][-1]
+    if not requested_async:
+        record.pop("async_round")
+    record.update(assessment={"verdict": "FAIL"}, execution={"status": "not_started"},
+                  pre_check={"candidate_pre_check": "multistage", "verdict": "FAIL",
+                             "feedback": "unparseable source", "allow_downstream": False})
+
+    def preview(**changes):
+        (tmp_path / "state.json").write_text(json.dumps(state))
+        direct = _service_direct_receipt(state, receipt)
+        return current_settlement(tmp_path, plan, "round", {**direct, **changes})
+
+    answer = preview()
+    assert answer and answer["reason"] == "evidence_gap" and answer["quality_passed"] is None
+    assert answer["advice"]["condition"] == "pre_check"
+    assert answer["measurement"]["value"] is None
+    assert preview(authoritative=False) is None and preview(status="submitted") is None
+    state["rounds"][-1]["terminal"] = False
+    assert preview() is None
+    if requested_async:
+        state["rounds"][-1]["terminal"] = True
+        record["execution"]["status"] = "completed"
+        assert preview() is None
+        record["execution"]["status"] = "not_started"
+        record["pre_check"]["verdict"] = "PASS"
+        assert preview() is None
+
+
+@pytest.mark.parametrize("trace", ["0", "1"])
+def test_service_uses_the_committed_stage_and_current_reference_only(tmp_path, monkeypatch, trace):
+    from inferrsi.apps.cli.settlement import current_settlement, offer
+    from inferrsi.harness.manager import _service_stages
+
+    plan, state, receipt = _staged_service(tmp_path)
+    switch, latest = state["attempts"]
+    slot = state["rounds"][-1]
+    stamp = latest["attempt_id"]
+    active = _service_stages.active_plan(tmp_path, plan, state)
+    assert active["selection"]["ranking"] == ["throughput"]
+
+    def assess(value, snapshot=state):
+        (tmp_path / "state.json").write_text(json.dumps(snapshot))
+        return current_settlement(tmp_path, plan, "wait", value, stamp)
+
+    update = assess(receipt)
+    assert update["measurement"]["metric"] == "throughput"
+    assert update["measurement"]["value"] == 70 and update["measurement"]["retained_value"] == 80
+    assert update["measurement"]["change_basis"] == "relative_percent"
+    assert update["reason"] == "incumbent_retained"
+    # A multistage asynchronous round can return a settled wait on the first poll.
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", trace)
+    for key, value in (("status", "submitted"), ("authoritative", False), ("reached", "measured"),
+                       ("observation", {}), ("timed_out", True), ("exit_code", 2),
+                       ("attempt_id", "b" * 32)):
+        assert offer(tmp_path, plan, "round", {**receipt, key: value}) is None
+    assert offer(tmp_path, plan, "round", receipt)["optimization"] == update
+    assert offer(tmp_path, plan, "wait", receipt, stamp) is None
+
+    sync_latest = {k: v for k, v in latest.items() if k != "async_round"}
+    sync_state = {**state, "attempts": [switch, sync_latest]}
+    sync = _service_direct_receipt(sync_state, receipt)
+    assert sync["latest_observation"] != sync_latest
+    (tmp_path / "state.json").write_text(json.dumps(sync_state))
+    assert current_settlement(tmp_path, plan, "round", sync) == update
+    assert current_settlement(tmp_path, plan, "round", {**sync, "authoritative": False}) is None
+    for key, value in (("stage_id", "quick"), ("protocol_id", "initial"), ("conditions", {}),
+                       ("stage_protocol", "wrong"), ("comparison_parent", {}),
+                       ("initial_reference", {}), ("requires_current_conditions_acceptance", True),
+                       ("round_number", 1), ("round_limit", 5)):
+        assert assess({**receipt, key: value}) is None
+    for key, value in (("number", 1), ("reference_epoch", 0), ("stage_id", "quick")):
+        assert assess(receipt, {**state, "rounds": [{}, {**slot, key: value}]}) is None
+    assert assess(receipt, {**state, "stage_index": 0}) is None
+    assert assess(receipt, {**state, "stage_transitions": []}) is None
+    assert assess(receipt, {**state, "attempts": [latest]}) is None
+
+
+@pytest.mark.parametrize("mode", ["10", "11"])
+def test_packaged_static_check_uses_the_public_settled_view(
+    task, tmp_path, monkeypatch, capsys, mode,
+):
+    root = tmp_path / "session"
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", mode[0])
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", mode[1])
+    _run(capsys, ["session", "start", "benchmark", *start_args(task, root)[3:],
+                  "--candidate-static-check"])
+    _run(capsys, diagnosis_args(root, "session"))
+    monkeypatch.setenv("INFERRSI_AGENT_SETTLEMENT_ADVICE", "1" if mode == "10" else "0")
+    receipt, offer = _run(capsys, round_arguments(root, 2)[1:])
+    assert receipt["latest_observation"]["pre_check"]["status"] == "clear"
+    assert offer["reason"] == "advanced"
+    from inferrsi.apps.cli.settlement import current_settlement
+
+    plan = json.loads((root / "plan.json").read_bytes())
+    altered = deepcopy(receipt)
+    altered["latest_observation"]["pre_check"]["status"] = "failed"
+    assert current_settlement(root, plan, "round", altered) is None

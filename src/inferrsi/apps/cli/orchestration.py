@@ -216,6 +216,17 @@ def present(args, receipt: dict) -> dict:
         hint = guidance(root, args.session_action, receipt, plan, getattr(args, "attempt", None))
         if getattr(args, "command", None) == "session":
             hint = with_baseline(args.session_action, receipt, plan, hint)
+            if args.session_action in {"round", "wait"}:
+                try:
+                    from .settlement import offer
+
+                    update = offer(root, plan, args.session_action, receipt,
+                                   getattr(args, "attempt", None), hint)
+                except Exception:
+                    # A missing optional module must preserve existing progress guidance.
+                    update = None
+                if update:
+                    return {"receipt": receipt, "agent_guidance": update}
     except Exception:
         return receipt
     if not hint:

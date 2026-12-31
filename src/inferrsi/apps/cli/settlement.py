@@ -1,0 +1,248 @@
+"""Offer feedback only for the live, committed attempt of this command."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from pathlib import Path
+
+from ...harness.profiler import search
+from ...harness.records import agent_trace, service_io
+from ...harness.records.artifact_primitives import digest
+from ...optimization import Observation, Settlement, advise
+from . import evaluation_window
+from .guidance import search_available
+from .performance import operator_focus
+
+_RUNTIME_RECOVERY = {"use_recorded_runtime_version", "restore_frozen_runtime"}
+
+
+def _same_references(receipt, state):
+    if receipt.get("requires_current_conditions_acceptance") != state.get(
+            "requires_current_conditions_acceptance"):
+        return False
+    keys = ("best", "initial_reference", "comparison_parent")
+    if state["schema_version"] != 2:
+        return all(receipt.get(k) == state.get(k) for k in keys)
+    # The service view expands parent and profile data. Compare reference identities and values.
+    fields = ("attempt_id", "reference_epoch", "revision", "measurements", "conditions")
+    return (receipt["conditions"] == state["conditions"]
+            and all(isinstance(receipt.get(k), dict)
+                    and all(receipt[k].get(f) == state[k][f] for f in fields) for k in keys))
+
+
+def _public_attempt(root, action, state, raw):
+    """Use the same read-only projection as the original settled response."""
+    from ...harness.manager.static_round_view import public_static_round_record
+
+    if state["schema_version"] == 2:
+        from ...harness.records import service_observations
+
+        raw = service_observations.display(root, raw)
+        if action == "wait":
+            return raw
+        raw = service_observations.selection_view(state, [raw])["attempts"][-1]
+    return public_static_round_record(raw)
+
+
+def _precheck_rejected(state, record):
+    """A terminal pre-check failure has different execution evidence by session type."""
+    check = record.get("pre_check") or {}
+    grade = record["assessment"]
+    if (check.get("candidate_pre_check") != "multistage" or check.get("verdict") != "FAIL"
+            or grade.get("verdict") != "FAIL"):
+        return False
+    if state["schema_version"] == 2:
+        return (record.get("execution") or {}).get("status") == "not_started"
+    return ("execution" in record and record["execution"] is None
+            and grade.get("status") == "candidate_failure"
+            and "score" in grade and grade["score"] is None)
+
+
+def _current(root, action, expected, receipt, state):
+    """A settled wait can legitimately name an earlier round or reference."""
+    latest = receipt.get("latest_observation") or {}
+    attempt = evaluation_window.round_id(latest)
+    if not attempt or latest.get("kind") != "round":
+        return None
+    if action not in {"round", "wait"} or receipt.get("status") == "submitted":
+        return None
+    # A round can settle on its first poll. A failed multistage check,
+    # however, commits directly before starting the requested async worker.
+    wait_fields = ("authoritative", "reached", "wait_target", "observation")
+    view = "wait" if any(k in receipt for k in wait_fields) else action
+    if view == "round" and latest.get("async_round") and not _precheck_rejected(state, latest):
+        return None
+    if view == "wait":
+        if (receipt.get("authoritative") is not True or receipt.get("reached") != "settled"
+                or receipt.get("timed_out") or latest.get("async_round") is not True
+                or receipt.get("exit_code", 0) != 0 or receipt.get("observation") != latest
+                or receipt.get("attempt_id") != attempt
+                or (expected is not None and expected != attempt)):
+            return None
+
+    verdict = latest["assessment"]["verdict"]
+    rounds = state["rounds"]
+    records = state.get("attempts", rounds)
+    if (not rounds or not records or records[-1].get("kind") != "round"
+            or records[-1].get("best_after") != state.get("best")
+            or latest != _public_attempt(root, view, state, records[-1])
+            or receipt["completed_rounds"] != len(rounds)
+            or receipt.get("round_number", len(rounds)) != len(rounds)
+            or receipt.get("verdict", verdict) != verdict
+            or latest.get("round_number", len(rounds)) != len(rounds)
+            or any(item["started_at"] >= latest["started_at"]
+                   for item in state.get("unrun_attempts", ()))):
+        return None
+    if "attempts" in state:
+        slot = rounds[-1]
+        epoch = state["reference_epoch"]
+        if (slot.get("terminal") is not True or slot["attempt_ids"][-1] != attempt
+                or slot["number"] != len(rounds)
+                or slot.get("round_number", len(rounds)) != len(rounds)
+                or slot.get("reference_epoch", epoch) != epoch
+                or type(epoch) is not int or latest["reference_epoch"] != epoch
+                or receipt.get("reference_epoch") != epoch
+                or state["best"]["reference_epoch"] != epoch
+                or state.get("conditions") != latest.get("conditions")):
+            return None
+    elif receipt.get("reference_epoch") is not None or latest.get("reference_epoch") is not None:
+        return None
+    return attempt if _same_references(receipt, state) else None
+
+
+def _service_metric(plan, state, receipt):
+    from ...harness.manager import active_service_stage
+
+    row = active_service_stage(plan, state)
+    if row is None:
+        if (receipt.get("stage_id") is not None
+                or receipt.get("protocol_id", state["protocol_id"]) != state["protocol_id"]):
+            return None
+        return plan["selection"]["ranking"][0]
+    latest = receipt["latest_observation"]
+    if (state["rounds"][-1].get("stage_id") != state["stage_id"]
+            or any(receipt.get(k) != state[k] or latest.get(k) != state[k]
+                   for k in ("stage_id", "stage_protocol", "protocol_id"))):
+        return None
+    return row["settings"]["ranking"][0]
+
+
+def _focus(state, receipt):
+    profile = receipt.get("profiling")
+    if not profile or not state.get("search_profiles") or profile != state["search_profiles"][-1]:
+        return None
+    binding = search.binding(state)
+    if (profile["binding"] == binding and profile["capture_id"] == digest(binding)
+            and profile["available"] is True and profile["formal_evidence"] is False):
+        return operator_focus(profile)
+    return None
+
+
+def _measurement(plan, state, receipt):
+    """Preserve native units and distinguish parent-relative from initial change."""
+    latest = receipt["latest_observation"]
+    best = receipt["best"]
+    assessment = latest["assessment"]
+    performance = assessment.get("performance") or {}
+    if service_io.is_service_record(plan):
+        # A service can have several objectives. Only copy the primary ranking dimension.
+        metric = _service_metric(plan, state, receipt)
+        if not metric:
+            return None
+        current = (performance.get("metrics") or {}).get(metric, {})
+        return {"metric": metric, "value": current.get("value"), "unit": current.get("unit"),
+                "initial_change": current.get("initial_change"),
+                "parent_change": current.get("parent_change"),
+                "change_basis": current.get("thresholds", {}).get("threshold_type"),
+                "retained_value": best["measurements"]["values"].get(metric)}
+    return {"metric": plan["selection"]["metric"], "value": assessment.get("score"),
+            "unit": plan["evaluation_settings"].get("metric_unit"),
+            "previous_value": latest["selection"].get("best_score_before"),
+            "retained_value": best.get("score"),
+            "change_basis": "relative_percent" if plan["schema_version"] == 4 else None,
+            "parent_change": performance.get("parent_change"),
+            "initial_change": performance.get("initial_change")}
+
+
+def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
+                       expected: str | None = None, *, offering: bool = False) -> dict | None:
+    if (plan.get("schema_version") not in {2, 4, service_io.ATTEMPT_PLAN_SCHEMA}
+            or plan.get("task_source") not in {"benchmark", "project"}
+            or plan.get("condition") == "plain" or receipt.get("state") != "active"
+            or receipt.get("pending") is not None or receipt.get("blocked_action")
+            or receipt.get("round_limit") != plan.get("round_limit")
+            or receipt.get("read_only") or receipt.get("cleanup_unconfirmed")
+            or receipt.get("next_action") in _RUNTIME_RECOVERY
+            or receipt.get("reference_block_reason") or receipt.get("progress")):
+        return None
+    state = evaluation_window.snapshot(root, plan)
+    if not state or state.get("pending") is not None or state.get("reference_block_reason"):
+        return None
+    attempt = _current(root, action, expected, receipt, state)
+    if not attempt:
+        return None
+    if plan["task_source"] == "benchmark" and receipt.get("authoritative") is True:
+        # Wait can read a retained benchmark without checking the installed runtime.
+        # The verdict remains visible. Only a matching runtime may offer a next step.
+        from ...harness.manager import session_runtime_identity
+
+        # Skip the full source scan on a repeated offer, never on a preview.
+        key = ("settlement", state.get("reference_epoch"), attempt)
+        if offering and agent_trace.enabled() and agent_trace.guidance_already_offered(root, key):
+            return None
+        if plan.get("runtime_identity") != session_runtime_identity():
+            return None
+        # A new attempt may have started while walking the installed runtime.
+        if evaluation_window.snapshot(root, plan) != state:
+            return None
+
+    latest = receipt["latest_observation"]
+    best = receipt["best"]
+    grade = latest["assessment"]
+    quality = grade.get("quality_passed")
+    selection = latest.get("selection") or {}
+    selected = latest.get("selected", selection.get("outcome") == "adopted")
+    if (type(selected) is not bool or (quality is not None and type(quality) is not bool)
+            or (selection and selected != (selection["outcome"] == "adopted"))
+            or (selected and (grade["verdict"] != "PASS" or quality is False))):
+        return None
+    focus = _focus(state, receipt)
+    try:
+        metric = _measurement(plan, state, receipt)
+    except (KeyError, ValueError, TypeError, IndexError):
+        return None
+    if not metric:
+        return None
+    available = search_available(receipt, settled_service=service_io.is_service_record(plan))
+    remaining = receipt["remaining_search_seconds"] if available else 0
+    result = Settlement(selected, quality, metric["value"] is not None, focus is not None,
+                        precheck_failed=_precheck_rejected(state, latest))
+    assessment = advise(Observation((), remaining, settlement=result))
+    return {"attempt_id": attempt, "reference_epoch": state.get("reference_epoch"),
+            "round": len(state["rounds"]), "source": best.get("sha256") or best.get("revision"),
+            "verdict": grade["verdict"], "quality_passed": quality,
+            "requires_current_conditions_acceptance": bool(
+                state.get("requires_current_conditions_acceptance")),
+            "current_search_profile": focus is not None,
+            "selected": selected, "measurement": metric, "search_available": bool(remaining),
+            "focus": asdict(focus) if focus else None, **asdict(assessment)}
+
+
+def offer(root, plan, action, receipt, expected=None, hint=None):
+    """When recording is enabled, reserve the first offer without an extra state write."""
+    try:
+        review = current_settlement(root, plan, action, receipt, expected, offering=True)
+        if not review:
+            return None
+        payload = {**(hint or {}), "schema_version": 1, "optimization": review,
+                   "attempt_id": review["attempt_id"]}
+        payload.setdefault("sources", ["plan", "receipt", "state.json"])
+        payload.setdefault("suggestions", [])
+        if not agent_trace.enabled():
+            return payload if action == "round" else None
+        key = ("settlement", review["reference_epoch"], review["attempt_id"])
+        if agent_trace.observe_guidance(root, action, payload, once_key=key):
+            return payload
+    except Exception:
+        pass
+    return None

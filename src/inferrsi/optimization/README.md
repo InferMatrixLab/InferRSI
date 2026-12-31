@@ -118,3 +118,33 @@ authorizes a new operation or records adoption.
 
 Run `pytest tests/optimization tests/apps/test_pre_edit_advice.py` to exercise
 one-condition counterexamples, cost boundaries and both delivery audits.
+
+## After settlement
+
+On the current committed round, Apps passes the actual selection, quality
+result, measurement availability, profile freshness and remaining budget to
+`advise`. The assessment is optional. The session still owns every decision.
+The autonomous host receives it on the first eligible traced result.
+A guidance-only host can request it on a synchronous round with
+[`INFERRSI_AGENT_SETTLEMENT_ADVICE=1`](../../../docs/guides/plugins/runtime-protocol.md#optimization-components).
+This presentation option never changes the plan.
+
+- Check correctness first if quality failed. Missing quality stays unknown.
+- If a multistage pre-check rejected the attempt before execution, address
+  its feedback first. The recorded rejection cannot establish a speedup.
+- If the scored value is missing, check the measurement. A performance gate
+  can reject a candidate before its quality is measured.
+- If the incumbent stays, compare the attempt with the retained value and
+  check whether added work or overlap offset the local saving. A passing
+  candidate can still lose this comparison.
+- After an advance, check the new limiting dependency. A current search
+  profile needs the complete current binding. An older aggregate cannot
+  establish the residual bottleneck.
+- Without search budget or a permitted next step the assessment keeps the
+  result and returns `advice: null`.
+
+Use the reported units. Project comparisons report relative percentages against
+the parent and initial references where available. Service feedback uses the
+active stage's primary ranking objective and its change basis. Consult the
+original assessment for every other metric and for the verdict. No estimate
+becomes a measured saving. Final remains independent.

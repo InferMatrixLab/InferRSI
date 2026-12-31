@@ -254,6 +254,18 @@ def observe_stage(root: Path, attempt_id: str, stage: str, *,
         pass
 
 
+def _guidance_marker(once_key: tuple) -> str:
+    raw = json.dumps(["guidance", 1, *once_key], separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+def guidance_already_offered(root: Path, once_key: tuple) -> bool:
+    """A positive match can only suppress work. _append still arbitrates under lock."""
+    data, _ = bounded_record_bytes(root, FILENAME, _LIMIT)
+    marker = _guidance_marker(once_key)
+    return bool(data and f'"event_id":"{marker}"'.encode("ascii") in data)
+
+
 def observe_guidance(root: Path, action: str, hint: dict, *, once_key: tuple | None = None) -> bool:
     """Keep codes and fixed source names, never raw argv, documents or model text."""
     try:
@@ -274,9 +286,7 @@ def observe_guidance(root: Path, action: str, hint: dict, *, once_key: tuple | N
             fields["attempt_id"] = hint["attempt_id"]
         if once_key is None:
             return bool(record_event(root, "guidance", **fields))
-        raw = json.dumps(["guidance", 1, *once_key], separators=(",", ":"), allow_nan=False)
-        marker = hashlib.sha256(raw.encode()).hexdigest()[:32]
-        return bool(_record(root, "guidance", fields, marker))
+        return bool(_record(root, "guidance", fields, _guidance_marker(once_key)))
     except Exception:
         return False
 
