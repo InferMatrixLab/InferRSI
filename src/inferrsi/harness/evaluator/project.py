@@ -8,7 +8,7 @@ from pathlib import Path
 from statistics import median
 
 from inferrsi.harness.records.artifact_primitives import sha256
-from inferrsi.harness.records.evidence import validate_quality_unit
+from inferrsi.harness.records.evidence import EXACT_DECIMAL_GATE, validate_quality_unit
 from inferrsi.harness.records.service_io import safe_path
 
 from .measurement import explain, paired_statistics, profile_evidence, validate_mechanism
@@ -229,8 +229,11 @@ def assess_project_baseline(directory: Path, settings: dict, execution: dict, *,
 def assess_project_sequential(directory: Path, settings: dict, execution: dict, *,
                               parent_value: float | None, initial_value: float,
                               cumulative_regression_limit: float,
+                              gate_rule: str | None = None,
                               final_target: dict | None = None) -> dict:
     """Judge one candidate against the frozen parent and initial measurements."""
+    if gate_rule not in (None, EXACT_DECIMAL_GATE):
+        raise ValueError("Unsupported sequential project gate rule")
     result = assess_project_baseline(directory, settings, execution, side="candidate")
     if result["verdict"] != "PASS":
         return result
@@ -248,12 +251,24 @@ def assess_project_sequential(directory: Path, settings: dict, execution: dict, 
         return {"status": "infrastructure_failure", "verdict": "INCONCLUSIVE",
                 "reason": "nonfinite_derived_metric", "score": None,
                 "quality_passed": True, "evidence_files": result["evidence_files"]}
+    # Preserve the floating-point fields above for retained evidence and replay.
+    # The frozen rule changes only the two decisions on the aggregate scores.
+    def below_limit(reference, reported, minimum, *, require_gain):
+        if gate_rule is None:
+            return (require_gain and reported <= 0) or reported < minimum
+        start = Fraction(str(reference))
+        delta = Fraction(str(value)) - start
+        gain = -delta if minimize else delta
+        return (require_gain and gain <= 0) or gain < relative_target_delta(start, minimum)
+
     verdict, reason = "PASS", "fixed_checks_satisfied"
-    if parent_change is not None and (
-        parent_change <= 0 or parent_change < settings["min_improvement_pct"]
+    if parent_value is not None and below_limit(
+        parent_value, parent_change, settings["min_improvement_pct"], require_gain=True,
     ):
         verdict, reason = "FAIL", "performance_gate_not_met"
-    elif initial_change < -cumulative_regression_limit:
+    elif below_limit(
+        initial_value, initial_change, -cumulative_regression_limit, require_gain=False,
+    ):
         verdict, reason = "FAIL", "cumulative_regression_limit_exceeded"
     elif final_target is not None:
         passed = meets_target(final_target, baseline=initial_value, candidate=value,

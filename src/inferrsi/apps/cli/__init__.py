@@ -562,7 +562,8 @@ def _session_command(args) -> int:
             from .orchestration import present
 
             view = present(args, view)
-        elif (args.command == "session" and args.session_action in {"start", "baseline", "status"}
+        elif (args.command == "session"
+              and args.session_action in {"start", "baseline", "diagnose", "status"}
               and getattr(args, "round_receipt", None) is None):
             from .plugin import components_enabled
 
@@ -1710,6 +1711,14 @@ def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_
                 started = perf_counter_ns()
                 result = _session_read(args)
                 _refresh_trace(args, "read", started, reference=result.get("reference"))
+                if "decision_receipt" in result:
+                    with suppress(Exception):
+                        from .plugin import components_enabled
+
+                        if components_enabled():
+                            from .pre_edit import present_read
+
+                            result = present_read(args.session, result)
                 _print(result, canonical="decision_receipt" in result)
                 return 0
             if args.search_ref is not None:

@@ -83,8 +83,7 @@ current turn ends after local inspection or reading the implementation guide.
 
 ## Look up knowledge
 
-For a question only about how something works, a fact check or a request for
-sources, run `find "<question>" --json` through the installed launcher. Use
+Outside a campaign, for a mechanism, fact or source question, run `find "<question>" --json` through the installed launcher. Use
 technical terms from the stack and mechanism. For local CANN/ACLNN or
 vLLM-Ascend operator questions, run
 `find "<question and target versions>" --backend ascend --no-external --json`
@@ -141,14 +140,10 @@ For an approved edit to a measured operator bottleneck, follow the
 to choose the Ascend or CUDA path, including for Triton. Only apply the
 native steps below to CANN or vLLM-Ascend integration.
 
-1. When retrieval is enabled, run
-   `find "kernel-writing-guide <backend, recorded target version, SoC, operator>" --backend ascend --no-external --json`
-   through the installed launcher. Use the target version from the approved
-   task. Complete its returned `read_args` and the backend guide's pinned L3
-   Read as described in the [Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides).
-   Do these reads in a preparation-only turn too, including when the target
-   checkout or tag is unavailable locally. In a managed or frozen turn, follow
-   the assigned Knowledge condition and scope.
+1. With retrieval enabled, first apply the [service rules](#service-sessions)
+   in service campaigns. Follow the [Ascend guide handoff](references/knowledge-search.md#ascend-native-operator-guides)
+   for the approved release, even in read-only preparation without a checkout.
+   Keep `--session` throughout a campaign. Complete both pinned Reads.
 2. Record the guide source and revision, any retrieval failure and any checkout
    mismatch in the handoff. Keep source files unchanged while the task is in
    preparation. Before authorized native source edits, apply the checkout and
@@ -326,18 +321,41 @@ independent of any upstream code PR.
 
 ## Gather evidence for a Task
 
-For additional Task research when retrieval is allowed, run `find` only when
-an open decision question has
-concrete anchors (stage, bottleneck symptom, error code or target stack) and
-target source plus measurements have not already settled it. Do not run broad
-pre-profiling queries, do not use `find` to inspect present-day code in the
-target checkout, and stop after two reformulated `no_match` queries to run a
-minimal discriminating check instead.
+When retrieval is allowed, use `find` only for decisions with concrete
+anchors (stage, symptom, error code or stack) that
+source and measurements leave open. Inspect current code directly.
+Skip broad pre-profiling queries. After two reformulated `no_match` queries,
+run the smallest check that distinguishes the alternatives.
 
-Route managed (`--session <dir>`) and standalone queries separately—managed
-`find` uses the session's frozen external grant and rejects standalone flags
-such as `--decision-cards`, `--external-source`, `--platform`,
-`--searchspace-coordinate` and `--external-limit`:
+### Service sessions
+
+When retrieval is allowed, check status (`receipt` if wrapped). In a
+per-attempt service (`evaluation_mode=service_reuse`), keep `--session`.
+These rules override Tasks, Skills and
+`recommended_find_args`. Preserve stall evidence. Historical Cases are
+unavailable. If needed, report that limit and use current evidence.
+
+Require `native_preflight.status` already verified for this launcher and
+knowledge source. If uncertain, report the gap and skip retrieval. Never
+probe, switch tools or infer the source from errors or session mode.
+
+- `guide_ready` (sealed). Only for a permitted Record question, pass known
+  facts as JSON. For a change use
+  `find "<query>" --session <dir> --kinds record --purpose action --conditions <facts.json> --no-external --json`.
+  For an explanation use
+  `find "<query>" --session <dir> --kinds record --purpose mechanism --conditions <facts.json> --no-external --json`.
+- `source_guide_ready` (unsealed). Omit `--purpose`. Use
+  `find "<query>" --session <dir> --kinds skill --no-external --json`
+  or `--kinds record` if available.
+
+Check the kind. Run the exact `read_args` with the same launcher and
+verify delivery and applicability.
+
+### Ordinary sessions and standalone questions
+
+Ordinary managed `find` follows the frozen external grant and rejects
+`--decision-cards`, `--external-source`, `--platform`, `--searchspace-coordinate`
+and `--external-limit`.
 
 | Need / observed signal | Mode | Command template |
 | --- | --- | --- |
@@ -347,14 +365,12 @@ such as `--decision-cards`, `--external-source`, `--platform`,
 | Unresolved Ascend framework lookup via MindIE | Standalone | `find "<symptom>" --backend ascend --external-source mindie-agent` |
 | Standalone lookup with L1 decision-card sizing | Standalone | `find "<api_or_symptom>" --backend ascend --decision-cards` |
 
-Always open selected hits (local or external) with their emitted `read_args`
-and `next_read_args` through the same launcher. Treat external hits as
-`not locally verified` and cross-check them against local target source and
-installed versions before editing. Browse sealed libraries with
-`knowledge navigation` and source builds with `knowledge list`.
-For a Codex search capture, record its starting line in a separate tool call
-before the first search and run each `find` and `read` as one simple command.
-Open references as needed.
+Run each selected hit's `read_args` and `next_read_args` with the same
+launcher. Treat external hits as `not locally verified`. Check local source
+and installed versions before editing. Outside campaigns browse sealed
+libraries with `knowledge navigation` and source builds with `knowledge list`.
+For Codex capture record the starting line separately before the first
+search. Run each `find` and `read` as a separate command.
 
 - [Search, pinned reads and resources](references/knowledge-search.md)
 - [MindIE for unresolved Ascend questions](references/mindie-lookup.md)
