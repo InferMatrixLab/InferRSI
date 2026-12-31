@@ -134,6 +134,28 @@ def test_caller_parameters_shadow_module_helpers():
     assert all("default_group" not in row[side][0] for side in ("parent", "candidate"))
 
 
+def test_nested_binding_sites_ignore_blank_lines():
+    source = """
+def forward(x):
+    if enabled:
+        def keep(v): return v
+    else:
+        def keep(v): return quant(v)
+    return keep(x)
+"""
+    assert not analysis.diff(source, "\n" + source, retained_ops=("quant",))["symbols"]
+
+
+def test_callback_origins_stay_private_and_keep_method_names():
+    source = "def forward(x, quant): return "
+    result = analysis.diff(source + "quant(x)", source + "x.new_empty(x)", retained_ops=("quant",))
+    row, = result["symbols"]
+    assert row["parent"][0]["call"] == "?"
+    assert row["candidate"][0]["call"] == "x.new_empty"
+    assert all(not key.startswith("_") for side in ("parent", "candidate")
+               for call in row[side] for key in call)
+
+
 def test_class_and_installed_callback_defaults_use_their_definition_scope():
     src = """
 WIDTH = 99

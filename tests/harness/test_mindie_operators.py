@@ -846,6 +846,76 @@ def test_nested_quant_capture_uses_the_value_at_invocation(task, tmp_path, value
                         source.format("ascend_qsa_shared_dynamic_quant(x)"), evidence)
 
 
+@pytest.mark.parametrize("padding", [0, 5000])
+@pytest.mark.parametrize(("invoke", "evidence"), [
+    ("keep(x, callback)", "reference"),
+    ("keep(fn=alias, v=x)", "reference"),
+    ("outer(x, callback)", "reference"),
+    ("capture(x)", "reference"),
+    ("keep(x, capture)", "reference"),
+    ("keep(x, callback.run)", "reference"),
+    ("keep(other, callback[0])", "bounds"),
+    ("keep(other, callback)", "bounds"),
+    ("keep(x, callback) if x.shape[0] > 8192 else x", "bounds"),
+    ("guarded(x, callback)", "bounds"),
+    ("keep(x, identity)", "bounds"),
+    ("keep(x, quant)", "excluded"),
+])
+def test_quant_callback_follows_its_binding(task, tmp_path, padding, invoke, evidence):
+    source = ("\n" * padding + "def keep(v, fn): return fn(v)\n"
+              "def outer(t, op): return keep(t, op)\n"
+              "def guarded(v, fn): return fn(v) if v.shape[0] > 8192 else v\n"
+              "def identity(v): return v\n"
+              "def quant(v): return ascend_qsa_shared_dynamic_quant(v)\n"
+              "def forward(x, other, callback):\n"
+              "    alias = callback\n"
+              "    def capture(v): return alias(v)\n"
+              "    return ")
+    _check_quant_result(task, tmp_path, source + invoke,
+                        source + "ascend_qsa_shared_dynamic_quant(x)", evidence)
+
+
+@pytest.mark.parametrize("padding", [0, 5000])
+@pytest.mark.parametrize(("guard", "evidence"), [
+    ("x.shape[0] >= 1024", "excluded"),
+    ("x.shape[0] >= 8192", "bounds"),
+    ("enabled", "reference"),
+])
+def test_quant_nested_definitions_follow_the_branch(task, tmp_path, padding, guard, evidence):
+    source = ("\n" * padding + "def forward(x):\n"
+              f"    if {guard}:\n"
+              "        def keep(v): return ascend_qsa_shared_dynamic_quant(v)\n"
+              "    else:\n"
+              "        def keep(v): return v\n"
+              "    return ")
+    _check_quant_result(task, tmp_path, source + "keep(x)",
+                        source + "ascend_qsa_shared_dynamic_quant(x)", evidence)
+
+
+@pytest.mark.parametrize(("invoke", "evidence"), [("saved(x)", "excluded"), ("keep(x)", "bounds")])
+def test_quant_alias_keeps_the_original_definition(task, tmp_path, invoke, evidence):
+    source = ("def forward(x):\n"
+              "    def keep(v): return ascend_qsa_shared_dynamic_quant(v)\n"
+              "    saved = keep\n"
+              "    def keep(v): return v\n"
+              "    return ")
+    _check_quant_result(task, tmp_path, source + invoke,
+                        source + "ascend_qsa_shared_dynamic_quant(x)", evidence)
+
+
+@pytest.mark.parametrize(("invoke", "evidence"), [
+    ("keep(x, callback)", "reference"),
+    ("global_call(x)", "bounds"),
+])
+def test_quant_callback_only_shadows_the_global_in_its_scope(task, tmp_path, invoke, evidence):
+    source = ("def callback(v): return v\n"
+              "def global_call(v): return callback(v)\n"
+              "def keep(v, fn): return fn(v)\n"
+              "def forward(x, callback): return ")
+    _check_quant_result(task, tmp_path, source + invoke,
+                        source + "ascend_qsa_shared_dynamic_quant(x)", evidence)
+
+
 def test_only_caller_guard_changes_for_an_unchanged_quantizer(task, tmp_path):
     source = ("def keep(value): return ascend_qsa_shared_dynamic_quant(value)\n"
               "def forward(x): return keep(x) if x.shape[0] > {} else x")

@@ -268,7 +268,10 @@ second fusion credit.
   local helpers in each version, including nested functions and unchanged
   callers. Each `via` row binds the actual inputs and combines the guards
   along one call path. Positional inputs follow their argument slots across
-  renames. A nested function sees captured values at the call site.
+  renames. A callback supplied by the caller keeps its origin through
+  aliases, helper arguments and closures. A nested function sees captured
+  values at the call site. Same-name definitions keep their own branch
+  guards, and a saved alias still calls the definition it captured.
   The helper definition contributes no independent invocation. An uncalled
   definition, a recursive edge or an unresolved helper that could forward
   the same inputs supplies at most reference evidence. S1 never imports model

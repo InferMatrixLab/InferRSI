@@ -44,6 +44,13 @@ _OPS = {
 
 _MAX_TERMS = 16
 _MAX_CALLS = 512
+_Parameter = namedtuple("_Parameter", "name")
+
+
+def _operand(value):
+    if isinstance(value, _Parameter):
+        return value.name
+    return "?" if isinstance(value, tuple) else value
 
 
 def _value(node, bindings, depth=0):
@@ -54,8 +61,7 @@ def _value(node, bindings, depth=0):
         return _value(item, bindings, depth + 1)
 
     if isinstance(node, ast.Name):
-        value = bindings.get(node.id, node.id[:96])
-        return "?" if isinstance(value, tuple) else value
+        return _operand(bindings.get(node.id, node.id[:96]))
     if isinstance(node, ast.NamedExpr):
         return child(node.value)
     if isinstance(node, ast.Constant):
@@ -83,12 +89,23 @@ def _value(node, bindings, depth=0):
     return "?"
 
 
-def _assignment(node, bindings):
-    if node is None:
-        return ("unbound",)
+def _binding(node, bindings):
     if isinstance(node, ast.Name) and node.id in bindings:
         return bindings[node.id]
     value = _value(node, bindings)
+    if isinstance(value, str) and isinstance(node, (ast.Attribute, ast.Subscript)):
+        while isinstance(node, (ast.Attribute, ast.Subscript)):
+            node = node.value
+        origin = bindings.get(node.id) if isinstance(node, ast.Name) else None
+        if isinstance(origin, _Parameter) and origin.name not in ("self", "cls"):
+            return _Parameter(value)
+    return value
+
+
+def _assignment(node, bindings):
+    if node is None:
+        return ("unbound",)
+    value = _binding(node, bindings)
     if value == "?" or isinstance(value, list):
         return (ast.dump(node),)
     return value
@@ -234,30 +251,37 @@ def _keywords(keywords):
             yield (kw.arg or "**")[:96], value
 
 
-def _call(node, path, bindings):
-    name = _value(node.func, bindings)
+def _call(node, path, bindings, name=None):
+    if name is None:
+        name = _value(node.func, bindings)
     record = _event(node, path, bindings, call=name if isinstance(name, str) else "?")
+    if isinstance(name, _Parameter):
+        record["call"] = name.name
+        record["_parameter"] = True
     target = record["call"].removesuffix(".default")
     if "." in target and (impl := bindings.get(target)):
         record["implementation"] = impl
 
-    def argument(item):
+    def argument(item, slot):
         if (isinstance(item, ast.Constant) and isinstance(item.value, str)
                 and len(item.value) <= 96 and item.value.isidentifier()
                 and ("register" in record["call"] or record["call"] == "getattr")):
             return {"literal": item.value}
-        return _value(item, bindings)
+        value = _binding(item, bindings)
+        if isinstance(value, (_Parameter, _call_sites.Choices)):
+            record.setdefault("_bindings", {})[slot] = value
+        return _operand(value)
 
     args = []
     for arg in _positional(node.args):
-        args.append(argument(arg))
+        args.append(argument(arg, len(args)))
         if isinstance(arg, ast.Starred) or len(args) > 16:
             break
     kwargs = list(_keywords(node.keywords))
     if args:
         record["args"] = args[:16]
     if kwargs:
-        record["kwargs"] = [[k, argument(v)] for k, v in kwargs[:16]]
+        record["kwargs"] = [[k, argument(v, k)] for k, v in kwargs[:16]]
     if len(args) > 16 or len(kwargs) > 16:
         record["truncated"] = True
     return record
@@ -276,11 +300,17 @@ def _expand_calls(root, functions, module, registration, retained_ops, reached):
             scope = ChainMap(current.nested, scope)
         for call in current.calls:
             path = guards + call.get("when", [])
-            if _call_sites.operator_name(call, registration) in retained_ops:
+            retained = _call_sites.operator_name(call, registration) in retained_ops
+            if call.get("_parameter"):
+                if retained:
+                    call["call"] = "?"
+                external.append(dict(call, when=path))
+                continue
+            if retained:
                 if current is not root:
                     root.calls.append(dict(call, via=fn.qualified[:192], when=path))
                 continue
-            target, supplied = _call_sites.local_call(call, fn.qualified, fn.parameters, scope)
+            target, supplied = _call_sites.local_call(call, fn.qualified, scope)
             if target is None or target in stack or supplied is None:
                 key = call.get("call", "").partition(".")[0]
                 if (target is not None or key in fn.parameters or key in fn.imports
@@ -389,6 +419,8 @@ class _Operations(ast.NodeVisitor):
                                        line=decorator.lineno, unmodeled=True))
         names = {n.arg for n in ast.walk(node.args) if isinstance(n, ast.arg)}
         self.bindings = {k: v for k, v in self.bindings.items() if k not in names}
+        if self.owner is not None:
+            self.bindings.update({k: _Parameter(k[:96]) for k in node.parameters})
         self.tensors = {
             a.arg for a in node.args.args if a.annotation and "Tensor" in ast.unparse(a.annotation)
         }
@@ -444,15 +476,13 @@ class _Operations(ast.NodeVisitor):
             self.bindings = ChainMap(local, entry)
             branch = self._block(body)
             if branch != _Flow.EXIT:
-                continuing.append(local)
+                continuing.append((local, tuple(g.when for g in self.path[len(path):])))
             flow |= branch
             # Freeze only paths with sites, before the next case extends its prefix.
             key = tuple((ast.dump(g.node), g.side) for g in self.path) if self.required else ()
             branches.append((key, self.required))
         self.required, self.path, self.bindings = outer, path, entry
-        for name in set().union(*continuing):
-            values = tuple(local.get(name, entry.get(name)) for local in continuing)
-            entry[name] = values[0] if all(v == values[0] for v in values) else values
+        _call_sites.merge_bindings(entry, continuing, self.nested)
         for name in set().union(*(branch for _, branch in branches)):
             groups = [branch[name] for _, branch in branches]
             # The nth event is mandatory if every alternative has an nth event.
@@ -469,6 +499,8 @@ class _Operations(ast.NodeVisitor):
     def visit_FunctionDef(self, node):
         if self.owner is not None and not isinstance(node, ast.Lambda):
             node.qualified = f"{self.owner.qualified}.<locals>.{node.name}"
+            if node.qualified in self.nested:
+                node.qualified += f"@{len(self.nested)}"
             node.imports = self.owner.imports
             node.parameters = _parameters(node, {})
             self.nested[node.qualified] = node
@@ -707,9 +739,14 @@ class _Operations(ast.NodeVisitor):
         self.generic_visit(node)
         name = getattr(node.func, "attr", getattr(node.func, "id", ""))
         known = self._tensor_call(node)
-        if len(self.calls) <= _MAX_CALLS:
-            record = _call(node, self.path, self.bindings)
-            if record["call"] in self.nested:
+        target = _binding(node.func, self.bindings)
+        for callee, guards in _call_sites.callees(target):
+            if len(self.calls) > _MAX_CALLS:
+                break
+            record = _call(node, self.path, self.bindings, callee)
+            if guards:
+                record.setdefault("when", []).extend(guards)
+            if self.nested and _call_sites.uses_closure(record, self.nested):
                 self.captures[id(record)] = self.bindings.copy()
             if not known and not hazard(node):
                 record["unmodeled"] = True

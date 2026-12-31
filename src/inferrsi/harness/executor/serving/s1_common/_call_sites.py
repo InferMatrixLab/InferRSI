@@ -1,5 +1,31 @@
 import ast
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, namedtuple
+
+Choices = namedtuple("Choices", "branches")
+
+
+def _nested(value, functions):
+    return isinstance(value, Choices) or isinstance(value, str) and value in functions
+
+
+def merge_bindings(entry, continuing, nested):
+    for name in set().union(*(local for local, _ in continuing)):
+        options = tuple((guards, local.get(name, entry.get(name))) for local, guards in continuing)
+        values = tuple(v for _, v in options)
+        if all(v == values[0] for v in values):
+            entry[name] = values[0]
+        elif any(_nested(v, nested) for v in values):
+            entry[name] = Choices(options)
+        else:
+            entry[name] = values
+
+
+def callees(value, guards=()):
+    if isinstance(value, Choices):
+        for when, target in value.branches:
+            yield from callees(target, (*guards, *when))
+    else:
+        yield value, guards
 
 
 def operator_name(call, registration):
@@ -47,7 +73,7 @@ def _distinct(rows, other, registration, retained_ops):
             if "call" in row:
                 kept.append(row)
         else:
-            changes.append({k: v for k, v in row.items() if k != "_syntax"})
+            changes.append({k: v for k, v in row.items() if not k.startswith("_")})
     unchanged = defaultdict(list)
     for call in kept:
         unchanged[match_key(call)].append(call)
@@ -63,6 +89,14 @@ def _distinct(rows, other, registration, retained_ops):
 
 def _arguments(call):
     return [*call.get("args", ()), *(v for _, v in call.get("kwargs", ()))]
+
+
+def uses_closure(call, nested):
+    if call["call"] in nested:
+        return True
+    return any(_nested(v, nested) for v in _arguments(call)) or any(
+        isinstance(v, Choices) for v in call.get("_bindings", {}).values()
+    )
 
 
 def _may_forward(call, target):
@@ -139,7 +173,7 @@ def compare(before, after, params, registration, retained_ops, external):
     return changes
 
 
-def local_call(call, owner, parameters, functions):
+def local_call(call, owner, functions, parameters=()):
     name = call.get("call", "")
     if name in parameters:
         return None, {}
@@ -149,7 +183,8 @@ def local_call(call, owner, parameters, functions):
     fn = functions.get(name)
     if fn is None:
         return None, {}
-    args = call.get("args", ())
+    bindings = call.get("_bindings", {})
+    args = [bindings.get(i, arg) for i, arg in enumerate(call.get("args", ()))]
     decorators = {d.id for d in fn.decorator_list if isinstance(d, ast.Name)}
     if "classmethod" in decorators or (bound and "staticmethod" not in decorators):
         args = [call["call"].partition(".")[0], *args]
@@ -165,7 +200,7 @@ def local_call(call, owner, parameters, functions):
         elif key in supplied:
             return fn, None
         else:
-            supplied[key] = value
+            supplied[key] = bindings.get(key, value)
     if any(k not in supplied and len(slot) == 2 and slot[0] != "args"
            for k, slot in fn.parameters.items()):
         return fn, None
@@ -173,7 +208,7 @@ def local_call(call, owner, parameters, functions):
 
 
 def bind_arguments(item, owner, params, functions, changed, groups):
-    callee, supplied = local_call(item, owner, params, functions)
+    callee, supplied = local_call(item, owner, functions, params)
     if callee is not None and supplied is not None:
         defaults = tuple(sorted(v for k, v in callee.parameters.items()
                                 if len(v) == 3 and k not in supplied))
