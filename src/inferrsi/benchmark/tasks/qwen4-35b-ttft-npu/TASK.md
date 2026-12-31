@@ -36,6 +36,15 @@ to verify the cache count on every request. The default limit is zero.
   static kernel and super-kernel options disabled. Prepare a **new** reference with
   `--profile a2-box` before a Box search. Keep the profile identical through Final
   and report separately from any earlier `a2` measurements.
+  This profile includes vLLM's `--profiler-config` at deployment. The worker
+  profiler stays idle during scoring. When search profiling is due, Box calls
+  `/start_profile` and `/stop_profile` around one calibrated C1 request with
+  `max_tokens=1`. This request may finish with `length`. It never supplies a
+  Needle, TPOT or trial score. The controller drains the worker traces for
+  offline CANN export before the next capture.
+  Box binds `{trace_dir}` to the resident's private trace directory. Standalone
+  launches use `<identity-output>.traces`. The frozen arguments retain the template
+  for baseline and candidate parity. Rebuild references prepared without this flag.
 - **`a3` (reserved, unverified; fails closed):** Ascend A3 series, TP2 x PP1 x DP1 with
   expert parallelism (`2` dies), `Eco-Tech/Qwen4-35B-A3B-w4a8`,
   `VLLM_USE_V2_MODEL_RUNNER=1`, `--block-size 1024`. Both `prepare` and `serve` refuse

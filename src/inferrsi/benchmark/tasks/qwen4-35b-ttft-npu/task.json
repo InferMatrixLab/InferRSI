@@ -174,7 +174,9 @@
         "--engram-config",
         "{\"cpu_offload\":true,\"dp_shared_memory\":false}",
         "--additional-config",
-        "{\"enable_cpu_binding\":true,\"multistream_overlap_shared_expert\":true,\"enable_shared_expert_dp\":true,\"ascend_compilation_config\":{\"enable_npugraph_ex\":false,\"enable_static_kernel\":false,\"enable_super_kernel\":false}}"
+        "{\"enable_cpu_binding\":true,\"multistream_overlap_shared_expert\":true,\"enable_shared_expert_dp\":true,\"ascend_compilation_config\":{\"enable_npugraph_ex\":false,\"enable_static_kernel\":false,\"enable_super_kernel\":false}}",
+        "--profiler-config",
+        "{\"profiler\":\"torch\",\"torch_profiler_dir\":\"{trace_dir}\",\"torch_profiler_with_stack\":false,\"torch_profiler_with_memory\":false,\"torch_profiler_record_shapes\":false,\"torch_profiler_dump_cuda_time_total\":false,\"ignore_frontend\":true}"
       ]
     },
     "a3": {

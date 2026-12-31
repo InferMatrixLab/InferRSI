@@ -2482,9 +2482,14 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             install_kwargs["sizes"] = list(self.profile.sizes)
         if self.profile.release_old:
             install_kwargs["release_old"] = True
-        self._activate(workspace, expected, pending, evidence, started, **install_kwargs)
-        if self.formal:
-            self._verify_formal_check_workers(evidence)
+        reference = (self.formal and isinstance(self.profile, PackagedGraphAdapter)
+                     and pending["role"] == "reference")
+        if reference:
+            self._activate_reference(pending, evidence)
+        else:
+            self._activate(workspace, expected, pending, evidence, started, **install_kwargs)
+            if self.formal:
+                self._verify_formal_check_workers(evidence)
         self._stage_identity = self.box.identity
         if isinstance(self.profile, RuntimeBoxRoundAdapter):
             evidence["measurement_instrumentation"] = self._set_witness_instrumentation(False)
@@ -2493,13 +2498,34 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         evidence["drain_window_verification"] = {
             "mode": "native_vllm_pause",
             "control_plane": "native_http",
-            "check_transaction_id": evidence["check"]["transaction_id"],
+            **({"reset_transaction_id": evidence["evaluation_reset"]["transaction_id"]}
+               if reference else {"check_transaction_id": evidence["check"]["transaction_id"]}),
             "activation_id": self._stage_identity.activation_id,
             "verified": False,
             "stages": [],
         }
         evidence["ready_seconds"] = time.monotonic() - started
         return self.process, self.owner
+
+    def _activate_reference(self, pending, evidence):
+        # Dynamic enrollment starts empty. There is no installed module to
+        # witness on the clean parent. Bind the launch and both resets instead.
+        if (pending["box_delta"] is not None or self.parent_hashes or self.parent_stack
+                or self.loaded_revision != self.parent_revision
+                or self.loaded_revision != pending["parent"]["revision"]):
+            raise BoxSearchError("Expected an unmodified packaged reference")
+        self._prove_parent(evidence, "source_before")
+        reset = self._receipt(evidence, "evaluation_reset", self.box.reset("state"))
+        workers = self._workers()
+        participants = reset["participants"]
+        if (reset["source_hashes"] or reset["patch_stack"] or len(participants) != len(workers)
+                or any(participants.get(f"workers/rank{w['rank']}", {}).get("pid") != w["pid"]
+                       for w in workers)):
+            raise BoxSearchError("Reference reset did not prove the launched worker ranks")
+        digest = sha256(encode({"loaded_revision": self.loaded_revision})).hexdigest()
+        self._provenance = self.provenance(self.loaded_revision, digest, self.box.identity)
+        self._current_evidence = evidence
+        evidence.update(activation=self._provenance, workers=workers)
 
     def _set_witness_instrumentation(self, enabled):
         self.require_owner()

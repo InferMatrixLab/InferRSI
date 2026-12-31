@@ -1,4 +1,4 @@
-"""Collect one disposable cold replay inside the evaluation allocation."""
+"""Collect one unscored diagnostic inside the evaluation allocation."""
 
 from __future__ import annotations
 
@@ -17,6 +17,13 @@ def backend():
             os.getenv("ASCEND_RT_VISIBLE_DEVICES") or os.getenv("ASCEND_VISIBLE_DEVICES")):
         return "nsys"
     return "msprof"
+
+
+def resident_ttft(plan):
+    policy = plan.get("round_execution", {})
+    return (plan.get("task_source") == "benchmark" and policy.get("adapter") == "ascend_ttft"
+            and policy.get("box") in ("on", "auto") and not policy.get("ineligible_reason")
+            and plan["evaluation_settings"].get("box_profile") == "ttft-first-token-v1")
 
 
 @contextmanager
@@ -71,6 +78,13 @@ def main(directory, command):
         raise ValueError("Diagnostic plan or binding changed")
     traces = directory / "traces"
     traces.mkdir(mode=0o700)
+    if resident_ttft(plan):
+        from inferrsi.harness.executor.serving.ascend_profile import run
+
+        if vendor != "msprof":
+            raise ValueError("Ascend diagnostics require msprof for offline export")
+        atomic_write_json(output, run(directory, plan, binding, command, traces, tool))
+        return
     options = ([f"--output={traces}"] if vendor == "msprof" else
                ["profile", "--trace=cuda,nvtx", f"--output={traces / 'report'}"])
     with _lease(directory, plan):

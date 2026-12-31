@@ -224,7 +224,8 @@ class Handler(BaseHTTPRequestHandler):
         needle = m.group(1) if m else "UNKNOWN-0000-NONE"
         if getattr(tune, "CORRUPT_NEEDLE", False):
             needle = "WRONG-0000-CODE"
-        pieces = ["The confirmation code is ", needle, "."]
+        single = req.get("max_tokens") == 1
+        pieces = ["The"] if single else ["The confirmation code is ", needle, "."]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -240,7 +241,9 @@ class Handler(BaseHTTPRequestHandler):
                     {
                         "index": 0,
                         "delta": {"content": piece},
-                        "finish_reason": "stop" if idx == len(pieces) - 1 else None,
+                        "finish_reason": "length" if single else (
+                            "stop" if idx == len(pieces) - 1 else None
+                        ),
                     }
                 ],
             }
@@ -253,8 +256,8 @@ class Handler(BaseHTTPRequestHandler):
             "choices": [],
             "usage": {
                 "prompt_tokens": pt,
-                "completion_tokens": 10,
-                "total_tokens": pt + 10,
+                "completion_tokens": 1 if single else 10,
+                "total_tokens": pt + (1 if single else 10),
                 "prompt_tokens_details": {"cached_tokens": 0},
             },
         }
@@ -3203,7 +3206,10 @@ def test_harness_timeout_tears_down_detached_serving_groups_and_frees_ports(
     assert followup_verdict["eligible"] is True
 
 
-def test_ttft_box_replays_full_sse_window_and_rejects_cross_route_receipts(tmp_path, monkeypatch):
+@pytest.mark.parametrize("diagnostic", [False, True])
+def test_ttft_box_replays_full_sse_window_and_rejects_cross_route_receipts(
+    tmp_path, monkeypatch, diagnostic,
+):
     """Keep the live task's PID challenge, collector, scoring and offline replay in the test."""
     fx = _build_ttft_fixture(tmp_path, monkeypatch, profile="a2-box")
     protocol = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
@@ -3213,6 +3219,7 @@ def test_ttft_box_replays_full_sse_window_and_rejects_cross_route_receipts(tmp_p
         "--reference-identity", str(fx["base_ident"]),
     ])
     assert "box_ineligible_reason" not in settings
+    assert settings["box_profile"] == "ttft-first-token-v1"
     directory = tmp_path / "session/rounds/round-01/attempt-1"
     directory.mkdir(parents=True)
     candidate = directory / "candidate.py"
@@ -3223,11 +3230,27 @@ def test_ttft_box_replays_full_sse_window_and_rejects_cross_route_receipts(tmp_p
     measurement = directory / "measurement"
     launcher = runpy.run_path(str(fx["task_dir"] / "baseline.py"))
 
+    calls = []
+
+    @contextmanager
+    def capture():
+        calls.append("start")
+        try:
+            yield
+        finally:
+            calls.append("stop")
+
     class StandIn:
+        profiling = diagnostic
+
         @contextmanager
         def open(self, *, command, env, parent, requests, tree, commit, **kwargs):
             parent(tmp_path / "verified-parent")
-            assert requests == 7
+            assert requests == (1 if diagnostic else 7)
+            assert command.count("--profiler-config") == 1
+            config = json.loads(command[command.index("--profiler-config") + 1])
+            assert config["profiler"] == "torch"
+            assert config["torch_profiler_dir"] == "{trace_dir}"
             endpoint = "http://127.0.0.1:" + command[6]
             started = launcher["_utc_now"]()
             # Match NativeRound's launch environment so imports cannot dirty the checkout.
@@ -3241,6 +3264,8 @@ def test_ttft_box_replays_full_sse_window_and_rejects_cross_route_receipts(tmp_p
                         assert proc.poll() is None and time.monotonic() < limit
                         time.sleep(0.02)
                     live = {"process": proc, "endpoint": endpoint, "started_utc": started}
+                    if diagnostic:
+                        live["profile_capture"] = capture()
                     yield live
                 finally:
                     proc.terminate()
@@ -3251,7 +3276,8 @@ def test_ttft_box_replays_full_sse_window_and_rejects_cross_route_receipts(tmp_p
                 "disposition": "absent", "evidence": {"cold_loaded": True}, "pid": proc.pid,
                 "workers": [{"rank": i, "pid": proc.pid + i + 1, "prefix_cache_enabled": False}
                             for i in (0, 1)],
-                "audit": {"verified": True, "requests_required": requests,
+                "audit": {"stage": "profile-active" if diagnostic else "measure-benchmark",
+                          "verified": True, "requests_required": requests,
                           "completed_requests_delta": requests, "activation_id": "window"},
             }
             live["receipt"] = {
@@ -3271,6 +3297,25 @@ def test_ttft_box_replays_full_sse_window_and_rejects_cross_route_receipts(tmp_p
     proof_file = measurement / "box-receipt.json"
     proof = json.loads(proof_file.read_bytes())
     execution = {"status": "completed", "returncode": 0, "box_execution": proof}
+    if diagnostic:
+        assert calls == ["start", "stop"]
+        assert not (measurement / "candidate/result.json").exists()
+        assert not (measurement / "result.json").exists()
+        path = measurement / "candidate/profile.json"
+        sample = json.loads(path.read_bytes())
+        assert sample["finish_reason"] == "length" and sample["usage"]["completion_tokens"] == 1
+        assert sample["success"] is True and sample["cached_tokens"] == 0
+        verify = protocol["evaluate_measurement"]
+        assert verify(measurement, candidate, settings, proof=proof, diagnostic=True) == {
+            "status": "profiled", "devices": 2,
+        }
+        assert protocol["assess"](directory, settings, execution)["score"] is None
+        sample["usage"]["completion_tokens"] = 2
+        path.write_text(json.dumps(sample))
+        with pytest.raises(ValueError, match="single-token"):
+            verify(measurement, candidate, settings, proof=proof, diagnostic=True)
+        return
+    assert calls == []
     result = protocol["assess"](directory, settings, execution)
     assert result["status"] == "completed" and result["quality_passed"]
     with pytest.raises(ValueError, match="Box proof"):

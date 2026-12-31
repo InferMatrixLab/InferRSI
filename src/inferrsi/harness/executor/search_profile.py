@@ -8,12 +8,12 @@ import shutil
 import time
 from pathlib import Path
 
-from ..profiler.search_evidence import read_capture
+from ..profiler.search_evidence import MSPROF_TTFT, read_capture
 from ..records.artifact_primitives import digest
 from ..records.optimization_log import read_regular
 from . import _profile_child, candidates
 from ._ordinary import benchmark_command, project_invocation, validate_frozen_files
-from ._task_protocol import TaskProtocolError, run_task_protocol
+from ._task_protocol import STDOUT_LIMIT_BYTES, TaskProtocolError, run_task_protocol
 from .launch_records import inspect_launch_record
 from .trials.external import execute_trial
 
@@ -37,6 +37,9 @@ def _workload(root, directory, plan, deadline):
         candidate=source, output=directory / "measurement", settings=plan["evaluation_settings"],
         deadline=deadline, launch_directory=directory,
     )
+    if _profile_child.resident_ttft(plan):
+        end = time.time() + deadline - time.monotonic()
+        return [str(end), *args], directory, dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     command = benchmark_command(frozen / "benchmark.py", args, python=plan["python"],
                                 launch_directory=directory / "execution")
     return command, directory, dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -56,6 +59,20 @@ def _require_cleanup(directory, execution, plan, expected):
     if intent.exists() or intent.is_symlink():
         raise ValueError("Unconfirmed diagnostic Box retirement or release")
     marker = directory / "box-execution.json"
+    if _profile_child.resident_ttft(plan):
+        from .serving.packaged import verify_transactions
+
+        # NativeRound writes its intent before acquiring the supervisor.
+        if not marker.exists() and not marker.is_symlink():
+            return
+        receipt = json.loads(read_regular(marker, STDOUT_LIMIT_BYTES))
+        if (receipt.get("attempt_id") != directory.name
+                or receipt.get("cleanup_verified") is not True
+                or receipt.get("candidate_sha256") != expected
+                or receipt.get("policy") != plan["round_execution"]):
+            raise ValueError("Unconfirmed diagnostic Box handoff")
+        verify_transactions(directory.parents[1], directory, receipt)
+        return receipt
     if marker.exists() or marker.is_symlink():
         receipt = json.loads(read_regular(marker, 16384))
         if (receipt.get("mode") != "diagnostic" or receipt.get("cleanup_verified") is not True
@@ -87,7 +104,7 @@ def replay(root, directory, plan, source, expected, deadline):
         command, cwd, directory / "execution", deadline, None, environment=env,
         include_cleanup=True, launch_path=directory / "launch-profile.json",
     )
-    _require_cleanup(directory, execution, plan, expected)
+    proof = _require_cleanup(directory, execution, plan, expected)
     validate_frozen_files(root / "frozen", plan["frozen_files"])
     members = list(candidates.members(source)) if source.is_dir() else None
     if (digest(json.loads((root / "plan.json").read_bytes())) != digest(plan)
@@ -99,6 +116,11 @@ def replay(root, directory, plan, source, expected, deadline):
         return {"available": False, "reason": reason}
     capture = read_capture(directory / "capture.json")
     if not capture["available"]:
+        return capture
+    if _profile_child.resident_ttft(plan):
+        if (capture.get("decoder") != MSPROF_TTFT or not proof or proof.get("requests") != 1
+                or len(proof["routes"][-1]["workers"]) != len(capture["devices"])):
+            return {"available": False, "reason": "incomplete_device_coverage"}
         return capture
     if plan["task_source"] == "benchmark":
         # The same offline verifier checks the replay. Never import its score.

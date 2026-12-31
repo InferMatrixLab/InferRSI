@@ -432,6 +432,11 @@ def build_launch_spec(
         option = arg.partition("=")[0].replace("_", "-")
         if option.startswith("--enable") and "--enable-prefix-caching".startswith(option):
             raise ValueError("Cold-prefill TTFT requires prefix caching to stay disabled")
+        if "--profiler-config" in profile["serve_args"] and (
+            (option.startswith("--prof") and "--profiler-config".startswith(option))
+            or option.startswith("--profiler-config.")
+        ):
+            raise ValueError("The hardware profile fixes --profiler-config")
 
     allocation = resolve_visible_devices(profile["devices"], base_env)
 
@@ -555,6 +560,20 @@ def build_launch_spec(
         "bind_port": port,
     }
     return command, env_overrides, identity
+
+
+def _bind_profiler_directory(command: list[str], identity_output: Path) -> None:
+    """Bind only the live standalone argv. Box resolves the same template at launch."""
+    if "--profiler-config" not in command:
+        return
+    index = command.index("--profiler-config") + 1
+    config = json.loads(command[index])
+    if config.get("torch_profiler_dir") != "{trace_dir}":
+        return
+    directory = identity_output.with_name(identity_output.name + ".traces")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+    config["torch_profiler_dir"] = str(directory.resolve())
+    command[index] = json.dumps(config, separators=(",", ":"))
 
 
 def _pgroup_exists(pgid: int, *, proc_root: Path = Path("/proc")) -> bool:
@@ -737,6 +756,8 @@ def main(argv=None):
             "refusing to attach a live launch receipt to a pre-existing server"
         )
 
+    if args.profile == "a2-box":
+        _bind_profiler_directory(command, args.identity_output)
     launch_env = dict(os.environ)
     launch_env.update(env_overrides)
     started_utc = _utc_now()
