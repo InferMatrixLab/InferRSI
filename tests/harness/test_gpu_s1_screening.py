@@ -259,6 +259,78 @@ def test_graph_diff_prediction_and_closed_loop_settlement(gpu_task, tmp_path, au
 
 
 @requires_genz
+@pytest.mark.parametrize("side, change", [("parent", "deleted"), ("candidate", "added")])
+def test_one_sided_graph_retains_unpriced_evidence(gpu_task, tmp_path, side, change):
+    plan, _, pending, policy, _ = gpu_task
+    parent = tmp_path / pending["parent"]["path"]
+    candidate = tmp_path / pending["path"] / "candidate"
+    policy["graph"]["entry"] = "only.py"
+    folder = parent if side == "parent" else candidate
+    (folder / "only.py").write_text("def forward(x): return x.clone()")
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
+    result = _read_private(tmp_path, "r01", "s1")["s1"]
+    assert result["reason"] == "one_sided_source" and "relative_change" not in result
+    row, = result["graph_diff"]["files"]
+    assert row["change"] == change and row["symbols"][0][side][0]["call"] == "x.clone"
+
+
+@requires_genz
+def test_partial_graph_never_credits_an_unmodeled_call(gpu_task, tmp_path):
+    plan, _, pending, _, _ = gpu_task
+    source = tmp_path / pending["path"] / "candidate/model.py"
+    source.write_text(source.read_text().replace("return y", "return opaque(y)"))
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
+    result = _read_private(tmp_path, "r01", "s1")["s1"]
+    assert result["scope"] == "recognized_ops" and result["advice"] == "unknown"
+    assert result["modeled_relative_change"] < 0
+    assert "relative_change" not in result and "phys_relative_change" not in result
+    assert result["graph_diff"]["files"][0]["partial"]
+    row, = account.report(tmp_path)["attempts"]
+    assert row["s1_scope"] == "recognized_ops" and row["s1_relative_change"] is None
+
+
+@requires_genz
+def test_source_receipt_fits_feedback_reader(gpu_task, tmp_path, monkeypatch):
+    plan, _, pending, _, _ = gpu_task
+    text = "def forward(x):\n" + "    x.clone()\n" * 60 + "    return x\n"
+    (tmp_path / pending["parent"]["path"] / "model.py").write_text(text)
+    (tmp_path / pending["path"] / "candidate/model.py").write_text("def forward(x): return x")
+    monkeypatch.setattr(screening.io, "JSON_SIZE_LIMIT", 4096)
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
+    result = screening.io.read(screening._path(tmp_path, pending, "s1"))["s1"]
+    row, = result["graph_diff"]["files"]
+    assert row["file"] == "model.py" and row["truncated"]
+    assert result["advice"] == "unknown" and result["reason"] == "incomplete_coverage"
+    assert "relative_change" not in result and "phys_relative_change" not in result
+    record = _settled(pending, selected=True, measurements={"values": {"tpot_ms": 8.5}})
+    screening.record_settlement(tmp_path, plan, record)
+    assert not _read_private(tmp_path, "r01", "feedback")["updates"]
+
+
+@requires_genz
+@pytest.mark.parametrize("changed", [True, False])
+def test_unmodeled_arguments_gate_round_feedback(gpu_task, tmp_path, changed):
+    plan, _, pending, _, _ = gpu_task
+    old = ('def forward(x):\n    y = F.interpolate(x, scale_factor=2, mode="nearest")\n'
+           '    return y.clone()')
+    new = old.replace("y.clone()", "y")
+    if changed:
+        new = new.replace("nearest", "bicubic")
+    (tmp_path / pending["parent"]["path"] / "model.py").write_text(old)
+    (tmp_path / pending["path"] / "candidate/model.py").write_text(new)
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
+    result = _read_private(tmp_path, "r01", "s1")["s1"]
+    assert ("relative_change" in result) != changed
+    if changed:
+        assert result["scope"] == "recognized_ops" and "phys_relative_change" not in result
+        assert "bicubic" not in json.dumps(result)
+    record = _settled(pending, selected=True, measurements={"values": {"tpot_ms": 8.5}})
+    screening.record_settlement(tmp_path, plan, record)
+    updates = _read_private(tmp_path, "r01", "feedback")["updates"]
+    assert len(updates) == (0 if changed else 1)
+
+
+@requires_genz
 def test_conditional_graph_hazard_is_advisory_and_unpriced(gpu_task, tmp_path):
     plan, _, pending, policy, _ = gpu_task
     policy["graph"]["fake_tensor"] = {"site_packages": str(tmp_path / "missing")}
@@ -449,8 +521,11 @@ def test_unloadable_genz_does_not_block_baseline_hot_switch_or_retry(
 
     plan = json.loads((root / "plan.json").read_bytes())
     pending = dict(base, attempt_id="retry", kind="round", parent=state["best"])
+    keys = dict(attempt_id="retry", snapshot_id="snap")
+    handoff = dict(keys, baseline_id="initial", route={"file_buckets": {}})
+    _l1_timing.evidence_path(root, "retry", "l0").write_text(json.dumps({"handoff": handoff}))
     _l1_timing.evidence_path(root, "retry", "admission").write_text(
-        json.dumps({"snapshot_id": "snap", "l1_plan": {"matched_buckets": ["R3_model_graph"]}})
+        json.dumps(dict(keys, l1_plan={"matched_buckets": ["R3_model_graph"]}))
     )
     monkeypatch.setattr(
         stages.executor, "execute_service_attempt", lambda *args, **kwargs: "executed"
@@ -814,6 +889,7 @@ def test_promoted_parent_supersedes_frozen_source_and_l0_paths(gpu_task, tmp_pat
 
     plan, _, pending, policy, _ = gpu_task
     pending["parent"]["kind"] = "candidate"
+    pending["pre_check"]["snapshot_id"] = pending["attempt_id"]
     candidate = tmp_path / pending["path"] / "candidate"
     if explicit:
         policy["graph"]["parent_source"] = (candidate / "model.py").read_text()
@@ -832,7 +908,7 @@ def test_promoted_parent_supersedes_frozen_source_and_l0_paths(gpu_task, tmp_pat
                 json.dumps({"handoff": handoff})
             )
             _l1_timing.evidence_path(tmp_path, aid, "admission").write_text(
-                json.dumps({"snapshot_id": aid})
+                json.dumps({"attempt_id": aid, "snapshot_id": aid})
             )
     screening.predict(tmp_path, plan, pending)
     assert _read_private(tmp_path, "r01", "s1")["s1"]["layer_edits"]["clone"] == -1
@@ -1678,7 +1754,7 @@ def test_scheduler_inputs_are_explicit_and_bounded(tmp_path):
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux sandbox")
 def test_scheduler_preflight_distinguishes_isolation_failure(monkeypatch):
-    from inferrsi.harness.executor.serving.gpu_s1 import _sandbox
+    from inferrsi.harness.executor.serving.s1_common import replay as _sandbox
 
     monkeypatch.setattr(_sandbox, "_command", lambda *args: ["/bin/false"])
     with pytest.raises(artifact_sandbox.SandboxUnavailable), sandbox.endpoint(time.monotonic() + 2):
@@ -1734,18 +1810,21 @@ def test_promoted_scheduler_remains_routed_on_rollback(
             attempt_id=aid, baseline_id="base", snapshot_id=aid, route={"file_buckets": route}
         )
         _l1_timing.evidence_path(tmp_path, aid, "l0").write_text(json.dumps({"handoff": handoff}))
-    admission = dict(snapshot_id="r01", l1_plan={"matched_buckets": labels})
+    pending["pre_check"]["snapshot_id"] = "r01"
+    admission = dict(attempt_id="r01", snapshot_id="r01", l1_plan={"matched_buckets": labels})
     _l1_timing.evidence_path(tmp_path, "r01", "admission").write_text(json.dumps(admission))
     observed = {}
 
-    def capture(root, plan, pending, buckets, **kwargs):
-        observed.update(buckets=buckets, files=kwargs["file_buckets"])
+    def capture(window, entry, routed, files, programs, driver, deadline):
+        assert routed
+        observed.update(files)
+        raise sandbox.DriverError
 
-    monkeypatch.setattr(screening, "begin", capture)
+    monkeypatch.setattr(sandbox, "route", capture)
     screening.predict(tmp_path, plan, pending)
-    assert observed == dict(
-        buckets=[*labels, "R2_scheduler"], files={path: ["R2_scheduler"], **files}
-    )
+    result = _read_private(tmp_path, "r01", "s1")["s1"]
+    assert result["track"] == "scheduler" and result["buckets"] == [*labels, "R2_scheduler"]
+    assert observed == {path: ["R2_scheduler"], **files}
 
 
 @requires_genz
@@ -1990,8 +2069,10 @@ def test_real_scheduler_source_changes_the_s4_trajectory(gpu_task, tmp_path):
     )
     aid = pending["attempt_id"]
     buckets = ["R2_scheduler"]
-    handoff = dict(attempt_id=aid, snapshot_id=aid, route={"file_buckets": {path: buckets}})
-    admission = dict(snapshot_id=aid, l1_plan={"matched_buckets": buckets})
+    pending["pre_check"]["snapshot_id"] = aid
+    handoff = dict(attempt_id=aid, snapshot_id=aid, baseline_id="base",
+                   route={"file_buckets": {path: buckets}})
+    admission = dict(attempt_id=aid, snapshot_id=aid, l1_plan={"matched_buckets": buckets})
     (tmp_path / ".private").mkdir(exist_ok=True)
     _l1_timing.evidence_path(tmp_path, aid, "l0").write_text(json.dumps({"handoff": handoff}))
     _l1_timing.evidence_path(tmp_path, aid, "admission").write_text(json.dumps(admission))

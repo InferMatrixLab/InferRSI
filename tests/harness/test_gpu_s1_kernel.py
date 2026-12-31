@@ -141,7 +141,7 @@ def _route(root, aid, files):
         attempt_id=aid, baseline_id="initial", snapshot_id="snap-01", route={"file_buckets": files}
     )
     labels = sorted({b for path in files.values() for b in path})
-    admission = dict(snapshot_id="snap-01", l1_plan={"matched_buckets": labels})
+    admission = dict(attempt_id=aid, snapshot_id="snap-01", l1_plan={"matched_buckets": labels})
     _l1_timing.evidence_path(root, aid, "l0").write_text(json.dumps({"handoff": handoff}))
     _l1_timing.evidence_path(root, aid, "admission").write_text(json.dumps(admission))
 
@@ -157,6 +157,21 @@ def _measured(row, **extra):
         measurements={"values": {"rate": 1.2}},
         **extra,
     )
+
+
+@requires_genz
+def test_mismatched_admission_prevents_calibration(tmp_path, kernel_task, monkeypatch):
+    plan, _, pending, _ = kernel_task
+    pending["pre_check"]["snapshot_id"] = "another-snapshot"
+
+    def unexpected_fit(*args, **kwargs):
+        pytest.fail("Mismatched source evidence reached calibration")
+
+    monkeypatch.setattr(screening, "_fit_anchors", unexpected_fit)
+    screening.predict(tmp_path, plan, pending)
+    result = _read_private(tmp_path, "r01", "s1")["s1"]
+    assert result["status"] == "inconclusive" and result["reason"] == "handoff_mismatch"
+    assert "relative_change" not in result
 
 
 @requires_genz

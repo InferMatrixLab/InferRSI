@@ -194,6 +194,11 @@ per-layer quantization or accuracy of a mixed-precision checkpoint.
   advances by arrival times and matching prefill or decode costs. Missing
   shapes, isolation, decisions or comparable parents give no direction. This
   adapter cannot import a full vLLM runtime.
+  In new sessions, only a change to the configured policy invokes this
+  replay. A transitive scheduler label still requires all admitted checks.
+  The baseline uses `parent_batches`. S1 replays a promoted policy in a
+  separate process with the same requests, table and deadline. Frozen
+  sessions retain their saved parent `window_ms` behavior.
 * For a kernel, omit `window`. A rewrite with unchanged shape has unknown
   benefit in S1. New receipts list coverage gaps for unmodeled changes.
   Schema 3 omits the legacy `s1.step` field. The first row is a reference
@@ -203,6 +208,31 @@ per-layer quantization or accuracy of a mixed-precision checkpoint.
   worker records the affected shape and operator and retains other valid
   rows. A missing decode cost cannot establish TPOT. The accounting report
   distinguishes a completed observation from a comparable prediction.
+
+### Read source changes
+
+New sessions record the formal parent and candidate in `s1.comparison`.
+S1 compares both L0 path lists so that reversions, additions and deletions
+remain visible. If the parent lacks a path list, a bounded scan covers both
+trees. A mismatched baseline, snapshot or reference scope prevents comparison.
+
+`s1.source_diff` lists per-file changes, qualified symbols, calls and guards.
+Static analysis reads source without importing the model. A unique direct
+module-level registration supplies the custom operator's `implementation`.
+`step_guards` follows the prepared table order for up to 32 steps. With DP=1
+the row hypothesis uses uncached prompt tokens for prefill and one row per
+sequence for decode. A guard can be `excluded`, `possible` or `unknown`.
+MindIE uses tensor dimensions and parallel configuration fields, including
+their local aliases. Scalar names such as `rows` alone carry no step value.
+After a branch, a binding stays known if all continuing paths agree.
+Handlers and loop iterations may observe intermediate assignments. S1 keeps
+those names unknown until reassigned. For `match`, S1 checks supported integer
+and OR patterns in case order, including guards. Other patterns can stay unknown.
+Runtime layout, dtype and capture may still prevent execution. Source evidence
+alone supplies neither call frequencies nor a latency estimate.
+If step annotations push the receipt over the JSON read limit, S1 marks
+files with omitted symbols as `truncated` and records `partial_source`.
+Required task checks and S3 eligibility remain independent of this detail.
 
 ## Optional short measurement
 
@@ -260,6 +290,9 @@ python -I trace/mindie_screening/account.py SESSION_DIRECTORY
 ```
 
 The report includes the S1 and S3 advice, reasons and relative changes.
+It also counts changed source files and exposes `s1_failure_side` and
+`s1_replay_error` for window failures. Uncovered shapes, invalid decisions
+and worker failures have separate reasons.
 For a completed S3 with a matching, quality-checked operator measurement,
 `s4_compute_relative_change` uses the same parent compute time as S3.
 Negative changes mean less time. A missing comparison is `null`.
