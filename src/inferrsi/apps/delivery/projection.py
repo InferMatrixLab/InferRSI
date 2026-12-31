@@ -477,12 +477,71 @@ def _sequential_final_attempts(snapshot, result, state, state_ref, final):
     return history
 
 
-def _sequential_final_references(snapshot, result, plan, state, final, indexes):
-    references = (final["initial"], final["parent"])
-    if (not references[0] or references != (
-            state["initial_reference"], (state["best"] or {}).get("parent_reference_at_acceptance")
-    )):
+def _reference_files(snapshot, attempt):
+    directory = attempt["path"]
+    yield snapshot.file(directory + "/execution/execution.json", "execution",
+                        attempt["execution_sha256"])
+    for name, expected in attempt["assessment"]["evidence_files"].items():
+        yield snapshot.file(directory + "/" + name, "measurement", expected)
+
+
+def _verified_post_final_refresh(snapshot, result, plan, state, index):
+    """Verify the blocked Final and the transition that remeasured its incumbent."""
+    from ...harness.manager import _sequential_project
+
+    attempts, final = state["attempts"], state["final"]
+    refresh, initial, best = attempts[index], state["initial_reference"], state["best"]
+    try:
+        # Replay selection from committed records only. A missing, unrelated search
+        # observation can still use the labelled cache in the delivery history.
+        _sequential_project._verify_selection(plan, state)
+        blocked = _sequential_project._post_final_refresh_attempt(attempts[:index])
+        if (blocked is None or state["requires_current_conditions_acceptance"] is not False
+                or refresh["assessment"]["verdict"] != "PASS"
+                or refresh["assessment"]["parent_assessment"]["verdict"] != "PASS"
+                or final != attempts[-1] or final.get("selected_at_final", best) != best):
+            return False
+        if not (
+            initial["sha256"] == plan["baseline_sha256"]
+            and best["attempt_id"] == initial["attempt_id"]
+            and blocked["reference_epoch"] + 1 == initial["reference_epoch"]
+            and blocked["initial"] == refresh["initial"]
+            and blocked["candidate_id"] == best["candidate_id"] == final["candidate_id"]
+            and blocked["candidate_sha256"] == refresh["parent"]["sha256"] == best["sha256"]
+            and best["sha256"] == final["candidate_sha256"]
+            and all(row.get("observation_sha256") and row.get("execution_sha256")
+                    for row in (blocked, refresh, final))
+        ):
+            return False
+    except (IndexError, KeyError, TypeError, ValueError):
         return False
+    observation, ref = _retained_attempt(snapshot, result, blocked)
+    candidate = snapshot.candidate(blocked["path"] + "/" + plan["candidate_name"],
+                                   blocked["candidate_sha256"])
+    return (observation is not None and candidate["verified"]
+            and snapshot.verified([ref, *_reference_files(snapshot, blocked)]))
+
+
+def _sequential_final_references(snapshot, result, plan, state, final, indexes):
+    initial, best = state["initial_reference"], state["best"] or {}
+    parent = best.get("parent_reference_at_acceptance")
+    if not initial or final["initial"] != initial:
+        return False
+    index = indexes.get(initial["attempt_id"])
+    if index is None:
+        return False
+    source = state["attempts"][index]
+    if final["parent"] == initial and source["kind"] == "refresh" and source.get("parent_sha256"):
+        # The refresh remeasured B as its parent. Final gates B against A, but both
+        # distinct snapshots from that refresh must verify.
+        if (len(indexes) != len(state["attempts"])
+                or not _verified_post_final_refresh(snapshot, result, plan, state, index)):
+            return False
+        references = (initial, best)
+    else:
+        if final["parent"] != parent or (parent is None and best.get("kind") == "candidate"):
+            return False
+        references = (initial, parent)
     valid, refs = True, []
     for reference in (row for row in references if row is not None):
         index = indexes.get(reference["attempt_id"])
@@ -503,10 +562,7 @@ def _sequential_final_references(snapshot, result, plan, state, final, indexes):
             return False
         candidate = snapshot.candidate(reference["path"], reference["sha256"])
         valid &= bool(observation is not None and candidate["verified"])
-        refs.append(snapshot.file(attempt["path"] + "/execution/execution.json", "execution",
-                                  attempt["execution_sha256"]))
-        refs.extend(snapshot.file(attempt["path"] + "/" + name, "measurement", expected)
-                    for name, expected in attempt["assessment"]["evidence_files"].items())
+        refs.extend(_reference_files(snapshot, attempt))
     return valid and snapshot.verified(refs)
 
 
