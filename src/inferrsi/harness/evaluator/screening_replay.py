@@ -15,6 +15,7 @@ from ..executor.artifact_sandbox import read_regular
 from ..executor.protocol_child import loads_strict
 from ..records import service_io
 from ..records.artifact_primitives import digest
+from ..records.evidence import sequential_gate_rule
 from . import (
     _diagnostics,
     _l1_gate,
@@ -138,6 +139,7 @@ def _load_control(root: Path) -> tuple[dict, dict, str]:
             or manifest.get("plan_digest") != state.get("plan_digest")
         ):
             raise ValueError("Incompatible or changed frozen sequential project records")
+        sequential_gate_rule(plan["comparison"])
         return plan, state, "sequential"
 
     if "service_lifetime" in plan and not isinstance(plan["service_lifetime"], dict):
