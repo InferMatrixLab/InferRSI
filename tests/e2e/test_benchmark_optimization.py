@@ -22,6 +22,7 @@ from agent_measurement import (
     check_python_change,
     checked_status,
     codex_command,
+    codex_failure_summary,
     codex_usage,
     private_log_values,
     save_redacted_log,
@@ -326,8 +327,9 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *,
     deadline = min(deadline, time.monotonic() + AGENT_STAGE_SECONDS)
     feedback = ""
     plans = []
-    with (root / "agent.jsonl").open("ab") as log:
+    with (root / "agent.jsonl").open("a+b") as log:
         for attempt in range(1, RESPONSE_ATTEMPTS + 1):
+            offset = log.tell()
             response.unlink(missing_ok=True)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -351,8 +353,10 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *,
             except subprocess.CalledProcessError as error:
                 if error.cmd[0] != command[0]:
                     raise
+                detail = codex_failure_summary(log, offset)
                 message = (f"Codex attempt {attempt}/{RESPONSE_ATTEMPTS} "
-                           f"exited with code {error.returncode}")
+                           f"exited with code {error.returncode}: {detail}")
+                error.cmd = command[:1]
                 print(message, flush=True)
                 log.write(f"\n[pytest] {message}\n".encode())
                 log.flush()

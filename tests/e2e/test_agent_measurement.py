@@ -151,6 +151,91 @@ def test_failed_accuracy_preserves_only_current_redacted_server_log(tmp_path, mo
         assert "fake-credential" not in text and "/private/model" not in text
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux Docker bind mount")
+def test_handoff_only_transfers_regular_artifacts(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    output = Path("buildkite-artifacts")
+    output.mkdir(mode=0o700)
+    usage = output / "agent-usage.json"
+    usage.write_text("{}")
+    usage.chmod(0o600)
+    private = tmp_path / "private"
+    private.write_text("not an artifact")
+    (output / "link").symlink_to(private)
+    os.link(private, output / "hardlink")
+    handed = {}
+    owner = tmp_path.stat()
+
+    def handoff(fd, uid, gid):
+        handed[os.fstat(fd).st_ino] = (uid, gid)
+
+    monkeypatch.setattr(os, "fchown", handoff)
+    monkeypatch.setattr(optimization_artifacts, "_artifact_owner", lambda _: owner)
+    metrics = output / "metrics.json"
+    with pytest.raises(RuntimeError, match="agent exited"), optimization_artifacts.record_metrics(
+        metrics, {},
+    ):
+        raise RuntimeError("agent exited")
+    assert handed == {
+        p.stat().st_ino: (owner.st_uid, owner.st_gid) for p in (output, usage, metrics)
+    }
+    assert usage.stat().st_mode & 0o777 == 0o600
+
+
+def test_handoff_failure_preserves_original_error(tmp_path, monkeypatch, capsys):
+    def fail(*args):
+        raise PermissionError(1, "private")
+
+    monkeypatch.setattr(optimization_artifacts, "_artifact_owner", fail)
+    with pytest.raises(RuntimeError, match="agent exited"), optimization_artifacts.record_metrics(
+        tmp_path / "metrics.json", {},
+    ):
+        raise RuntimeError("agent exited")
+    text = capsys.readouterr().out
+    assert "ownership transfer failed (errno 1)" in text and "private" not in text
+
+
+def test_codex_failure_only_reports_current_turn_category(tmp_path, monkeypatch, capsys):
+    prompt = tmp_path / "prompt"
+    prompt.write_text("test")
+    errors = iter(["unexpected status 401: private", "stream disconnected", "unknown private"])
+
+    def turn(command, prompt, output, *args):
+        event = {"type": "turn.failed", "error": {"message": next(errors)}}
+        output.write(json.dumps(event).encode() + b"\n")
+        output.write(b'{"type":"item.completed","item":{"text":"HTTP 503 private"}}\n')
+        return 1
+
+    monkeypatch.setattr(agent_measurement, "_run_agent_turn", turn)
+    monkeypatch.setattr(agent_measurement, "_session_status", lambda *args: {
+        "state": "active", "blocked_action": None, "remaining_seconds": 60,
+        "can_finalize": False, "remaining_search_seconds": 30, "round_limit": 4,
+        "allocated_rounds": 0, "completed_rounds": 0, "latest_observation": None,
+        "summary": None, "next_action": "round",
+    })
+    with pytest.raises(CalledProcessError) as failure:
+        agent_measurement.run_agent(
+            ["codex", "private"], prompt, tmp_path / "log", tmp_path, {}, {}, 60,
+            ["inferrsi"], tmp_path / "campaign",
+        )
+    text = capsys.readouterr().out
+    assert text.count("provider HTTP 401") == 1 and "connection error" in text
+    assert "unclassified failure" in text and "agent retries made no progress" in text
+    assert "503" not in text and "private" not in text + str(failure.value)
+
+
+def test_packaged_codex_failure_summary(tmp_path, monkeypatch, capsys):
+    def fail(argv, **kwargs):
+        kwargs["stdout"].write(b"ERROR: Permission denied /private/file\n")
+        raise CalledProcessError(1, argv)
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(CalledProcessError):
+        ask(tmp_path, tmp_path, "test", ["query"], ["codex"], {}, time.monotonic() + 60)
+    text = capsys.readouterr().out
+    assert "permission denied" in text and "/private" not in text
+
+
 def test_query_retry_keeps_deadline_and_redacts_log(tmp_path, monkeypatch):
     calls = []
 
