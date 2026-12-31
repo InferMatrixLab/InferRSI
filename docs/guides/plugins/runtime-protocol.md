@@ -142,9 +142,15 @@ task permissions, frozen inputs, budget and current state on every operation.
 | Analyzer | Compare profiles and retain a measured diagnosis | Offline CPU or session writes |
 | Evaluation | Measure the baseline, screen or evaluate candidates and independently retest | Device work |
 
-With guidance alone, only `session status --session DIR` can add an optional view. Before
-submitting work, read the original status in `receipt` if the wrapper is
-present. The adjacent `agent_guidance` object carries `schema_version: 1`,
+With guidance alone, `session start` and `session baseline` preserve all original
+top-level fields and may add a sibling `agent_guidance.performance_diagnostics`
+when a managed baseline becomes available. With Trace also enabled, look for
+the same optional field in the existing guidance envelope beside `receipt`.
+See [baseline interpretation](../../../src/inferrsi/optimization/README.md#baseline-diagnostics).
+The view uses the current search summary and never initiates a capture.
+
+For `session status --session DIR`, read the original status in `receipt` if the
+wrapper is present. The adjacent `agent_guidance` object carries `schema_version: 1`,
 evidence sources and optional suggestions. A missing hint returns the original
 status unchanged. A pending attempt has no new hint. Device availability stays
 unknown. A summary suggestion requires replaying the retained profile with

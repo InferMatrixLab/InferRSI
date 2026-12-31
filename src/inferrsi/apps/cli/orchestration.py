@@ -10,7 +10,7 @@ from ...harness.records import agent_trace, service_io
 from ...harness.records.evidence import bounded_record_bytes
 from . import evaluation_window
 from .guidance import guidance as component_guidance
-from .guidance import search_available
+from .guidance import search_available, with_baseline
 from .plugin import TRACE_REFERENCE
 
 
@@ -204,8 +204,10 @@ def present(args, receipt: dict) -> dict:
         data, _ = bounded_record_bytes(root, "plan.json", 8 << 20)
         if not data:
             return receipt
-        hint = guidance(root, args.session_action, receipt, json.loads(data),
-                        getattr(args, "attempt", None))
+        plan = json.loads(data)
+        hint = guidance(root, args.session_action, receipt, plan, getattr(args, "attempt", None))
+        if getattr(args, "command", None) == "session":
+            hint = with_baseline(args.session_action, receipt, plan, hint)
     except Exception:
         return receipt
     if not hint:
