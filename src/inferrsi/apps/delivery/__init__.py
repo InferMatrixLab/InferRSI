@@ -12,7 +12,7 @@ from ... import __version__
 from ..storage import archive
 from ..storage.artifacts import file_lock
 from . import adapters
-from .projection import iterative
+from .projection import SequentialHistoryMismatch, iterative
 from .render import reports
 from .schema import INDEX_ID, decode, empty_result, encode, gap, timestamp, validate_result
 from .snapshot import Snapshot, SnapshotBusy, SnapshotChanged, relative_path
@@ -254,7 +254,7 @@ def export_bundle(source: Path, output: Path, *, export_id=None, agent_job=None)
             "export_id": export_id,
             "output": str(output),
             "error": str(error)
-            if isinstance(error, (SnapshotBusy, SnapshotChanged))
+            if isinstance(error, (SequentialHistoryMismatch, SnapshotBusy, SnapshotChanged))
             else archive._publication_message(error, published=published),
             "execution_preserved": True,
             "reconcile": "Read this output with read_bundle before retrying" if published else None,

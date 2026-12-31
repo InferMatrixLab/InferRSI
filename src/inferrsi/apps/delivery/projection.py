@@ -510,6 +510,66 @@ def _sequential_final_references(snapshot, result, plan, state, final, indexes):
     return valid and snapshot.verified(refs)
 
 
+class SequentialHistoryMismatch(ValueError):
+    """Only report the slot position, never source paths or attempt IDs."""
+
+    def __init__(self, position=None):
+        where = f" at round {position}" if type(position) is int and position > 0 else ""
+        super().__init__(f"Sequential search history mismatch{where}. No output was published.")
+
+
+def _sequential_slots(rounds):
+    for position, slot in enumerate(rounds, 1):
+        ids = slot.get("attempt_ids") if isinstance(slot, dict) else None
+        if (not isinstance(ids, list) or not ids
+                or any(type(slot.get(key)) is not int or slot[key] != position
+                       for key in ("number", "round_number"))):
+            raise SequentialHistoryMismatch(position)
+        # Only an inconclusive attempt can be retried. Resume can leave a slot open.
+        for offset, ident in enumerate(ids, 1):
+            yield position, ident, slot.get("terminal") if offset == len(ids) else False
+
+
+def _sequential_search_history(state):
+    """Reconcile the committed rows before using slots for counts and attempts for usage."""
+    rounds, attempts = state.get("rounds"), state.get("attempts")
+    if not isinstance(rounds, list) or not isinstance(attempts, list):
+        raise SequentialHistoryMismatch()
+    slots = _sequential_slots(rounds)
+    search, indexes = [], {}
+    for index, record in enumerate(attempts):
+        if not isinstance(record, dict) or record.get("kind") not in (
+            "baseline", "refresh", "round", "final",
+        ):
+            raise SequentialHistoryMismatch()
+        ident = record.get("attempt_id")
+        previous = indexes.get(ident) if isinstance(ident, str) else None
+        # A later reference or Final can conflict with a previously verified search slot.
+        prior_round = None
+        if previous is not None and attempts[previous]["kind"] == "round":
+            prior_round = attempts[previous]["round_number"]
+        position = None
+        if record["kind"] == "round":
+            slot = next(slots, None)
+            if slot is None:
+                raise SequentialHistoryMismatch(prior_round or len(rounds) + 1)
+            position, expected, terminal = slot
+            value = record.get("assessment")
+            verdict = value.get("verdict") if isinstance(value, dict) else None
+            if (ident != expected or type(record.get("round_number")) is not int
+                    or record["round_number"] != position
+                    or verdict not in ("PASS", "FAIL", "INCONCLUSIVE")
+                    or terminal is not (verdict != "INCONCLUSIVE")):
+                raise SequentialHistoryMismatch(position)
+            search.append(record)
+        if not isinstance(ident, str) or not ident.strip() or previous is not None:
+            raise SequentialHistoryMismatch(position or prior_round)
+        indexes[ident] = index
+    if missing := next(slots, None):
+        raise SequentialHistoryMismatch(missing[0])
+    return search, indexes
+
+
 def iterative(snapshot, result):
     plan, plan_ref = snapshot.object("plan.json", "plan", required=True)
     state, state_ref = snapshot.object("state.json", "control", required=True)
@@ -582,12 +642,13 @@ def iterative(snapshot, result):
             **selected,
             "configuration": plan.get("evaluation_settings"),
         }
-    rounds = state["rounds"] if sequential else state.get("rounds", [])
-    completed = sum(row["terminal"] is True for row in rounds) if sequential else len(rounds)
-    search_records = ([record for record in state["attempts"] if record["kind"] == "round"]
-                      if sequential else rounds)
-    attempt_indexes = ({record["attempt_id"]: index for index, record in
-                        enumerate(state["attempts"])} if sequential else {})
+    rounds = state.get("rounds", [])
+    if sequential:
+        search_records, attempt_indexes = _sequential_search_history(state)
+        completed = sum(slot["terminal"] for slot in rounds)
+    else:
+        search_records, attempt_indexes = rounds, {}
+        completed = len(rounds)
     keep_history = not sequential and plan.get("allow_final_continuation") is True
     final_records = state.get("final_attempts", ()) if keep_history else ([final] if final else [])
     if keep_history:
