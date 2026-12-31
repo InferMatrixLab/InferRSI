@@ -264,7 +264,9 @@ second fusion credit.
   path at this shape, model role and layer. A call retained in both
   versions can already provide reuse. S1 matches the registered operator
   and its operands across spellings such as `op` and `op.default`, keeping
-  the original guard. The bound shows the exposed time of
+  the original guard. For a retained call to an unchanged helper in the
+  same file, S1 follows one call level, binds the supplied operands and
+  combines the caller and helper guards. The bound shows the exposed time of
   the second quantization per rank and stream. This assumes the same
   quantization parameters, compatible consumers and full removal on the
   candidate path. It applies only to the covered baseline work. When
@@ -296,6 +298,10 @@ second fusion credit.
   call. When both callees resolve in the same file, S1 also compares the
   defaults for omitted arguments. The `default_group` numbers in the source
   diff compare these defaults only within one caller across both versions.
+  S1 reads constants at the function definition, including local aliases
+  and simple integer sums, differences and products. Later assignments
+  do not change those defaults. A call that relies on an unresolved
+  default gets `unconfirmed_replacement`. Explicit arguments override it.
   If only one callee resolves locally, S1 reports `unconfirmed_replacement`
   and skips pricing that pair. If neither resolves locally, the reviewed
   pair and explicit arguments still determine eligibility.

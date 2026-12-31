@@ -487,6 +487,39 @@ def test_prices_require_matching_default_evidence(task, tmp_path, before, after,
     _assert_operator_price(tmp_path, plan, pending, priced)
 
 
+@pytest.mark.parametrize("padding", [0, 5000])
+@pytest.mark.parametrize(("source", "priced"), [
+    ("WIDTH = {width}\ndef forward(x, *, chunks=WIDTH): return {call}(x, chunks=chunks)\n"
+     "WIDTH = 99", False),
+    ("WIDTH = 1\ndef forward(x, chunks=WIDTH): return {call}(x, chunks)\n"
+     "WIDTH = {width}", True),
+    ("WIDTH = {width}\ndef old(x, *, chunks=WIDTH): return x * chunks\n"
+     "def new(x, *, chunks=WIDTH): return x * chunks\nWIDTH = 99\n"
+     "def forward(x): return {call}(x)", False),
+    ("WIDTH = 1\ndef old(x, chunks=WIDTH): return x * chunks\n"
+     "WIDTH = 2\ndef new(x, chunks=WIDTH): return x * chunks\n"
+     "def forward(x): return {call}(x)", False),
+    ("WIDTH = {width}\ndef old(x, *, chunks=WIDTH * 2): return x * chunks\n"
+     "def new(x, *, chunks=WIDTH * 2): return x * chunks\n"
+     "def forward(x): return {call}(x)", False),
+    ("WIDTH = {width}\ndef old(x, *, chunks=WIDTH * 2): return x * chunks\n"
+     "def new(x, *, chunks=WIDTH * 2): return x * chunks\n"
+     "def forward(x): return {call}(x, chunks=2)", True),
+    ("WIDTH = 1\ndef old(x, chunks=WIDTH * 2): return x * chunks\n"
+     "def new(x, chunks=2): return x * chunks\n"
+     "def forward(x): return {call}(x)", True),
+    ("def old(x, chunks=read_width()): return x * chunks\n"
+     "def new(x, chunks=read_width()): return x * chunks\n"
+     "def forward(x): return {call}(x)", False),
+])
+def test_prices_use_definition_time_defaults(task, tmp_path, source, priced, padding):
+    plan, pending, _, _ = _operator_case(task, tmp_path)
+    for folder, call, width in [("baseline", "old", 1), ("attempt", "new", 2)]:
+        (tmp_path / folder / "candidate/model.py").write_text(
+            source.format(width=width, call=call) + "\n" * padding)
+    _assert_operator_price(tmp_path, plan, pending, priced)
+
+
 @pytest.mark.parametrize(("port", "operand", "priced"), [
     (None, "x", False), (4096, "x", False), (4096, "x, residual", True),
     (256, "x, residual", False), (None, "x, residual", False),
@@ -531,6 +564,23 @@ def test_quant_bounds_require_new_dispatch_at_this_shape(task, tmp_path, before,
         assert effect["status"] == "excluded"
 
 
+def _assert_quant_dispatch(task, tmp_path, source, added, evidence):
+    plan, pending, policy, _ = _operator_case(task, tmp_path)
+    step = _operator_step("qkv_quant", "index_wq_quant", "qkv", "index_wq")
+    policy["operator_table"] = [_mindie_ops.summarize(step, policy["table"][0])]
+    (tmp_path / "baseline/candidate/model.py").write_text(source + "x")
+    (tmp_path / "attempt/candidate/model.py").write_text(source + added + "(x)")
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    effect, = result["operator_steps"][0]["effects"]
+    assert result["metric_coverage"]["ttft"]["upper_bound_steps"] == int(evidence == "bounds")
+    assert ("bounds" in effect) is (evidence == "bounds")
+    if evidence == "excluded":
+        assert effect["status"] == "excluded" and effect["reason"] == "no_dispatch_change"
+    else:
+        assert effect[evidence]
+
+
 @pytest.mark.parametrize(("limit", "evidence"), [
     ("1024", "excluded"), ("8192", "bounds"), ("limit", "reference"),
 ])
@@ -542,27 +592,29 @@ def test_quant_bounds_require_new_dispatch_at_this_shape(task, tmp_path, before,
 def test_unchanged_quant_call_still_counts_in_parent_dispatch(
     task, tmp_path, limit, evidence, retained, added,
 ):
-    plan, pending, policy, _ = _operator_case(task, tmp_path)
-    step = _operator_step("qkv_quant", "index_wq_quant", "qkv", "index_wq")
-    policy["operator_table"] = [_mindie_ops.summarize(step, policy["table"][0])]
     op = "ascend_qsa_shared_dynamic_quant"
     source = (f'direct_register_custom_op("reuse", {op})\n'
               f"def forward(x):\n    if x.shape[0] >= {limit}:\n"
               f"        a = {retained.format(op)}(x)\n    return ")
     if retained.endswith(".default"):
         source = "\n" * 5000 + source
-    (tmp_path / "baseline/candidate/model.py").write_text(source + "x")
-    (tmp_path / "attempt/candidate/model.py").write_text(
-        source + added.format(op) + "(x)")
-    screening.predict(tmp_path, plan, pending)
-    result = read(tmp_path, "s1")["s1"]
-    effect, = result["operator_steps"][0]["effects"]
-    assert result["metric_coverage"]["ttft"]["upper_bound_steps"] == int(evidence == "bounds")
-    assert ("bounds" in effect) is (evidence == "bounds")
-    if evidence == "excluded":
-        assert effect["status"] == "excluded" and effect["reason"] == "no_dispatch_change"
-    else:
-        assert effect[evidence]
+    _assert_quant_dispatch(task, tmp_path, source, added.format(op), evidence)
+
+
+@pytest.mark.parametrize(("invoke", "limit", "evidence"), [
+    ("keep(x)", "1024", "excluded"),
+    ("keep(x)", "8192", "bounds"),
+    ("keep(x)", "limit", "reference"),
+    ("if x.shape[0] < 1024: keep(x)", "1024", "bounds"),
+    ("keep(value=x)", "1024", "excluded"),
+    ("keep(other)", "1024", "bounds"),
+    ("pass", "1024", "bounds"),
+])
+def test_retained_local_quantizer_needs_the_same_input(task, tmp_path, invoke, limit, evidence):
+    source = ("def keep(value):\n"
+              f"    if value.shape[0] >= {limit}: return ascend_qsa_shared_dynamic_quant(value)\n"
+              f"def forward(x, other):\n    {invoke}\n    return ")
+    _assert_quant_dispatch(task, tmp_path, source, "ascend_qsa_shared_dynamic_quant", evidence)
 
 
 @pytest.mark.parametrize("expression", [

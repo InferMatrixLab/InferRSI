@@ -134,6 +134,34 @@ def test_caller_parameters_shadow_module_helpers():
     assert all("default_group" not in row[side][0] for side in ("parent", "candidate"))
 
 
+def test_class_and_installed_callback_defaults_use_their_definition_scope():
+    src = """
+WIDTH = 99
+class Layer:
+    WIDTH = 1
+    def forward(self, x, chunks=WIDTH): return old(x, chunks)
+    WIDTH = 99
+def install(layer):
+    WIDTH = 1
+    def prepare(x, chunks=WIDTH * 2): return old(x, chunks)
+    WIDTH = 99
+    layer._prepare_local_dp_input = prepare
+"""
+    target = src.replace("WIDTH = 1", "WIDTH = 2").replace("old(", "new(")
+    result = analysis.diff(src, target, callbacks=("_prepare_local_dp_input",))
+    changed = {row["symbol"] for row in result["symbols"]
+               if any(c.get("argument_rebound") for c in row["candidate"])}
+    assert changed == {"Layer.forward", "install._prepare_local_dp_input"}
+
+
+def test_expanded_helper_calls_respect_the_operation_limit():
+    src = ("def keep(x):\n" + "    other(x)\n" * 513 +
+           "    quant(x)\ndef forward(x):\n    keep(x)\n    return ")
+    result = analysis.diff(src + "x", src + "quant(x)", deadline=time.monotonic() + 5,
+                           registration=("register", "name", "fn", "ops."))
+    assert result["truncated"]
+
+
 def test_returned_predicate_and_short_circuit():
     text = ("ROWS = 2048\ndef supported(x):\n    return 0 < x.shape[0] <= ROWS\n"
             "def run(x):\n    return ok or fallback(x)")
