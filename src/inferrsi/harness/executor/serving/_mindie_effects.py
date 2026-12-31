@@ -4,7 +4,7 @@ from time import monotonic
 from ...records import service_io as io
 from . import _mindie_sources
 from ._mindie_ops import ROLES, STEP_LIMIT, step_key
-from .s1_common._graph_worker import operator_name
+from .s1_common._call_sites import operator_name
 
 _CALLS = {
     "_overlap_replicated_mlp": "shared_expert",
