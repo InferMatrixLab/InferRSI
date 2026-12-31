@@ -174,7 +174,8 @@ def _lock_writer(fd: int) -> None:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-def _append(path: Path, line: bytes, once: str | None = None) -> bool:
+def _append(path: Path, line: bytes, once: str | None = None, *,
+            expires_at: float | None = None) -> bool:
     access = os.O_RDWR if once else os.O_WRONLY
     flags = access | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -199,6 +200,10 @@ def _append(path: Path, line: bytes, once: str | None = None) -> bool:
                         or os.fstat(fd).st_size != info.st_size
                         or not os.path.samestat(info, path.lstat())):
                     return False
+            # Both the process lock and the duplicate check can outlast an offer.
+            # Check under the writer lock before committing the line or its key.
+            if expires_at is not None and time.time() >= expires_at:
+                return False
             if os.write(fd, line) != len(line):
                 raise OSError("Incomplete trace write")
             return True
@@ -211,7 +216,8 @@ def record_event(session_dir: Path, event_type: str, **fields) -> dict:
     return _record(session_dir, event_type, fields)
 
 
-def _record(session_dir: Path, event_type: str, fields: dict, once: str | None = None) -> dict:
+def _record(session_dir: Path, event_type: str, fields: dict, once: str | None = None, *,
+            expires_at: float | None = None) -> dict:
     event = {
         **fields, "schema_version": 1, "type": event_type, "event_id": once or uuid.uuid4().hex,
         "time": datetime.fromtimestamp(time.time(), timezone.utc).isoformat(),
@@ -226,7 +232,12 @@ def _record(session_dir: Path, event_type: str, fields: dict, once: str | None =
         line = json.dumps(event, separators=(",", ":"), allow_nan=False).encode() + b"\n"
         if len(line) > 4096:
             raise ValueError("Trace event too large")
-        if not _append(_path(root), line, once):
+        path = _path(root)
+        if once is None and expires_at is None:
+            appended = _append(path, line)
+        else:
+            appended = _append(path, line, once, expires_at=expires_at)
+        if not appended:
             return {}
     except BlockingIOError as exc:
         raise ValueError("Agent trace is busy") from exc
@@ -266,7 +277,8 @@ def guidance_already_offered(root: Path, once_key: tuple) -> bool:
     return bool(data and f'"event_id":"{marker}"'.encode("ascii") in data)
 
 
-def observe_guidance(root: Path, action: str, hint: dict, *, once_key: tuple | None = None) -> bool:
+def observe_guidance(root: Path, action: str, hint: dict, *, once_key: tuple | None = None,
+                     expires_at: float | None = None) -> bool:
     """Keep codes and fixed source names, never raw argv, documents or model text."""
     try:
         if not enabled():
@@ -284,9 +296,10 @@ def observe_guidance(root: Path, action: str, hint: dict, *, once_key: tuple | N
                   "sources": hint["sources"], "constraints": limits}
         if "attempt_id" in hint:
             fields["attempt_id"] = hint["attempt_id"]
-        if once_key is None:
+        if once_key is None and expires_at is None:
             return bool(record_event(root, "guidance", **fields))
-        return bool(_record(root, "guidance", fields, _guidance_marker(once_key)))
+        marker = _guidance_marker(once_key) if once_key is not None else None
+        return bool(_record(root, "guidance", fields, marker, expires_at=expires_at))
     except Exception:
         return False
 

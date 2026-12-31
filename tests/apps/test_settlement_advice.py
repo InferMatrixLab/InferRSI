@@ -72,11 +72,14 @@ def test_same_retained_source_still_gets_a_new_assessment(
                              "--round-receipt", "2"])[1]
 
 
-def _start(capsys, task, root, asynchronous=False):
+def _start(capsys, task, root, asynchronous=False, *, policy=None):
     if asynchronous:
         execution = {"box": "off", "async_overlap": True, "adapter": "python_worker"}
         (task / "task.json").write_text(json.dumps({"round_execution": execution}))
-    _run(capsys, ["session", "start", "benchmark", *start_args(task, root)[3:]])
+    args = ["session", "start", "benchmark", *start_args(task, root)[3:]]
+    if policy:
+        args.extend(["--round-mode", policy])
+    _run(capsys, args)
     _run(capsys, diagnosis_args(root, "session"))
 
 
@@ -189,14 +192,95 @@ def test_wait_can_exhaust_the_search_window_while_verifying_the_runtime(
     assert {"round", "before_wait", "knowledge"}.isdisjoint(hint)
     final = ["consider_independent_final"] if receipt.get("can_finalize") else []
     assert hint.get("suggestions", []) == final
+    # The positive-budget receipt expired before reservation. Only a fresh wait
+    # may deliver the no-action assessment under its new budget.
+    key = ("settlement", None, submitted["attempt_id"])
+    assert "optimization" not in hint and not agent_trace.guidance_already_offered(root, key)
+    repeated, retry = _run(capsys, args)
+    assert repeated["observation"] == receipt["observation"]
     if recorded:
+        assert retry["attempt_id"] == submitted["attempt_id"]
+        assert not retry["search_available"] and retry["advice"] is None
+    else:
+        assert retry is None
+    assert _run(capsys, args)[1] is None
+
+
+@pytest.mark.parametrize("policy", ["exact", "up_to"])
+@pytest.mark.parametrize("crossing", ["reject", "locked", "committed", "fallback"])
+def test_wait_rechecks_budget_after_trace_write(
+    task, tmp_path, monkeypatch, capsys, policy, crossing,
+):
+    root = tmp_path / "session"
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    _start(capsys, task, root, asynchronous=True, policy=policy)
+    submitted, _ = _run(capsys, round_arguments(root, 2)[1:])
+    plan = json.loads((root / "plan.json").read_bytes())
+    state = json.loads((root / "state.json").read_bytes())
+    cutoff = state["deadline"] - plan["final_reserve_seconds"]
+    args = ["session", "wait", "--session", str(root), "--until", "settled"]
+    key = ("settlement", None, submitted["attempt_id"])
+    marker = agent_trace._guidance_marker(key)
+    append = agent_trace._append
+    lock_writer = agent_trace._lock_writer
+    crossed = False
+
+    def expire():
+        nonlocal crossed
+        assert not crossed and time.time() < cutoff
+        crossed = True
+        monkeypatch.setattr(time, "time", lambda: cutoff + 0.036)
+
+    def delayed(path, line, once=None, **kwargs):
+        if not crossed and json.loads(line)["type"] == "guidance":
+            if once == marker and crossing == "fallback":
+                return False  # Only the subsequent ordinary write is slow.
+            assert once == (None if crossing == "fallback" else marker)
+            if crossing == "committed":
+                assert append(path, line, once, **kwargs)
+                expire()  # The marker is already durable when presentation resumes.
+                return True
+            if crossing == "locked":
+                # Successful file locking must not admit an expired reservation.
+                def after_lock(fd):
+                    lock_writer(fd)
+                    expire()
+
+                with monkeypatch.context() as slow:
+                    slow.setattr(agent_trace, "_lock_writer", after_lock)
+                    return append(path, line, once, **kwargs)
+            expire()
+            if crossing == "reject":
+                raise BlockingIOError
+        return append(path, line, once, **kwargs)
+
+    monkeypatch.setattr(agent_trace, "_append", delayed)
+    assert main(args) == 0
+    view = json.loads(capsys.readouterr().out)
+    receipt, hint = view.get("receipt", view), view.get("agent_guidance", {})
+    assert crossed and receipt["remaining_search_seconds"] > 0
+    assert receipt["verdict"] == "PASS"
+    assert receipt["next_action"] == "edit_candidate_and_submit_round"
+    assert {"round", "before_wait", "knowledge"}.isdisjoint(hint)
+    final = ["consider_independent_final"] if policy == "up_to" else []
+    assert hint.get("suggestions", []) == final
+    assert agent_trace.guidance_already_offered(root, key) is (crossing == "committed")
+    if crossing == "committed":
         update = hint["optimization"]
         assert update["attempt_id"] == submitted["attempt_id"]
         assert not update["search_available"] and update["advice"] is None
     else:
         assert "optimization" not in hint
-    repeated, duplicate = _run(capsys, args)
-    assert repeated["observation"] == receipt["observation"] and duplicate is None
+    repeated, retry = _run(capsys, args)
+    assert repeated["observation"] == receipt["observation"]
+    if crossing == "committed":
+        assert retry is None
+    else:
+        assert retry["attempt_id"] == submitted["attempt_id"]
+        assert not retry["search_available"] and retry["advice"] is None
+    assert agent_trace.guidance_already_offered(root, key)
+    assert _run(capsys, args)[1] is None
 
 
 @pytest.mark.parametrize("rejection", ["different_runtime", "unreadable_runtime", "changed_state"])
@@ -382,7 +466,7 @@ def test_optional_settlement_failure_preserves_provisional_guidance(tmp_path, mo
     if failure == "import":
         monkeypatch.setitem(sys.modules, settlement.__name__, None)
     else:
-        monkeypatch.setattr(settlement, "offer", lambda *a: 1 / 0)
+        monkeypatch.setattr(settlement, "offer", lambda *a, **kw: 1 / 0)
     assert orchestration.present(args, receipt) == {"receipt": receipt, "agent_guidance": original}
 
 
@@ -498,6 +582,38 @@ def test_service_settlement_accounts_for_profiling_and_the_final_reserve(tmp_pat
         assert review["search_available"] is available
         assert (review["advice"] is not None) is available
         assert receipt["remaining_search_seconds"] == 60
+
+
+@pytest.mark.parametrize("written_at, available", [(94.5, True), (95, False)])
+def test_settlement_write_uses_the_service_clock(tmp_path, monkeypatch, written_at, available):
+    from inferrsi.apps.cli.settlement import offer
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    plan, state, receipt = _staged_service(tmp_path)
+    state["deadline"] = 100
+    state["profiling_accounting"] = {"a": {"elapsed_seconds": 2}, "b": {"elapsed_seconds": 3}}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    monkeypatch.setattr(time, "time", lambda: 94)
+    append = agent_trace._append
+
+    def delayed(*args, **kwargs):
+        monkeypatch.setattr(time, "time", lambda: written_at)
+        return append(*args, **kwargs)
+
+    monkeypatch.setattr(agent_trace, "_append", delayed)
+    first = offer(tmp_path, plan, "wait", receipt)
+    assert time.time() == written_at and receipt["remaining_search_seconds"] == 60
+    key = ("settlement", state["reference_epoch"], receipt["attempt_id"])
+    assert agent_trace.guidance_already_offered(tmp_path, key) is available
+    if available:
+        assert first["optimization"]["search_available"] and first["optimization"]["advice"]
+    else:
+        assert first is None
+        fresh = {**receipt, "remaining_search_seconds": 0}
+        retry = offer(tmp_path, plan, "wait", fresh)["optimization"]
+        assert not retry["search_available"] and retry["advice"] is None
+        assert offer(tmp_path, plan, "wait", fresh) is None
 
 
 def _service_direct_receipt(state, receipt):

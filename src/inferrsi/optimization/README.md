@@ -141,14 +141,20 @@ This presentation option never changes the plan.
   profile needs the complete current binding. An older aggregate cannot
   establish the residual bottleneck.
 - Without search budget or a permitted next step the assessment keeps the
-  result and returns `advice: null`. After runtime verification, the CLI
-  rechecks the search deadline with the Final reserve and any service
-  profiling credit. The original receipt remains the upper limit. If the
-  window closed while checking a current attempt, ordinary guidance drops
-  the next round and its preparation hints. This also applies when runtime
-  verification fails, the snapshot changes or the journal rejects the offer.
-  No failed check reserves an assessment. The receipt still describes the
-  original decision time.
+  result and returns `advice: null`. For a matched current attempt, the
+  receipt caps the remaining time. The CLI checks the search cutoff after
+  verification, under the journal writer lock before append and again before
+  presentation. Each check includes the Final reserve and service profiling
+  credit. The original receipt and verdict stay intact.
+- If a receipt had search budget but the window closes before append, the
+  journal reserves no settlement key. A fresh wait that already reports
+  exhausted budget can still offer one no-action assessment. This requires
+  an intact, writable journal and a key that no other writer has claimed.
+- If an admitted append finishes late, keep the reservation and display its
+  assessment without an action. In either case remove next-round hints and
+  retain an eligible independent Final. The journal records the proposal at
+  write time. Its codes can precede the final clock check. A reservation
+  does not confirm display by the host.
 
 Use the reported units. Project comparisons report relative percentages against
 the parent and initial references where available. Service feedback uses the

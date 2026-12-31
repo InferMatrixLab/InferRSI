@@ -195,6 +195,31 @@ def present_work_end(root: Path, event: dict, receipt: dict) -> dict:
         return receipt
 
 
+def _round_or_wait(root, action, receipt, plan, expected, hint):
+    from .settlement import SearchWindow, offer
+
+    window = SearchWindow()
+
+    def current_hint(available):
+        if available or not search_available(receipt):
+            return hint
+        closed = {**receipt, "remaining_search_seconds": 0}
+        return guidance(root, action, closed, plan, expected)
+
+    update = offer(root, plan, action, receipt, expected, current_hint, window=window)
+    if update:
+        return update
+    # Either the reservation or the ordinary guidance write can wait for a lock.
+    available = not window.expired()
+    ordinary = current_hint(available)
+    if ordinary:
+        agent_trace.observe_guidance(root, action, ordinary,
+                                     expires_at=window.cutoff if available else None)
+        if available and window.expired():
+            return current_hint(False)
+    return ordinary
+
+
 def present(args, receipt: dict) -> dict:
     """Opt-in only at the CLI boundary, after normal validation and final handling."""
     try:
@@ -218,25 +243,13 @@ def present(args, receipt: dict) -> dict:
             hint = with_baseline(args.session_action, receipt, plan, hint)
             if args.session_action in {"round", "wait"}:
                 try:
-                    from .settlement import offer
-
-                    expected = getattr(args, "attempt", None)
-
-                    def settled_hint(available):
-                        nonlocal hint
-                        if not available and search_available(receipt):
-                            # Verification outlasted the search window. Refresh the
-                            # ordinary hint as well, including the journal fallback.
-                            closed = {**receipt, "remaining_search_seconds": 0}
-                            hint = guidance(root, args.session_action, closed, plan, expected)
-                        return hint
-
-                    update = offer(root, plan, args.session_action, receipt, expected, settled_hint)
+                    update = _round_or_wait(root, args.session_action, receipt, plan,
+                                            getattr(args, "attempt", None), hint)
                 except Exception:
                     # A missing optional module must preserve existing progress guidance.
-                    update = None
-                if update:
-                    return {"receipt": receipt, "agent_guidance": update}
+                    pass
+                else:
+                    return {"receipt": receipt, "agent_guidance": update} if update else receipt
     except Exception:
         return receipt
     if not hint:

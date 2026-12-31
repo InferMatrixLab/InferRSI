@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from ...harness.profiler import search
@@ -165,23 +165,35 @@ def _measurement(plan, state, receipt):
             "initial_change": performance.get("initial_change")}
 
 
-def _search_time_left(plan, state, receipt):
-    """Runtime validation may outlast the budget captured in a settled receipt."""
-    service = service_io.is_service_record(plan)
-    if not search_available(receipt, settled_service=service):
-        return 0
+@dataclass
+class SearchWindow:
+    """Carry only the matched attempt's cutoff through optional, potentially blocking writes."""
+
+    cutoff: float | None = None
+
+    def expired(self) -> bool:
+        return self.cutoff is not None and time.time() >= self.cutoff
+
+
+def _search_cutoff(plan, state):
     deadline = state["deadline"]
-    if service:
+    if service_io.is_service_record(plan):
         # The service clock excludes time already credited for profiling.
         deadline += sum(row["elapsed_seconds"]
                         for row in state.get("profiling_accounting", {}).values())
-    remaining = deadline - plan["final_reserve_seconds"] - time.time()
+    return deadline - plan["final_reserve_seconds"]
+
+
+def _search_time_left(plan, state, receipt):
+    if not search_available(receipt, settled_service=service_io.is_service_record(plan)):
+        return 0
+    remaining = _search_cutoff(plan, state) - time.time()
     return max(0, min(receipt["remaining_search_seconds"], remaining))
 
 
 def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
                        expected: str | None = None, *, offering: bool = False,
-                       hint_for=None) -> dict | None:
+                       window: SearchWindow | None = None) -> dict | None:
     if (plan.get("schema_version") not in {2, 4, service_io.ATTEMPT_PLAN_SCHEMA}
             or plan.get("task_source") not in {"benchmark", "project"}
             or plan.get("condition") == "plain" or receipt.get("state") != "active"
@@ -197,15 +209,12 @@ def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
     attempt = _current(root, action, expected, receipt, state)
     if not attempt:
         return None
-    review = None
-    try:
-        review = _assess_attempt(root, plan, receipt, state, attempt, offering)
-        return review
-    finally:
-        # A runtime mismatch, failed scan or changed snapshot can consume the
-        # search window even though no settlement will be offered.
-        if review is None and hint_for and not _search_time_left(plan, state, receipt):
-            hint_for(False)
+    # Only a receipt that could continue searching can lose that opportunity.
+    # A fresh wait with no budget may still reserve a no-action assessment.
+    if window is not None and search_available(
+            receipt, settled_service=service_io.is_service_record(plan)):
+        window.cutoff = _search_cutoff(plan, state)
+    return _assess_attempt(root, plan, receipt, state, attempt, offering)
 
 
 def _assess_attempt(root, plan, receipt, state, attempt, offering):
@@ -255,23 +264,33 @@ def _assess_attempt(root, plan, receipt, state, attempt, offering):
             "focus": asdict(focus) if focus else None, **asdict(assessment)}
 
 
-def offer(root, plan, action, receipt, expected=None, hint_for=None):
+def _payload(review, hint_for):
+    hint = hint_for(review["search_available"]) if hint_for else None
+    payload = {**(hint or {}), "schema_version": 1, "optimization": review,
+               "attempt_id": review["attempt_id"]}
+    payload.setdefault("sources", ["plan", "receipt", "state.json"])
+    payload.setdefault("suggestions", [])
+    return payload
+
+
+def offer(root, plan, action, receipt, expected=None, hint_for=None, *, window=None):
     """When recording is enabled, reserve the first offer without an extra state write."""
     try:
+        window = window or SearchWindow()
         review = current_settlement(root, plan, action, receipt, expected,
-                                    offering=True, hint_for=hint_for)
+                                    offering=True, window=window)
         if not review:
             return None
-        hint = hint_for(review["search_available"]) if hint_for else None
-        payload = {**(hint or {}), "schema_version": 1, "optimization": review,
-                   "attempt_id": review["attempt_id"]}
-        payload.setdefault("sources", ["plan", "receipt", "state.json"])
-        payload.setdefault("suggestions", [])
+        payload = _payload(review, hint_for)
         if not agent_trace.enabled():
             return payload if action == "round" else None
         key = ("settlement", review["reference_epoch"], review["attempt_id"])
-        if agent_trace.observe_guidance(root, action, payload, once_key=key):
-            return payload
+        if window.expired() or not agent_trace.observe_guidance(
+                root, action, payload, once_key=key, expires_at=window.cutoff):
+            return None
+        if review["search_available"] and window.expired():
+            # Keep the reserved assessment, but retire the action before presentation.
+            return _payload({**review, "search_available": False, "advice": None}, hint_for)
+        return payload
     except Exception:
-        pass
-    return None
+        return None
