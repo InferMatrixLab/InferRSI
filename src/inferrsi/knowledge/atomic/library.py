@@ -322,10 +322,14 @@ class InstalledKnowledge:
         def render(document, score, query_tokens, _decision_cards):
             ref = document.qualified
             revision = self.catalog[ref]["revision"]
+            read_args = (
+                self.findings.session_read_args(document, revision, query_tokens)
+                if document.kind == "case" else ["read", ref, "--revision", revision]
+            )
             return {
                 **document.view(score=score, query_tokens=query_tokens),
                 "material_ref": ref, "revision": revision,
-                "material_read_args": ["read", ref, "--revision", revision],
+                "material_read_args": read_args,
             }
 
         return pinned_find_source(

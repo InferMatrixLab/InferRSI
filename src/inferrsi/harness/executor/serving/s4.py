@@ -45,7 +45,7 @@ def configure_task(settings, profile):
 
 
 def configure_isolated(settings, *, concurrency=4, window_requests=None,
-                       profile_after_failures=3):
+                       profile_after_failures=isolated.DEFAULT_STALL):
     """Opt a mixed matrix or request-profile client into the homogeneous protocol."""
     sampling = settings["sampling"]
     if "s4" in sampling:

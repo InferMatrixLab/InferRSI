@@ -2,6 +2,7 @@
 
 import json
 
+from ..profiler.plan import stall_streak
 from ..records import service_io
 from . import _s4_isolated as isolated
 
@@ -15,7 +16,6 @@ def profile_decision(config, attempts, attempt, assessment, measured):
     if not _performance_failure(assessment):
         return {"failures": 0, "kinds": []}
     after = config["profile_after_failures"]
-    streak = 0
     settled = {}
     for prior in attempts:
         if (prior["kind"] != "round" or prior["round_number"] >= attempt["round_number"]
@@ -25,9 +25,7 @@ def profile_decision(config, attempts, attempt, assessment, measured):
         verdict = prior["assessment"]
         if verdict["verdict"] != "INCONCLUSIVE":
             settled[prior["round_number"]] = verdict
-    for number in sorted(settled):
-        streak = (streak + 1) % after if _performance_failure(settled[number]) else 0
-    streak += 1
+    streak = stall_streak((_performance_failure(settled[n]) for n in sorted(settled)), after)
     kinds = []
     if streak == after:
         parent = attempt["parent"]["measurements"]["s4_e2e_ms"]

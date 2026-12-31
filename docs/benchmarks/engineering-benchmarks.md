@@ -5,13 +5,13 @@ defines its inputs, measurement and validation protocol, and license.
 All packages live directly under
 `src/inferrsi/benchmark/tasks/`.
 
-For a complete optimization benchmark driven by the current Agent, use the
-[iterative session workflow](optimization-benchmarks.md) with
-`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu`, `vllm-omni-minicpmo-duplex-npu`,
-`moe-forward-npu`, `qwen4-35b-ttft-npu`, `qwen4-35b-pd-decode-npu`, or
-`vllm-gr-onerec-npu`. It binds knowledge delivery, candidate
-snapshots, round feedback, selection, independent final evaluation and cumulative
-usage exports. For `minimax-h3-t2va`, see the [four-device walkthrough](minimax-h3-t2va-benchmark.md).
+All ten packages support the [iterative session workflow](optimization-benchmarks.md).
+It binds knowledge delivery, candidate snapshots, round feedback, selection,
+independent final evaluation and usage exports. The
+[search execution matrix](optimization-benchmarks.md#search-execution-by-package)
+lists the scope of Box and the default async policy for each task.
+Only new Qwen4 TTFT sessions request both by default.
+For `minimax-h3-t2va`, see the [four-device walkthrough](minimax-h3-t2va-benchmark.md).
 The entries in the table below are the individual task measurement operations.
 Tasks from public suites such as Φ-Bench are not packaged here; run them with
 the [public benchmark adapter](public-benchmarks.md).
@@ -92,6 +92,10 @@ and launches the selected entry with its original arguments and exit status.
 [Harness](../../src/inferrsi/harness/README.md) freezes iterative task protocol
 inputs and supplies the executor to entries that use it.
 
+- [Omni HTTP](../../src/inferrsi/benchmark/tasks/omni-http-e2e/TASK.md)
+  runs the frozen upstream workload on both source snapshots and checks the
+  retained server identities and raw reports. Keep the model cache immutable
+  and preserve the separate image accuracy test where applicable.
 - [MoE forward](moe-forward-benchmark.md) runs a reviewed candidate through the
   existing external executor. The worker performs two-rank validation and
   interleaved baseline/candidate measurement, then the parent verifies samples,
@@ -108,6 +112,9 @@ inputs and supplies the executor to entries that use it.
 - [Qwen3-TTS](tts-benchmark.md) provides `prepare / serve / collect / assess`.
   It retains real model weights, text and voice inputs, PCM audio and request
   timing. Independent ASR and speaker scores supply the quality evidence.
+  The [iterative protocol](../../src/inferrsi/benchmark/tasks/qwen3-tts-npu/TASK.md#iterative-sessions)
+  accepts cumulative Python source edits and runs both AB and BA with fresh
+  service launches and the frozen independent scorer.
 - [Qwen4-35B-A3B 1P1D Decode throughput](qwen4-35b-pd-decode-benchmark.md)
   provides `prepare / serve / collect / assess / verify-baseline / evaluate` and an
   iterative `optimization.py` protocol targeting cumulative `vllm_ascend/` Git patches in

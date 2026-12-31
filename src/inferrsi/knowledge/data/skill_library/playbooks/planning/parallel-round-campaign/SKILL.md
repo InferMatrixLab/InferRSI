@@ -1,6 +1,9 @@
 ---
 name: parallel-round-campaign
-description: Use when one optimization campaign splits a model tree into disjoint lanes, then jointly accepts or retains the base. Reject a direction that names code absent from its glob, re-dispatch a lane that does not edit, measure the stacked tree once on every device group that fits, and count every closed outer round toward a fixed budget.
+description: >-
+  Scope parallel optimization lanes, submit in-scope edits against one
+  incumbent, and interpret the combined candidate's joint close. Use for
+  parallel-round campaigns with per-lane gates and paired replica evidence.
 metadata:
   inferrsi: |
     {
@@ -9,241 +12,116 @@ metadata:
       "kind": "skill",
       "discovery_role": "playbook",
       "status": "candidate",
-      "origin": [
-        "first-party"
-      ],
+      "origin": ["first-party"],
       "consumption_mode": "packaged",
-      "tags": [
-        "optimization",
-        "campaign",
-        "parallel-round",
-        "experiment-design"
-      ],
+      "tags": ["optimization", "experiment-design", "campaign", "parallel-round"],
       "empirical_validation": "not_run",
-      "searchspace_not_applicable": "The procedure governs how a declared lane campaign is assigned and counted. It does not choose a hardware resource layer.",
+      "provenance_readsets": [],
+      "searchspace_not_applicable": "Lane ownership and replica verdicts are experiment mechanics, not hardware-layer or lifecycle choices.",
       "applicability": {
-        "scope": "A fixed number of outer rounds over disjoint lanes. Joint close stacks the passing lanes into one tree and measures a copy of that tree on every device group that fits.",
-        "input_contract": "The outer-round budget, one glob per lane, the incumbent tree, a direction for each lane, the campaign metric, the gate sample count N, the gate request size when it matters, the list of boot-breaking keys, and the frozen minimum_pairs and min_improvement_pct.",
-        "produced_artifact": "One closed record per outer round. Each lane either edited inside its glob or was re-dispatched once and then dropped. The joint verdict pairs incumbent and candidate samples by replica, workload, and repetition, requires at least the frozen minimum_pairs complete pairs, compares paired medians with the frozen min_improvement_pct, and either promotes a successor or retains the incumbent.",
-        "failure_modes": [
-          "A direction names a file or symbol that is absent from the incumbent or outside the lane glob",
-          "A hypothesis note or an edit outside the glob is submitted as the lane change",
-          "A change to a boot-breaking key is recorded as a latency result",
-          "A lane starts the server or edits the measure script",
-          "A missing or unsettled receipt is rewritten to force a counted close",
-          "A joint run with no readable measurements or settled hard FAIL is recorded as a retain",
-          "A replica assess FAIL is dropped to let another replica authorize promotion",
-          "The stacked tree is measured on one device group while other groups that fit sit idle",
-          "Unpaired joint samples or each replica judged as its own promote verdict",
-          "Fewer complete pairs than the frozen minimum_pairs still promotes",
-          "Joint close ignores the frozen min_improvement_pct or reuses Lane means instead of AB pairs",
-          "An extra outer round replaces a round that retained the incumbent",
-          "A direction lands on a sibling product or device branch the gate request never runs",
-          "A win measured on a smaller request size is treated as the contest metric"
-        ],
-        "refusal_point": "Refuse a direction whose named file or symbol is not inside that lane's glob. Refuse a glob that matches no file. Do not submit a boot-breaking edit or an unchanged tree. Do not open an extra outer round to replace a round that retained the base."
+        "scope": "A parallel-round plan with protected paths, independent lane scopes, and a joint gate over an explicitly leased device pool.",
+        "input_contract": "The incumbent snapshot, authorized edit globs, a direction on the measured call path, the workload and devices, and the frozen repeat, pair, and improvement requirements.",
+        "produced_artifact": "In-scope tickets with harness outcomes and a joint close receipt backed by correct pairing and replica assessments.",
+        "refusal_point": "Do not submit an unchanged or out-of-scope tree, close with unresolved tickets, or accept a successor without a committed promote."
       },
       "recommendations": [
-        "Freeze the outer-round budget, the lane globs, the gate metric, the sample count N, minimum_pairs, min_improvement_pct, the request size when it is part of the metric, and the boot-breaking keys before round 1.",
-        "Reject a direction whose named file or symbol is not inside its glob, and re-dispatch once a lane that does not edit inside its glob.",
-        "Send a boot-breaking edit back once in the same round; drop the lane if the key is still changed.",
-        "At joint close, run one copy of the stacked tree on every device group that fits, pair AB samples from replicas with assess PASS, and require a shared promote decision with enough complete pairs, strict improvement, and the frozen min_improvement_pct.",
-        "Count every closed round, whether the successor was promoted or the incumbent was retained.",
-        "Name the served model path and the device branch the gate actually runs before assigning globs."
+        "Verify file ownership and the live call path before dispatch.",
+        "Use the same gate contract for the two arms and let the harness own the measurements.",
+        "Separate explicit assess failures, which veto promotion, from unavailable evidence, which may leave the round open."
       ],
       "limitations": [
-        "The procedure states how a declared lane campaign is assigned, measured, and counted. It does not choose a hardware resource layer.",
-        "When more than one replica runs, cross-device variation is part of the paired median gate."
-      ],
-      "provenance_readsets": []
+        "This procedure does not choose which devices, workload, or performance hypothesis a campaign should use.",
+        "A synthetic example describes verdict semantics, not an observed accelerator result."
+      ]
     }
 ---
 
-# Run a fixed number of disjoint outer rounds
+# Submit lane edits and read the joint gate
 
-The outer budget is fixed before the first round. A campaign that asks for five
-rounds starts and closes five rounds. Each closed round counts once. Promoting
-a successor and retaining the incumbent are both completed rounds. Those rounds
-are not repeats of the joint measurement.
+Use the [operator playbook](../campaign-round-operator/SKILL.md) to freeze the
+Test budget and decide when to open another Round. This playbook starts at lane
+intake and ends at the joint close receipt. In Continuous Lane, a ticket is an
+attempt against a changing lineage; do not apply this stack-and-close contract
+there. The lack of a Round barrier does not allow overlapping lane globs in
+`open_continuous_lane`.
 
-## Assign disjoint globs
+## Intake: prove scope and relevance
 
-The planner chooses the globs. Prefer broad, directory-level patterns so a lane
-can reach the real bottleneck without being pinned to one file. A glob must
-match at least one real file in the incumbent, and no two globs may overlap. A
-pattern that matches nothing is rejected.
+For each assignment verify the lane's glob against the frozen incumbent. It
+must match a real file and must not overlap another lane or its protected
+inputs. Choose a scope large enough to investigate the bottleneck without
+ceding ownership of unrelated code. Check the named file and symbol, then
+trace the actual path from the declared request through the selected model and
+device branch. Code that is imported but runs only at startup is not evidence
+of a bottleneck in a request gate. If the proposed target is outside the scope
+or absent from the execution path, send it back with that evidence.
 
-## Stay on the measured path
+Work from the agreed incumbent. Submit an actual edit contained by that
+lane's scope. Before submitting, inspect additions as well as edited files:
+the harness rejects unchanged trees, edits outside the lane, deletions and
+symlinks, and new paths that hit a protected or shared scope. Keep hypotheses
+and traces in the campaign's record, separate from the edit payload. Never
+change the measurement script, protected startup settings, or another lane's
+files to get a ticket through.
 
-Before assigning, name the served model and the code path the gate request
-actually runs. Globs and directions must land on that path. Sibling products
-in the same tree (other pipelines, unused entrypoints, session stacks the gate
-does not exercise) are out of scope for that Test even if they look similar. A
-Round that only edits off-path files can look busy and still leave the gate
-unchanged. That Round was wasted.
+## Measure, then settle the tickets
 
-Dead code counts as off-path. If the incumbent has no production import of the
-named type, do not assign it.
+The harness owns the build, readiness, and trials. Use the same frozen metric
+request and repetitions for incumbent and candidate on the allocated devices.
+A lane with a better median still fails if its improvement misses
+`min_improvement_pct`. For example, on a lower-is-better latency gate with a
+5% floor, changing 20 ms to 19.2 ms improves by 4% and is not a pass. These are
+illustrative numbers, not data to put in a live receipt.
 
-## Match the device branch the gate runs
+Return a startup failure to its lane with the failing stage and evidence.
+Keep the startup settings fixed while debugging the candidate and follow the
+agreed retry budget; don't start a second server or classify a candidate that
+never measured as a speed regression. A missing, nonterminal, or `unsettled`
+ticket receipt blocks close before selection. Preserve it and let the
+operator resolve that ticket in the same Round.
 
-A file in the right directory is still off the path when the edit sits only in
-a branch the gate never takes (for example a CUDA-only kernel while the gate
-runs on NPU, or `if not is_npu()` while the request is on NPU). Confirm the
-forward the gate uses actually calls the named symbol on that device.
+## Reconcile replica evidence
 
-Do not assign a host-side micro-edit as the direction: caching a boolean,
-hoisting an import, or shortening an idle dequeue timeout. Those compile,
-sometimes pass a noisy short median, and do not move the joint. An idle
-timeout bounds the wait when the queue is empty. The success path does not sit
-on that timeout.
+Close selects at most one measured PASS winner per lane and overlays those
+tickets on a verified copy of the incumbent. With no passing tickets after
+settlement it records a retain. Otherwise the harness uses every fitting
+qualified group it can lease from the plan. Group size is the largest device
+count requested by a selected lane; idle devices outside the plan are not
+eligible. If no group is available or qualifies, the close stays queued.
 
-If a lane finds the named symbol is not on the measured call chain, it does
-not edit the symbol just to produce a diff. It says so in
-`/traces/hypothesis.txt` (that path, not `/work/traces/`) and edits an
-on-path symbol inside the same glob, or stops.
+Each running group compares the stacked candidate with the frozen incumbent.
+Do not use the lane timing as either arm of this comparison. Match an
+incumbent and candidate observation by **replica, workload, and repetition**.
+Incomplete or conflicting pairs cannot satisfy the gate. Read the resulting
+paired medians in the configured metric direction, not the best device or the
+mean of the lane medians.
 
-## Declare the gate sample count N
+Read assessments before interpreting the aggregate:
 
-Each side of a comparison is N end-to-end samples on one process. The median is
-the gate. Freeze N in the gate inputs before Round 1 and keep it for every lane
-and the joint. The common examples (N=30 for a cheap short image request; N=5
-for an expensive large canvas such as 4096²) are cost guidance, not a universal
-policy; the declared N is the requirement. A lane passes when its median beats
-the incumbent median from the same devices and the percent improvement clears
-the frozen `min_improvement_pct`; strictly faster alone is not a pass. Do not
-spend a second boot to "confirm" a thin median, and do not treat the max-min of
-the N as the pass bar.
+1. A recorded replica assess `FAIL` vetoes the entire candidate. It still
+   vetoes when its own trials cannot be read or another replica has enough
+   favorable pairs.
+2. With no explicit FAIL, only readable trials from assess-PASS replicas can
+   authorize promotion. Readable trials from an incomplete assessment may
+   explain a retain but cannot supply a promote decision. If the attempted
+   run yields no readable measurements and no explicit FAIL, preserve the
+   harness refusal; don't fill in a negative result to finish the Round.
+3. If one planned replica loses its evidence, the remaining PASS pool may
+   still win: with two groups, one complete PASS pair and one unreadable group
+   without a FAIL, `minimum_pairs=1` allows evaluation. With
+   `minimum_pairs=2`, that same pool cannot promote. Do not lower the threshold
+   or relabel the experiment as an intentional single-group run.
 
-## Init-once and never-hit caches are not the hot path
+A measured promote requires enough complete pairs, strict improvement in the
+declared direction, and the frozen percentage floor. Only the harness can
+commit that result after verifying the successor still matches the measured
+candidate. Inspect `close.json` and the associated joint evidence before
+reporting accepted or retained. The next Round follows that receipt. Neither
+an edit-only round nor a queued or refused close consumes the operator's
+completed-round budget.
 
-A symbol can sit in the served package and still not pay per request step.
-Reject directions whose only cost is model `__init__`, registry validate, one
-admission check at boot, or a cache whose key changes every step so it never
-hits. Prefer work that runs every layer × every step, or a stage the profile
-shows is a large fraction of the request.
-
-## Gate size is part of the metric
-
-A small-canvas campaign and a large-canvas contest are different gates. Tile
-counts, sequence length, and cross-device traffic can scale with the canvas. Do
-not treat a win measured on the smaller request as the contest number. If the
-product metric is a fixed size (for example 4096×4096), freeze that size before
-Round 1. Read the recipe before assuming the request size equals the compute
-size.
-
-## Every Round measures and closes
-
-Edit, boot, sample the gate, then promote or retain. An edit-only pass that
-never boots the candidate does not promote a successor, so the next Round
-still starts from the same base. Do not spend the outer budget that way.
-Stacking many same-base work trees after the Test ends is not a joint close.
-
-## Check the direction before dispatch
-
-A lane direction must name a file and a symbol that can be opened inside that
-lane's glob. Search the incumbent tree. If the name is not there, reject the
-plan and write another direction from a file that is there. Do not send the
-lane after a function, type, or path the tree does not contain, and do not
-name a file that lives outside the assigned glob.
-
-The direction has to aim at the campaign metric on the measured path. Say
-which metric the lane is trying to move. A change that speeds a recorded
-component and slows the gate can still fail. The gate decides.
-
-## A lane that does not edit inside its glob is unfinished
-
-The lane must change one source file inside its glob. A hypothesis note, or an
-edit outside the glob, is not an edit. Revert anything outside the glob before
-submit. If the work tree then still matches the incumbent, dispatch that same
-lane again inside this outer round, and name a file that exists in the glob.
-Do not submit an unchanged tree, and do not spend the next outer round to
-replace this lane.
-
-The lane does not start the server and does not edit the measure script.
-Startup is the harness's job.
-
-## Boot-breaking edits come back once
-
-The campaign lists keys that stop the service from becoming ready. Changing
-those keys is not a latency result. If a lane changes a listed key, send that
-lane back once in the same outer round and tell it to restore the key and edit
-the named bottleneck. If the key is still changed, drop the lane.
-
-## Boot failure returns to the editing agent
-
-If measurement finds the candidate cannot become ready, that is a debug turn,
-not an immediate negative close. Hand the ready-probe reason and the serve log
-tail to the same lane agent, let it fix the tree inside its glob, then boot and
-measure again. Repeat up to 30 times in the same outer round. After 30 failures,
-or if the agent makes no source change, reject the lane with no candidate
-samples.
-
-## Close on every device group that fits
-
-Submit only a tree that differs inside its glob. A change that measures slower,
-misses the frozen `min_improvement_pct`, or falls outside the glob is a finished
-negative result for that lane. A change
-that fails to start is finished only after the boot-debug budget above is
-spent and the harness has recorded a settled rejection. A missing or
-`unsettled` receipt refuses close; do not rewrite it as `rejected`. Preserve
-the evidence, resolve the underlying failure through the harness, and retry
-close in the same round without incrementing the closed count. If all
-receipts are settled and no lane passed, close as retain without joint samples.
-
-Freeze `minimum_pairs` and `min_improvement_pct` before round 1. The joint gate
-uses the same `min_improvement_pct` threshold as each lane assess.
-
-Close stacks only the lanes that passed their own measurement. Copy that one
-stacked tree onto every device group the round can hold. A group is the device
-count one lane used. Three lanes that each took two devices, with six devices
-free, means three replicas in parallel. Each replica boots the stacked tree once
-and alternates incumbent and candidate trials on the same process against a
-frozen incumbent snapshot—not the mean of lane baselines measured on other
-devices. Readiness allows sampling; it is not promotion eligibility. Preserve
-the evidence from all fitting groups for diagnosis. Only replicas with assess
-`PASS` and readable trials can supply promotion evidence. Readable trials from
-an incomplete assessment are diagnostic only. Any replica assess `FAIL` vetoes
-promotion of the whole stack, even if another replica passes or the failed
-replica's metric file is unreadable. Never drop that verdict from the shared
-assessment or decide from only the lead or fastest replica.
-
-Enter the joint gate only through **complete pairs**: same replica, workload,
-and repetition must have both an incumbent arm and a candidate arm. Drop
-incomplete or conflicting pairs; an unpaired pool is not a verdict. Promote
-only when the shared joint evaluator returns `promote`, at least `minimum_pairs`
-complete pairs remain across the eligible replicas, the paired candidate
-median is strictly better in the frozen metric direction, and the percent
-improvement clears `min_improvement_pct`.
-
-A settled assess `FAIL` retains the incumbent even if the headline metric
-improves. Without an explicit assess `FAIL`, if no replica produces readable
-joint measurements, refuse close: keep the incumbent, diagnose the failure,
-and retry the same round. Do not invent a joint number, write a closed record,
-or count a refused or queued close toward the budget. Stop when completed
-promote-or-retain rounds reach the budget.
-
-Only when the round has a single fitting device group is it a single-group
-run. One survivor from a multi-group run does not change the required replica
-coverage or lower the frozen `minimum_pairs`.
-
-## Continuous Lane (#1333) is not this playbook
-
-InferRSI **Continuous Lane** (`open_continuous_lane`, #1197 contract) reuses Lane
-ids but **drops the outer Round barrier**. Lane globs must not overlap;
-`open_continuous_lane` refuses a plan whose globs overlap. Do not map those
-campaigns onto Test / Round / joint-close steps above.
-
-| | Parallel-round Test (this skill) | Continuous Lane (#1333) |
-| --- | --- | --- |
-| Progress unit | One **closed Round** (plan → all Lanes → joint close) | One **charged attempt** per claimed ticket (edit → serve → measure) |
-| Budget | Fixed **Round** count; promote and retain both count | Fixed **attempt** count; set `no_refill` when the budget must not extend after promote |
-| Stack close | Stacked tree + joint gate after each Round | **M0** merge queue promotes one winner at a time; no per-round stack measure |
-| Incumbent | Frozen per Round; joint AB pairs against a frozen incumbent snapshot per replica (`joint_pairs`) | Lineage tree moves on promote; orphans need explicit adopt |
-| Gate examples | Image median latency, duplex clips | CannBench `official_score` (higher better), kernel eval jobs—**lanes never edit measure** |
-| Babysit | Watch closed-round count | Stage **watchdog** (+ optional multi-operator **chain** supervisor), relay health, cancel stale tickets |
-
-Use this file for fixed-round parallel campaigns (for example image Tests). For
-unattended CL on Ascend/CannBench, follow the #1197 harness contract and an
-operator babysit checklist that imports `inferrsi.harness.continuous_lane` from
-the contract checkout—not the parallel-round tree alone.
+Implementation anchors: `submit_parallel_ticket` and `close_parallel_round`
+in `src/inferrsi/harness/manager/_parallel_round.py`;
+`decide_joint_close_from_evidence` in
+`src/inferrsi/harness/evaluator/joint_close.py`; and the unreadable-replica,
+FAIL-veto, and unsettled-ticket cases in `tests/harness/test_parallel_round.py`.

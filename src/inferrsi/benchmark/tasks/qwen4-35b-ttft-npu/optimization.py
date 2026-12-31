@@ -13,7 +13,9 @@ import statistics
 import subprocess
 import sys
 import tempfile
+from collections import deque
 from pathlib import Path
+from typing import NamedTuple
 
 ALLOWED_SCOPE = "vllm_ascend/"
 DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info")
@@ -385,6 +387,9 @@ def validate_arguments(arguments: list[str]) -> dict:
     }
     return {
         "task_id": policy["task_id"],
+        **({"box_ineligible_reason": "prepare an a2-box baseline with standard serving flags"}
+           if (policy["profile"] != "a2-box" or args.extra_serve_arg or args.port
+               or args.host != "127.0.0.1" or policy["max_cached_prefix_tokens"] != 0) else {}),
         "baseline_vllm_ascend_commit": commit,
         "prepared": str(prepared),
         "repo": str(repo),
@@ -521,7 +526,112 @@ def _check_inputs(output: Path, candidate: Path, settings: dict) -> bytes:
     return patch
 
 
-def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
+def _verify_graph_workers(evidence, pids):
+    """Bind each mutation, all-rank check and graph recapture to the serving workers."""
+    shapes = {}
+    for stage in ("install", "evaluation_reset", "check", "uninstall", "idle_reset"):
+        event = evidence[stage]
+        phase = "observed" if stage == "check" else "committed"
+        participants = event["details"]["participants"]
+        if (event["code"] != "ok" or event["phase"] != phase or not event["transaction_id"]
+                or set(participants) != {f"workers/rank{rank}" for rank in pids}):
+            raise ValueError("Box patch transaction or worker group did not settle")
+        for rank, pid in pids.items():
+            worker = participants[f"workers/rank{rank}"]
+            if (worker["rank"] != rank or worker["pid"] != pid or worker["code"] != "ok"
+                    or worker["phase"] != phase
+                    or any(worker[k] != event[k] for k in ("operation_id", "transaction_id"))
+                    or any(worker[k] != event["identity"][k]
+                           for k in ("instance_id", "generation", "activation_id"))):
+                raise ValueError("Box participant differs from the serving worker or operation")
+            if stage not in ("install", "uninstall"):
+                continue
+            graphs = worker["graphs"]
+            buckets = {"target": graphs, **graphs["managed_graphs"]}
+            if (worker["abstain"] is not False
+                    or worker["source_hashes"] != event["details"]["source_hashes"]
+                    or graphs["release_old"] is not True or graphs["freed_graphs_count"] <= 0
+                    or set(buckets) != {"target", "speculator_prefill", "speculator_decode"}
+                    or any(not g["captured_sizes"] or g["eager_sizes"] for g in buckets.values())):
+                raise ValueError("Incomplete target or MTP graph recapture")
+            for name, group in buckets.items():
+                sizes = group["captured_sizes"]
+                if shapes.setdefault(name, sizes) != sizes:
+                    raise ValueError("Inconsistent graph sizes across workers or rollback")
+
+
+def _verify_box(output, proof, receipt, candidate, identity, policy, tree):
+    """Only the managed search executor can admit version-two checkout evidence."""
+    path = output / "box-receipt.json"
+    if (not proof or proof != json.loads(path.read_bytes())
+            or proof.get("version") != 1 or proof.get("adapter") != "ascend_ttft"
+            or proof.get("mode") not in {"hot_patch", "warm_restart", "cold_restart"}
+            or proof.get("cleanup_verified") is not True
+            or type(proof.get("pid")) is not int or proof["pid"] != identity["launch_pid"]
+            or proof.get("candidate_sha256") != sha_file(candidate)
+            or proof.get("tree") != tree
+            or proof.get("commit") != policy["baseline_vllm_ascend_commit"]
+            or identity.get("service_lifetime") != "box" or policy["profile"] != "a2-box"
+            or policy["max_cached_prefix_tokens"] != 0 or "launcher_exit_code" in receipt
+            or "cleanup_confirmed" in receipt or receipt.get("box_sha256") != sha_file(path)):
+        raise ValueError("Box proof does not bind the candidate, checkout and service")
+    routes = proof["routes"]
+    if (not 1 <= len(routes) <= 2 or any(row.get("cleanup_verified") is not True for row in routes)
+            or any(row["disposition"] != "absent" or row.get("audit") for row in routes[:-1])):
+        raise ValueError("Box fallback repeated measurement or failed to retire")
+    route = routes[-1]
+    audit = route["audit"]
+    samples = json.loads((output / "candidate/result.json").read_bytes())["cohorts"]
+    count = sum(len(c["requests"]) + len(c["warmups"]) for c in samples)
+    if (route["pid"] != proof["pid"] or route["mode"] != proof["mode"]
+            or audit.get("verified") is not True or audit.get("requests_required") != count
+            or not count or audit.get("completed_requests_delta") != count
+            or proof["requests"] != count or not audit.get("activation_id")
+            or audit.get("metrics_delta") not in (None, count)):
+        raise ValueError("Box request window differs from the scored trial")
+    workers = route["workers"]
+    pids = {row["rank"]: row["pid"] for row in workers}
+    if (len(workers) != identity["devices"] or set(pids) != set(range(len(workers)))
+            or len(set(pids.values())) != len(workers)
+            or any(w.get("prefix_cache_enabled") is not False for w in workers)):
+        raise ValueError("Box did not verify the zero-cache worker group")
+    evidence = route["evidence"]
+    if proof["mode"] != "hot_patch":
+        warm = route["launch_route"].get("mode") == "zygote"
+        if (warm != (proof["mode"] == "warm_restart") or route.get("resident_reused")
+                or route["disposition"] != "absent" or evidence.get("cold_loaded") is not True):
+            raise ValueError("Box restart lacks independent launch and retirement evidence")
+        return
+    _verify_graph_workers(evidence, pids)
+    check = evidence["check"]["details"]
+    witnesses = check["witnesses"]
+    active = evidence["activation"]
+    disabled = evidence["measurement_instrumentation"]
+    if (route["disposition"] != "idle_ready" or active["revision"] != tree
+            or active["loaded_revision"] != proof["commit"]
+            or active["identity"]["activation_id"] != audit["activation_id"]
+            or active["modules"] != evidence["install"]["details"]["source_hashes"]
+            or not evidence["install"]["details"].get("graphs")
+            or check["witness_policy"] != "all_ranks" or not evidence["runtime_targets"]
+            or evidence["evaluation_reset"]["identity"] != active["identity"]
+            or evidence["check"]["identity"] != active["identity"]
+            or evidence["idle_reset"]["identity"] != evidence["handoff"]["identity"]
+            or evidence["source_before"] != evidence["source_after"]
+            or any(not (witnesses[f"{name}:{target}"].get("hit") is True
+                        and witnesses[f"{name}:{target}"].get("policy_satisfied") is True
+                        and witnesses[f"{name}:{target}"]["ranks_hit"] == sorted(pids)
+                        and witnesses[f"{name}:{target}"]["expected_ranks"] == sorted(pids))
+                   for name, targets in evidence["runtime_targets"].items() for target in targets)
+            or len(disabled) != len(pids) or {w["rank"]: w["pid"] for w in disabled} != pids
+            or any(w["enabled"] is not False or w["identity"] != active["identity"]
+                   for w in disabled)
+            or evidence["handoff"]["retained"] is not False
+            or evidence["handoff"]["revision"] != proof["commit"]
+            or evidence["handoff"]["patch_stack"] != []):
+        raise ValueError("Box hot measurement lacks all-rank activation and rollback evidence")
+
+
+def evaluate_measurement(output: Path, candidate: Path, settings: dict, *, proof=None) -> dict:
     prepared = Path(settings["prepared"])
     if _collect_tree_hashes(prepared) != settings["prepared_files"]:
         raise ValueError("Prepared task files changed after freeze")
@@ -557,7 +667,7 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
         raise ValueError("Staged prebuilt vllm_ascend artifacts in --repo changed after freeze")
 
     if (
-        receipt.get("schema_version") != 1
+        receipt.get("schema_version") not in (1, 2)
         or receipt.get("commit") != commit
         or receipt.get("tree") != expected_tree
         or receipt.get("status") != expected_status
@@ -567,8 +677,12 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
         or receipt.get("source_tree_sha256") != cand_src.get("source_tree_sha256")
     ):
         raise ValueError("Checkout receipt does not match candidate patch or identity")
-    if (
-        receipt.get("cleanup_confirmed") is not True
+    if receipt["schema_version"] == 2:
+        _verify_box(output, proof, receipt, candidate, cand_ident, policy, expected_tree)
+    elif (
+        cand_ident.get("service_lifetime") == "box"
+        or (proof and proof.get("mode") not in {"independent_final", "cold"})
+        or receipt.get("cleanup_confirmed") is not True
         or type(receipt.get("launcher_exit_code")) is not int
         or receipt.get("launcher_exit_code") != 0
     ):
@@ -625,6 +739,175 @@ def _reproduce_static_failure(candidate: Path, settings: dict) -> str | None:
     return None
 
 
+_GDN = "vllm_ascend/attention/gdn.py"
+_DEVICE = "vllm_ascend/device/device_op.py"
+_UNION = "vllm_ascend/models/qwen4_exp/gbsa_union.py"
+_FRAME = re.compile(r'File "([^"]+)", line (\d{1,8}), in (\w+)')
+_WORKER = re.compile(r"\((Worker_\w+ pid=\d+)\)")
+_EXCEPTION = re.compile(r"\b(\w+(?:Error|Exception)):")
+_NATIVE_ERROR = re.compile(r"\b(?:ERROR|FATAL|CRITICAL)\b", re.I)
+_NATIVE_FAILURE = re.compile(
+    r"\bout of memory\b|\bOOM\b|failed to allocate|allocation failed|device (?:lost|unavailable)|"
+    r"no space left|permission denied|connection (?:lost|closed|refused|reset|aborted)|"
+    r"\b(?:HCCL|NCCL|driver)\b.{0,80}\b(?:failed|failure|timed out|timeout occurred)\b", re.I,
+)
+
+
+class _OperatorSite(NamedTuple):
+    path: str
+    row: int
+    call: str
+    argument: str
+    value: bool | int | None
+
+
+def _operator_site(frames, message):
+    """Return only a known operator contract and its caller in this worker's traceback."""
+    if not frames or not frames[-1][0].endswith("/torch/_ops.py"):
+        return None
+    if ("aclnnChunkGatedDeltaRuleFwdGetWorkspaceSize failed" in message
+            and len(frames) >= 4
+            and frames[-2][0].endswith("/fla_npu/ops/ascendc/_stable.py")
+            and frames[-3][0].endswith("/fla_npu/ops/ascendc/__init__.py")
+            and frames[-4][0].endswith("/" + _DEVICE) and frames[-4][2] == "fla_gdn_prefill"):
+        if ("Invalid_Argument(EZ0026): Parameter useExp2" in message
+                and "does not support useExp2" in message):
+            return _OperatorSite(_DEVICE, frames[-4][1], "fused_fwd", "use_exp2", True)
+        if ("Invalid_Argument(EZ0027): Parameters cuSeqlens[0],cuSeqlens[last]" in message
+                and "cuSeqlens must start at 0 and end at T=" in message
+                and len(frames) == 6 and frames[-5][2] == "_forward_core"
+                and all(frames[i][0].endswith("/" + _GDN) for i in (-6, -5))):
+            return _OperatorSite(_GDN, frames[-6][1], "_forward_core", "cuSeqlens", None)
+    if ("aclnnGenericBlockSparseAttentionMetadata failed" in message
+            and "AclNN_Parameter_Error(EZ1001): Union mode (maskType=3)" in message
+            and "only supports softmaxPrecision=0, but got 1." in message
+            and len(frames) >= 3 and frames[-2][0].endswith("/vllm_ascend/ops/gbsa.py")
+            and frames[-3][0].endswith("/" + _UNION) and frames[-3][2] == "_run_union_gbsa"):
+        return _OperatorSite(
+            _UNION, frames[-3][1], "generic_block_sparse_attention_metadata",
+            "softmax_precision", 1,
+        )
+    return None
+
+
+def _phase_evidence(log, offset, environment_error):
+    """Scan the entire failed phase. Explicit infrastructure faults take priority."""
+    # Worker tracebacks may interleave. Never join callers across workers or exceptions.
+    traces = {}
+    site = None
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        stream.seek(offset)
+        for line in stream:
+            if _NATIVE_ERROR.search(line) and _NATIVE_FAILURE.search(line):
+                return False, None
+            worker = _WORKER.search(line)
+            key = worker[1] if worker else ""
+            if "Traceback (most recent call last):" in line:
+                traces[key] = deque(maxlen=6)
+            elif key in traces and (frame := _FRAME.search(line)):
+                traces[key].append((frame[1], int(frame[2]), frame[3]))
+            elif error := _EXCEPTION.search(line):
+                frames = traces.pop(key, ())
+                # A handled operator error cannot justify ignoring a device failure.
+                message = line[error.start():]
+                if error[1] in ("MemoryError", "OutOfMemoryError", "OSError", "TimeoutError",
+                                "PermissionError") or environment_error(message):
+                    return False, None
+                if error[1] == "RuntimeError" and not site:
+                    site = _operator_site(frames, message)
+    return True, site
+
+
+def _call_keywords(function, call):
+    yield from call.keywords
+    for kw in call.keywords:
+        if kw.arg is not None or not isinstance(kw.value, ast.Name):
+            continue
+        # Only a local dict directly feeding this **kwargs, without an
+        # intervening use or reassignment of that name, can explain the call.
+        for node in reversed(function.body):
+            if node.lineno >= call.lineno:
+                continue
+            if not any(isinstance(n, ast.Name) and n.id == kw.value.id for n in ast.walk(node)):
+                continue
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == kw.value.id
+                    and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name)
+                    and node.value.func.id == "dict"):
+                yield from node.value.keywords
+            break
+
+
+def _operator_inputs(source, site):
+    # The traceback points at the start of a multiline call, while the edit
+    # may be in its keyword arguments or in the local dict passed via **common.
+    for function in ast.walk(ast.parse(source)):
+        if not isinstance(function, ast.FunctionDef):
+            continue
+        for call in ast.walk(function):
+            if not isinstance(call, ast.Call):
+                continue
+            if getattr(call.func, "attr", getattr(call.func, "id", None)) != site.call:
+                continue
+            if site.value is None:
+                # The GDN fast path changes the tensors passed to _forward_core.
+                yield function.name, call.lineno, call
+            else:
+                for kw in _call_keywords(function, call):
+                    if kw.arg == site.argument:
+                        yield function.name, call.lineno, kw.value
+
+
+def _edited_argument(engine, site, added):
+    # HEAD is the pinned baseline; the candidate is applied only to the index
+    # and worktree. Compare ASTs without locations, comments or whitespace.
+    baseline = subprocess.check_output(
+        ["git", "show", f"HEAD:{site.path}"], cwd=engine, timeout=30,
+    )
+    previous = {(name, ast.dump(expr)) for name, _, expr in _operator_inputs(baseline, site)}
+    for name, row, expr in _operator_inputs((engine / site.path).read_bytes(), site):
+        if row != site.row or (site.path, expr.lineno) not in added:
+            continue
+        if site.value is not None and not (
+            isinstance(expr, ast.Constant) and expr.value == site.value
+        ):
+            continue
+        if (name, ast.dump(expr)) not in previous:
+            return expr.lineno
+    return None
+
+
+def service_failure(output, repo, commit, log_offset):
+    """Use the same patch and phase checks at execution and frozen replay."""
+    helper = Path(__file__).with_name("candidate_errors.py")
+    if helper.is_file():
+        startup_failure = runpy.run_path(str(helper))["startup_failure"]
+    else:
+        from inferrsi.benchmark.candidate_errors import startup_failure
+
+    patch = (output / "engine.patch").read_bytes()
+
+    def refine_diagnostic(log, added, diagnostic, environment_error):
+        clear, site = _phase_evidence(log, log_offset, environment_error)
+        if not clear:
+            return None
+        if diagnostic:
+            return diagnostic
+        if not site or not any(path == site.path for path, _ in added):
+            return None
+        with tempfile.TemporaryDirectory(prefix="inferrsi-ttft-error-") as tmp:
+            engine = Path(tmp) / "engine"
+            checkout_and_patch(Path(repo), commit, patch, engine)
+            if line := _edited_argument(engine, site, added):
+                return f"RuntimeError ({site.argument}) at {site.path}:{line}"
+        return None
+
+    return startup_failure(
+        output, patch, ALLOWED_SCOPE, ("server.log",), log_offset=log_offset,
+        refine_diagnostic=refine_diagnostic,
+    )
+
+
 def assess(directory: Path, settings: dict, execution: dict) -> dict:
     output = Path(directory) / "measurement"
     result_path = output / "result.json"
@@ -658,10 +941,8 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
                 or offset >= (output / "server.log").stat().st_size):
             raise ValueError("Invalid candidate failure evidence")
         # Ignore handled startup exceptions when replaying a request failure.
-        replay = runpy.run_path(str(Path(__file__).with_name("candidate_errors.py")))
-        expected = replay["startup_failure"](
-            output, (output / "engine.patch").read_bytes(), "vllm_ascend/",
-            ("server.log",), log_offset=offset,
+        expected = service_failure(
+            output, settings["repo"], settings["baseline_vllm_ascend_commit"], offset,
         )
         if not expected or recorded != expected:
             raise ValueError("Invalid candidate failure evidence")
@@ -691,7 +972,7 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
             "evidence_files": {"measurement/result.json": sha_file(result_path)},
         }
 
-    data = evaluate_measurement(output, candidate, settings)
+    data = evaluate_measurement(output, candidate, settings, proof=execution.get("box_execution"))
     if (
         recorded != data
         or execution.get("returncode") != 0

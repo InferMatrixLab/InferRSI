@@ -140,8 +140,15 @@ def project(source: Path, *, export_id: str, observed_at=None, agent_job=None):
 
 def read_bundle(directory: Path):
     """Validate published entry files without fetching or executing any source reference."""
+    result, _, _ = _read_bundle(directory)
+    return result
+
+
+def _read_bundle(directory):
+    """Keep the index and the result from the same validated bytes for private replay."""
     directory = _safe_root(directory)
-    index = decode(_safe_root(directory / "artifacts.json").read_bytes())
+    index_bytes = _safe_root(directory / "artifacts.json").read_bytes()
+    index = decode(index_bytes)
     if (
         index.get("schema_id") != INDEX_ID
         or type(index.get("schema_version")) is not int
@@ -169,14 +176,15 @@ def read_bundle(directory: Path):
         raw = _safe_root(directory / name).read_bytes()
         if hashlib.sha256(raw).hexdigest() != entry["sha256"] or len(raw) != entry["size_bytes"]:
             raise ValueError("Delivery file integrity mismatch")
-    result = decode((directory / "campaign-result.json").read_bytes())
+        if name == "campaign-result.json":
+            result = decode(raw)
     validate_result(result)
     if result["export"]["id"] != index["export_id"]:
         raise ValueError("Delivery export IDs disagree")
     identities = {entry["id"] for entry in entries}
     if any(source.get("artifact_ref") not in identities for source in result["sources"]):
         raise ValueError("Delivery source does not resolve in its artifact index")
-    return result
+    return result, index, index_bytes
 
 
 def export_bundle(source: Path, output: Path, *, export_id=None, agent_job=None):

@@ -21,12 +21,14 @@ from ..executor._ordinary import (
     inspect_short_reference_check,
     receipt_mismatches,
 )
+from ..profiler import search as profiling
 from ..records import agent_trace, knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
 from ..records.service_io import execution_plan_view, positive_number, safe_path
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
+from . import _search_profile
 from . import _static_round as static_round
 from ._retrieval_guidance import SettledRound, build_retrieval_guidance
 
@@ -94,6 +96,8 @@ def load(root, *, read_only=False, records=None):
     plan, state = _state._control(root) if records is None else records
     if state.get("integrity_error"):
         raise ValueError(state["integrity_error"])
+    if "search_profiling" in plan:
+        _search_profile.check(root, plan, state, read_only=read_only)
     identity = cache(candidates.identity)
     _state._validate_frozen(root, plan, identity)
     diagnoses = _state._diagnosis_index(state)
@@ -310,6 +314,7 @@ def _status(root, plan, state):
         "working_candidate": plan["working_candidate"], "diagnosis": diagnosis,
         **({"retrieval_guidance": guidance} if guidance is not None else {}),
         "no_candidate_selected": bool(state["best"] and state["best"]["kind"] == "baseline"),
+        **profiling.feedback(state),
         "latest_observation": static_round.latest(state, "attempts"),
         "summary": str(root / "summary.json") if state["attempts"]
         or state.get("unrun_attempts") or state.get("terminal_inconclusive") else None,
@@ -593,6 +598,24 @@ def _publish(root, plan, state):
     return _status(root, plan, state)
 
 
+def _repair_summary(root, plan, state):
+    """Finish an interrupted publication without committing or settling again."""
+    path = safe_path(root, "summary.json")
+    try:
+        saved = json.loads(path.read_bytes())
+    except (FileNotFoundError, ValueError):
+        saved = None
+    current = summary(root, plan, state)
+    if isinstance(saved, dict):
+        # A deadline can pass between reads of the same committed state.
+        for key in ("wall_elapsed_seconds", "next_action", "final_block_reason"):
+            if key in saved:
+                saved[key] = current[key]
+        if saved == current:
+            return
+    atomic_write_json(path, current)
+
+
 def _settle(root, plan, state, execution, *, recovery=None, static_rejection=None):
     pending = state["pending"]
     directory = root / pending["path"]
@@ -672,7 +695,11 @@ def _settle(root, plan, state, execution, *, recovery=None, static_rejection=Non
     if pending["kind"] == "final":
         state["final"] = record
     state["pending"] = None
-    return _publish(root, plan, state)
+    result = _publish(root, plan, state)
+    if "search_profiling" in plan and pending["kind"] != "final":
+        _search_profile.capture(root, plan, state)
+        return _status(root, plan, state)
+    return result
 
 
 def _read_execution(root, pending):
@@ -732,7 +759,10 @@ def _recover(
         return _state._confirm_l1_cleanup(root, plan, state, pending, gate, manual=manual)
     if pending is None:
         static_round.repair_reports(root, plan, state)
-        return status(root, records=(plan, state))
+        result = status(root, records=(plan, state))
+        if result["summary"] and gate is None:
+            _repair_summary(root, plan, state)
+        return result
     if static_round.has_check(pending) and gate is None and execution is None and not from_runtime:
         return _status(root, plan, state)
     attempt = pending["path"]

@@ -1,4 +1,5 @@
 {
+  "round_execution": {"adapter": "python_sources", "box": "off", "async_overlap": false},
   "schema_version": 1,
   "id": "qwen4-35b-pd-decode-npu-v1",
   "title": "Qwen4-35B-A3B W4A8 1P1D disaggregated Decode output throughput optimization on vLLM-Ascend",

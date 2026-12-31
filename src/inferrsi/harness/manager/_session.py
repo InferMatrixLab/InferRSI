@@ -149,6 +149,8 @@ def run_session(
     """Run one typed session operation with dependencies supplied by the host."""
     from .. import evaluator, executor
     from ..indexer import ranking as indexer_ranking
+    from ..profiler import search as profiling
+    from . import _search_profile
     from . import _state as state
     from ._runtime import session_runtime_digest, session_runtime_identity
 
@@ -157,6 +159,8 @@ def run_session(
     root = request.session.resolve()
     if isinstance(request, (StartProjectSession, StartBenchmarkSession)):
         project = isinstance(request, StartProjectSession)
+        if project and request.evaluation_config is not None and request.profiling is not None:
+            raise ValueError("Use the managed service protocol's own profiler settings")
         if not project:
             for field in ("research_subagents", "candidate_subagents"):
                 if type(getattr(request, field)) is not bool:
@@ -385,6 +389,17 @@ def run_session(
                 task_source, root / "frozen", shlex.split(request.evaluation_args),
                 shared_resources=shared_resources,
             )
+            manifest = root / "frozen/task.json"
+            from ..executor.serving.packaged_runtime import resolve_round_execution
+
+            settings.update(resolve_round_execution(
+                json.loads(manifest.read_bytes()) if manifest.is_file() else {},
+                box=request.box, async_overlap=request.async_overlap, box_zygote=request.box_zygote,
+                settings=settings["evaluation_settings"], local_target=not evaluation_prefix,
+            ))
+            if (settings.get("round_execution", {}).get("async_overlap")
+                    and static_check and static_check["level"] != "multistage"):
+                raise ValueError("Use --async-overlap off for L0/L1 candidate pre-checks")
             (root / "work").mkdir()
             (root / "work/candidate.py").write_bytes((root / "frozen/baseline.py").read_bytes())
             candidate = {"task": request.task, "task_source": "benchmark", "candidate_kind": "file",
@@ -403,6 +418,7 @@ def run_session(
                 "evaluation_prefix": evaluation_prefix, "python": request.python,
                 "runtime_identity": session_runtime_identity(), **candidate, **settings,
                 **static_settings}
+        plan.update(profiling.freeze(request.profiling))
         plan["comparison"] = {"protocol": comparison}
         if not project and request.research_subagents:
             plan["research_subagents"] = True
@@ -426,6 +442,14 @@ def run_session(
         if report_metadata is not None:
             plan["report_metadata"] = report_metadata
         result = initialize(root, plan)
+        if guard is None and profiling.enabled(request.profiling) and result.get("session"):
+            # Intake previews do not publish a session. Only the approved destination
+            # can run a diagnostic, after the plan and baseline have been frozen.
+            published = Path(result["session"])
+            with state._locked(published):
+                frozen, control = state._load(published)
+                _search_profile.request(published, frozen, control, completed=0)
+                result.update(state._ordinary_status(published, frozen, control))
         if project:
             result["target_review"] = plan["target_review"]
         result["instructions"] = (
@@ -440,6 +464,14 @@ def run_session(
             "Follow the frozen round policy, then run session final to retest independently. "
             "Report summary.json and its curve. Import actual usage exports when available."
         )
+        if reason := plan.get("round_execution", {}).get("ineligible_reason"):
+            result["instructions"] += f" Box will use cold evaluation ({reason})."
+        if plan.get("round_execution", {}).get("async_overlap"):
+            result["instructions"] += (
+                " On submitted, use a separate draft for low-CPU work. Do not run additional "
+                "device work. Run session wait --attempt ID --until settled in this session "
+                "and check the selected parent before the next submission or final."
+            )
         if guard is not None:
             result["instructions"] = "Run session baseline once. " + result["instructions"]
         if external_knowledge:
@@ -460,6 +492,12 @@ def run_session(
 
     plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
     manifest = json.loads((root / "campaign.json").read_text(encoding="utf-8"))
+    if request.action == "profile" and "search_profiling" in plan:
+        with state._locked(root):
+            frozen, control = state._load(root)
+            if frozen["runtime_identity"] != session_runtime_identity():
+                raise ValueError("Use the frozen profiling runtime")
+            return _search_profile.request(root, frozen, control, completed=request.round)
     if plan.get("task_source") != "benchmark" and (
             getattr(request, "mechanism_id", None) is not None
             or getattr(request, "direction_receipt", None) is not None):
@@ -508,7 +546,14 @@ def run_session(
                 root, result, cancel=getattr(request, "cancel_static_check", None),
             )
         return result
-    if plan.get(LEVEL_KEY) == "multistage" and getattr(request, "async_round", False):
+    benchmark_async = (plan.get("task_source") == "benchmark"
+                       and plan.get("round_execution", {}).get("async_overlap") is True)
+    benchmark_cleanup = (request.action == "recover" and plan.get("task_source") == "benchmark"
+                         and plan.get("round_execution", {}).get("adapter") == "ascend_ttft"
+                         and plan["round_execution"]["box"] != "off")
+    if not benchmark_async and plan.get(LEVEL_KEY) == "multistage" and getattr(
+        request, "async_round", False
+    ):
         raise ValueError("--async requires a Box-enabled service_reuse round")
     if plan.get("schema_version") == 4:
         from . import _sequential_project as sequential
@@ -536,14 +581,20 @@ def run_session(
             root, external_provider, search_ref=request.search_ref, locator=request.locator,
             page=request.page, external_provider_for=external_provider_for,
         )
+    if benchmark_async and request.action == "wait":
+        from ._async_round import wait_service_round
+
+        return wait_service_round(
+            root, attempt_id=request.attempt, until=request.until, timeout=request.timeout,
+        )
     if (
         isinstance(request, ScreenServiceCandidates)
         or request.action in ("baseline", "refresh-references", "resume", "profile", "wait")
-        or getattr(request, "async_round", False)
+        or (getattr(request, "async_round", False) and not benchmark_async)
         or getattr(request, "end_search", False)
         or getattr(request, "retry_of", None)
         or getattr(request, "repair_reason", None)
-        or getattr(request, "cleanup_receipt", None)
+        or (getattr(request, "cleanup_receipt", None) and not benchmark_cleanup)
         or getattr(request, "repair_protocol", None)
     ):
         raise ValueError(
@@ -583,6 +634,7 @@ def run_session(
         result = state.recover(
             root, assess, confirm_domain_empty=request.confirm_domain_empty,
             cancel_static_check=request.cancel_static_check,
+            cleanup_receipt=getattr(request, "cleanup_receipt", None),
         )
         return state.continue_static_round(root, result, assess, cancel=request.cancel_static_check)
     final = request.action == "final"

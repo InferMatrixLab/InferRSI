@@ -1,4 +1,5 @@
 {
+  "round_execution": {"adapter": "python_sources", "box": "off", "async_overlap": false},
   "schema_version": 1,
   "id": "minimax-h3-t2va-v2",
   "title": "MiniMax-H3 T2VA end-to-end serving optimization on vLLM-Omni",

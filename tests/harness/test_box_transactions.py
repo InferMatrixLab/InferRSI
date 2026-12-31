@@ -374,3 +374,43 @@ def test_duplicate_attempt_recovery_preserves_files(tmp_path, monkeypatch, settl
     assert execution_path.read_text(encoding="utf-8") == original_execution
     assert result["attempts"][0]["execution"] == json.loads(original_execution)
     assert not list(directory.glob("box-recovery-*.json"))
+
+
+def test_opted_in_read_only_check_binds_the_successful_worker_reply(tmp_path):
+    class Lab:
+        reset_items = ()
+
+        def start(self, deadline):
+            return Identity(uuid4().hex, "lease", "worker", 0, uuid4().hex)
+
+        def cleanup(self, deadline):
+            return True
+
+        def exchange(self, data, deadline, cancellation):
+            command = Command.parse(data)
+            return encode(receipt(command, command.expected, "ok", phase="observed", details={
+                "request_id": command.operation_id, "completed": True, "elapsed_seconds": 0.1,
+                "output": "do not retain", "text_sha256": "f" * 64,
+                "witnesses": {"test:compute": {"calls": 1, "hit": True}},
+            }))
+
+    (tmp_path / "round").mkdir()
+    box = Box(Lab())
+    try:
+        box.transaction_recorder = AttemptTransactions(tmp_path, "round", "attempt")
+        assert box.check("test")["code"] == "ok"
+        assert box.transaction_recorder.snapshot() == ([], False)
+        ledger = AttemptTransactions(tmp_path, "round", "attempt", record_checks=True)
+        box.transaction_recorder = ledger
+        original = box.check("test")
+        refs, uncertain = ledger.snapshot()
+        assert not uncertain and [row["event"] for row in refs] == ["dispatch", "settled"]
+        raw = (tmp_path / refs[-1]["path"]).read_bytes()
+        assert b"do not retain" not in raw and b"text_sha256" not in raw
+        stored = json.loads(raw)
+        assert stored["response_sha256"] == box_transactions.response_digest(original)
+        view = box_transactions.receipt_evidence(original, formal=True)
+        assert set(view["details"]).isdisjoint({"output", "text_sha256"})
+        assert stored["evidence_sha256"] == box_transactions.response_digest(view)
+    finally:
+        assert box.close()

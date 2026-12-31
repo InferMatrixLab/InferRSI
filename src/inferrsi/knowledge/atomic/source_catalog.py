@@ -30,7 +30,8 @@ KNOWLEDGE_SCOPES = {
         "flashinfer", "flashattention", "pytorch", "triton", "diffusers", "transformers", "mlx"
     ),
     "peer": (
-        "sglang", "tensorrt_llm", "lmdeploy", "xdit", "cache_dit", "qwen3_tts_engine", "deepinfer"
+        "sglang", "tensorrt_llm", "lmdeploy", "xdit", "cache_dit", "qwen3_tts_engine", "deepinfer",
+        "edge_dit", "ready"
     ),
 }
 KNOWLEDGE_REPOS = tuple(

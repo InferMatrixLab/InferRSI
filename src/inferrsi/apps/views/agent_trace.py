@@ -132,7 +132,9 @@ def _experiments(root, events, issues):
             continue
         seen.add(path)
         ordinary = state.get("schema_version") == 1
-        if attempt.get("async_round") is True:
+        # For a packaged trial the process receipt is the authoritative interval.
+        # A cold async search must not acquire an inferred Box interval.
+        if attempt.get("async_round") is True and not ordinary:
             if attempt.get("attempt_id") != match[1] or locator == "/pending":
                 issues["incomplete_box"] += 1
                 continue

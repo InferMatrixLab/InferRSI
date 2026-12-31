@@ -4,6 +4,7 @@ from decimal import Decimal
 from pathlib import Path
 from statistics import mean, median
 
+from ..profiler.plan import DEFAULT_STALL
 from ..records import service_io
 from . import _s4_matrix as matrix
 from . import _s4_precision as precision
@@ -33,7 +34,7 @@ def options(settings):
     if type(c) is not int or not 2 <= c <= 32 or native.get("concurrency", c) != c:
         raise ValueError("Declare matching mixed concurrency in [2, 32]")
     size = cfg.get("window_requests", max(6, 2 * c))
-    after = cfg.get("profile_after_failures", 3)
+    after = cfg.get("profile_after_failures", DEFAULT_STALL)
     if type(size) is not int or not max(6, c) <= size <= 128:
         raise ValueError("Invalid isolated mixed window size")
     if type(after) is not int or after < 1:

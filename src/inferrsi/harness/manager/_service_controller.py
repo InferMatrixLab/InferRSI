@@ -8,7 +8,7 @@ from pathlib import Path
 from ..evaluator import s4
 from ..evaluator.service_evidence import service_reference_cleanup
 from ..executor.device_lease import DeviceLease, LeaseError, resolve_box_lease_dir
-from ..executor.serving.hardware import service_device_environment
+from ..executor.serving._box_devices import service_lease_devices
 from ..records import service_io
 from ..records.atomic_json import durable_write_json
 
@@ -24,7 +24,9 @@ def native_service_lease(plan, devices):
             raise LeaseError("Device group differs from cold device lease")
         return DeviceLease(resolve_box_lease_dir())
     if box := plan.get("box_round"):
-        return DeviceLease(resolve_box_lease_dir(Path(box["lease_dir"]), require_env=False))
+        if not (directory := box.get("lease_dir")):
+            raise LeaseError("Missing Box lease directory")
+        return DeviceLease(resolve_box_lease_dir(Path(directory), require_env=False))
     return None
 
 
@@ -167,17 +169,19 @@ def measure_service_control(root, devices, lease):
         directory.parent.mkdir(exist_ok=True)
         cold = plan["evaluation_settings"].get("cold_device_lease")
         try:
-            service_device_environment(plan["evaluation_settings"], devices, error_cls=LeaseError)
+            keys = service_lease_devices(root, plan, devices)
             lease = native_service_lease(plan, devices) or lease
-        except LeaseError:
+        except (LeaseError, ValueError):
             return None
-        control = {"schema_version": 1, "path": job["path"], "devices": list(devices),
+        control = {"schema_version": 1, "path": job["path"], "devices": list(keys),
                    "launches": {}, "lease_dir": str(lease.directory.resolve())}
         marker = directory.parent / "pending.json"
         held = None
 
         def before_launch(launch, child):
-            if launch not in control["launches"]:
+            if launch in control["launches"]:
+                return
+            try:
                 request = service_io.read(child / "request.json")
                 control["launches"] = {**control["launches"], launch: _launch_identity(request)}
                 durable_write_json(directory / "control.json", {**control, "binding": launch})
@@ -185,6 +189,9 @@ def measure_service_control(root, devices, lease):
                 if held:
                     held.bind_launch(control["launches"])
                 durable_write_json(directory / "control.json", control)
+            except OSError as exc:
+                # The command runner would turn an OSError into a precheck receipt.
+                raise LeaseError("Cannot record calibration launch") from exc
 
         with ExitStack() as locks:
             durable_write_json(marker, control, exclusive=True)
@@ -194,7 +201,7 @@ def measure_service_control(root, devices, lease):
                     held = locks.enter_context(lease.acquire(cold))
                     held.protect(owner)
                 else:
-                    locks.enter_context(lease.reserve_many(devices, owner))
+                    locks.enter_context(lease.reserve_many(keys, owner))
             except LeaseError:
                 marker.unlink()
                 return None

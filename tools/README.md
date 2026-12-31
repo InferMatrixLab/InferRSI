@@ -274,7 +274,7 @@ benchmark session. Results are copied out before cleanup. Run
 
 | Source | Form | Task or owning operation | Former basename |
 |---|---|---|---|
-| [experiments/continuous_lane.py](experiments/continuous_lane.py) | file | Coordinate Continuous Lane open/claim/serve/drain offline | — |
+| [experiments/continuous_lane.py](experiments/continuous_lane.py) | file | Coordinate Continuous Lane open/claim/narrow/serve/drain offline | — |
 | [experiments/corsi_evaluation.py](experiments/corsi_evaluation.py) | module | Migration notice for [inferrsi corsi evaluate and verify](../docs/examples/corsi-evaluation.md). Retire after one release cycle without regressions | — |
 | [experiments/direction_alpha_replay.py](experiments/direction_alpha_replay.py) | file | Replay UCB choices on synthetic rewards and print JSON offline | — |
 | [experiments/indexer_replay.py](experiments/indexer_replay.py) | module | Replay the [fixed inference queries](../tests/fixtures/indexer/inference/README.md) on local Harness Find | — |

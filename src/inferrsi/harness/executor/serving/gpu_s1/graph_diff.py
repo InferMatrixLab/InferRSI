@@ -2,21 +2,34 @@
 
 from __future__ import annotations
 
-import json
-import subprocess
-import sys
 import time
 from collections import Counter
 from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
 
 from ... import artifact_sandbox
-from . import _graph_worker
-from ._graph_worker import _COSTS
-from ._sandbox import DriverError, dependency_tree, endpoint
+from ..s1_common import _graph_worker, analysis
+from ..s1_common.replay import DriverError, dependency_tree, endpoint
 from .contracts import OpDeltaOverlay, graph_cliffs, normalize_dtype
 from .genz_adapter import dtype_bytes as activation_bytes
 
+_COSTS = {
+    "clone": (2, 0),
+    "contiguous": (2, 0),
+    "copy_": (2, 0),
+    "add": (3, 1),
+    "mul": (3, 1),
+    "rms_norm": (2, 5),
+    "fused_add_rms_norm": (4, 6),
+    "silu": (2, 4),
+    "silu_and_mul": (3, 5),
+    "gelu": (2, 8),
+    "relu": (2, 1),
+    "layer_norm": (2, 8),
+    "softmax": (2, 5),
+    "rotary_embedding": (2, 4),
+}
 _ACTIVATIONS = {"bf16": "bfloat16", "fp16": "float16", "fp32": "float32"}
 _INPUT_DTYPES = {
     *_ACTIVATIONS.values(),
@@ -39,6 +52,8 @@ class GraphDiffReport:
     analysis_mode: str = "static_ast"
     conditional_ops: tuple[str, ...] = ()
     fallback_reason: str | None = None
+    symbols: tuple[dict, ...] = ()
+    truncated: bool = False
 
 
 def validate_trace(config):
@@ -76,8 +91,8 @@ def _trace_pair(config, sources, job, deadline):
                 endpoint(
                     deadline,
                     site=site,
-                    driver="_fake_trace_worker.py",
-                    helpers=("_graph_worker.py",),
+                    driver=Path(__file__).with_name("_fake_trace_worker.py"),
+                    helpers=(Path(_graph_worker.__file__),),
                 )
             )
             for _ in sources
@@ -110,32 +125,6 @@ def _edits(delta):
     return {} if any(ops.values()) else edits
 
 
-def _changed_ops(args, deadline):
-    if deadline is not None and time.monotonic() >= deadline:
-        raise TimeoutError
-    if deadline is None or sum(map(len, args[:2])) <= 4096:
-        return _graph_worker.changed_ops(*args)
-    # ast.parse cannot be interrupted in process. Bound large files by the same round deadline.
-    payload = json.dumps(args, ensure_ascii=False).encode()
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError
-    try:
-        result = subprocess.run(
-            [sys.executable, "-I", "-S", "-B", _graph_worker.__file__],
-            input=payload,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            timeout=remaining,
-            check=True,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise TimeoutError from exc
-    except subprocess.CalledProcessError as exc:
-        raise ValueError("GPU graph analysis failed") from exc
-    return json.loads(result.stdout)
-
-
 def diff_graph_sources(
     parent_source,
     candidate_source,
@@ -159,7 +148,7 @@ def diff_graph_sources(
     if fake_tensor is not None:
         validate_trace(fake_tensor)
     args = (parent_source, candidate_source, entrypoint, contiguous_is_noop)
-    changes = _changed_ops(args, deadline)
+    changes = analysis.diff(*args, deadline=deadline)
     if "error" in changes:
         return GraphDiffReport(OpDeltaOverlay(), "unclassified", "unknown", changes["error"])
     traces, fallback = None, None
@@ -182,9 +171,11 @@ def diff_graph_sources(
         except (OSError, DriverError):
             fallback = "driver_incompatible"
         else:
-            changes = _changed_ops((*args, traces), deadline)
+            changes = analysis.diff(*args, traces, deadline=deadline)
     delta = Counter(changes["delta"])
     risks = changes["risks"]
+    symbols = tuple(changes["symbols"])
+    truncated = changes["truncated"]
     traffic = sum(delta[k] * v[0] for k, v in _COSTS.items()) * hidden_size * dtype_bytes
     flops = sum(delta[k] * v[1] for k, v in _COSTS.items()) * hidden_size
     launches = sum(delta[k] for k in _COSTS)
@@ -215,6 +206,8 @@ def diff_graph_sources(
             "fake_tensor" if traces else "static_ast",
             tuple(risks),
             fallback,
+            symbols,
+            truncated,
         )
 
     if cliffs:

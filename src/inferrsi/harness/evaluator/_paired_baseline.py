@@ -140,9 +140,13 @@ def result(plan, first, second):
     settings = plan["evaluation_settings"]
     measurements = merge(settings, first["measurements"], second["measurements"],
                          legacy=plan["baseline_rule"] == "paired-service/v1")
-    targets = project_objectives.measured_targets(settings, plan["target_review"], measurements)
-    supported = any(row["decision"] == "supported" for row in targets.values())
-    assessment = (first["assessment"] if supported
+    advisory = plan["baseline_rule"] not in s4.ATTAINABILITY_REQUIRED
+    targets = project_objectives.measured_targets(
+        settings, plan["target_review"], measurements, advisory=advisory,
+    )
+    eligible = any(row["exceeds_noise"] if advisory else row["decision"] == "supported"
+                   for row in targets.values())
+    assessment = (first["assessment"] if eligible
                   else service.service_assessment("INCONCLUSIVE", "unsupported_target"))
     return {
         **first, "assessment": assessment, "measurements": measurements,

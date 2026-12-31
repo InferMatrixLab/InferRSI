@@ -350,11 +350,16 @@ def test_campaign_isolates_streams_replays_and_profiles_only_due_failures(campai
     cfg["sampling"]["ci_half_width_pct"] = 10000
     campaign["start"][campaign["start"].index("25")] = "80"
     protocol = campaign["repo"].parent / "protocol"
-    driver.prepare_inputs(protocol, range(20000), range(30000, 50000))
+    tokens = range(20000)
+    driver.prepare_inputs(protocol, tokens, range(30000, 50000))
     name = "s4_isolated_client.py"
     shutil.copy(Path(__file__).parents[1] / "fixtures" / name, protocol)
     for command in ("measure", "profile"):
         cfg["commands"][command][1] = "{protocol}/" + name
+    load = isolated.options(cfg)
+    _, offset = isolated.inputs(tokens, load, "D")
+    first_guard = tokens[offset + isolated.Stream(load, "D").next_guard]
+    cfg["commands"]["measure"].insert(3, str(first_guard))
     start(campaign, cfg)
     root = campaign["root"]
     plan = json.loads((root / "plan.json").read_text())
@@ -395,6 +400,11 @@ def test_campaign_isolates_streams_replays_and_profiles_only_due_failures(campai
     for stream in evidence["streams"]:
         counts = Counter(r["window"] for r in stream["rows"])
         assert counts[0] >= 2 and counts[1] == counts[2] == 6 and counts[3] in (0, 6)
+        if stream["kind"] == "D":
+            scored = [r for r in stream["rows"] if r["window"]]
+            for a, b in zip(scored[::2], scored[1::2], strict=True):
+                assert a["lane"] != b["lane"]
+                assert max(a["first"], b["first"]) < min(a["last"], b["last"])
     evidence["streams"][0]["rows"][0]["window"] = 1
     path.write_text(json.dumps(evidence))
     assert evaluation_reason(root, plan, record)

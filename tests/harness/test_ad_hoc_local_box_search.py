@@ -33,6 +33,7 @@ from inferrsi.harness.executor.serving.box_search import (
 from inferrsi.harness.manager import (
     BaselineSession,
     DiagnoseSession,
+    FinalizeSession,
     ScreenServiceCandidates,
     StartProjectSession,
 )
@@ -562,6 +563,8 @@ class RuntimeExtension(CudaExtension):
         self.box_service.group_rollback = rollback_fault
         return reply
 """
+        if runtime_adapter == "local":
+            fixture_src += "\nAscendWorkerExtension = AscendExtension\n"
     if pd:
         package = repo / "vllm_ascend"
         package.mkdir()
@@ -780,6 +783,16 @@ class RuntimeExtension(CudaExtension):
         profile_args = []
         if runtime_adapter:
             include.extend(("native_worker.py", "native_other"))
+        if runtime_adapter == "local":
+            configuration["conditions"].update(
+                runtime="vllm_ascend", model="fixture",
+                effective_config={
+                    "vllm": str(http_cli),
+                    "serve_args": ["--enforce-eager", "-tp", str(formal_ranks),
+                                   "--disable-prefix-caching"],
+                },
+            )
+        elif runtime_adapter:
             qualification["native_serve"]["source_roots"] = {
                 "native_worker": "{candidate}",
                 "native_other": "{candidate}/native_other",
@@ -2050,24 +2063,42 @@ def test_native_formal_cold_round_handoff(
 
 
 @pytest.mark.parametrize(
-    "fault", [
-        "", "missing_rank", "partial_commit", "rollback_loss", "unproved_hook_removal",
+    "case", [
+        "", "local", "missing_rank", "partial_commit", "rollback_loss", "unproved_hook_removal",
         "boolean_hook_rank", "float_hook_pid", "float_hook_generation",
         "bad_probe", "qualification_drift",
     ],
 )
 def test_formal_round_binds_previously_unregistered_modules(
-    tmp_path, monkeypatch, capsys, fault,
+    tmp_path, monkeypatch, capsys, case,
 ):
+    local = case == "local"
+    fault = "" if local else case
     hook_removal_fault = fault in (
         "unproved_hook_removal", "boolean_hook_rank", "float_hook_pid", "float_hook_generation",
     )
     lease_dir = tmp_path / "leases"
     lease_dir.mkdir()
     monkeypatch.setenv("INFERRSI_BOX_LEASE_DIR", str(lease_dir))
+    if local:
+        monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1")
+        monkeypatch.delenv("ASCEND_VISIBLE_DEVICES", raising=False)
+        monkeypatch.delenv("NPU_VISIBLE_DEVICES", raising=False)
+        monkeypatch.setattr(
+            "inferrsi.box.repos.vllm_ascend.zygote_campaign.discover_ascend_container_devices",
+            lambda: None,
+        )
     root, _, (first, first_rev), _ = _native_campaign(
-        tmp_path, formal_ranks=2, runtime_adapter=True, runtime_fault=fault,
+        tmp_path, formal_ranks=2, runtime_adapter="local" if local else True,
+        runtime_fault=fault,
     )
+    if local:
+        plan = service_io.read(root / "plan.json")
+        assert not any(key.startswith("box_") for key in plan["evaluation_settings"])
+        assert plan["box_round"]["enrollment_mode"] == "local_runtime"
+        assert "reason" not in plan["box_round"]
+        assert "registration" not in plan["box_round"]
+        assert not {"qualification", "round_qualification"} & plan["box_round"]["adapter"].keys()
     assert not (root / "frozen/box-round-profile.json").exists()
     second = tmp_path / "candidate-new-module"
     _git(first, "worktree", "add", "--quiet", "--detach", str(second), first_rev)
@@ -2076,16 +2107,21 @@ def test_formal_round_binds_previously_unregistered_modules(
         "def bias(value):\n    return value - 3\n\ndef gain(value):\n    return value - 2\n",
     )
 
-    def evaluate(number, candidate):
+    def evaluate(number, candidate, *, drift=False, retry=None):
         capsys.readouterr()
+        extra = [
+            "--retry-of", retry, "--repair-reason", "Restored the frozen device allocation",
+            "--repair-protocol", str(root / "frozen/protocol"),
+        ] if retry else []
         status = cli_main([
             "session", "round", "--session", str(root), "--candidate", str(candidate),
-            "--hypothesis", "Verify Box runtime bindings",
+            "--hypothesis", "Verify Box runtime bindings", *extra,
         ])
         output = capsys.readouterr()
-        path = next((root / f"rounds/round-{number:02d}").glob("attempt-*"))
+        path, = (p for p in (root / f"rounds/round-{number:02d}").glob("attempt-*")
+                 if p.name != f"attempt-{retry}")
         record = service_io.read(path / "observation.json")
-        assert status == 0 or fault == "rollback_loss" or hook_removal_fault, (
+        assert status == (2 if drift else 0) or fault == "rollback_loss" or hook_removal_fault, (
             output.out, output.err, record
         )
         return record
@@ -2138,6 +2174,19 @@ def test_formal_round_binds_previously_unregistered_modules(
         if not fault:
             plan = service_io.read(root / "plan.json")
             assert evaluation_reason(root, plan, record) is None
+            if local:
+                from inferrsi.harness.executor.device_lease import LeaseError
+
+                assert initial["enrollment_mode"] == "local_runtime"
+                owner = read_owner_record(root)
+                assert owner["device"] == "npu-0,npu-1"
+                assert owner["lease_devices"] == ["npu-0", "npu-1", "0", "1"]
+                for key in owner["lease_devices"]:
+                    with pytest.raises(LeaseError, match="busy"):
+                        DeviceLease(lease_dir).acquire(key)
+                with monkeypatch.context() as patch:
+                    patch.setitem(initial, "enrollment_mode", ENROLLMENT_AD_HOC_LOCAL)
+                    assert evaluation_reason(root, plan, record) == "unverifiable_box_activation"
             receipt = initial["measurement_instrumentation"][1]
             identity = receipt["identity"]
             invalid_fields = (
@@ -2191,8 +2240,64 @@ def test_formal_round_binds_previously_unregistered_modules(
         assert active["source_after"]["native_worker"]["details"]["bindings"] == (
             initial["source_retained"]["native_worker"]["details"]["bindings"]
         )
+        if local:
+            _commit(
+                second, "native_other/native_other.py",
+                "def bias(value):\n    return value - 1\n\ndef gain(value):\n    return value\n",
+            )
+            with monkeypatch.context() as patch:
+                patch.setenv("ASCEND_RT_VISIBLE_DEVICES", "2,3")
+                blocked = evaluate(3, second, drift=True)
+            refused = blocked["execution"]
+            assert refused["assessment"]["verdict"] == "INCONCLUSIVE"
+            assert refused["assessment"]["reason"] == "box_lease_unavailable"
+            assert refused["steps"] == []
+            assert refused["box_fallback"]["retirement"]["lease_released"]
+            assert not read_owner_record(root)
+            cold = evaluate(3, second, retry=blocked["attempt_id"])["execution"]
+            assert cold["evaluation_path"] == "cold" and cold["cleanup_verified"]
+            assert cold["box_fallback"]["reason"] == "incompatible_local_box_deployment"
+            _op(FinalizeSession(session=root, reason="Independent confirmation"))
+            (final,) = (root / "final").glob("attempt-*")
+            execution = service_io.read(final / "execution/execution.json")
+            assert execution["assessment"]["verdict"] == "PASS" and "box" not in execution
+            assert not read_owner_record(root)
+            for key in owner["lease_devices"]:
+                with DeviceLease(lease_dir).acquire(key):
+                    pass
     finally:
         retire_resident_box(root)
+
+
+@pytest.mark.parametrize("keys", [["npu-2", "npu-3"], ["npu-2", "npu-3", "0", "1"]])
+def test_local_resident_recovery_requires_every_recorded_key(tmp_path, keys):
+    from inferrsi.harness.executor.device_lease import LeaseError
+    from inferrsi.harness.executor.serving import box_resident
+
+    lease = DeviceLease(tmp_path / "leases")
+    identity = {
+        "lease_id": "lease", "instance_id": "instance", "service_id": "service",
+        "device": "npu-2,npu-3", "lease_devices": keys, "lease_dir": str(lease.directory),
+    }
+    box_resident.write_owner_record(tmp_path, {
+        **identity, "mode": "resident", "state": "unverified_terminal", "path": "search/resident",
+        "enrollment_mode": service_io.LOCAL_BOX_ROUND,
+    })
+    with lease.guard_many(keys):
+        pass  # Interrupted without cleanup confirmation.
+    proof = {**identity, "schema_version": 1, "status": "completed", "domain_empty": True}
+    receipt = tmp_path / "cleanup.json"
+    atomic_write_json(receipt, {**proof, "lease_devices": keys[:-1]})
+    with pytest.raises(ValueError, match="lease_devices"):
+        box_resident.reconcile_resident_cleanup(tmp_path, receipt)
+    for key in keys:
+        with pytest.raises(LeaseError, match="quarantined"):
+            lease.acquire(key)
+    atomic_write_json(receipt, proof)
+    assert box_resident.reconcile_resident_cleanup(tmp_path, receipt)["lease_devices"] == keys
+    for key in keys:
+        with lease.acquire(key):
+            pass
 
 
 def _pd_campaign(

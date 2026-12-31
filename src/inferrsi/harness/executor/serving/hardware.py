@@ -4,6 +4,7 @@ import os
 from copy import deepcopy
 
 GPU_RUNTIMES = {"vllm", "vllm_cuda", "vllm-cuda", "cuda", "gpu"}
+MINDIE_SCHEMA = 3
 _SIZES = {
     "tp": "tensor_parallel_size", "dp": "data_parallel_size", "pp": "pipeline_parallel_size",
 }
@@ -32,6 +33,15 @@ def service_device_environment(settings, devices, *, error_cls=ValueError):
             if not allowed.issuperset(devices):
                 raise error_cls(f"Device group outside {key}")
     return dict.fromkeys((*keys, "INFERRSI_SERVICE_DEVICES"), visible)
+
+
+def service_environment(settings, devices):
+    from .. import runtime_environment
+
+    environment = runtime_environment()
+    if devices:
+        environment.update(service_device_environment(settings, devices))
+    return environment
 
 
 def supports_gpu_screening(settings):
@@ -92,19 +102,68 @@ def strict_parallel_flag(token):
     return None
 
 
-def launch_parallelism(args, *, strict=False):
+def launch_parallelism(args, *, strict=False, remaining=None):
     """Return only the parallel settings supplied by the launcher."""
     options = {}
     argv = iter(args)
     for arg in argv:
         flag, sep, value = (arg if strict else arg.replace("_", "-")).partition("=")
         if strict:
+            if flag.startswith("--") and "." in flag and not sep:
+                value = next(argv, "")
+                if not value or (value.startswith("-") and not value[1:2].isdigit()):
+                    raise ValueError("Ambiguous dotted launch option")
+                if remaining is not None:
+                    remaining.extend((arg, value))
+                continue
             flag = strict_parallel_flag(flag)
         key = _FLAGS.get(flag)
         if key:
             options[_SIZES[key]] = int(value if sep else next(argv, ""))
         elif flag in _EP_FLAGS:
             options["enable_expert_parallel"] = _EP_FLAGS[flag]
+        elif remaining is not None:
+            remaining.append(arg)
+    return options
+
+
+_SWITCHES = {"enforce_eager", "enable_chunked_prefill", "enable_prefix_caching", "async_scheduling"}
+_VALUES = {
+    "max_num_seqs": int, "max_num_batched_tokens": int, "max_seq_prefill_tokens": int,
+    "long_prefill_token_threshold": int, "block_size": int, "gpu_memory_utilization": float,
+    "quantization": str, "kv_cache_dtype": str, "worker_extension_cls": str,
+}
+ENGINE_OPTIONS = {*_SIZES.values(), "enable_expert_parallel", *_SWITCHES, *_VALUES}
+
+
+def launch_options(args, *, remaining=None):
+    """Parse deployment flags shared by screening and native service launch."""
+    rest = []
+    options = launch_parallelism(args, strict=remaining is not None, remaining=rest)
+    argv = iter(rest)
+    for arg in argv:
+        flag, sep, value = arg.partition("=")
+        key = flag.removeprefix("--").replace("-", "_")
+        if key == "disable_prefix_caching":
+            key = "no_enable_prefix_caching"
+        switch = key.removeprefix("no_")
+        if flag.startswith("--") and switch in _SWITCHES:
+            if sep and value.casefold() not in ("true", "false"):
+                raise ValueError("Invalid boolean launch option")
+            value = (key == switch) != (value.casefold() == "false")
+            key = switch
+        elif flag.startswith("--") and key in _VALUES:
+            value = value if sep else next(argv, "")
+            if not value or value.startswith("--"):
+                raise ValueError("Missing native launch option value")
+            value = _VALUES[key](value)
+        else:
+            if remaining is not None:
+                remaining.append(arg)
+            continue
+        if remaining is not None and key in options and options[key] != value:
+            raise ValueError("Conflicting native launch options")
+        options[key] = value
     return options
 
 

@@ -925,6 +925,61 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(
     }
 
 
+@pytest.mark.parametrize("phase", ["reference", "measure", "quality", "diagnostic"])
+@pytest.mark.parametrize("error", ["InfrastructureError", "ServiceStartError"])
+def test_unverified_listener_blocks_workload_and_scoring(
+        engine, bench, cli_service, monkeypatch, capsys, phase, error):
+    root, repo, _, task, model, reference = engine
+    start, times = cli_service
+    output, port = root / "measurement", 19800
+    argv = ["benchmark.py", "--repo", str(repo), "--model", str(model),
+            "--output-dir", str(output), "--port", str(port)]
+    if phase != "reference":
+        settings = settings_for(task, reference, repo, model, "--port", str(port))
+        candidate = root / "candidate.py"
+        candidate.write_text(repr(repo_patch(repo, {"vllm_omni/a.py": "VALUE = 2\n"})))
+        argv.extend(["--candidate", str(candidate), "--reference", str(reference)])
+    if phase == "diagnostic":
+        argv.append("--diagnostic-only")
+    monkeypatch.setattr(sys, "argv", argv)
+
+    def launch(python, engine, model, service_port, log_path, **options):
+        if phase == "quality" and service_port == port:
+            return object(), PROTOCOL.serve_defaults(options["backend"])
+        # Even a traceback pointing to the edited line cannot establish candidate fault.
+        log_path.parent.mkdir(exist_ok=True)
+        log_path.write_text('Traceback (most recent call last):\n'
+                            '  File "vllm_omni/a.py", line 1\nValueError: synthetic failure\n')
+        raise getattr(bench, error)("unverified listener")
+
+    start.side_effect = launch
+    times.update({name: [10.] * 4 for name in SCENARIOS})
+    requests = Mock(wraps=bench.run_request)
+    monkeypatch.setattr(bench, "run_request", requests)
+    with pytest.raises(SystemExit) as exc:
+        bench.main()
+    assert exc.value.code == 1 and "unverified listener" in capsys.readouterr().err
+    quality = phase == "quality"
+    ports = [call.args[3] for call in start.call_args_list]
+    assert ports == ([port, port + 1] if quality else [port])
+    assert [call.args[0] for call in requests.call_args_list] == ([port] * 8 if quality else [])
+    for name in ("reference.json", "result.json", "quality.json", "diagnostic.json"):
+        assert not (output / name).exists()
+    raw = {p.name for p in (output / "raw").glob("*.json")}
+    assert raw == ({f"{name}_measure.json" for name in SCENARIOS} if quality else set())
+    if quality:
+        gate = PROTOCOL.timing_gate(output, PROTOCOL.reference_static(reference))
+        assert gate["reason"] is None and gate["speedup"] is None
+    if phase != "reference":
+        PROTOCOL.verify_reference(reference, settings["reference_files"])
+    if phase in ("measure", "quality"):
+        result = run_task_protocol(
+            task, sha(task / "optimization.py"), "assess", directory=root, settings=settings,
+            execution={"status": "failed", "returncode": exc.value.code})
+        assert_inconclusive(result)
+        assert result["reason"] == "missing_task_result" and result["quality_passed"] is None
+
+
 def test_quality_pins_reference_across_alias_switch(engine, bench, monkeypatch, cli_service):
     root, repo, _, _, model, reference = engine
     alias = root / "active-reference"

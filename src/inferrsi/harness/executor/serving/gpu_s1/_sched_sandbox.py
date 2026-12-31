@@ -3,12 +3,16 @@
 import ast
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from time import monotonic
 
 from ....evaluator._s4_matrix import matrix
 from ... import artifact_sandbox
-from ._sandbox import DriverError, dependency_tree, endpoint
+from ..s1_common import replay
+from ..s1_common.replay import DriverError, dependency_tree
+
+endpoint = partial(replay.endpoint, driver=Path(__file__).with_name("_sched_worker.py"))
 
 SCHEDULER = "vllm/v1/core/sched/scheduler.py"
 STEP_BUDGET = 0.5

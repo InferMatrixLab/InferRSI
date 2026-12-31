@@ -310,7 +310,7 @@ def check_legacy_knowledge(checkout):
     # A development wheel carries the author files. It has no release grant
     # that would allow whole-Record reads or unscoped recommendations.
     records = authored_records(library)
-    assert len(records) == 45 and all(row["schema_version"] == 2 for row in records)
+    assert len(records) == 47 and all(row["schema_version"] == 2 for row in records)
     assert not knowledge_records(include_skill_views=False)
     reader = KnowledgeReader()
     for row in records:
@@ -1553,6 +1553,81 @@ def check_installed_record(package, expected):
         assert history["receipt"]["delivered"][0]["sha256"] == digest
 
 
+class InstalledDirectorySkill:
+    """Bind Collect and each L3 Read to the release-pinned installation."""
+
+    def __init__(self, atomic, ref, collect):
+        assert atomic.release_pinned
+        self.atomic = atomic
+        self.ref = ref
+        self.revision = atomic.compositions[ref]["revision"]
+        assert collect["knowledge_generation"] == atomic.generation
+        (item,) = collect["items"]
+        selection = item["receipt"]["selection"]
+        assert item["knowledge_generation"] == atomic.generation
+        assert item["ref"] == selection["ref"] == ref
+        assert item["revision"] == selection["revision"] == self.revision
+        assert item["read_args"] == ["read", ref, "--revision", self.revision, "--layer", "L0"]
+        owner, self.skill = atomic.read_resolved(ref, revision=self.revision)
+        assert owner == ref and self.skill.revision == self.revision
+        self.composition = self.skill.metadata["composition"]
+        self.check_permissions(self.composition)
+
+    @staticmethod
+    def check_permissions(declaration):
+        from inferrsi.knowledge.atomic.composition import applies
+        from inferrsi.knowledge.atomic.reader import permits_operations
+
+        assert permits_operations(declaration, {"read", "retain", "redistribute"})
+        assert applies(declaration["when"], {})
+
+    def check_resource(self, path, payload):
+        from inferrsi.knowledge.atomic.atom_parts import atom_source_span
+        from inferrsi.knowledge.atomic.composition import select_routes
+
+        # A valid pin elsewhere in the same generation is insufficient.
+        label = self.composition["resource_aliases"][path]
+        plan = select_routes(
+            self.composition, layer="L3", context={}, case=None, finding=None, resource=path,
+        )
+        (use,) = plan.for_resource(label).required
+        pin = use.pin
+        assert self.atomic.source_range_verified(pin)
+        owner, bundle = self.atomic.read_resolved(pin.ref, revision=pin.revision)
+        assert owner == pin.ref and bundle.revision == pin.revision
+        view = bundle.view()
+        atom = view["atom"]
+        self.check_permissions(atom)
+        resource = atom.get("resource", view["entrypoint"])
+        body = bundle.content[resource]
+        assert body == self.skill.content[path]
+        source, origin, start, end = atom_source_span(view)
+        assert source["repo"] == "https://github.com/InferMatrixLab/InferRSI"
+        assert re.fullmatch(r"[0-9a-f]{40}", source["commit"])
+        assert source["path"] == origin == "src/inferrsi/knowledge/data/skill_library/" + path
+        assert (start, end) == (0, len(body))
+        digest = hashlib.sha256(body).hexdigest()
+        assert digest == view["resources"][resource] == atom["source_span"]["sha256"]
+        assert source["sha256"] == digest
+
+        assert payload["knowledge_generation"] == self.atomic.generation
+        assert payload["ref"] == self.ref and payload["revision"] == self.revision
+        assert payload["content_resource"] == path and payload["content"].encode("utf-8") == body
+        receipt = payload["receipt"]
+        assert payload["status"] == receipt["status"] == "delivered"
+        (row,) = receipt["delivered"]
+        assert row["ref"] == pin.ref and row["revision"] == pin.revision
+        assert row["resource"] == resource and row["paths"] == [list(use.path)]
+        assert row["layer"] == atom["layer"] == receipt["selection"]["layer"] == "L3"
+        assert row["source_range_verification"] == "verified_at_build"
+        assert row["source"] == source and row["source_byte_range"] == [start, end]
+        assert all(type(offset) is int for offset in row["source_byte_range"])
+        # The CLI elides these duplicates only when they agree with the source.
+        assert row.get("source_path", origin) == origin
+        assert row.get("source_sha256", digest) == digest
+        assert row["sha256"] == digest and row["bytes"] == receipt["body_bytes"] == len(body)
+
+
 def check_installed_mlx_skill_scope(atomic):
     from inferrsi.knowledge.atomic.library import InstalledKnowledge
 
@@ -1666,10 +1741,7 @@ if atomic_release:
         [*argv, "knowledge", "read", "--id", bw_ref, "--limit", "1", "--json"],
         env=env, text=True, encoding="utf-8",
     ))
-    assert bw_collect["knowledge_generation"] == expected
-    (bw_item,) = bw_collect["items"]
-    assert bw_item["ref"] == bw_ref
-    bw_rev = bw_item["revision"]
+    bw_skill = InstalledDirectorySkill(atomic, bw_ref, bw_collect)
     bw_prefix = "systems/platforms/cuda/reason-blackwell-kernels/"
     bw_find_cuda = json.loads(subprocess.check_output(
         [*argv, "find", "Blackwell tcgen05 TMEM block-scaled NVFP4",
@@ -1698,20 +1770,11 @@ if atomic_release:
     ):
         bw_path = bw_prefix + rel
         bw_payload = json.loads(subprocess.check_output(
-            [*argv, "read", bw_ref, "--revision", bw_rev,
+            [*argv, "read", bw_ref, "--revision", bw_skill.revision,
              "--layer", "L3", "--resource", bw_path],
             env=env, text=True, encoding="utf-8",
         ))
-        assert bw_payload["status"] == "delivered"
-        assert bw_payload["revision"] == bw_rev
-        assert bw_payload["knowledge_generation"] == expected
-        assert bw_payload["content_resource"] == bw_path
-        (bw_row,) = bw_payload["receipt"]["delivered"]
-        assert bw_row["source_range_verification"] == "verified_at_build"
-        assert bw_row["source"]["commit"] == "7ad48dfd939de5df84430aaf3b8f09414941911e"
-        assert bw_row["source"]["sha256"] == hashlib.sha256(
-            bw_payload["content"].encode("utf-8")
-        ).hexdigest()
+        bw_skill.check_resource(bw_path, bw_payload)
         if rel == "SKILL.md":
             bw_meta = owner_fields(bw_payload["content"].encode("utf-8"))
             assert bw_meta["status"] == "candidate"
@@ -1733,10 +1796,7 @@ if atomic_release:
         [*argv, "knowledge", "read", "--id", moe_ref, "--limit", "1", "--json"],
         env=env, text=True, encoding="utf-8",
     ))
-    assert moe_collect["knowledge_generation"] == expected
-    (moe_item,) = moe_collect["items"]
-    assert moe_item["ref"] == moe_ref
-    moe_rev = moe_item["revision"]
+    moe_skill = InstalledDirectorySkill(atomic, moe_ref, moe_collect)
     moe_prefix = "systems/platforms/cuda/reason-moe-kernels/"
     moe_find_cuda = json.loads(subprocess.check_output(
         [*argv, "find", "MoE grouped GEMM MGroupedMasked DeepEP",
@@ -1766,20 +1826,11 @@ if atomic_release:
     ):
         moe_path = moe_prefix + rel
         moe_payload = json.loads(subprocess.check_output(
-            [*argv, "read", moe_ref, "--revision", moe_rev,
+            [*argv, "read", moe_ref, "--revision", moe_skill.revision,
              "--layer", "L3", "--resource", moe_path],
             env=env, text=True, encoding="utf-8",
         ))
-        assert moe_payload["status"] == "delivered"
-        assert moe_payload["revision"] == moe_rev
-        assert moe_payload["knowledge_generation"] == expected
-        assert moe_payload["content_resource"] == moe_path
-        (moe_row,) = moe_payload["receipt"]["delivered"]
-        assert moe_row["source_range_verification"] == "verified_at_build"
-        assert moe_row["source"]["commit"] == "363c551f4922444c328b2bf4c4805b27dadd5873"
-        assert moe_row["source"]["sha256"] == hashlib.sha256(
-            moe_payload["content"].encode("utf-8")
-        ).hexdigest()
+        moe_skill.check_resource(moe_path, moe_payload)
         if rel == "SKILL.md":
             moe_meta = owner_fields(moe_payload["content"].encode("utf-8"))
             assert moe_meta["status"] == "candidate"

@@ -33,7 +33,6 @@ from inferrsi.box.protocol import (
     Identity,
     decode,
     encode,
-    public_failure_diagnostics,
     runtime_manifest_digest,
     source_hash,
 )
@@ -44,7 +43,7 @@ from ... import evaluator
 from ...evaluator import _s4_isolated, s4
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
-from ...records.box_transactions import AttemptTransactions
+from ...records.box_transactions import AttemptTransactions, receipt_evidence, response_digest
 from .._private import command_prefix
 from ..candidates import members, private_git_environment
 from ..device_lease import DeviceLease, LeaseError
@@ -98,8 +97,38 @@ class EnrolledModule:
         return tuple(module_key(role, self.module) for role in self.roles)
 
 
-def _profile_registration(payload):
-    return service_io.box_profile_registration(payload)
+def _supports_service(spec, root, plan, parent, candidates, *, formal=False):
+    settings = plan["evaluation_settings"]
+    if formal and (
+        "short_check" in plan["comparison"].get("reference_guard", {})
+        or settings.get("profiler", {}).get("driver") == "wrap"
+        or settings.get("profiler", {}).get("window", {}).get("kind", "requests") != "requests"
+    ):
+        return False
+    if (spec.native_serve and "pd" in spec.native_serve
+            and (settings.get("box_zygote") or {}).get("enabled")):
+        return False
+    protocol = service_io.safe_path(root, parent["protocol_path"])
+    configuration = (
+        service_io.safe_path(root, parent["stage_protocol"])
+        if "stage_protocol" in parent else None
+    )
+    return (
+        os.name == "posix"
+        and hasattr(socket, "AF_UNIX")
+        and (plan.get("comparison") or {}).get("protocol") == "reference_then_candidate"
+        and plan.get("service_lifetime") == {"scope": "attempt"}
+        and "reference_path" not in settings["quality"]
+        and spec.conditions_digest == conditions_digest(parent["conditions"])
+        and all(
+            job["conditions"] == parent["conditions"]
+            and job["protocol_path"] == parent["protocol_path"] for job in candidates
+        )
+        and spec.protocol_digest == protocol_digest(
+            protocol, settings, python=plan["python"], prefix=plan["evaluation_prefix"],
+            configuration=configuration,
+        )
+    )
 
 
 class _RegisteredProfile:
@@ -137,7 +166,8 @@ class _RegisteredProfile:
                     )
                 ):
                     raise ValueError("Declare one native Box tensor-parallel group in engine_args")
-                if self.round_qualification and tp > 1 and (
+                formal = self.round_qualification or isinstance(self, RuntimeBoxRoundAdapter)
+                if formal and tp > 1 and (
                     not isinstance(self.workload_input, dict)
                     or self.workload_input.get("witness_policy") != "all_ranks"
                 ):
@@ -161,52 +191,22 @@ class _RegisteredProfile:
             payload.pop("release_old", None)
         if payload.get("drain_seconds") is None:
             payload.pop("drain_seconds", None)
-        return _profile_registration(payload)
+        return service_io.box_profile_registration(payload)
 
     def supports(self, root, plan, parent, candidates, *, formal=False):
         settings = plan["evaluation_settings"]
-        mode = settings.get("box_enrollment_mode", ENROLLMENT_REGISTERED)
-        if mode != ENROLLMENT_REGISTERED:
-            return False
-        if (
-            self.native_serve is not None
-            and "pd" in self.native_serve
-            and (settings.get("box_zygote") or {}).get("enabled")
-        ):
-            return False
-        protocol = service_io.safe_path(root, parent["protocol_path"])
-        configuration = (
-            service_io.safe_path(root, parent["stage_protocol"])
-            if "stage_protocol" in parent else None
-        )
         registered = (
             plan["box_round"]["registration"] if formal else settings.get("box_search_profile")
         )
         return (
-            os.name == "posix"
-            and hasattr(socket, "AF_UNIX")
+            settings.get("box_enrollment_mode", ENROLLMENT_REGISTERED) == ENROLLMENT_REGISTERED
             and bool(self.qualification)
             and registered == self.registration
             and (not formal or (
                 self.round_qualification
                 and settings.get("box_search_profile", registered) == registered
-                and "short_check" not in plan["comparison"].get("reference_guard", {})
-                and settings.get("profiler", {}).get("driver") != "wrap"
-                and settings.get("profiler", {}).get("window", {}).get("kind", "requests")
-                == "requests"
             ))
-            and (plan.get("comparison") or {}).get("protocol") == "reference_then_candidate"
-            and plan.get("service_lifetime") == {"scope": "attempt"}
-            and "reference_path" not in settings["quality"]
-            and self.conditions_digest == conditions_digest(parent["conditions"])
-            and all(
-                job["conditions"] == parent["conditions"]
-                and job["protocol_path"] == parent["protocol_path"] for job in candidates
-            )
-            and self.protocol_digest == protocol_digest(
-                protocol, settings, python=plan["python"], prefix=plan["evaluation_prefix"],
-                configuration=configuration,
-            )
+            and _supports_service(self, root, plan, parent, candidates, formal=formal)
         )
 
 
@@ -288,9 +288,21 @@ class CompoundBoxSearchProfile(_RegisteredProfile):
 
 @dataclass(frozen=True)
 class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
-    """A qualified native adapter whose targets are supplied by each round."""
+    """A native adapter whose targets are supplied by each formal round."""
 
     modules: tuple[EnrolledModule, ...] = field(default=(), init=False)
+
+    @property
+    def enrollment_mode(self):
+        if self.qualification is None and self.round_qualification is None:
+            return service_io.LOCAL_BOX_ROUND
+        return super().enrollment_mode
+
+    @property
+    def registration(self):
+        if self.enrollment_mode == service_io.LOCAL_BOX_ROUND:
+            return self.id
+        return super().registration
 
     def __post_init__(self):
         _RegisteredProfile.__post_init__(self)
@@ -302,18 +314,21 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
         if (
             not all(_nonempty_str(value) for value in (
                 self.id, self.device, self.participant, self.workload,
-                self.qualification, self.round_qualification,
+            ))
+            or (self.enrollment_mode != service_io.LOCAL_BOX_ROUND and not (
+                _nonempty_str(self.qualification) and _nonempty_str(self.round_qualification)
             ))
             or type(self.warmup_requests) is not int
             or self.warmup_requests < 0
             or not self.reset_items
             or not native
-            or native["engine_args"].get("enforce_eager", True) is not True
+            or (native["engine_args"].get("enforce_eager", True) is not True
+                and not isinstance(self, PackagedGraphAdapter))
             or not native.get("source_roots")
             or not isinstance(self.workload_input, dict)
             or self.workload_input.get("observe_targets")
         ):
-            raise ValueError("Runtime Box requires qualified native eager serving")
+            raise ValueError("Runtime Box requires native eager serving")
         try:
             parse_workload_payload(
                 {"workload": self.workload, "input": self.workload_input}, native_http=True,
@@ -342,11 +357,34 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
             from .pd_search import validate_pd
 
             validate_pd(self)
+        elif isinstance(self, PackagedGraphAdapter):
+            self.validate_graph_profile()
         elif self.rebuild or self.sizes is not None or self.release_old:
             raise ValueError("rebuild, sizes, and release_old require a PD native adapter")
 
     def supports(self, root, plan, parent, candidates, *, formal=False):
-        declared = plan["evaluation_settings"].get("box_adapter")
+        settings = plan["evaluation_settings"]
+        if self.enrollment_mode == service_io.LOCAL_BOX_ROUND:
+            from ._box_devices import native_device_assignment, service_lease_devices
+
+            try:
+                devices, indices = native_device_assignment(self.native_serve)
+                if "pd" not in self.native_serve and self.device != ",".join(devices):
+                    return False
+                for job in candidates:
+                    group = job.get("service_devices")
+                    if group and service_lease_devices(root, plan, group) != devices + indices:
+                        return False
+            except ValueError:
+                return False
+            return (
+                formal and plan["box_round"].get("enrollment_mode") == service_io.LOCAL_BOX_ROUND
+                and not settings.keys() & {
+                    "box_enrollment_mode", "box_search_profile", "box_adapter", "box_local_spec",
+                }
+                and _supports_service(self, root, plan, parent, candidates, formal=True)
+            )
+        declared = settings.get("box_adapter")
         return (
             formal and isinstance(declared, dict)
             and declared.get("qualified_registration") == self.registration
@@ -376,6 +414,30 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
             if not is_valid_pd_module(nominated.module, nominated.module_path, nominated.role):
                 return None
         return nominated
+
+
+@dataclass(frozen=True)
+class PackagedGraphAdapter(RuntimeBoxRoundAdapter):
+    """Native round lifecycle for a frozen task. Never a project profile registration."""
+
+    lease_devices: tuple[str, ...] = ()
+
+    def validate_graph_profile(self):
+        from inferrsi.box.repos.vllm_ascend import VllmAscendConfig
+
+        native = self.native_serve
+        config = VllmAscendConfig(
+            model=native["model"], engine_args=native["engine_args"], auto_bind_modules=True,
+        )
+        if (native["backend"] != "vllm_ascend" or "pd" in native
+                or not config.runtime_graph_binding or self.rebuild != ("recapture",)
+                or self.sizes is not None or not self.release_old
+                or not self.lease_devices or self.device != self.lease_devices[0]
+                or len(self.lease_devices) != len(set(self.lease_devices))
+                or len(self.lease_devices) != config.engine_args["tensor_parallel_size"]
+                or any(not dev.startswith("npu-") or not dev[4:].isdigit()
+                       for dev in self.lease_devices)):
+            raise ValueError("Invalid packaged decode graph or device lease")
 
 
 @dataclass(frozen=True)
@@ -463,32 +525,14 @@ class LocalBoxSearchSpec:
             del payload["release_old"]
         if payload.get("drain_seconds") is None:
             del payload["drain_seconds"]
-        return _profile_registration(payload)
+        return service_io.box_profile_registration(payload)
 
     def supports(self, root, plan, parent, candidates) -> bool:
         settings = plan["evaluation_settings"]
-        protocol = service_io.safe_path(root, parent["protocol_path"])
-        configuration = (
-            service_io.safe_path(root, parent["stage_protocol"])
-            if "stage_protocol" in parent else None
-        )
         return (
-            os.name == "posix"
-            and hasattr(socket, "AF_UNIX")
-            and settings.get("box_enrollment_mode") == ENROLLMENT_AD_HOC_LOCAL
+            settings.get("box_enrollment_mode") == ENROLLMENT_AD_HOC_LOCAL
             and "box_search_profile" not in settings
-            and (plan.get("comparison") or {}).get("protocol") == "reference_then_candidate"
-            and plan.get("service_lifetime") == {"scope": "attempt"}
-            and "reference_path" not in settings["quality"]
-            and self.conditions_digest == conditions_digest(parent["conditions"])
-            and all(
-                job["conditions"] == parent["conditions"]
-                and job["protocol_path"] == parent["protocol_path"] for job in candidates
-            )
-            and self.protocol_digest == protocol_digest(
-                protocol, settings, python=plan["python"], prefix=plan["evaluation_prefix"],
-                configuration=configuration,
-            )
+            and _supports_service(self, root, plan, parent, candidates)
         )
 
 
@@ -802,7 +846,7 @@ def protocol_digest(protocol, settings, *, python, prefix, configuration=None):
     return "sha256:" + source_hash(encode(document).decode("ascii"))
 
 
-def runtime_box_round_adapter(data, *, conditions=None, protocol=None):
+def runtime_box_round_adapter(data, *, conditions=None, protocol=None, packaged=False):
     if not isinstance(data, dict) or data.get("modules", ()) not in ((), []):
         raise ValueError("A runtime Box adapter cannot enumerate modules")
     raw = {key: value for key, value in data.items()
@@ -835,6 +879,9 @@ def runtime_box_round_adapter(data, *, conditions=None, protocol=None):
         raw["sizes"] = tuple(sizes)
     raw["create_module_roots"] = tuple(tuple(pair) for pair in roots)
     try:
+        if packaged:
+            raw["lease_devices"] = tuple(raw["lease_devices"])
+            return PackagedGraphAdapter(**raw)
         return RuntimeBoxRoundAdapter(**raw)
     except TypeError as error:
         raise ValueError("Invalid runtime Box adapter fields") from error
@@ -842,6 +889,14 @@ def runtime_box_round_adapter(data, *, conditions=None, protocol=None):
 
 def qualified_runtime_box_adapter(root, plan, parent, raw):
     settings = plan["evaluation_settings"]
+    if plan["box_round"].get("enrollment_mode") == service_io.LOCAL_BOX_ROUND:
+        if not isinstance(raw, dict) or not isinstance(raw.get("native_serve"), dict):
+            raise ValueError("Missing local Box deployment")
+        raw = dict(raw, qualification=None)
+        settings = service_io.read(root / "frozen/evaluation.json")
+        parent = {"protocol_path": "frozen/protocol", "conditions": settings["conditions"]}
+        if plan.get("stage_transitions"):
+            parent["stage_protocol"] = "frozen/evaluation.json"
     configuration = (
         service_io.safe_path(root, parent["stage_protocol"]) if "stage_protocol" in parent else None
     )
@@ -1373,23 +1428,11 @@ class ManagedBoxSearch:
             )
 
     def _receipt(self, evidence, key, receipt):
-        evidence[key] = {
-            k: receipt[k] for k in ("operation_id", "transaction_id", "identity", "code", "phase")
-        }
+        evidence[key] = receipt_evidence(receipt, formal=self.formal)
+        if (isinstance(self.profile, PackagedGraphAdapter) and receipt["code"] == "ok"
+                and receipt["operation"] != "source"):
+            evidence[key]["response_sha256"] = response_digest(receipt)
         details = receipt["details"]
-        failure = details.get("failure_diagnostics")
-        excluded = {"source", "output", "failure_diagnostics"}
-        if self.formal:
-            excluded.update(("token_ids_sha256", "text_sha256"))
-        if failure is not None:
-            excluded.update(("reason", "commit_errors"))
-        evidence[key]["details"] = {
-            k: v for k, v in details.items() if k not in excluded
-        }
-        if failure is not None:
-            evidence[key]["details"]["failure_diagnostics"] = public_failure_diagnostics(
-                failure, receipt["phase"],
-            )
         if receipt["code"] != "ok" or self.box.isolated:
             raise BoxSearchError(f"Box {key} did not settle (code {receipt['code']})")
         return details
@@ -1965,6 +2008,12 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             Path(workspace).resolve()
             if (include_workspace and not plan["is_cold_launch"]) else None
         )
+        packaged = isinstance(self.profile, PackagedGraphAdapter)
+        if packaged:
+            # Even if the first edit needs a restart, preload the immutable reference.
+            desired_parent_root = self._session_root / "search/benchmark-parent"
+            if desired_parent_root.is_symlink() or not desired_parent_root.is_dir():
+                raise BoxSearchError("Missing verified packaged preload source")
         profile_drain = getattr(self.profile, "drain_seconds", None)
         drain_s = zcfg["drain_seconds"] if zcfg["drain_seconds"] is not None else (
             10.0 if profile_drain is None else profile_drain
@@ -2000,6 +2049,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 hbm_timeout_seconds=zcfg["hbm_timeout_seconds"],
                 drain_seconds=drain_s, startup_timeout_seconds=zcfg["startup_timeout_seconds"],
                 container_devices=plan.get("container_devices"),
+                isolate_preload_cwd=packaged,
             )
             pending_camp = None
             try:
@@ -2052,6 +2102,25 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             resident_baseline_hbm_mb=campaign.resident_baseline_hbm_mb,
         )
         return campaign
+
+    def _service_cwd(self, workspace):
+        """Keep writes by server plugins outside the checkout bound by source hashes."""
+        if not isinstance(self.profile, PackagedGraphAdapter):
+            return Path(workspace).resolve()
+        path = self.directory / "service-runtime"
+        path.mkdir(mode=0o700, exist_ok=True)
+        if path.is_symlink() or path.resolve().is_relative_to(Path(workspace).resolve()):
+            raise BoxSearchError("Unsafe packaged service working directory")
+        return path
+
+    def _service_env(self, workspace, env):
+        """Let fresh model-inspection interpreters import the loaded checkout outside cwd."""
+        if not isinstance(self.profile, PackagedGraphAdapter):
+            return env
+        root = str(Path(workspace).resolve())
+        return {**env, "PYTHONPATH": os.pathsep.join(
+            part for part in (root, env.get("PYTHONPATH")) if part
+        )}
 
     def _prepare_zygote_launcher(
         self,
@@ -2126,14 +2195,19 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             **{k: None for k in plan["prefix_unsets"]},
             **plan["child_device_env"],
         }
+        service_cwd = self._service_cwd(workspace)
         zygote_domain = campaign.launcher(
             cold_launch=cold_launch_domain,
             changed_files=plan["changed_files"],
             candidate_root=plan["candidate_root"],
             candidate_pythonpath=candidate_pythonpath,
             remove_sys_path=remove_sys_path,
-            cwd=resolved_ws,
-            base_env=plan["effective_base_env"],
+            cwd=service_cwd,
+            **({"log_dir": self.directory / "worker-logs"}
+               if isinstance(self.profile, PackagedGraphAdapter) else {}),
+            # Apply the loaded root to the service and its descendants only. The
+            # shared preload parent must never inherit a restart candidate's path.
+            base_env=self._service_env(workspace, plan["effective_base_env"]),
             extra_env=extra_child_env,
             executable_module_map=zcfg["executable_module_map"],
             spawn_timeout_seconds=zcfg["spawn_timeout_seconds"],
@@ -2154,7 +2228,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                         state["last_route"] = dict(route_info)
                         if route_info.get("mode") == "zygote":
                             receipt.setdefault("argv", list(argv))
-                            receipt.setdefault("cwd", str(resolved_ws))
+                            receipt.setdefault("cwd", str(service_cwd))
                             for key, value in (expected or {}).items():
                                 receipt.setdefault(key, value)
                             service_dir.mkdir(parents=True, exist_ok=True)
@@ -2263,6 +2337,10 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         )
 
         resolved_executable = resolve(native["executable"])
+        cold_cwd = workspace
+        if isinstance(spec, PackagedGraphAdapter):
+            cold_cwd = self._service_cwd(workspace)
+        cold_env = self._service_env(workspace, base_env)
 
         @contextmanager
         def launch_domain(argv, launch_number):
@@ -2281,7 +2359,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             try:
                 with supervised_service(
                     [*(launch["prefix"] if launch else ()), *argv],
-                    workspace, base_env, cold_dir, expected,
+                    cold_cwd, cold_env, cold_dir, expected,
                     on_launch_rejected=launch_rejected,
                     drain_seconds=getattr(self.profile, "drain_seconds", None),
                 ) as domain:
@@ -2355,6 +2433,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     "loaded_root": str(self.loaded_root),
                     "loaded_revision": self.loaded_revision,
                     **({"workers": self._workers()} if self.formal else {}),
+                    **({"boot_workers": self._lab.startup["workers"]}
+                       if isinstance(self.profile, PackagedGraphAdapter) else {}),
                     **(
                         {"zygote": dict(zygote_state)}
                         if isinstance(zygote_state, dict) and zygote_state.get("active")
@@ -2369,7 +2449,9 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             )
         self.require_owner()
         self.box.transaction_recorder = (
-            AttemptTransactions(*attempt, pending["attempt_id"]) if attempt is not None else None
+            AttemptTransactions(*attempt, pending["attempt_id"],
+                                record_checks=isinstance(self.profile, PackagedGraphAdapter))
+            if attempt is not None else None
         )
         self._assert_admission_open()
         if launch and launch.get("cold"):
@@ -2380,6 +2462,16 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 drain_window_verification={"verified": False, "stages": []},
             )
             self._current_evidence = evidence
+            if isinstance(self.profile, PackagedGraphAdapter):
+                state = getattr(self, "_zygote_state", None) or {}
+                zygote = state if state.get("active") else {}
+                route = self.owner.get("zygote_route") or zygote.get("last_route", {})
+                self.box.transaction_recorder.retain_witness(
+                    self._lab.startup["workers"], evidence, restart={
+                        "pid": self.process.pid, "tree": self.loaded_revision,
+                        "launch_route": route, "zygote": zygote,
+                    },
+                )
             return self.process, self.owner
         if self._witness_instrumentation_disabled:
             self._set_witness_instrumentation(True)
@@ -2396,6 +2488,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         self._stage_identity = self.box.identity
         if isinstance(self.profile, RuntimeBoxRoundAdapter):
             evidence["measurement_instrumentation"] = self._set_witness_instrumentation(False)
+        if isinstance(self.profile, PackagedGraphAdapter):
+            self.box.transaction_recorder.retain_witness(self._lab.startup["workers"], evidence)
         evidence["drain_window_verification"] = {
             "mode": "native_vllm_pause",
             "control_plane": "native_http",
@@ -2583,7 +2677,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
     def begin_stage(self, name, deadline, *, requests=None):
         phase = name.split("-", 1)[0]
         profiling = (self.formal or self._search_profiling_enabled()) and phase == "profile"
-        if not profiling and self._current_evidence and self._current_evidence.get("cold_loaded"):
+        if (not profiling and self._current_evidence and self._current_evidence.get("cold_loaded")
+                and not isinstance(self.profile, PackagedGraphAdapter)):
             return None
         if phase not in ("warmup", "screening", "measure", "quality") and not profiling:
             return None

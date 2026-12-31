@@ -27,6 +27,7 @@ from ..indexer import find as indexer_find
 from ..indexer import ranking as indexer_ranking
 from ..indexer import read as indexer_read
 from ..indexer import refs as indexer_refs
+from ..profiler import search as profiling
 from ..records import agent_trace, decision_capture, knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
@@ -37,7 +38,7 @@ from . import _async_round as async_round
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
 from . import _direction_policy as direction_policy
-from . import _l1_manifest, _round_worker, _service_controller
+from . import _l1_manifest, _round_worker, _search_profile, _service_controller
 from . import _l1_round as l1_round
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
@@ -89,6 +90,8 @@ def initialize(root: Path, plan: dict) -> dict:
         if service_io.is_service_record(plan):
             settings = plan["evaluation_settings"]
             plan["mindie_history_by_epoch"] = True
+            if settings.get("mindie_screening"):
+                plan["mindie_source_comparison"] = True
             if (settings.get("verify_cold_operator") is True
                     and settings["protocol_id"] == "ascend-hotspot-cold-v2"):
                 config["s2"] = "cold_operator"
@@ -214,6 +217,8 @@ def _load(root, *, read_only=False):
         from . import _sequential_project as sequential
 
         return sequential.load(root, read_only=read_only, records=(plan, state))
+    if "search_profiling" in plan:
+        _search_profile.check(root, plan, state, read_only=read_only)
     if service_io.is_service_record(plan):
         return _service_load(root, plan, state, read_only=read_only)
     # The selected path also appears as the baseline or a retained round. Verify
@@ -431,8 +436,16 @@ def _ordinary_status(root, plan, state):
             and final_eligible and remaining > 0):
         # The attempt cap ends the search early; an expired deadline still wins.
         next_action = "independently_retest_selected_candidate_with_final"
+    progress = {}
     if state["pending"] is not None:
-        next_action = static_round.recovery_action(state["pending"])
+        pending = state["pending"]
+        next_action = static_round.recovery_action(pending)
+        if pending.get("async_round"):
+            progress["progress"] = async_round.read_progress(
+                root, pending["path"], pending["attempt_id"],
+            )
+            if async_round.worker_state(root, pending) == "running":
+                next_action = "wait_for_pending_round"
     if state["state"] in ("completed", "blocked"):
         next_action = state["state"]
     gate = state.get("cleanup_unconfirmed")
@@ -466,6 +479,8 @@ def _ordinary_status(root, plan, state):
         "remaining_seconds": max(0, remaining),
         "remaining_search_seconds": max(0, search_remaining),
         "round_mode": plan["round_mode"],
+        **({"round_execution": plan["round_execution"]} if "round_execution" in plan else {}),
+        **progress,
         "can_finalize": (state["state"] == "active" and state["pending"] is None
                          and remaining > 0 and final_eligible),
         "task_instructions": str(root / "frozen/TASK.md"),
@@ -479,6 +494,7 @@ def _ordinary_status(root, plan, state):
         **({direction_policy.STATE_KEY: direction_policy.view(
             direction, policy, state, plan["selection"]["direction"])}
            if direction is not None else {}),
+        **profiling.feedback(state),
         "latest_observation": static_round.latest(state, "rounds"),
         "diagnosis": diagnosis,
         **({"retrieval_guidance": guidance} if guidance is not None else {}),
@@ -1196,6 +1212,7 @@ def _summary(root, plan, state):
         "schema_version": 1, "task": plan["task"], "condition": plan["condition"],
         "state": state["state"], "planned_rounds": plan["round_limit"],
         "completed_rounds": len(rounds), "selected_candidate": selected,
+        **({"round_execution": plan["round_execution"]} if "round_execution" in plan else {}),
         "final_assessment": final["assessment"] if final else None,
         **(_ordinary_final_history(state) if plan.get("allow_final_continuation") else {}),
         "optimization_speedup": (
@@ -1348,6 +1365,12 @@ def _assess_execution(root, directory, plan, pending, execution, assess):
     if (execution.get("status") not in ("completed", "failed")
             or type(execution.get("returncode")) is not int or execution["returncode"] < 0):
         raise ValueError("Execution did not finish normally; candidate result cannot resume search")
+    if plan.get("round_execution", {}).get("box", "off") != "off":
+        from ..executor.serving.packaged_runtime import assess_packaged_task
+
+        return evaluator.assess_ordinary(
+            root, directory, plan, execution, assess_packaged=assess_packaged_task,
+        )
     mechanism = pending.get("mechanism")
     return (assess(root, directory, plan, execution, mechanism=mechanism) if mechanism is not None
             else assess(root, directory, plan, execution))
@@ -1372,6 +1395,8 @@ def _publish_attempt(root, plan, state, record):
         summary.update(integrity_error=state["integrity_error"], optimization_speedup=None,
                        selected_candidate=None)
     atomic_write_json(root / "summary.json", summary)
+    if record["kind"] == "round":
+        _search_profile.capture(root, plan, state)
     return status(root)
 
 
@@ -1459,7 +1484,7 @@ def _dispatch_downstream_after_precheck(root, plan, state, pending, assess, dead
             validate_frozen_files(root / "frozen", plan["frozen_files"])
         except (OSError, ValueError) as error:
             return _reject_frozen_attempt(root, plan, state, error)
-    if service and pending.get("async_round"):
+    if pending.get("async_round"):
         directory = service_io.safe_path(root, relative)
         dispatch = worker._dispatch_state(directory, pending["attempt_id"], deadline)
         if dispatch is None:
@@ -2204,6 +2229,14 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
             pending["selection_reason"] = selection_reason
         if not final and static_round.enabled(plan):
             pending["attempt_id"] = attempt_id
+        policy = plan.get("round_execution", {})
+        if not final and (policy.get("async_overlap") or policy.get("box", "off") != "off"):
+            pending.update(
+                attempt_id=attempt_id, round_number=count + 1,
+                async_round=policy["async_overlap"],
+                parent_sha256=state["best"]["sha256"],
+                evaluation_deadline=min(deadline, time.time() + plan["evaluation_timeout_seconds"]),
+            )
         static_round.begin(root, plan, pending, deadline)
         if continuation is not None:
             if time.time() >= deadline:
@@ -2223,28 +2256,38 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
         if static_round.has_check(pending):
             static_round.retain_record(root, pending)
             return status(root)
+        if pending.get("async_round"):
+            return async_round.submit(root, pending)
         if not final:
             agent_trace.observe_evaluation_start(root, attempt_id)
-        try:
-            execution = execute(root, directory, plan, deadline)
-        except (Exception, SystemExit) as error:
-            # A completed child may have persisted its receipt before the caller
-            # failed. Collect it without launching the same candidate again.
-            path = directory / "execution/execution.json"
-            atomic_write_json(directory / "coordinator-error.json", {
-                "type": _type_name(error), "error": str(error)})
-            if path.is_file():
-                execution = json.loads(path.read_text(encoding="utf-8"))
-            else:
-                execution = {"status": "error", "returncode": None,
-                             "coordinator_error": str(error), "cleanup_verified": None}
-                if _type_name(error) == "SystemExit":
-                    execution["coordinator_error_type"] = "SystemExit"
-                # No receipt does not prove termination. The resulting blocked
-                # session cannot launch more work or claim device cleanup.
-                path.parent.mkdir(exist_ok=True)
-                atomic_write_json(path, execution)
+        execution = _ordinary_execution(root, directory, plan, deadline, execute)
         return _settle(root, plan, state, pending, execution, assess)
+
+
+def _ordinary_execution(root, directory, plan, deadline, execute):
+    """Collect exactly one execution receipt, including after coordinator interruption."""
+    try:
+        from ..executor.serving import packaged_runtime
+
+        execution = packaged_runtime.execute_ordinary(root, directory, plan, deadline, execute)
+    except (Exception, SystemExit) as error:
+        # A completed child may have persisted its receipt before the caller
+        # failed. Collect it without launching the same candidate again.
+        path = directory / "execution/execution.json"
+        atomic_write_json(directory / "coordinator-error.json", {
+            "type": _type_name(error), "error": str(error)})
+        if path.is_file():
+            execution = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            execution = {"status": "error", "returncode": None,
+                         "coordinator_error": str(error), "cleanup_verified": None}
+            if _type_name(error) == "SystemExit":
+                execution["coordinator_error_type"] = "SystemExit"
+            # No receipt does not prove termination. The resulting blocked
+            # session cannot launch more work or claim device cleanup.
+            path.parent.mkdir(exist_ok=True)
+            atomic_write_json(path, execution)
+    return execution
 
 
 def read_session_records(root: Path) -> tuple[dict, dict, dict]:
@@ -2397,6 +2440,13 @@ def _recover_attempt(root, plan, state, assess, *, manual):
         root, attempt, receipt_present=receipt_present, earlier=earlier,
     )
     blocked = attempt_recovery.unconfirmed(root, state, attempt, launches)
+    policy = plan.get("round_execution", {})
+    if policy.get("box", "off") != "off":
+        if any(entry["observation"] == "live" for entry in launches):
+            raise ValueError("A packaged evaluation is still running")
+        from ..executor.serving.packaged import recover_attempt
+
+        recover_attempt(root, attempt, policy)
     if gate is None and (blocked or not receipt_present):
         reference = _record_recovery_snapshot(
             root, state, attempt, launches, blocked, receipt_present=receipt_present
@@ -2431,9 +2481,17 @@ def _recover_attempt(root, plan, state, assess, *, manual):
     return _settle(root, plan, state, pending, execution, assess)
 
 
-def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_check=None) -> dict:
+def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_check=None,
+            cleanup_receipt=None) -> dict:
     with _locked(root):
         control_plan, control = _control(root)
+        if async_round.live_async_pending(root, control):
+            raise ValueError("An async round is running. Wait for it to settle before recovery.")
+        if cleanup_receipt is not None:
+            from ._service_search import reconcile_resident_owner
+
+            if reconcile_resident_owner(root, cleanup_receipt) is None:
+                raise ValueError("No packaged Box owner needs reconciliation")
         if static_round.enabled(control_plan):
             static_round.reap_abandoned(root)
         if control["state"] == "blocked" and (error := control.get("integrity_error")):
@@ -2451,6 +2509,12 @@ def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_che
         if confirm_domain_empty and not state.get("cleanup_unconfirmed"):
             raise ValueError("No interrupted cleanup is awaiting confirmation")
         if state["pending"] is None and not state.get("cleanup_unconfirmed"):
+            policy = plan.get("round_execution", {})
+            if policy.get("box", "off") != "off" and state["state"] == "blocked":
+                from ..executor.serving.packaged import retire
+
+                if not retire(root, policy):
+                    raise ValueError("Packaged service retirement is unconfirmed")
             static_round.repair_reports(root, plan, state)
             atomic_write_json(root / "summary.json", _summary(root, plan, state))
             return status(root)

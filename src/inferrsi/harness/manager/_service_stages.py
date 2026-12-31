@@ -7,7 +7,8 @@ from pathlib import Path
 from .. import evaluator, executor
 from ..evaluator import _paired_baseline, _s4_isolated, _s4_matrix, _screening_evidence, s4
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
-from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
+from ..executor.device_lease import DeviceLease, LeaseError, resolve_box_lease_dir
+from ..executor.serving._box_devices import service_launch
 from ..executor.serving.hardware import supports_gpu_screening
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
@@ -46,10 +47,27 @@ def execute_attempt(root, directory, plan, pending, deadline, *, cold_control=No
             options["device_lease"] = cold_control
         else:
             options["device_lease"] = DeviceLease(resolve_box_lease_dir())
-    elif (plan.get("box_round") and pending.get("service_devices")
-          and pending["kind"] in ("round", "final") and not options.get("managed_search")):
-        path = resolve_box_lease_dir(Path(plan["box_round"]["lease_dir"]), require_env=False)
-        options["device_lease"] = DeviceLease(path)
+    elif (box := plan.get("box_round")) and (
+        pending["kind"] in ("round", "final") and not options.get("managed_search")
+    ):
+        try:
+            if not box.get("lease_dir"):
+                raise LeaseError("Missing Box lease directory")
+            path = resolve_box_lease_dir(Path(box["lease_dir"]), require_env=False)
+            keys, environment = service_launch(
+                root, plan, pending.get("service_devices"), pending["conditions"],
+            )
+            if not keys:
+                raise LeaseError("Missing Box devices")
+            options.update(device_lease=DeviceLease(path), lease_devices=keys,
+                           environment=environment)
+        except (LeaseError, OSError, ValueError):
+            if progress := options.get("progress"):
+                progress.fail_early()
+            return {
+                "assessment": evaluator.service_assessment("INCONCLUSIVE", "box_lease_unavailable"),
+                "cleanup_verified": True, "steps": [], "elapsed_seconds": 0,
+            }
     if (plan.get("candidate_pre_check") == "multistage"
             and "mindie_screening" in plan["evaluation_settings"]):
         from ..executor.serving import _mindie

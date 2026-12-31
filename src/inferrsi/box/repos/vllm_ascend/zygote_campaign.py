@@ -742,6 +742,7 @@ class ZygoteCampaignConfig:
     lease_dir: str | None = None
     container_devices: tuple[int, ...] | None = None
     _isolation_prefix: tuple[str, ...] = ()
+    isolate_preload_cwd: bool = False
 
     def validate(self) -> None:
         _validate_single_segment(self.device_id, "device_id")
@@ -1517,6 +1518,13 @@ class ZygoteCampaign:
         )
         python_exe = self.config.python_executable or sys.executable
         cwd = str(parent_root) if parent_root is not None else None
+        if self.config.isolate_preload_cwd:
+            # The source root is already first on PYTHONPATH. Imports may write runtime files.
+            runtime = self.campaign_dir / "preload-runtime"
+            runtime.mkdir(mode=0o700, exist_ok=True)
+            if runtime.is_symlink():
+                raise ValueError("Unsafe preload working directory")
+            cwd = str(runtime)
         with log_file.open("wb") as log_fh:
             proc = subprocess.Popen(
                 [
