@@ -1,7 +1,9 @@
 import json
+import subprocess
 import sys
 import time
 from copy import deepcopy
+from importlib.util import find_spec
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -1380,6 +1382,102 @@ def test_graph_and_group_must_agree(task, damage):
         _plan.validate_mindie(plan["evaluation_settings"])
 
 
+@pytest.mark.parametrize("damage", [
+    "duration", "exposure", "start", "outside", "sync", "units_and_sync", "missing", "valid",
+])
+def test_receipt_before_replay_and_reuse(task, tmp_path, monkeypatch, damage):
+    plan, pending, _, pair = _operator_case(task, tmp_path)
+    settings, case = plan["evaluation_settings"], task[3]
+    sim = _step_sdk(monkeypatch)
+    step = _timeline_step()
+    step.span_ms = step.span_ns / 1e6
+    step.calibration = SimpleNamespace(status="uncalibrated")
+    step.dominant_bottleneck = "compute"
+    receipt = step.evaluated_origin.kernels[2]
+    receipt.duration_us = 0.0897  # Independent endpoint rounding.
+    if damage == "duration":
+        receipt.duration_us, receipt.duration_ns = 0.12, 120
+    elif damage == "exposure":
+        receipt.exposed_ns = 200
+    elif damage == "start":
+        receipt.start_us = 1
+    elif damage == "outside":
+        receipt.start_ns, receipt.end_ns = 60, 150
+    elif damage == "missing":
+        del step.evaluated_origin.stream_sync_edges
+    elif damage in ("sync", "units_and_sync"):
+        step.evaluated_origin.stream_sync_edges[0].src_ts_ns = 0
+        if damage == "units_and_sync":
+            receipt.duration_us = 700
+    sim.predict = Mock(return_value=step)
+    pair.update(occurrences=["r0:s0:i0:s0.l0.shared.down"], costs_us={"old": "sdk", "new": 0.02})
+    case.pop("window")
+    case.update(steps=[_mindie_ops.request_fields(pair)], operator_pairs=[pair])
+    fresh = prepare.prepare(settings, case)
+    settings["mindie_screening"] = reused = prepare.prepare(settings, case, cached=fresh)
+    sim.predict.assert_called_once()
+    _plan.validate_mindie(settings)
+    assert reused["table"][0]["ms"] == step.span_ms
+    assert reused["operator_table"] == fresh["operator_table"]
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    row, = result["operator_steps"]
+    assert row["span_ns"] == step.span_ns and row["shape"]["active_tokens"] == 4096
+    assert result["advice"] == "unknown"
+    assert result["metric_coverage"]["ttft"]["priced_steps"] == int(damage == "valid")
+    if damage == "valid":
+        assert row["local_changes"][0]["saved_us"] == pytest.approx(0.0697)
+    else:
+        assert not row["local_changes"]
+        assert row["reason"] == ("incomplete_parent_graph" if damage == "missing"
+                                 else "inconsistent_parent_graph")
+
+
+def test_parent_graph_loss_cannot_enable_legacy_quant_bounds(task, tmp_path):
+    plan, pending, policy, _ = _operator_case(task, tmp_path)
+    step = _operator_step("qkv_quant", "index_wq_quant", "qkv", "index_wq")
+    summary = _mindie_ops.summarize(step, policy["table"][0])
+    summary.update(reason="incomplete_parent_graph", span_ns=5_000_000)
+    policy["operator_table"] = [summary]
+    (tmp_path / "attempt/candidate/model.py").write_text(
+        "def forward(x): return ascend_qsa_shared_dynamic_quant(x)")
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    assert result["metric_coverage"]["ttft"]["upper_bound_steps"] == 0
+    assert result["operator_steps"][0]["effects"][0]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("damage", ["fallback", "dropped", "stripped", "packed"])
+def test_corrupt_parent_cannot_supply_candidate_prices(task, tmp_path, damage):
+    plan, pending, policy, pair = _operator_case(task, tmp_path)
+    pair["occurrences"] = ["r0:s0:i0:s0.l0.shared.down"]
+    pair["costs_us"]["new"] = 0.02
+    row, = policy["table"]
+    step = _timeline_step()
+    row["ms"] = step.span_ns / 1e6
+    entry = _mindie_ops.summarize(step, row)
+    policy["operator_table"] = [_mindie_ops.pack(entry)]
+    settings = plan["evaluation_settings"]
+    _plan.validate_mindie(settings)
+    entry["groups"][-1]["instances"][pair["occurrences"][0]]["duration_us"] = 0.12
+    if damage == "packed":
+        entry = _mindie_ops.pack(entry)
+    else:
+        del entry["graph"]
+        if damage == "fallback":
+            entry["reason"] = "incomplete_parent_graph"
+        elif damage == "stripped":
+            del entry["span_ns"], entry["ranks"]
+    policy["operator_table"] = [entry]
+    with pytest.raises(ValueError):
+        prepare.prepare(settings, task[3], cached=policy)
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    assert result["advice"] == "unknown"
+    assert result["metric_coverage"]["ttft"]["priced_steps"] == 0
+    assert result["operator_steps"][0]["reason"] == "invalid_operator_summary"
+
+
 @pytest.mark.parametrize("damage", ["cycle", "producer", "shape"])
 def test_logical_graph_must_match_local_evidence(task, monkeypatch, damage):
     plan, _, _, case = task
@@ -1426,6 +1524,92 @@ def test_unsupported_middle_step_preserves_neighbours(task, monkeypatch, reason)
     if reason.startswith("affine"):
         assert gap["operator"] == "aclnnCast"
     assert policy["operator_table"][1]["shape"]["active_tokens"] == 8
+
+
+@pytest.mark.parametrize("reason", [
+    "catalog_draft_missing", "catalog_draft_mode_missing", "catalog_draft_mode_unavailable:mtp",
+])
+def test_draft_catalog_gap_is_local_to_explicit_verify(task, monkeypatch, reason):
+    plan, _, _, case = task
+    sim = _step_sdk(monkeypatch)
+
+    class ModelingError(ValueError):
+        pass
+
+    sim.ModelingError = ModelingError
+    scenario = SimpleNamespace(parallel=SimpleNamespace(dp=1),
+                               speculation=SimpleNamespace(method="none"))
+    monkeypatch.setattr(_mindie_sim, "resolve", lambda *_: scenario)
+    verify = dict(phase="verify", lengths=[128], proposal_tokens=3, accepted_tokens=2)
+    case["steps"] = [dict(phase="prefill", lengths=[128], prefix=124), verify,
+                     dict(phase="prefill", lengths=[16])]
+    predict = sim.predict
+    error = sim.ModelingError(reason)
+
+    def predict_one(step):
+        if step.verify_width > 1:
+            raise error
+        return predict(step)
+
+    sim.predict = Mock(side_effect=predict_one)
+    graph = sys.modules["mindie_agent.sim.frontend"]
+    monkeypatch.setattr(graph, "build_logical_graph", Mock(side_effect=error))
+    settings = plan["evaluation_settings"]
+    policy = prepare.prepare(settings, case)
+    assert [s["lengths"] for s in policy["table"]] == [[128], [16]]
+    assert policy["gaps"] == [dict(verify, prefix=0, reason=reason.partition(":")[0])]
+    assert policy["operator_table"][1]["shape"]["active_tokens"] == 4
+    assert not policy.get("verification")
+    reused = prepare.prepare(settings, case, cached=policy)
+    assert reused["operator_table"] == policy["operator_table"] and reused["gaps"] == policy["gaps"]
+    for step, failure in [(case["steps"][0], error), (verify, ValueError(reason)),
+                          (verify, sim.ModelingError("deployment_mismatch"))]:
+        sim.predict.side_effect = failure
+        with pytest.raises(type(failure)):
+            prepare.prepare(settings, dict(case, steps=[step]))
+    scenario.speculation.method = "mtp"
+    sim.predict.side_effect = error
+    with pytest.raises(sim.ModelingError):
+        prepare.prepare(settings, dict(case, steps=[verify]))
+
+
+@pytest.mark.skipif(find_spec("mindie_agent") is None, reason="requires the optional MindIE SDK")
+def test_sdk_worker_keeps_requests_around_unsupported_verify(tmp_path):
+    config = dict(soc="Ascend910_9362", tensor_parallel_size=2, data_parallel_size=2)
+    conditions = dict(runtime="CANN", model="qwen3-8b", precision="bf16", effective_config=config)
+    settings = dict(protocol_id="fixture", conditions=conditions)
+    lengths = [128, 96, 64]
+    verify = dict(phase="verify", lengths=lengths, proposal_tokens=3, accepted_tokens=2)
+    case = dict(model=conditions["model"], sku=config["soc"], reuse=10, noise=0.04, steps=[
+        dict(phase="prefill", lengths=[128], prefix=124), verify,
+        dict(phase="decode", lengths=lengths), dict(phase="prefill", lengths=[16]),
+    ])
+    evaluation = tmp_path / "evaluation.json"
+    evaluation.write_text(json.dumps(settings))
+
+    def prepare_cli(name, workload, *args):
+        # Resolve package metadata in the same isolated interpreter as the worker.
+        request, output = tmp_path / "case.json", tmp_path / name
+        request.write_text(json.dumps(workload))
+        subprocess.run([sys.executable, "-I", "-B", prepare.__file__, evaluation, request, output,
+                        *args], check=True)
+        return json.loads(output.read_bytes())["mindie_screening"]
+
+    eager = prepare_cli("eager.json", dict(case, history={"cold": [120]}))
+    assert [r["lengths"] for r in eager["table"]] == [[128], lengths, [16]]
+    assert eager["gaps"] == [dict(verify, prefix=0, reason="catalog_draft_mode_missing")]
+    assert not eager.get("verification")
+    assert eager["operator_table"][1]["shape"]["active_tokens"] == 12
+    reused = prepare_cli("reuse.json", case, "--reuse", tmp_path / "eager.json")
+    assert "deferred" not in reused
+    settings["mindie_screening"] = prepare_cli("deferred.json", case)
+    _plan.validate_mindie(settings)
+    plan = dict(evaluation_settings=settings, mindie_history_by_epoch=True)
+    base = dict(kind="baseline", attempt_id="base", conditions=conditions, reference_epoch=0)
+    screening.record_full_run(tmp_path, plan, base, "cold", 120, 100, deadline=time.time() + 120)
+    delayed = screening._series(tmp_path, plan, base)[2]["prepared"]
+    for field in ("table", "gaps", "operator_table"):
+        assert eager[field] == reused[field] == delayed[field]
 
 
 @pytest.mark.parametrize("defer", [True, False])
@@ -1518,6 +1702,9 @@ def test_verified_timeout_uses_last_checkpoint(tmp_path, monkeypatch):
     monkeypatch.setattr(local_process, "execute_command", lambda *args, **kwargs: timed_out)
     assert prepare.predict(job) == first
     assert job["cpu_seconds"] == 1 and job["unavailable"] == "preparation_timeout"
+    assert _mindie_sim.worker_result(dict(timed_out, status="failed")) == {
+        "unavailable": "simulation_failed",
+    }
     timed_out["cleanup_verified"] = False
     with pytest.raises(RuntimeError, match="cleanup"):
         prepare.predict(job)

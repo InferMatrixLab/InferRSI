@@ -26,6 +26,10 @@ STEP_ERRORS = {
     "logical_obligation_bijection_mismatch", "unmodeled_operator_mechanism",
     "speculative_tokens_exceed_companion_limit", "request_prompt_exceeds_max_model_len",
 }
+# Availability errors from the SDK's optional draft lookup.
+DRAFT_GAPS = {
+    "catalog_draft_missing", "catalog_draft_mode_missing", "catalog_draft_mode_unavailable",
+}
 
 
 def step_key(row):
@@ -120,7 +124,20 @@ def _port(port):
                 scale_shape=list(port.scale_shape), scale_dtype=port.scale_dtype)
 
 
-def _physical(kernel, receipt):
+def _check_interval(node, span, duration_us, exposed_us):
+    # The SDK rounds the two endpoints independently to nanoseconds.
+    start, end = node["start_ns"], node["end_ns"]
+    duration, exposed = node["duration_ns"], node["exposed_ns"]
+    if (any(type(t) is not int for t in (start, end, duration, exposed, span))
+            or not 0 <= start <= end <= span or duration != end - start
+            or not 0 <= exposed <= duration
+            or not io.finite_number(duration_us) or not io.finite_number(exposed_us)
+            or duration_us < 0 or not 0 <= exposed_us <= duration_us + 1e-6
+            or abs(duration_us * 1000 - duration) > 1 or abs(exposed_us * 1000 - exposed) > 1):
+        raise ValueError("Inconsistent MindIE kernel interval")
+
+
+def _physical(kernel, receipt, span):
     key = kernel.occurrence_key
     node = dict(stream=kernel.stream_id, capture=kernel.capture_mode,
                 symbol=kernel.abi_binding.aclnn_symbol,
@@ -142,6 +159,11 @@ def _physical(kernel, receipt):
     for field in ("start_ns", "end_ns", "duration_ns", "host_submit_ns", "descriptor_issue_ns",
                   "exposed_ns", *_RESOURCES):
         node[field] = getattr(receipt, field)
+    _check_interval(node, span, receipt.duration_us, receipt.exposed_us)
+    if hasattr(receipt, "start_us") and (
+            not io.finite_number(receipt.start_us) or receipt.start_us < 0
+            or abs(receipt.start_us * 1000 - receipt.start_ns) > 1):
+        raise ValueError("Inconsistent MindIE kernel start")
     if receipt.issued_work.present:
         node["cube_flops"] = receipt.issued_work.value.total_aic_flops
     else:
@@ -150,7 +172,7 @@ def _physical(kernel, receipt):
 
 
 def _timeline(step, ranks, receipts):
-    nodes = {_uid(k.occurrence_key): _physical(k, receipts[k.occurrence_key])
+    nodes = {_uid(k.occurrence_key): _physical(k, receipts[k.occurrence_key], step.span_ns)
              for rank, kernels in ranks for k in kernels}
     sync = []
     for edge in step.evaluated_origin.stream_sync_edges:
@@ -161,7 +183,8 @@ def _timeline(step, ranks, receipts):
     for buffer in getattr(step.physical_plan, "persistent_buffers", ()):
         buffers.setdefault(str(buffer.rank), {})[buffer.buffer_id] = buffer.layout.dtype
     graph = dict(nodes=nodes, sync=sync, buffers=buffers)
-    replay_parent(graph, record_waits=True)
+    if replay_parent(graph, record_waits=True) != step.span_ns:
+        raise ValueError("MindIE parent span mismatch")
     return graph
 
 
@@ -214,8 +237,20 @@ def summarize(step, row):
         result.update(span_ns=step.span_ns, ranks=[rank for rank, _ in ranks])
     if not ranks:
         return dict(result, groups=[], reason="missing_physical_plan")
-    receipts = {r.occurrence_key: r for r in getattr(
-        getattr(step, "evaluated_origin", None), "kernels", ())}
+    measured = getattr(getattr(step, "evaluated_origin", None), "kernels", ())
+    receipts = {r.occurrence_key: r for r in measured}
+    if len(receipts) != len(measured):
+        return dict(result, groups=[], reason="inconsistent_parent_graph")
+    if "span_ns" in result:
+        try:
+            result["graph"] = _timeline(step, ranks, receipts)
+        except (AttributeError, KeyError):
+            return dict(result, groups=[], reason="incomplete_parent_graph")
+        except (TypeError, ValueError):
+            return dict(result, groups=[], reason="inconsistent_parent_graph")
+    elif any(hasattr(r, field) for r in measured
+             for field in ("start_ns", "end_ns", "duration_ns", "exposed_ns")):
+        return dict(result, groups=[], reason="incomplete_parent_graph")
     nodes = {n.node_id: n for n in getattr(getattr(step, "explain_map", None), "nodes", ())
              if n.stage == "physical_kernel"}
     seen = set()
@@ -254,11 +289,6 @@ def summarize(step, row):
             if extra and not group["instances"]:
                 group["other_inputs"] = [dict(shape=list(s), dtype=d) for s, d in extra]
             group["instances"][uid] = _cost(receipts.get(key), node)
-    if "span_ns" in result:
-        try:
-            result["graph"] = _timeline(step, ranks, receipts)
-        except (AttributeError, KeyError, TypeError, ValueError):
-            result["reason"] = "incomplete_parent_graph"
     return dict(result, groups=list(groups.values()))
 
 
@@ -381,13 +411,19 @@ def _valid_layout(layout):
             and all(type(n) is int and n >= 0 for n in layout["shape"]))
 
 
-def _valid_cost(cost):
+def _valid_cost(cost, row, *, legacy):
     source = cost.get("source")
     if source == "physical_plan":
         return len(cost) == 1
+    span_us = row["span_ns"] / 1000 if row["phase"] == "verify" else row["ms"] * 1000
+    if not io.finite_number(cost.get("duration_us")) or cost["duration_us"] > span_us + 0.001:
+        return False
     if source == "explain_map":
-        return len(cost) == 2 and io.positive_number(cost.get("duration_us"))
-    return (source == "evaluated_origin" and "duration_us" in cost
+        return len(cost) == 2 and cost["duration_us"] > 0
+    if legacy and cost.keys() - {"source", "duration_us", "exposed_us", "compute_ops",
+                                "hbm_total_bytes", "link_bytes"}:
+        return False
+    return (source == "evaluated_origin"
             and all(io.finite_number(v) and v >= 0 for k, v in cost.items() if k != "source")
             and cost.get("exposed_us", 0) <= cost["duration_us"] + 1e-6)
 
@@ -513,22 +549,20 @@ def _validate_graph(summary, identity):
         raise ValueError("MindIE parent span mismatch")
 
 
-def _matches_node(group, uid, cost, graph, logical):
+def _matches_node(group, uid, cost, summary):
+    graph = summary["graph"]
     node = graph["nodes"][uid]
     inputs = [group, *group.get("other_inputs", [])] if group["shape"] or group["dtype"] else []
     if (node["stream"] != group["stream"] or len(inputs) != len(node["inputs"])
             or any(g["shape"] != p["shape"] or g["dtype"] != p["dtype"]
                    for g, p in zip(inputs, node["inputs"]))):
         return False
-    if logical:
+    if summary.get("logical"):
         return True
     if (cost["source"] != "evaluated_origin"
             or node.get("symbol", group["kernel"]) != group["kernel"]):
         return False
-    # SDK endpoints are rounded independently to nanoseconds.
-    for field in ("duration", "exposed"):
-        if abs(cost[field + "_us"] * 1000 - node[field + "_ns"]) > 1:
-            return False
+    _check_interval(node, summary["span_ns"], cost["duration_us"], cost["exposed_us"])
     if any(cost[field] != node[field] for field in _RESOURCES):
         return False
     if cost["hbm_total_bytes"] != node["hbm_read_bytes"] + node["hbm_write_bytes"]:
@@ -584,6 +618,66 @@ def validate_rows(policy, requested=None):
         raise ValueError("Unrequested MindIE step")
 
 
+def validate_summary(summary, identity, row):
+    """Check one unpacked summary against its independent timing, including on history reads."""
+    logical = summary.get("logical", False)
+    if type(logical) is not bool or logical != (row is None):
+        raise ValueError("Unbound MindIE operator step")
+    world_size = identity["tp"] * identity.get("dp", 1)
+    if "shape" in summary:
+        validate_shape(summary, identity)
+    legacy = "graph" not in summary
+    if not legacy:
+        _validate_graph(summary, identity)
+    elif summary["groups"] and (
+            logical or "span_ns" in summary or "ranks" in summary
+            or summary.get("reason") not in (None, "operator_summary_limit")):
+        raise ValueError("Missing MindIE parent graph")
+    if "span_ns" in summary:
+        span = summary["span_ns"]
+        if (type(span) is not int or span <= 0 or (span != row["span_ns"]
+                if row["phase"] == "verify" else span / 1e6 != row["ms"])):
+            raise ValueError("Inconsistent MindIE parent span")
+    ids = set()
+    for group in summary["groups"]:
+        if (type(group["rank"]) is not int or not 0 <= group["rank"] < world_size
+                or type(group["stream"]) is not (str if logical else int)
+                or not isinstance(group["kernel"], str) or not _valid_layout(group)
+                or not isinstance(group.get("other_inputs", []), list)
+                or not all(map(_valid_layout, group.get("other_inputs", [])))
+                or not group["instances"]):
+            raise ValueError("Invalid MindIE kernel layout")
+        if "sample" in group:
+            sample = group["sample"]
+            if (not logical or sample["uid"] not in group["instances"]
+                    or sample["source"] != "operator_costs"
+                    or not io.positive_number(sample["isolated_us"])):
+                raise ValueError("Invalid MindIE isolated price")
+        for field in ("producer", "outputs", "consumer_ports"):
+            if field not in group:
+                continue
+            values = group[field]
+            if (not isinstance(values, list) or field == "producer" and len(values) != 2
+                    or not all(isinstance(v, str) and v for v in values)):
+                raise ValueError("Invalid MindIE operator port")
+        locations = {_location(group["rank"], identity["tp"], logical)}
+        if legacy:
+            # Legacy groups used the leading component as the rank.
+            locations.add((f"r{group['rank']}", "i0"))
+        for uid, cost in group["instances"].items():
+            replica, stage, die, name = uid.split(":", 3)
+            match = _LAYER.fullmatch(name)
+            if (uid in ids or (replica, die) not in locations
+                    or not re.fullmatch(r"s\d+", stage) or not match
+                    or (match[1] or "main.").rstrip(".") != group["role"]
+                    or match[2] != group["op"] or group["op"] not in _OPERATIONS
+                    or (cost != {"source": "logical_graph"} if logical
+                        else not _valid_cost(cost, row, legacy=legacy))
+                    or not legacy and not _matches_node(group, uid, cost, summary)):
+                raise ValueError("Invalid MindIE operator occurrence")
+            ids.add(uid)
+
+
 def validate(policy, requested=None):
     validate_rows(policy, requested)
     if "operator_table" not in policy and "operator_pairs" not in policy:
@@ -595,72 +689,23 @@ def validate(policy, requested=None):
     steps = {step_key(row): row for row in completed(policy)}
     gaps = {step_key(request_fields(row)): row for row in policy.get("gaps", [])}
     identity = policy["identity"]
-    world_size = identity["tp"] * identity.get("dp", 1)
     seen = set()
     for entry in operators:
         summary = unpack(entry)
         key = step_key(request_fields(summary))
         logical = summary.get("logical", False)
-        if (type(logical) is not bool or key in seen or not isinstance(summary["groups"], list)
+        if (key in seen or not isinstance(summary["groups"], list)
                 or "ms" in summary or key not in (gaps if logical else steps)):
             raise ValueError("Unbound or duplicate MindIE operator step")
         if logical:
             reason = gaps[key]["reason"]
-            if ("span_ns" in summary or reason not in STEP_ERRORS or summary.get("reason") not in
-                    (reason, "unsupported_plan", "operator_summary_limit")):
+            draft_gap = key[0] == "verify" and reason in DRAFT_GAPS
+            if ("span_ns" in summary or not (reason in STEP_ERRORS or draft_gap)
+                    or summary.get("reason") not in (
+                        reason, "unsupported_plan", "operator_summary_limit")):
                 raise ValueError("Invalid MindIE logical step gap")
-        if "shape" in summary:
-            validate_shape(summary, identity)
-        if "graph" in summary:
-            _validate_graph(summary, identity)
-        elif logical and summary["groups"]:
-            raise ValueError("Missing MindIE logical graph")
-        if "span_ns" in summary:
-            span = summary["span_ns"]
-            row = steps[key]
-            if (type(span) is not int or span <= 0 or (span != row["span_ns"]
-                    if key[0] == "verify" else span / 1e6 != row["ms"])):
-                raise ValueError("Inconsistent MindIE parent span")
+        validate_summary(summary, identity, steps.get(key))
         seen.add(key)
-        ids = set()
-        for group in summary["groups"]:
-            if (type(group["rank"]) is not int or not 0 <= group["rank"] < world_size
-                    or type(group["stream"]) is not (str if logical else int)
-                    or not isinstance(group["kernel"], str) or not _valid_layout(group)
-                    or not isinstance(group.get("other_inputs", []), list)
-                    or not all(map(_valid_layout, group.get("other_inputs", [])))
-                    or not group["instances"]):
-                raise ValueError("Invalid MindIE kernel layout")
-            if "sample" in group:
-                sample = group["sample"]
-                if (not logical or sample["uid"] not in group["instances"]
-                        or sample["source"] != "operator_costs"
-                        or not io.positive_number(sample["isolated_us"])):
-                    raise ValueError("Invalid MindIE isolated price")
-            for field in ("producer", "outputs", "consumer_ports"):
-                if field not in group:
-                    continue
-                values = group[field]
-                if (not isinstance(values, list) or field == "producer" and len(values) != 2
-                        or not all(isinstance(v, str) and v for v in values)):
-                    raise ValueError("Invalid MindIE operator port")
-            locations = {_location(group["rank"], identity["tp"], logical)}
-            if "graph" not in summary and "span_ns" not in summary:
-                # Legacy groups used the leading component as the rank.
-                locations.add((f"r{group['rank']}", "i0"))
-            for uid, cost in group["instances"].items():
-                replica, stage, die, name = uid.split(":", 3)
-                match = _LAYER.fullmatch(name)
-                if (uid in ids or (replica, die) not in locations
-                        or not re.fullmatch(r"s\d+", stage) or not match
-                        or (match[1] or "main.").rstrip(".") != group["role"]
-                        or match[2] != group["op"] or group["op"] not in _OPERATIONS
-                        or (cost != {"source": "logical_graph"} if logical
-                            else not _valid_cost(cost))
-                        or "graph" in summary and not _matches_node(
-                            group, uid, cost, summary["graph"], logical)):
-                    raise ValueError("Invalid MindIE operator occurrence")
-                ids.add(uid)
 
     deferred = {step_key(s) for s in policy.get("deferred", {}).get("steps", [])}
     validate_pairs(policy.get("operator_pairs", []), steps.keys() | gaps.keys() | deferred)

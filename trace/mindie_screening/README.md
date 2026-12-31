@@ -292,6 +292,9 @@ to the workload. Each distinct shape needs only one table entry.
   isolated `operator_costs` samples remain in the summary. Each
   `isolated_us` belongs to the named logical occurrence. Unsupported prices
   remain gaps. These samples supply no step duration or service comparison.
+  On a deployment without speculation, a Verify hypothesis can require a
+  draft unavailable in the SDK catalog. Its gap preserves the other requests.
+  Deployment, identity and unexpected worker errors still fail the batch.
 * On the trusted side, `_mindie_ops.unpack(entry)` expands a bounded,
   compressed JSON payload into `groups` and `graph`. Each physical graph
   retains occurrence IDs, tensor ports, compute and traffic, data and control
@@ -299,6 +302,10 @@ to the workload. Each distinct shape needs only one table entry.
   `_mindie_ops.replay_parent(graph)` checks the recorded arrivals and returns
   the parent boundary in nanoseconds. Residual waits apply only to the
   recorded execution. Size limits discard graph evidence as a unit.
+  Missing graph details (`incomplete_parent_graph`) and contradictory
+  intervals or replay (`inconsistent_parent_graph`) retain the independent
+  step timing and available shape. Neither supplies local prices or bounds.
+  Legacy summaries without kernel intervals remain readable.
 
 For each changed source path, `s1.operator_steps` maps calls and guards to
 physical rows, rank, stream and main or draft layers. It covers attention

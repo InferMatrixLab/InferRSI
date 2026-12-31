@@ -3,7 +3,16 @@ from time import monotonic
 
 from ...records import service_io as io
 from . import _mindie_sources
-from ._mindie_ops import ROLES, STEP_LIMIT, analysis_rows, request_fields, step_key, unpack
+from ._mindie_ops import (
+    ROLES,
+    STEP_LIMIT,
+    analysis_rows,
+    completed,
+    request_fields,
+    step_key,
+    unpack,
+    validate_summary,
+)
 from .s1_common._call_sites import operator_name
 
 _CALLS = {
@@ -322,11 +331,17 @@ def describe(policy, result, parent, deadline):
     steps = []
     complete = "partial_source" not in result["gaps"]
     available = analysis_rows(policy)
+    timings = {step_key(r): r for r in completed(policy)}
     for index, row in enumerate(available[:STEP_LIMIT]):
         if monotonic() >= deadline:
             raise TimeoutError
         key = step_key(row)
-        summary = unpack(row)
+        try:
+            summary = unpack(row)
+            if "groups" in summary:
+                validate_summary(summary, identity, timings.get(key))
+        except (KeyError, TypeError, ValueError, AttributeError, IndexError, ArithmeticError):
+            summary = dict(timings.get(key, {}), groups=[], reason="invalid_operator_summary")
         groups = summary.get("groups", [])
         data = dict(request_fields(row), step=index, effects=[])
         for field in ("shape", "shape_gap", "span_ns", "ranks", "logical", "calibration", "reason"):

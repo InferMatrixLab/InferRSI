@@ -445,9 +445,12 @@ def _predict_steps(case):
             resolved = _resolve_step(sim, scenario, row)
             step = sim.predict(resolved)
         except ValueError as error:
+            if identity.get("schema") != SCHEMA or not isinstance(error, sim.ModelingError):
+                raise
             reason, _, detail = str(error).partition(":")
-            if (identity.get("schema") != SCHEMA or reason not in _mindie_ops.STEP_ERRORS
-                    or not isinstance(error, sim.ModelingError)):
+            if reason not in _mindie_ops.STEP_ERRORS and not (
+                    row["phase"] == "verify" and reason in _mindie_ops.DRAFT_GAPS
+                    and scenario.speculation.method == "none"):
                 raise
             step = None
             row["reason"] = reason
