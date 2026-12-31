@@ -421,6 +421,17 @@ def test_price_follows_the_used_parameter_binding(task, tmp_path, before, after,
     assert bool(row.get("local_changes")) is priced
 
 
+def _assert_operator_price(tmp_path, plan, pending, priced):
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    row, = result["operator_steps"]
+    assert result["metric_coverage"]["ttft"]["priced_steps"] == int(priced)
+    if priced:
+        assert row["local_changes"][0]["saved_us"] == 80
+    else:
+        assert not row["local_changes"] and row["gaps"] == ["unconfirmed_replacement"]
+
+
 @pytest.mark.parametrize(("before", "after", "priced"), [
     ("x, *, chunks=1", "x, *, chunks=2", False),
     ("x, chunks=1", "x, chunks=2", False),
@@ -436,12 +447,7 @@ def test_prices_require_equivalent_used_defaults(task, tmp_path, before, after, 
     for folder, call, args in [("baseline", "old", before), ("attempt", "new", after)]:
         (tmp_path / folder / "candidate/model.py").write_text(
             f"def forward({args}): return {call}(x, chunks=chunks)")
-    screening.predict(tmp_path, plan, pending)
-    row, = read(tmp_path, "s1")["s1"]["operator_steps"]
-    if priced:
-        assert row["local_changes"][0]["saved_us"] == 80
-    else:
-        assert not row["local_changes"] and row["gaps"] == ["unconfirmed_replacement"]
+    _assert_operator_price(tmp_path, plan, pending, priced)
 
 
 @pytest.mark.parametrize(("signature", "args", "default", "priced"), [
@@ -460,14 +466,25 @@ def test_prices_compare_omitted_local_defaults(task, tmp_path, signature, args, 
     for folder, call in [("baseline", "old"), ("attempt", "new")]:
         (tmp_path / folder / "candidate/model.py").write_text(
             helpers + f"def forward(x): return {call}({args})")
-    screening.predict(tmp_path, plan, pending)
-    result = read(tmp_path, "s1")["s1"]
-    row, = result["operator_steps"]
-    assert result["metric_coverage"]["ttft"]["priced_steps"] == int(priced)
-    if priced:
-        assert row["local_changes"][0]["saved_us"] == 80
-    else:
-        assert not row["local_changes"] and row["gaps"] == ["unconfirmed_replacement"]
+    _assert_operator_price(tmp_path, plan, pending, priced)
+
+
+@pytest.mark.parametrize(("before", "after", "priced"), [
+    ("old", "ops.new", False),
+    ("ops.old", "new", False),
+    ("ops.old", "ops.new", True),
+])
+def test_prices_require_matching_default_evidence(task, tmp_path, before, after, priced):
+    plan, pending, policy, pair = _operator_case(task, tmp_path)
+    policy["operator_pairs"] = [dict(pair, costs_us={before: "sdk", after: 80})]
+    _plan.validate_mindie(plan["evaluation_settings"])
+    for folder, call in [("baseline", before), ("attempt", after)]:
+        (tmp_path / folder / "candidate/model.py").write_text(
+            "import ops\n"
+            "def old(x, *, chunks=1): return x * chunks\n"
+            "def new(x, *, chunks=2): return x * chunks\n"
+            f"def forward(x): return {call}(x)")
+    _assert_operator_price(tmp_path, plan, pending, priced)
 
 
 @pytest.mark.parametrize(("port", "operand", "priced"), [

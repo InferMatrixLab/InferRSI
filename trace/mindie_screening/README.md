@@ -296,6 +296,10 @@ second fusion credit.
   call. When both callees resolve in the same file, S1 also compares the
   defaults for omitted arguments. The `default_group` numbers in the source
   diff compare these defaults only within one caller across both versions.
+  If only one callee resolves locally, S1 reports `unconfirmed_replacement`
+  and skips pricing that pair. If neither resolves locally, the reviewed
+  pair and explicit arguments still determine eligibility.
+
   Each tensor guard needs evidence from
   the corresponding physical input port. S1 counts each physical occurrence
   once and excludes conflicting prices. Set `serial` only for confirmed

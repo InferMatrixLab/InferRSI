@@ -238,9 +238,8 @@ def _replacement(pair, symbols):
     before, after = names
     args = [*before.get("args", ()), *(value for _, value in before.get("kwargs", ()))]
     if (before["call"] == after["call"]
-            or ("default_group" in before and "default_group" in after
-                and before["default_group"] != after["default_group"])
-            or not all(io.same_json(before.get(k), after.get(k)) for k in ("args", "kwargs"))
+            or not all(io.same_json(before.get(k), after.get(k))
+                       for k in ("args", "kwargs", "default_group"))
             or any(not isinstance(v, (int, str)) or isinstance(v, str) and "?" in v
                    for v in args)):
         return
