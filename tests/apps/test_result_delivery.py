@@ -17,10 +17,13 @@ from inferrsi.apps.storage import archive
 from inferrsi.apps.storage.artifacts import atomic_write_json, sha256
 from inferrsi.apps.storage.result import preparation_result
 from inferrsi.apps.views.dashboard import dashboard_snapshot
+from inferrsi.harness import manager
 from inferrsi.harness.manager import _state as optimization
 from inferrsi.harness.manager import inspect_session_status
 from inferrsi.harness.records.service_io import ATTEMPT_PLAN_SCHEMA
 from tests.fixtures.diagnosis import diagnosis_evidence
+from tests.harness.test_sequential_project import _short_check
+from tests.harness.test_sequential_project import one_shot as one_shot
 
 
 def make_campaign(tmp_path, *, scores=(5,), final=True, final_verdict="PASS", usage=False,
@@ -415,6 +418,307 @@ def test_conflicting_retained_observation_cannot_verify_cached_pass(tmp_path):
     result["acceptance"]["delivery_accepted"] = True
     with pytest.raises(ValueError, match="Delivery acceptance requires"):
         validate_result(result)
+
+
+def _refresh_after_blocked_final(c, *, later=None, retry=False):
+    guard = {"max_age_seconds": 120, "short_check": _short_check()}
+    c.start(guard, rounds=3 if later else 1, round_mode="up_to" if later else "exact")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    c.offset.write_text("2")
+    valid = '{"status":"completed","metric":12,"unit":"ms"}'
+    c.guard_metric.write_text(valid)
+    blocked = c.run(manager.FinalizeSession, reason="Confirm B")
+    assert blocked["reference_block_reason"] == "reference_drift_exceeded"
+    options = {"drift": True, "reason": "Remeasure A and B"}
+    if retry:
+        c.guard_metric.write_text(valid.replace("ms", "unknown"))
+        failed = c.run(manager.RefreshSessionReferences, **options)
+        assert failed["state"] == "blocked"
+        options["retry_of"] = failed["latest_observation"]["attempt_id"]
+        c.guard_metric.write_text(valid)
+    assert c.run(manager.RefreshSessionReferences, **options)["can_finalize"]
+    if later:
+        c.diagnose()
+        c.submit("C", later)
+
+
+@pytest.mark.parametrize("later, below_gate, retry, speedup", [
+    (None, False, False, 14 / 12),
+    (None, True, False, None),
+    (None, False, True, 14 / 12),
+    (11, False, True, 14 / 12),
+    (11, False, False, 14 / 12),  # C rejected, B still competes against refreshed A
+    (15, False, False, 17 / 12),  # C adopted, B is its explicit acceptance parent
+])
+def test_delivery_after_final_reference_refresh(
+    one_shot, capsys, tmp_path, later, below_gate, retry, speedup,
+):
+    c = one_shot
+    _refresh_after_blocked_final(c, later=later, retry=retry)
+    if below_gate:
+        c.offset.write_text("0.05")  # 12.05 does not clear the 1% improvement gate.
+    command = ["session", "final", "--session", str(c.root), "--reason", "Confirm"]
+    if retry:
+        valid = c.guard_metric.read_text()
+        c.guard_metric.write_text(valid.replace("ms", "unknown"))
+        failed = c.run(manager.FinalizeSession, reason="Check updated reference")
+        assert failed["reference_block_reason"] == "reference_check_unavailable"
+        c.guard_metric.write_text(valid)
+        command.extend(["--retry-of", failed["final"]["attempt_id"]])
+    assert main(command) == 0
+    receipt = json.loads(capsys.readouterr().out)["delivery"]
+    assert receipt["status"] == "published"
+    auto = delivery.read_bundle(c.root / "delivery" / receipt["export_id"])
+    output = tmp_path / "standalone"
+    original = (c.root / "state.json").read_bytes()
+    assert main(["export", "--input", str(c.root), "--output", str(output)]) == 0
+    assert (c.root / "state.json").read_bytes() == original
+    _, committed, summary = manager.read_session_records(c.root)
+    assert committed["final"]["parent"]["score"] == (14 if later == 15 else 12)
+    assert committed["final"]["assessment"]["baseline_score"] == 12
+    assert summary["optimization_speedup"] == speedup
+    for result in (auto, delivery.read_bundle(output)):
+        assert result["acceptance"]["verdict"] == ("FAIL" if below_gate else "PASS")
+        assert not any(g["code"] == "REFERENCE_EVIDENCE_UNVERIFIED" for g in result["gaps"])
+        assert result["acceptance"]["delivery_accepted"] is (not below_gate)
+        assert result["outcome"]["optimization_speedup"] == speedup
+
+
+def _check_refresh_rejected(root, committed):
+    (root / "state.json").write_text(json.dumps(committed))
+    _, result, _ = delivery.project(root, export_id="check")
+    assert not result["acceptance"]["delivery_accepted"]
+    assert result["outcome"]["optimization_speedup"] is None
+    assert any(g["code"] == "REFERENCE_EVIDENCE_UNVERIFIED" for g in result["gaps"])
+
+
+def test_refresh_needs_the_verified_winner_before_remeasurement(one_shot):
+    c = one_shot
+    _refresh_after_blocked_final(c, later=11)
+    c.run(manager.FinalizeSession, reason="Confirm after rejecting C")
+    committed = state(c.root)
+    attempts = committed["attempts"]
+    winner, other = attempts[1], attempts[-2]
+    # C lost. Only its own history falls back to the cache when its observation is lost.
+    (c.root / other["path"] / "observation.json").unlink()
+    _, result, _ = delivery.project(c.root, export_id="check")
+    assert result["acceptance"]["delivery_accepted"]
+    assert result["rounds"][-1]["assessment_provenance"]["kind"] == "cached_state"
+    for change in ({"selected": False}, {"selected": 1}, {"reference_epoch": 1},
+                   {"candidate_sha256": attempts[0]["candidate_sha256"]}):
+        changed = [attempts[0], {**winner, **change}, *attempts[2:]]
+        _check_refresh_rejected(c.root, {**committed, "attempts": changed})
+
+    # Even matching the slot and retained observation cannot repair a dangling parent.
+    replacement = {**winner, "attempt_id": "different"}
+    observation = c.root / winner["path"] / "observation.json"
+    observation.write_text(json.dumps({
+        k: v for k, v in replacement.items() if k != "observation_sha256"
+    }))
+    replacement["observation_sha256"] = sha256(observation)
+    attempts[1] = replacement
+    committed["rounds"][0]["attempt_ids"] = [replacement["attempt_id"]]
+    _check_refresh_rejected(c.root, committed)
+
+
+def test_refresh_and_final_retries_require_their_immediate_predecessors(one_shot):
+    c = one_shot
+    _refresh_after_blocked_final(c, retry=True)
+    valid = c.guard_metric.read_text()
+    c.guard_metric.write_text(valid.replace("ms", "unknown"))
+    failed = c.run(manager.FinalizeSession)
+    c.guard_metric.write_text(valid)
+    c.run(manager.FinalizeSession, retry_of=failed["final"]["attempt_id"])
+    committed = state(c.root)
+    records = committed["attempts"]
+    for index in (3, 5):
+        target = records[index]
+        assert records[index + 1]["retry_of"] == target["attempt_id"]
+        missing = records[:index] + records[index + 1:]
+        _check_refresh_rejected(c.root, {**committed, "attempts": missing})
+        changed = {**target["assessment"], "reason": "reference_drift_exceeded"}
+        conflict = [*records[:index], {**target, "assessment": changed}, *records[index + 1:]]
+        _check_refresh_rejected(c.root, {**committed, "attempts": conflict})
+        # A refresh cannot skip its failed predecessor. The current Final cannot
+        # name the drifted Final from the previous epoch, even with new digests.
+        retry = {**records[index + 1], "retry_of": records[2]["attempt_id"]}
+        path = c.root / retry["path"] / "observation.json"
+        original = path.read_bytes()
+        path.write_text(json.dumps({k: v for k, v in retry.items() if k != "observation_sha256"}))
+        retry["observation_sha256"] = sha256(path)
+        changed = [*records[:index + 1], retry, *records[index + 2:]]
+        _check_refresh_rejected(c.root, {**committed, "attempts": changed, "final": changed[-1]})
+        path.write_bytes(original)
+
+
+def test_refresh_cannot_export_a_conflicting_winner(one_shot, monkeypatch, capsys, tmp_path):
+    c = one_shot
+    _refresh_after_blocked_final(c)
+    after_final = delivery.after_final
+
+    def conflict(args, result):
+        committed = state(c.root)
+        committed["attempts"][1]["selected"] = False
+        (c.root / "state.json").write_text(json.dumps(committed))
+        return after_final(args, result)
+
+    monkeypatch.setattr(delivery, "after_final", conflict)
+    assert main(["session", "final", "--session", str(c.root)]) == 0
+    receipt = json.loads(capsys.readouterr().out)["delivery"]
+    output = tmp_path / "manual"
+    assert main(["export", "--input", str(c.root), "--output", str(output)]) == 0
+    for target in (c.root / "delivery" / receipt["export_id"], output):
+        result = delivery.read_bundle(target)
+        assert not result["acceptance"]["delivery_accepted"]
+        assert result["outcome"]["optimization_speedup"] is None
+        assert any(g["code"] == "REFERENCE_EVIDENCE_UNVERIFIED" for g in result["gaps"])
+
+
+def test_refresh_binds_the_successful_execution_and_parent_measurement(one_shot):
+    c = one_shot
+    _refresh_after_blocked_final(c, retry=True)
+    c.run(manager.FinalizeSession)
+    original = (c.root / "state.json").read_bytes()
+    for case in ("stale-receipt", "missing-parent", "wrong-parent", "missing-both",
+                 "short-digest", "short-omitted", "undeclared-attachment", "legacy"):
+        committed = json.loads(original)
+        failed, refresh = committed["attempts"][-3:-1]
+        folder = c.root / refresh["path"]
+        execution = refresh["execution"]
+        assessment = refresh["assessment"]
+        parent = assessment["parent_assessment"]["evidence_files"]
+        measurement = next(path for path in parent if "/parent-measurement-" in path)
+        if case == "stale-receipt":
+            execution["execution_receipt"]["attempt_id"] = failed["attempt_id"]
+        elif case == "missing-parent":
+            del assessment["evidence_files"][measurement]
+        elif case == "wrong-parent":
+            parent[measurement] = "0" * 64
+        elif case == "missing-both":
+            del assessment["evidence_files"][measurement], parent[measurement]
+        elif case == "short-digest":
+            execution["short_check"]["receipt_sha256"] = "0" * 64
+        elif case == "short-omitted":
+            del execution["short_check"], assessment["reference_guard"]
+            execution["execution_receipt"]["steps"].pop(0)
+            del assessment["evidence_files"]["execution/short-check/result.json"]
+            committed["reference_guard_state"]["short_check_anchor"] = None
+        elif case == "undeclared-attachment":
+            quality = "execution/parent-quality-candidate/result.json"
+            source = folder / quality
+            before = source.read_bytes()
+            value = {**json.loads(before), "retained_evidence": {"proof.txt": "1" * 64}}
+            source.write_text(json.dumps(value))
+            parent[quality] = assessment["evidence_files"][quality] = sha256(source)
+            for step in execution["execution_receipt"]["steps"]:
+                if step["result"]["path"] == quality:
+                    step["result"]["sha256"] = sha256(source)
+        else:
+            del refresh["execution_receipt_version"], execution["execution_receipt"]
+        # Keep both cached copies and their digests in sync to isolate the binding.
+        path = folder / "execution/execution.json"
+        path.write_text(json.dumps(execution))
+        refresh["execution_sha256"] = sha256(path)
+        obs = folder / "observation.json"
+        obs.write_text(json.dumps({k: v for k, v in refresh.items() if k != "observation_sha256"}))
+        refresh["observation_sha256"] = sha256(obs)
+        if case != "legacy":
+            _check_refresh_rejected(c.root, committed)
+            if case == "undeclared-attachment":
+                source.write_bytes(before)
+        else:
+            (c.root / "state.json").write_text(json.dumps(committed))
+            _, result, _ = delivery.project(c.root, export_id="check")
+            assert result["acceptance"]["delivery_accepted"]
+
+
+def test_refreshed_final_requires_the_qualifying_evidence(one_shot):
+    c = one_shot
+    _refresh_after_blocked_final(c)
+    c.run(manager.FinalizeSession)
+    path = c.root / "state.json"
+    committed = state(c.root)
+    baseline, first, blocked, refresh, final = committed["attempts"]
+
+    def verified():
+        _, result, _ = delivery.project(c.root, export_id="check")
+        return result["acceptance"]["delivery_accepted"]
+
+    assert verified()
+    for record, name in (
+        (first, "observation.json"),
+        (blocked, "observation.json"), (blocked, "execution/execution.json"),
+        (blocked, "candidate"), (refresh, "observation.json"),
+        (refresh, "execution/execution.json"), (refresh, "candidate"),
+        (refresh, "parent"), (final, "observation.json"),
+    ):
+        source = c.root / record["path"] / name
+        moved = source.rename(source.with_name("removed"))
+        assert not verified(), (record["kind"], name)
+        moved.rename(source)
+
+    # The qualifying Final must still be present after the last round, with no
+    # intervening successful refresh. A cached parent cannot grant eligibility.
+    previous = {**refresh, "attempt_id": "another-refresh"}
+    for attempts in (
+        [baseline, first, refresh, final],
+        [baseline, blocked, first, refresh, final],
+        [baseline, first, blocked, previous, refresh, final],
+    ):
+        path.write_text(json.dumps({**committed, "attempts": attempts}))
+        assert not verified()
+    explicit = {**committed["best"], "parent_reference_at_acceptance":
+                committed["initial_reference"]}
+    path.write_text(json.dumps({**committed, "best": explicit}))
+    assert not verified()
+    for field, value in (("kind", "baseline"), ("candidate_id", "A"),
+                         ("attempt_id", first["attempt_id"]),
+                         ("path", committed["initial_reference"]["path"]),
+                         ("sha256", committed["initial_reference"]["sha256"]),
+                         ("reference_epoch", 0), ("score", 15)):
+        best = {**committed["best"], field: value}
+        path.write_text(json.dumps({**committed, "best": best, "comparison_parent": best}))
+        assert not verified()
+
+    # Pin the refreshed baseline even when Final and its observation agree with each other.
+    path.write_text(json.dumps(committed))
+    obs = c.root / final["path"] / "observation.json"
+    original = obs.read_bytes()
+    for score in (10, None):
+        value = {**final["assessment"], "baseline_score": score}
+        if score is None:
+            del value["baseline_score"]
+        changed = {**final, "assessment": value}
+        obs.write_text(json.dumps({k: v for k, v in changed.items() if k != "observation_sha256"}))
+        changed["observation_sha256"] = sha256(obs)
+        _check_refresh_rejected(c.root, {**committed, "final": changed,
+                                        "attempts": committed["attempts"][:-1] + [changed]})
+    obs.write_bytes(original)
+
+    # A coherent but non-reference interruption is ineligible for the exemption.
+    obs = c.root / blocked["path"] / "observation.json"
+    blocked["assessment"]["reason"] = "missing_or_invalid_result"
+    obs.write_text(json.dumps({k: v for k, v in blocked.items() if k != "observation_sha256"}))
+    blocked["observation_sha256"] = sha256(obs)
+    path.write_text(json.dumps(committed))
+    assert not verified()
+
+
+def test_ordinary_winner_missing_its_acceptance_parent_is_not_a_refresh(one_shot):
+    c = one_shot
+    c.start(rounds=1, round_mode="exact")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    c.run(manager.FinalizeSession)
+    committed = state(c.root)
+    for key in ("best", "comparison_parent"):
+        del committed[key]["parent_reference_at_acceptance"]
+    (c.root / "state.json").write_text(json.dumps(committed))
+    _, result, _ = delivery.project(c.root, export_id="missing-parent")
+    assert not result["acceptance"]["delivery_accepted"]
 
 
 def test_missing_search_observation_retains_labelled_history(tmp_path):

@@ -8,6 +8,7 @@ from ...harness.records.evidence import safe_argv
 from ...harness.records.usage import normalize_usage
 from ..storage.artifacts import digest
 from .schema import gap, number, timestamp
+from .snapshot import SnapshotChanged
 
 
 def assessment(result, value, ref, *, scope=None, claim_id=None):
@@ -477,12 +478,244 @@ def _sequential_final_attempts(snapshot, result, state, state_ref, final):
     return history
 
 
-def _sequential_final_references(snapshot, result, plan, state, final, indexes):
-    references = (final["initial"], final["parent"])
-    if (not references[0] or references != (
-            state["initial_reference"], (state["best"] or {}).get("parent_reference_at_acceptance")
-    )):
+def _reference_files(snapshot, attempt):
+    directory = attempt["path"]
+    yield snapshot.file(directory + "/execution/execution.json", "execution",
+                        attempt["execution_sha256"])
+    for name, expected in attempt["assessment"]["evidence_files"].items():
+        yield snapshot.file(directory + "/" + name, "measurement", expected)
+
+
+def _refresh_results(snapshot, refresh, steps):
+    """A result may itself declare attached evidence that must survive the merge."""
+    assessment = refresh["assessment"]
+    files = assessment["evidence_files"]
+    parent = {}
+    for step in steps:
+        path = "execution/" + step["id"] + "/result.json"
+        document, ref = snapshot.object(refresh["path"] + "/" + path, "measurement", files[path])
+        if not files[path] or document is None or not snapshot.verified([ref]):
+            return False
+        evidence = {path: files[path]}
+        for name, checksum in document.get("retained_evidence", {}).items():
+            attached = str(PurePosixPath(path).parent / name)
+            if not checksum or files.get(attached) != checksum:
+                return False
+            evidence[attached] = checksum
+        if step["side"] == "candidate":
+            parent.update(evidence)
+    return bool(parent) and parent == assessment["parent_assessment"]["evidence_files"]
+
+
+def _refresh_measurements(snapshot, plan, refresh):
+    """Bind both sides of the actual execution to the frozen plan and retained assessment."""
+    from ...harness.executor import _ordinary
+
+    execution, ref = snapshot.object(refresh["path"] + "/execution/execution.json", "execution",
+                                     refresh["execution_sha256"])
+    if (not snapshot.verified([ref]) or not service_io.same_json(execution, refresh["execution"])
+            or execution["status"] != "completed"):
         return False
+    _, steps = _ordinary._project_execution_steps(plan["evaluation_settings"], refresh)
+    if ([s["id"] for s in execution["steps"]] != [s["id"] for s in steps]
+            or not _refresh_results(snapshot, refresh, steps)):
+        return False
+    files = refresh["assessment"]["evidence_files"]
+    if plan["comparison"]["reference_guard"].get("short_check") is not None:
+        probe = execution["short_check"]
+        path = "execution/short-check/result.json"
+        if (not service_io.same_json(probe, refresh["assessment"]["reference_guard"])
+                or probe["receipt_path"] != refresh["path"] + "/" + path
+                or not files[path] or probe["receipt_sha256"] != files[path]):
+            return False
+        steps.insert(0, {"id": "short-check", "phase": "short-check"})
+    elif "short_check" in execution or "reference_guard" in refresh["assessment"]:
+        return False
+
+    # Legacy executions have neither the version marker nor the receipt.
+    if "execution_receipt_version" not in refresh and "execution_receipt" not in execution:
+        return True
+    receipt = execution["execution_receipt"]
+    binding = _ordinary._binding(plan, refresh)
+    version = refresh.get("execution_receipt_version", _ordinary.RECEIPT_VERSION)
+    if (not service_io.same_json(version, _ordinary.RECEIPT_VERSION)
+            or not service_io.same_json({k: receipt[k] for k in binding}, binding)):
+        return False
+    for step, row in zip(steps, receipt["steps"], strict=True):
+        path = "execution/" + step["id"] + "/result.json"
+        if (step["id"] != row["id"] or step["phase"] != row["phase"]
+                or row["result"]["path"] != path or row["result"]["sha256"] != files[path]
+                or (step["id"] == "short-check" and row["result"]["state"] != "present")):
+            return False
+    return True
+
+
+def _transition_evidence(snapshot, result, plan, record):
+    observation, ref = _retained_attempt(snapshot, result, record)
+    if (not record.get("observation_sha256") or not service_io.same_json(
+            observation, {k: v for k, v in record.items() if k != "observation_sha256"})):
+        return False
+    if record["assessment"]["status"] == "interrupted":
+        recovery = record["recovery"]
+        refs = [snapshot.file(recovery["path"], "recovery", recovery["sha256"])]
+    else:
+        if not record.get("execution_sha256"):
+            return False
+        refs = list(_reference_files(snapshot, record))
+    candidate = snapshot.candidate(record["path"] + "/" + plan["candidate_name"],
+                                   record["candidate_sha256"])
+    if record.get("parent_sha256"):
+        parent = snapshot.candidate(record["path"] + "/parent", record["parent_sha256"])
+        if not parent["verified"]:
+            return False
+    return candidate["verified"] and snapshot.verified([ref, *refs])
+
+
+def _verified_retry_chain(snapshot, result, plan, attempts, index):
+    from ...harness.evaluator.reference_guard import (
+        REFERENCE_BLOCK_REASONS,
+        REFERENCE_CHECK_UNAVAILABLE,
+    )
+
+    while "retry_of" in attempts[index]:
+        current = attempts[index]
+        if not index:
+            return False
+        index -= 1
+        previous = attempts[index]
+        assessment = previous["assessment"]
+        if (previous["attempt_id"] != current["retry_of"]
+                or assessment["verdict"] != "INCONCLUSIVE"
+                or (current["kind"] == "final"
+                    and assessment["reason"] != REFERENCE_CHECK_UNAVAILABLE)
+                or any(not service_io.same_json(previous.get(k), current.get(k)) for k in (
+                    "kind", "reference_epoch", "candidate_id", "candidate_sha256",
+                    "initial", "parent", "parent_sha256",
+                ))
+                or not _transition_evidence(snapshot, result, plan, previous)):
+            return False
+    # A refresh starts a new epoch. Its first Final must not retry across that boundary.
+    # Conversely, a failed refresh or a blocked probe cannot simply lose its retry link.
+    if index and attempts[index - 1]["kind"] == attempts[index]["kind"]:
+        prior = attempts[index - 1]
+        return (prior["kind"] == "final" and prior["assessment"]["verdict"] == "INCONCLUSIVE"
+                and prior["assessment"]["reason"] not in REFERENCE_BLOCK_REASONS)
+    return True
+
+
+def _verified_incumbent(snapshot, result, plan, attempts, index):
+    """Walk back through remeasurements until the actual winning round is verified."""
+    from ...harness.manager import _sequential_project as sequential
+
+    while index:
+        refresh = attempts[index]
+        blocked = sequential._post_final_refresh_attempt(attempts[:index])
+        if (blocked is None or not _refresh_measurements(snapshot, plan, refresh)
+                or not _transition_evidence(snapshot, result, plan, blocked)
+                or not _verified_retry_chain(snapshot, result, plan, attempts, index)
+                or not _verified_retry_chain(snapshot, result, plan, attempts,
+                                             attempts.index(blocked))
+                or blocked["reference_epoch"] + 1 != refresh["reference_epoch"]
+                or blocked["initial"] != refresh["initial"]
+                or blocked["candidate_id"] != refresh["parent"]["candidate_id"]
+                or blocked["candidate_sha256"] != refresh["parent_sha256"]):
+            return False
+        # A successful refresh replaces the comparison parent during Harness replay.
+        # Its input must independently match the last selection before that replacement.
+        for previous in reversed(range(index)):
+            row = attempts[previous]
+            if row["kind"] == "round":
+                if row["selected"] is False and row["selection"]["outcome"] != "adopted":
+                    continue
+                break
+            if row["kind"] in ("baseline", "refresh") and row["assessment"]["verdict"] == "PASS":
+                break
+        else:
+            return False
+        index = previous
+        remeasured = row["kind"] == "refresh"
+        if row["kind"] == "baseline":
+            return False
+        choice = sequential._choice(plan, row, parent=remeasured)
+        if (not service_io.same_json(refresh["parent"], choice)
+                or row["reference_epoch"] != blocked["reference_epoch"]
+                or row["assessment"]["verdict"] != "PASS"
+                or not _transition_evidence(snapshot, result, plan, row)):
+            return False
+        if not remeasured:
+            return (row["selected"] is True and row["selection"]["outcome"] == "adopted"
+                    and row["initial"] == blocked["initial"] and row["parent"] == blocked["parent"]
+                    and service_io.same_json(row["best_after"], {
+                        **choice, "parent_reference_at_acceptance": row["parent"],
+                    }))
+        initial = sequential._choice(plan, row)
+        if (blocked["initial"] != initial or blocked["parent"] != initial
+                or row["assessment"]["parent_assessment"]["verdict"] != "PASS"):
+            return False
+    return False
+
+
+def _verified_post_final_refresh(snapshot, result, plan, state, index):
+    """Verify the blocked Final and the transition that remeasured its incumbent."""
+    from ...harness.manager import _sequential_project
+
+    attempts, final = state["attempts"], state["final"]
+    refresh, initial, best = attempts[index], state["initial_reference"], state["best"]
+    try:
+        # Replay selection from committed records only. A missing, unrelated search
+        # observation can still use the labelled cache in the delivery history.
+        _sequential_project._verify_selection(plan, state)
+        assessment = final["assessment"]
+        compared = assessment["verdict"] == "PASS" or "speedup" in assessment
+        if (compared or "baseline_score" in assessment) and not service_io.same_json(
+                assessment.get("baseline_score"), initial["score"]):
+            return False
+        if (state["requires_current_conditions_acceptance"] is not False
+                or refresh["assessment"]["verdict"] != "PASS"
+                or refresh["assessment"]["parent_assessment"]["verdict"] != "PASS"
+                or final != attempts[-1] or final.get("selected_at_final", best) != best):
+            return False
+        if not (
+            initial["sha256"] == plan["baseline_sha256"]
+            and service_io.same_json(initial, _sequential_project._choice(plan, refresh))
+            and service_io.same_json(best, _sequential_project._choice(plan, refresh, parent=True))
+            and best["candidate_id"] == final["candidate_id"]
+            and refresh["parent"]["sha256"] == best["sha256"]
+            and best["sha256"] == final["candidate_sha256"]
+            and all(row.get("observation_sha256") and row.get("execution_sha256")
+                    for row in (refresh, final))
+        ):
+            return False
+        return (_verified_incumbent(snapshot, result, plan, attempts, index)
+                and _verified_retry_chain(snapshot, result, plan, attempts, len(attempts) - 1))
+    except SnapshotChanged:
+        raise  # Retry the entire snapshot if an input changed while it was being read.
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        return False
+
+
+def _sequential_final_references(snapshot, result, plan, state, final, indexes):
+    initial, best = state["initial_reference"], state["best"] or {}
+    parent = best.get("parent_reference_at_acceptance")
+    if not initial or final["initial"] != initial:
+        return False
+    index = indexes.get(initial["attempt_id"])
+    if index is None:
+        return False
+    source = state["attempts"][index]
+    if (source["kind"] == "refresh" and source.get("parent_sha256") and
+            (final["parent"] == initial or best.get("attempt_id") == initial["attempt_id"])):
+        # The refresh remeasured B as its parent. Final gates B against A, but both
+        # distinct snapshots from that refresh must verify.
+        if (parent is not None or not service_io.same_json(final["parent"], initial)
+                or len(indexes) != len(state["attempts"])
+                or not _verified_post_final_refresh(snapshot, result, plan, state, index)):
+            return False
+        references = (initial, best)
+    else:
+        if final["parent"] != parent or (parent is None and best.get("kind") == "candidate"):
+            return False
+        references = (initial, parent)
     valid, refs = True, []
     for reference in (row for row in references if row is not None):
         index = indexes.get(reference["attempt_id"])
@@ -503,10 +736,7 @@ def _sequential_final_references(snapshot, result, plan, state, final, indexes):
             return False
         candidate = snapshot.candidate(reference["path"], reference["sha256"])
         valid &= bool(observation is not None and candidate["verified"])
-        refs.append(snapshot.file(attempt["path"] + "/execution/execution.json", "execution",
-                                  attempt["execution_sha256"]))
-        refs.extend(snapshot.file(attempt["path"] + "/" + name, "measurement", expected)
-                    for name, expected in attempt["assessment"]["evidence_files"].items())
+        refs.extend(_reference_files(snapshot, attempt))
     return valid and snapshot.verified(refs)
 
 
