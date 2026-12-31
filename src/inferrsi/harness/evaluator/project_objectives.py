@@ -12,7 +12,7 @@ from .project import relative_target_delta
 from .service import service_metric_change
 
 
-def _assess(objective, goal, calibration, *, defer=False, baseline=None):
+def _assess(objective, goal, calibration, *, defer=False, baseline=None, advisory=False):
     name = objective["id"]
     target = objective["gain_threshold"]
     if (not isinstance(goal, dict) or not finite_number(goal.get("target"))
@@ -70,7 +70,8 @@ def _assess(objective, goal, calibration, *, defer=False, baseline=None):
         baseline = (mean if objective["aggregate"] == "mean" else median)(samples)
     if not finite_number(baseline):
         raise ValueError(f"Nonfinite baseline for {name}")
-    if objective["threshold_type"] == "relative_percent" and baseline == 0:
+    relative = objective["threshold_type"] == "relative_percent"
+    if relative and baseline == 0:
         raise ValueError(f"Relative target for {name} needs a nonzero calibrated baseline")
     # Use the observed baseline range in the evaluator's gain units. This is a
     # conservative planning screen, not a statistical confidence interval.
@@ -78,24 +79,35 @@ def _assess(objective, goal, calibration, *, defer=False, baseline=None):
         service_metric_change(objective, max(samples), baseline)
         - service_metric_change(objective, min(samples), baseline)
     )
-    headroom = service_metric_change(objective, attainable, baseline)
     if not finite_number(noise):
         raise ValueError(f"Nonfinite target calibration for {name}")
-    threshold, gain, spread = target, headroom, noise
-    if objective["threshold_type"] == "relative_percent":
+    threshold, spread = target, noise
+    if not advisory:
+        gain = headroom = service_metric_change(objective, attainable, baseline)
+    if relative or advisory:
         reference = Fraction(str(baseline))
-        threshold = relative_target_delta(reference, target)
+        threshold = relative_target_delta(reference, target) if relative else Fraction(str(target))
+        spread = Fraction(str(max(samples))) - Fraction(str(min(samples)))
         gain = Fraction(str(attainable)) - reference
         if objective["direction"] == "minimize":
             gain = -gain
-        spread = Fraction(str(max(samples))) - Fraction(str(min(samples)))
+    exceeds_noise = threshold > spread
+    if advisory:
+        proposal["exceeds_noise"] = exceeds_noise
+        if not relative:
+            noise = float(spread)
+        estimate = 100 * gain / abs(reference) if relative else gain
+        try:
+            headroom = float(estimate)
+        except OverflowError:
+            headroom = str(estimate)
     retention_only = (
         not measured and "scenario" not in objective
         and target == 0 and objective.get("role") == "candidate_retention"
     )
     if gain <= 0 or threshold > gain:
         verdict = "outside_attainable_range"
-    elif (measured or spread > 0) and threshold <= spread and not retention_only:
+    elif (measured or spread > 0) and not exceeds_noise and not retention_only:
         verdict = "indistinguishable_from_baseline"
     else:
         verdict = "supported"
@@ -109,7 +121,7 @@ def _assess(objective, goal, calibration, *, defer=False, baseline=None):
     }
 
 
-def measured_targets(settings, review, measurements):
+def measured_targets(settings, review, measurements, *, advisory):
     """Keep the frozen proposal and use the two independent service aggregates as evidence."""
     decisions = {}
     for obj in settings["objectives"]:
@@ -118,7 +130,7 @@ def measured_targets(settings, review, measurements):
             goal = review["objectives"][name]
             decisions[name] = _assess(
                 obj, goal, {**goal, "baseline_samples": measurements["samples"][name]},
-                baseline=measurements["values"][name],
+                baseline=measurements["values"][name], advisory=advisory,
             )
     return decisions
 

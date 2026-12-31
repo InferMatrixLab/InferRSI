@@ -13,13 +13,13 @@ SHARDS = tuple("abcdefgh")
 # Inclusive starts of groups b-h, weighted by historical JUnit module times.
 # These are lexical boundaries, so new files need no registration or timing data.
 BOUNDARIES = (
-    "tests/apps/test_indexer_evolution_workflow.py",
-    "tests/apps/test_project_service_reuse.py",
-    "tests/apps/test_staged_evaluation.py",
-    "tests/benchmark/test_qwen4_pd_decode_benchmark.py",
-    "tests/harness/test_box_resident_supervisor.py",
-    "tests/harness/test_profile_delivery.py",
-    "tests/knowledge/test_compare_find_layouts.py",
+    "tests/apps/test_mlx_discovery.py",
+    "tests/apps/test_runtime.py",
+    "tests/benchmark/test_benchmark_cpu_smoke.py",
+    "tests/harness/test_ascend_operator_precheck.py",
+    "tests/harness/test_mindie_screening.py",
+    "tests/harness/test_screening_stage_box_ready.py",
+    "tests/harness/test_stream_pool_settlement.py",
 )
 ANCHOR = (
     "tests/repository/test_architecture_anchors.py"

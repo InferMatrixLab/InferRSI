@@ -100,6 +100,41 @@ def test_legacy_settings_retain_their_frozen_execution_shape():
     assert project_steps(value["evaluation_settings"])[0]["phase"] == "warmup"
 
 
+@pytest.mark.parametrize("outer,expected", [(105, 5), (150, 15)])
+def test_quality_command_and_supervisor_share_the_earlier_deadline(
+    tmp_path, monkeypatch, outer, expected,
+):
+    from inferrsi.harness.executor import _ordinary
+    from inferrsi.harness.executor.trials import external
+
+    monkeypatch.setattr(_ordinary.time, "monotonic", lambda: 100)
+    monkeypatch.setattr(_ordinary.time, "time", lambda: 1000)
+    monkeypatch.setattr(external, "execute_trial",
+                        lambda command, cwd, output, end, *args, **kwargs: (command, end))
+    value = dict(plan(), python="python", evaluation_prefix=[])
+    step = {"id": "quality-candidate", "phase": "quality",
+            "argv": ["quality", "{remaining_seconds}", "{deadline_utc}"]}
+    command, end = _ordinary._project_step(
+        tmp_path, tmp_path / "execution", value, outer, step, tmp_path, tmp_path,
+    )
+    assert end == 100 + expected
+    assert command == ("quality", str(expected), str(1000 + expected))
+
+
+def test_profile_command_uses_its_own_replay_deadline(tmp_path, monkeypatch):
+    from inferrsi.harness.executor import search_profile
+
+    monkeypatch.setattr(search_profile.time, "monotonic", lambda: 100)
+    monkeypatch.setattr(search_profile.time, "time", lambda: 1000)
+    value = dict(plan(), python="python", task_source="project", schema_version=4,
+                 baseline_path="original", candidate_name="candidate")
+    value["evaluation_settings"]["measure_command"] = [
+        "measure", "{remaining_seconds}", "{deadline_utc}"]
+    (tmp_path / "original").write_text("baseline")
+    command, _, _ = search_profile._workload(tmp_path, tmp_path, value, deadline=107)
+    assert command == ["measure", "7", "1007"]
+
+
 def test_sequential_initial_baseline_preflight_precedes_any_measurement(one_shot):  # noqa: F811
     from inferrsi.harness import manager
 

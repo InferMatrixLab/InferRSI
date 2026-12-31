@@ -1,11 +1,15 @@
 """Stage boundaries inside the existing service campaign lock and round ledger."""
 
 import time
+from functools import partial
+from pathlib import Path
 
 from .. import evaluator, executor
 from ..evaluator import _paired_baseline, _s4_isolated, _s4_matrix, _screening_evidence, s4
 from ..evaluator.reference_guard import REFERENCE_CHECK_UNAVAILABLE
-from ..executor.device_lease import DeviceLease, resolve_box_lease_dir
+from ..executor.device_lease import DeviceLease, LeaseError, resolve_box_lease_dir
+from ..executor.serving._box_devices import service_launch
+from ..executor.serving.hardware import supports_gpu_screening
 from ..records import service_io
 from ..records.atomic_json import atomic_write_json
 
@@ -19,10 +23,51 @@ def operator_verifier(plan):
     return None
 
 
-def execute_attempt(root, directory, plan, pending, deadline, **options):
+def validate_screening(settings):
+    """Keep optional GPU model validation outside the generic executor's import graph."""
+    if "gpu_screening" in settings:
+        from ..executor.serving.gpu_s1.policy import validate_gpu_screening
+
+        validate_gpu_screening(settings)
+
+
+def gpu_s1_enabled(plan):
+    """Apply the frozen screening mode before loading the estimator or recording feedback."""
+    return (plan.get("candidate_pre_check") == _screening_evidence.LEVEL
+            and supports_gpu_screening(plan["evaluation_settings"]))
+
+
+def execute_attempt(root, directory, plan, pending, deadline, *, cold_control=None, **options):
     """Bind device ownership and optional screening outside the generic CPU executor."""
     if "cold_device_lease" in plan["evaluation_settings"]:
-        options["device_lease"] = DeviceLease(resolve_box_lease_dir())
+        if cold_control is not None:
+            if (pending["kind"] != "baseline_launch" or not options.get("before_runtime")
+                    or cold_control.directory != resolve_box_lease_dir()):
+                raise ValueError("Invalid cold calibration reservation")
+            options["device_lease"] = cold_control
+        else:
+            options["device_lease"] = DeviceLease(resolve_box_lease_dir())
+    elif (box := plan.get("box_round")) and (
+        pending["kind"] in ("round", "final") and not options.get("managed_search")
+    ):
+        try:
+            if not box.get("lease_dir"):
+                raise LeaseError("Missing Box lease directory")
+            path = resolve_box_lease_dir(Path(box["lease_dir"]), require_env=False)
+            keys, environment = service_launch(
+                root, plan, pending.get("service_devices"), pending["conditions"],
+            )
+            if not keys:
+                raise LeaseError("Missing Box devices")
+            options.update(device_lease=DeviceLease(path), lease_devices=keys,
+                           environment=environment)
+        except (LeaseError, OSError, ValueError):
+            if progress := options.get("progress"):
+                progress.fail_early()
+            return {
+                "assessment": evaluator.service_assessment("INCONCLUSIVE", "box_lease_unavailable"),
+                "cleanup_verified": True, "steps": [], "elapsed_seconds": 0,
+            }
     if (plan.get("candidate_pre_check") == "multistage"
             and "mindie_screening" in plan["evaluation_settings"]):
         from ..executor.serving import _mindie
@@ -31,10 +76,20 @@ def execute_attempt(root, directory, plan, pending, deadline, **options):
             options["advisory"] = _mindie.Attempt(
                 root, plan, pending, options.get("managed_search"),
             )
+    elif gpu_s1_enabled(plan) and pending["kind"] == "round":
+        from ..executor.serving import _gpu_s1
+
+        managed = options.get("managed_search")
+        _gpu_s1.predict(
+            root, plan, pending, deadline=deadline, box=managed is not None,
+            hot=managed is not None and managed.reused,
+        )
     return executor.execute_service_attempt(root, directory, plan, pending, deadline, **options)
 
 
-def paired_baseline(root, directory, plan, pending, deadline):
+def paired_baseline(
+    root, directory, plan, pending, deadline, before_launch=None, cold_control=None,
+):
     """Re-use the normal attempt lifecycle, releasing the first owner before launching A2."""
     deadline = min(deadline, pending["started_at"] + plan["evaluation_timeout_seconds"])
     job = {**pending, "kind": "baseline_launch"}
@@ -50,9 +105,13 @@ def paired_baseline(root, directory, plan, pending, deadline):
                 "status": "running", "cleanup_verified": False,
             })
             child.mkdir()
-            run = execute_attempt(root, child, plan, job, deadline)
-        else:
-            first = run = execute_attempt(root, directory, plan, job, deadline, advisory=advisory)
+        run = execute_attempt(
+            root, child, plan, job, deadline, advisory=advisory if launch == "a1" else None,
+            before_runtime=partial(before_launch, launch, child) if before_launch else None,
+            cold_control=cold_control,
+        )
+        if launch == "a1":
+            first = run
             atomic_write_json(directory / "execution/a1.json", first)
         cleaned, valid = evaluator.service_reference_result(
             root, child, plan, job, run, operator=operator_verifier(plan),
@@ -170,11 +229,12 @@ def append(root, plan, state, path):
     _check_reference_guard(plan, row["settings"])
     if plan.get("candidate_pre_check") == _screening_evidence.LEVEL:
         _screening_evidence.validate_stage(plan["evaluation_settings"], row["settings"])
+        validate_screening(row["settings"])
     if plan.get("baseline_rule"):
         s4.mode(row["settings"], plan["candidate_pre_check"], new_campaign=True)
         _s4_isolated.validate_inputs(row["settings"], protocol)
         _s4_matrix.sampling_policy(
-            row["settings"], legacy=plan["baseline_rule"] != s4.BASELINE_RULE,
+            row["settings"], legacy=plan["baseline_rule"] == "paired-service/v1",
         )
     ids = {r["stage_id"] for r in state["stage_transitions"]}
     ids.update(a["stage_id"] for a in state["attempts"])

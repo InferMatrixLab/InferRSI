@@ -144,7 +144,7 @@ Harness 没有常驻 Agent 驱动。Agent 逐次调用这些操作，代码在�
 | 场景 | 入口 | 候选与停止规则 |
 | --- | --- | --- |
 | 普通项目优化 | `session start project/diagnose/round/status/final/recover`，`find QUERY --session DIR` | 声明多个文件或目录；默认 `up_to` 轮次上限，final 必须说明结束原因；也支持 `exact` |
-| 题库优化 | `session start benchmark/diagnose/round/status/final/recover`，`find QUERY --session DIR` | 题包定义候选和评测；当前 Qwen 是单个 Python 文件、固定轮数 |
+| 题库优化 | `session start benchmark/diagnose/round/status/final/recover`，`find QUERY --session DIR` | 题包定义候选和评测，异步轮次用 `session wait` 等待结算 |
 | 题库默认新会话 | `agents prepare/dispatch/bind/record` + 宿主工具 | 先派发任务；新会话创建 campaign 并执行到 final，父会话回收结果 |
 | 一次测量 | 原有 `run` 或 `benchmarks run` | 保留独立使用方式；不会自动生成多轮候选 |
 | 手工证据 | `evidence init/record/decide` | 管理手工证据目录。受管会话的轮次和判定由 `session` 保存。 |
@@ -157,7 +157,7 @@ Harness 没有常驻 Agent 驱动。Agent 逐次调用这些操作，代码在�
 
 受管操作退出码 0 表示本次状态操作正常完成，包含正常记录一个 FAIL 候选；blocked 或参数错误返回 2。是否达成优化目标必须读取 assessment 的 verdict，不能把操作退出码当成验收结论。旧 `run` 的退出码约定保持不变。
 
-当前完整题库迭代适配为 Qwen。MoE/TTS 仍是自己的单候选测量入口，尚未因此自动支持 `benchmarks session`。
+十个内置题包均支持 `session start benchmark` 和原有独立测量入口。新搜索仅 Qwen4 TTFT 默认申请 Box 服务复用和异步评测。其余九题可显式启用宿主 Python 源码准备与异步评测，设备端仍按题包原协议执行。收到 `submitted` 后可在独立目录准备草稿，等待 `session wait --session DIR --attempt ID --until settled` 返回结算结果，再提交下一轮。两种对照条件共用同一份执行策略，各自独立冷启动 Final，详见[题包执行范围](../benchmarks/optimization-benchmarks.md#search-execution-by-package)。
 
 ## 普通项目怎么接入
 
@@ -238,7 +238,9 @@ inferrsi session start project --intake <approved-record.json> --directory <camp
 
 #### Performance target review
 
-新建的 `service_reuse` 多级会话按[双冷启动规则](service-reuse-campaigns.md#paired-multistage-baseline)评审目标。启动时冻结目标、方法、依据和 `attainable_value`，可省略 `baseline_samples`。计划中的判断为 `pending_baseline`。`session baseline` 用 A1 和 A2 各自的实测汇总值计算跨启动噪声，按合并参考评估收益。至少一个目标须可达且严格高于噪声，否则本次基线记为 `INCONCLUSIVE`。结果保存在 `baseline/attempt-<id>/baseline.json`，启动计划保持原样。
+新建的 `service_reuse` 多级会话按[双冷启动规则](service-reuse-campaigns.md#paired-multistage-baseline) `paired-service/v4` 评审目标。启动时冻结目标、方法、依据和 `attainable_value`，可省略 `baseline_samples`。计划中的判断为 `pending_baseline`。`session baseline` 用 A1 和 A2 各自的实测汇总值计算跨启动噪声，按合并参考评估收益。
+
+查看 `baseline/attempt-<id>/baseline.json` 的 `target_review`。各目标的 `attainable_gain` 是预估收益，`decision` 为 `outside_attainable_range` 时提示目标风险。v4 独立记录 `exceeds_noise`，表示收益门槛是否严格高于该目标的实测噪声。其余基线检查通过且至少一项为真，即可进入首轮，否则本次基线记为 `INCONCLUSIVE`。可达性提示不调整选优和终验目标。已冻结的 v1 至 v3 会话在执行与回放时仍要求至少一个目标为 `supported`。
 
 其他新项目在冻结前检查目标是否合理，包括用户明确给出的数值和准备实验时推导的数值。先按同一硬件、模型、请求、计时边界与质量约束运行基线多次，再根据同条件实测或经实测校准的关键路径估算，给出保守可达的端到端指标值。只测了单算子提速时，还要量出它在端到端关键路径上的占比。原始测量、假设和目标选择依据应可在引用的记录中复核。
 

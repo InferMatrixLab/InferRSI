@@ -1,6 +1,8 @@
 """Regression cases for task-authorized S0 controls and the retained decision path."""
 
+import ast
 import json
+from unittest.mock import Mock
 
 import pytest
 
@@ -23,6 +25,136 @@ def inspect(path, old, new, allow=()):
         path, _s0_settings.extract(path, old.encode()) if old else [],
         _s0_settings.extract(path, new.encode()), {"version": 1, "allow": allow},
     )
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_ascend_triton_classification_keeps_old_routes_and_reverse_checks(tmp_path, legacy):
+    path = "vllm_ascend/ops/triton/attention_op.py"
+    helper = "vllm_ascend/ops/triton/__init__.py"
+    kernel = "@triton.jit(do_not_specialize=['n'])\ndef op(x, n):\n    return x\n"
+    wrapper = "def launch(x):\n    return op[(1,)](x, 1)\n"
+    base = {path: kernel + wrapper, helper: '"""Exports"""\n',
+            "scheduler/policy.py": "from vllm_ascend.ops.triton.attention_op import launch\n",
+            "quantization/load.py": "from vllm_ascend.ops.triton.attention_op import launch\n"}
+    candidate = {**base, path: wrapper, helper: "from .attention_op import launch\n",
+                 "uncategorized.py": "value = 1\n"}
+    handoff, *_ = _inspect_handoff(tmp_path, base, candidate)
+    handoff["rules_version"] = (_static_check.rules_version() + "+s0-precision-v1"
+                                if legacy else _s0_precision.rules_version())
+    _s0_worker._extend(tmp_path / "scan.git", handoff, {"version": 1, "allow": []})
+    route = handoff["route"]
+    if legacy:
+        assert "direct_buckets" not in route
+        assert path in route["unclassified_files"] and helper in route["unclassified_files"]
+        return
+    assert route["unclassified_files"] == ["uncategorized.py", path]
+    assert set(route["fallback_files"]) == {path, helper, "uncategorized.py"}
+    assert route["direct_buckets"][path] == ["R1_kernel", "R3_model_graph"]
+    assert route["direct_buckets"][helper] == ["R3_model_graph"]
+    assert route["direct_buckets"]["uncategorized.py"] == []
+    assert route["file_buckets"][path] == [
+        "R2_scheduler", "R1_kernel", "R3_model_graph", "R4_loader_infra",
+    ]
+    assert "L1_microbench" in route["suggested_stages"]
+    assert route["suggested_invalidate_artifacts"] == ["graph", "kernel"]
+
+
+@pytest.mark.parametrize("source, roles", [
+    ("@triton.jit\ndef op(x): return x", {"R1_kernel"}),
+    ("def launch(x): return op[grid](x)", set()),
+    ("from .ops import op\ndef launch(x): return op[(1,)](x)", set()),
+    ("@triton.jit\ndef op(x): return x\ndef launch(x): return op(x)",
+     {"R1_kernel", "R3_model_graph"}),
+    ("from triton import jit as kernel\n@kernel\ndef op(x): return x\n"
+     "def launch(x): return op[grid](x)", {"R1_kernel", "R3_model_graph"}),
+    ("@triton.jit\ndef op(x): return x\ndef dispatch(x): return registry[grid](x)", {"R1_kernel"}),
+    ("from .ops import launch", {"R3_model_graph"}),
+    ("from .ops import launch\n__all__ = ['launch']", {"R3_model_graph"}),
+    ("from .ops import launch\n__all__ = get_names()", set()),
+    ("from triton import jit as kernel\n@kernel\ndef op(x): return x", {"R1_kernel"}),
+    ("import triton as tr\n@tr.jit\ndef op(x): return x", {"R1_kernel"}),
+    ("@numba.jit\ndef op(x): return x", set()),
+    ("import numba as triton\n@triton.jit\ndef op(x): return x", set()),
+    ("def dispatch(x): return handlers[x]()", set()),
+    ("def dispatch(x): return handlers[(x,)]()", set()),
+    ("def dispatch(x): return handlers[(1,)]()", set()),
+    ("def dispatch(x): return handlers[grid]()", set()),
+    ("", set()),
+    ("def unrelated(x): return x", set()),
+    ("register_dynamic_ops()", set()),
+])
+def test_ascend_triton_roles(source, roles):
+    assert _s0_worker._triton_roles(ast.parse(source)) == roles
+
+
+@pytest.mark.parametrize("old, new", [
+    ("", "register_dynamic_ops()\n"),
+    ("from .ops import launch\n", "register_dynamic_ops()\n"),
+    ("@triton.jit\ndef op(x): return x\n", "register_dynamic_ops()\n"),
+    ("from .ops import launch\n", "def dispatch(x): return registry[(1,)](x)\n"),
+    ("from .ops import launch\n", "def dispatch(x): return registry[grid](x)\n"),
+])
+def test_unknown_replacement_keeps_old_checks_without_inheriting_coverage(tmp_path, old, new):
+    path = "vllm_ascend/ops/triton/dispatch.py"
+    handoff, base, candidate, _ = _inspect_handoff(tmp_path, {path: old}, {path: new})
+    version = handoff["rules_version"] = _s0_precision.rules_version()
+    _s0_worker._extend(tmp_path / "scan.git", handoff, {"version": 1, "allow": []})
+    route = handoff["route"]
+    if "jit" in old:
+        assert "R1_kernel" in route["matched_buckets"]
+    decision = _screening.admit(
+        {"level": _screening.LEVEL, "s2": "host"}, handoff, attempt_id="att-1",
+        baseline_id=base, snapshot_id=candidate, workload_id="wl-1", rules_version=version,
+        now=handoff["completed_at"], deadline=handoff["deadline"],
+    )
+    assert decision["private_reason"] == "unclassified_route"
+    assert decision["allow_downstream"] is False
+    assert route["unclassified_files"] == [path]
+
+
+def test_ascend_triton_parses_each_revision_once_and_keeps_deletions(tmp_path, monkeypatch):
+    path = "vllm_ascend/ops/triton/dispatch.py"
+    deleted = "vllm_ascend/ops/triton/old.py"
+    base = {path: "from .ops import launch\n", deleted: "@triton.jit\ndef op(x): return x\n"}
+    candidate = {path: "from .ops import launch, other\n"}
+    handoff, *_ = _inspect_handoff(tmp_path, base, candidate)
+    handoff["rules_version"] = _s0_precision.rules_version()
+    parse = Mock(wraps=ast.parse)
+    monkeypatch.setattr(ast, "parse", parse)
+    _s0_worker._extend(tmp_path / "scan.git", handoff, {"version": 1, "allow": []})
+    assert parse.call_count == 3
+    assert not handoff["route"]["unclassified_files"]
+    assert "R1_kernel" in handoff["route"]["file_buckets"][deleted]
+
+
+def test_multistage_ascend_kernel_retains_host_check_and_replays(tmp_path):
+    c = _make_harness(tmp_path, sequential=True)
+    path = "vllm_ascend/ops/triton/kernels.py"
+    (c.repo / path).parent.mkdir(parents=True)
+    c.write(path, "def launch(x):\n    return x\n")
+    c.start(multistage=True, include=["candidate.py", "vllm_ascend"])
+    plan = json.loads((c.root / "plan.json").read_bytes())
+    _static_round.require_version(plan)
+    old_version = _static_check.rules_version() + "+s0-precision-v1"
+    plan["candidate_static_check"]["rules_version"] = old_version
+    _static_round.require_version(plan)
+    plan["candidate_static_check"]["rules_version"] = old_version + "+unknown"
+    with pytest.raises(ValueError, match="rules changed"):
+        _static_round.require_version(plan)
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.write(path, "@triton.jit\ndef op(x):\n    return x\ndef launch(x):\n    return op[(1,)](x)\n")
+    c.submit("Dispatch through a kernel")
+    attempt = c.latest_attempt()
+    receipt = _static_round.private_l0_handoff_path(c.root, attempt["attempt_id"])
+    route = json.loads(receipt.read_bytes())["handoff"]["route"]
+    assert route["direct_buckets"][path] == ["R1_kernel", "R3_model_graph"]
+    assert not route["unclassified_files"]
+    assert route["suggested_cache_mode"] == "clean_scoped_cache"
+    reports = list((c.root / ".private").glob("l1-device-*/result.json"))
+    assert len(reports) == 1
+    assert json.loads(reports[0].read_bytes())["evidence"]["host"] == "passed"
+    assert replay(c.root, attempt["path"])["status"] == "verified"
 
 
 @pytest.mark.parametrize("path, old, new, key", [
@@ -550,7 +682,11 @@ def test_authorization_is_frozen_before_round_and_replayed(tmp_path, value, verd
     assert attempt["pre_check"]["verdict"] == verdict
     assert (attempt["execution"] is not None) == (verdict != "FAIL")
     assert attempt["assessment"]["verdict"] == verdict
-    assert not list((c.root / ".private").glob("l1-device-*"))
+    assert not list((c.root / ".private").glob("l1-device-*/started.json"))
+    receipts = list((c.root / ".private").glob("l1-device-*/result.json"))
+    assert len(receipts) == int(verdict == "PASS")
+    if receipts:
+        assert json.loads(receipts[0].read_bytes())["evidence"]["host"] == "passed"
     result = replay(c.root, attempt["path"])
     assert result["status"] == "verified", result
     assert result["verdict"] == verdict

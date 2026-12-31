@@ -91,17 +91,19 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Intent | Entry | Effect class | Boundary |
 | --- | --- | --- | --- |
 | Inspect one saved Omni diffusion summary | Python [`read_omni_report`](#offline-omni-summary-python) | Read-only local file | Facts and evidence gaps only. No session, service or scoring |
-| Compare the same agent with and without InferRSI, or vary knowledge, Indexer or Analyzer policy | CLI `benchmarks compare [--focus knowledge\|inferrsi\|indexer\|analyzer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [rule slots](rule-slots.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (InferRSI vs plain agent with host scoring via `--action grade`, knowledge on/off, Indexer `--candidate-ranking-policy-file`, or Analyzer `--candidate-analysis-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and frozen policy receipts, and reports Benchmark comparisons; no hidden Agent launch |
+| Compare the same agent with and without InferRSI, or vary knowledge, Indexer or Analyzer policy | CLI `benchmarks compare [--focus knowledge\|inferrsi\|indexer\|analyzer]`; [comparison workflow](../benchmarks/benchmark-comparison.md); [rule slots](rule-slots.md) | Local experiment records / explicit native handoff / report-generating | Apps freezes paired plans (InferRSI vs plain agent with synchronous cold host scoring via `--action grade`, retaining `--action grade-status` for older asynchronous plain plans, [shared search profiling](profiler.md#search-diagnostics) in `--focus inferrsi` with plain requests via `--action profile`, knowledge on/off, Indexer `--candidate-ranking-policy-file`, or Analyzer `--candidate-analysis-policy-file` with optional `--evolution-report` overhead), returns host actions, verifies retained finals and frozen policy receipts, and reports Benchmark comparisons; no hidden Agent launch |
 | Compare two Indexer ranking rules on CPU | CLI `benchmarks indexer-compare`; Python `apps.workflows.indexer_comparison.compare_indexer_policies`; [Indexer guide](indexer-evolution.md#offline-cpu-comparison-benchmarks-indexer-compare) | Read-only (optional new JSON report via `--output`) | Deterministic CPU retrieval and byte-budgeted delivery comparison over a pinned corpus and frozen query suite; enforces split isolation and optional `RankingSpace` checks; descriptive offline retrieval only, never a task or service `PASS` |
 | Compare two Analyzer paired ranking rules on CPU | CLI `benchmarks analyzer-compare`; Python `apps.workflows.analyzer_comparison.compare_analyzer_policies`; [rule slots](rule-slots.md) | Read-only (optional new JSON report via `--output`) | Deterministic CPU paired stage-hotspot comparison over a frozen paired-Profile suite using `compare_manifest`; scores `top_k_hit_rate` plus hard `unavailable_preservation_rate == 1.0` and `exact_replay_consistent == True` gates; descriptive offline feedback only, never a task or service `PASS` |
 | Run a bounded P2 Analyzer evolution loop on CPU | CLI `benchmarks analyzer-evolve`; Python `apps.workflows.analyzer_evolution.run_analyzer_evolution`; [rule slots](rule-slots.md) | Local evolution records (`--output` directory) | Evolves only the four paired `AnalysisPolicy` parameters inside a frozen `AnalysisSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces disjoint dev/held-out suites, verified delivery-boundary citations, budget reservation on interrupted calls, equal-budget repeated H0 control, mandatory rerun, and single-use held-out gate; offline CPU paired-Profile feedback only, never a task or service `PASS` |
 | Run a bounded P1 Indexer evolution loop on CPU | CLI `benchmarks indexer-evolve`; Python `apps.workflows.indexer_evolution.run_indexer_evolution`; [Indexer guide](indexer-evolution.md#bounded-evolution-loop-benchmarks-indexer-evolve) | Local evolution records (`--output` directory) | Evolves only the six `RankingPolicy` weights inside a frozen `RankingSpace` using deterministic coordinate search or an external provider routed through Harness `_agent_sessions.py`; enforces verified delivery-boundary citations, budget reservation on interrupted calls, mandatory rerun and single-use held-out gate; offline CPU retrieval only, never a task or service `PASS` |
-| Complete a task optimization in the current Agent | CLI `session start benchmark/round/status/final/recover`, `find --session` / `read` | Experiment-executing / local records | Frozen budget, actual candidates and independent task outcomes. The current Agent drives edits. Real usage is imported explicitly. Recovery collects an existing execution using its [pinned runtime](optimization-workflow-unification.md#release-boundary-recovery) |
+| Complete a task optimization in the current Agent | CLI `session start benchmark/round/status/final/recover`, `find --session` / `read` | Experiment-executing / local records | Freeze the [task execution policy](../benchmarks/optimization-benchmarks.md#search-execution-by-package) with `--box`, `--box-zygote` and `--async-overlap`. After asynchronous submission use `session wait --session DIR --attempt ID --until settled`. The current Agent drives edits within the frozen budget. Real usage is imported explicitly. Recovery collects an existing execution using its [pinned runtime](optimization-workflow-unification.md#release-boundary-recovery) |
 | Optimize an ordinary project in the current Agent | CLI `session start project --reference-guard <json>`, then `baseline/diagnose/round/status/final/recover` | Experiment-executing / local records | The default measures A once per reference epoch, then measures candidates in order. Use `--comparison abba` for paired samples. See [shared workflow](optimization-workflow-unification.md) |
 | Contribute a verified project optimization to GitHub | CLI `upstream review --session` / `upstream publish --session` | Local preview / explicitly approved GitHub write | Reuses a saved review to open a draft PR from the host account's fork. See [result delivery](result-delivery.md#contribute-a-verified-project-optimization-upstream) |
 | Run an evaluation with a per-attempt service instance | CLI `session start project --evaluation-config <json>`, then `baseline/round/profile/status/recover/final` | Experiment-executing / local records | The evaluation config contains the explicit reference guard and service commands. `refresh-references --drift` resets stale references after verified cleanup. See the [service instance protocol](service-reuse-campaigns.md) |
 | Screen an ordered batch of committed service candidates | CLI `session screen-candidates` or Python `ScreenServiceCandidates` | Experiment-executing / diagnostic records | Run independent attempts or use one Executor-owned parent service with an enrolled Box profile. See [managed candidate search](service-reuse-campaigns.md#managed-candidate-search) |
-| Replay a two-slot CPU fixture | CLI [`stream-pool`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
+| Evaluate candidates across two local sessions | CLI [`stream-pool search`](#search-across-two-local-sessions) | Experiment-executing / local records | Binds the sessions, runs multistage rounds and maintains one winner. Use `--finish` to close the search and request Final |
+| Inspect a paired search | CLI [`stream-pool status`](#search-across-two-local-sessions) | JSON on stdout | Reads the latest pool record without acquiring devices or advancing the search |
+| Replay a two-slot CPU fixture | CLI [`stream-pool --fixture`](#replay-a-two-slot-cpu-fixture) | Local control records | Explicit synthetic replay only. No candidate execution, device access or native session writes |
 | Inspect settled service attempts | CLI [`stream-pool collect`](#collect-settled-service-records) | JSON on stdout | Quiescent single-stage service roots only. No locks, recovery, execution or promotion |
 | Inspect an offline archive | CLI [`stream-pool archive`](#replay-an-offline-archive) | JSON on stdout | Historical index or synthetic MAP-Elites replay. No session access or dispatch |
 | Check a scheduler change on CPU | [Host replay example](../../trace/stream_pool_cpu/README.md) | Temporary isolated package trees and JSON on stdout | Explicit Linux CPU task with synthetic feedback. No device, service submission or promotion |
@@ -130,6 +132,7 @@ See [round decisions](knowledge/knowledge-retrieval-trace.md#round-decisions).
 | Inspect/prepare experiments | CLI `doctor`; `plan` or `--dry-run` | Read-only inspection / preview | `doctor` may invoke bounded probes and does not certify target compatibility; `plan` previews a specification without persisting a campaign or authorizing execution |
 | Execute/inspect experiments | CLI `run`; `status`; `report` | Experiment-executing / read-only / report-generating | `run` executes caller-supplied commands and records evidence; `status` reads recorded progress; `report` generates HTML from recorded evidence |
 | Deliver retained results | CLI `export --input --output [--agent-job]`; Python `apps.delivery.export_bundle` / `read_bundle` | Report-generating | Publishes Markdown, offline HTML, versioned result JSON and artifact index from one snapshot without remeasurement. Optional native-job input verifies standalone Benchmark terminal token usage. Iterative CLI final returns separate delivery status. See [result delivery](result-delivery.md) and [Benchmark metrics](../benchmarks/benchmark-metrics.md) |
+| Check a private retrospective | Python `apps.workflows.retrospective.save_retrospective` / `read_retrospective` | New private directory / read-only | [Recheck cited measurements](result-delivery.md#recheck-a-private-retrospective) against one fixed managed delivery and its local observations and plan. |
 | Inspect/verify archived evidence | `python tools/evidence/verify_evidence_archive.py`; [archive contract](evidence-archiving.md) | Read-only by default; explicit network/local scratch with `--download` | Default validates metadata offline; `--archive`/`--download` authenticates and bounds archive reading; `--recomputed` compares separately generated v2 results; never executes archived code or changes verdicts |
 | Rebuild scoped legacy evidence views | `python tools/evidence/rebuild_model_evidence.py <manifest> --archive <path> --output <new-directory>` | CPU-only; creates a new output directory | Authenticates original bytes and pinned projection/code; no extraction, network, archived-code execution or campaign qualification |
 | Inspect evidence inventory / generate budget input | `python tools/evidence/validate_evidence.py [--budget-assets]` | Read-only | Offline layout/hash/schema checks; optional disposable #328 metadata view derived from campaign authority; no downloads |
@@ -798,6 +801,60 @@ for the retired Apps imports and their canonical storage paths.
 `handoff.candidate_provider` implement execution/evidence binding, context
 delivery and generation handoff. The API still exports the one canonical
 `CandidateProvider`; `EvaluationPort` remains defined in `apps.api`.
+
+### Search across two local sessions
+
+Prepare two independent [service sessions](service-reuse-campaigns.md) on the same
+host with `session start project --multistage`, `session baseline` and
+`session diagnose`. Before either session spends a round, bind them to a
+dedicated pool. Use separate device groups (comma-separated IDs per slot),
+the host's shared lease directory and the task's calibration limits for each
+ranking metric. The [CPU walkthrough](../../trace/stream_pool_cpu/paired-search.md)
+includes runnable tests with synthetic inputs.
+
+```sh
+export INFERRSI_POOL_ROOT="$pool"
+inferrsi stream-pool search \
+  --slot A "$session_a" "$devices_a" --slot B "$session_b" "$devices_b" \
+  --lease-dir "$leases" --calibration-limit "$metric" "$bias" "$interference"
+
+inferrsi stream-pool search \
+  --candidate "$first" --hypothesis "Reduce copies" \
+  --candidate "$second" --hypothesis "Fuse adjacent operations"
+inferrsi stream-pool status
+inferrsi stream-pool search --candidate "$third" --hypothesis "Reuse buffers"
+inferrsi stream-pool search --finish
+```
+
+The first call can include candidates. Later calls reuse the bound sessions,
+device groups, lease directory and frozen calibration. An explicit `--pool-root`
+overrides the environment for one call. Without `--lease-dir`, initialization
+uses `INFERRSI_BOX_LEASE_DIR`. Pool-managed devices use that same directory
+when it is set. Native cold and Box services retain their own lease rules.
+Repeated resource declarations must match the existing bindings.
+
+Each `--candidate` starts a group. Follow it with `--hypothesis` and applicable
+`session round` options such as `--strategy` or `--knowledge-ref`. Paths are
+relative to the caller's working directory. A single candidate starts immediately.
+The pool assigns new rounds to the less-used active session with budget left,
+breaking ties in the declared order. It waits for each batch to settle
+before dispatching the next. If calibration cannot establish a common
+comparison, the pool reports the reason and continues serially on one usable slot.
+
+Use `status` to inspect `operations`, keyed by operation ID, and the latest
+settled `best`. After a lost reply, repeat the candidate group with its
+`--operation-id` to recover the original attempt. Repeat all round options,
+including `--strategy` and any `--knowledge-ref` values. Reusing an ID with
+different options raises `conflicting_operation` before recovery or batching.
+Older journals still check the search, slot and session bindings, but can
+verify only the candidate, hypothesis and retry target among round options.
+For explicit Python batches, see the [sequence and generator replay rules](../../trace/stream_pool_cpu/paired-search.md#run-the-two-slots-together).
+Within one submission, the pool keeps the first occurrence of each explicit ID.
+Groups without IDs remain independent. Use `--retry-of ATTEMPT_ID` for
+an explicit native retry. Ordinary submissions leave the search open and
+release resources after cleanup. Pass `--finish` separately or with the last
+submission. After draining, the winning session runs one independent Final.
+With no eligible candidate, `final.status` is `skipped`.
 
 ### Replay a two-slot CPU fixture
 

@@ -20,13 +20,14 @@ from ..analyzer.diagnosis_trace import read_step_results
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _l1_timing as timing
 from ..evaluator import _screening, reference_guard
-from ..evaluator.service_evidence import service_round_choice
+from ..evaluator.service_evidence import service_final_source, service_round_choice
 from ..executor import TaskProtocolError, _service_snapshot_git, candidates
 from ..executor._ordinary import validate_frozen_files
 from ..indexer import find as indexer_find
 from ..indexer import ranking as indexer_ranking
 from ..indexer import read as indexer_read
 from ..indexer import refs as indexer_refs
+from ..profiler import search as profiling
 from ..records import agent_trace, decision_capture, knowledge_capture, service_io
 from ..records.artifact_primitives import digest, file_lock, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
@@ -37,7 +38,7 @@ from . import _async_round as async_round
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
 from . import _direction_policy as direction_policy
-from . import _l1_manifest, _round_worker
+from . import _l1_manifest, _round_worker, _search_profile, _service_controller
 from . import _l1_round as l1_round
 from . import _l1_worker as l1_worker
 from . import _service_stages as stages
@@ -214,6 +215,8 @@ def _load(root, *, read_only=False):
         from . import _sequential_project as sequential
 
         return sequential.load(root, read_only=read_only, records=(plan, state))
+    if "search_profiling" in plan:
+        _search_profile.check(root, plan, state, read_only=read_only)
     if service_io.is_service_record(plan):
         return _service_load(root, plan, state, read_only=read_only)
     # The selected path also appears as the baseline or a retained round. Verify
@@ -433,8 +436,16 @@ def _ordinary_status(root, plan, state):
             and final_eligible and remaining > 0):
         # The attempt cap ends the search early; an expired deadline still wins.
         next_action = "independently_retest_selected_candidate_with_final"
+    progress = {}
     if state["pending"] is not None:
-        next_action = static_round.recovery_action(state["pending"])
+        pending = state["pending"]
+        next_action = static_round.recovery_action(pending)
+        if pending.get("async_round"):
+            progress["progress"] = async_round.read_progress(
+                root, pending["path"], pending["attempt_id"],
+            )
+            if async_round.worker_state(root, pending) == "running":
+                next_action = "wait_for_pending_round"
     if state["state"] in ("completed", "blocked"):
         next_action = state["state"]
     gate = state.get("cleanup_unconfirmed")
@@ -480,6 +491,8 @@ def _ordinary_status(root, plan, state):
                                    else "insufficient_final_validation_budget")}
            if "validation_budget" in plan else {}),
         "round_mode": plan["round_mode"],
+        **({"round_execution": plan["round_execution"]} if "round_execution" in plan else {}),
+        **progress,
         "can_finalize": (state["state"] == "active" and state["pending"] is None
                          and remaining > 0 and final_eligible and fits(plan, remaining)),
         "task_instructions": str(root / "frozen/TASK.md"),
@@ -493,6 +506,7 @@ def _ordinary_status(root, plan, state):
         **({direction_policy.STATE_KEY: direction_policy.view(
             direction, policy, state, plan["selection"]["direction"])}
            if direction is not None else {}),
+        **profiling.feedback(state),
         "latest_observation": static_round.latest(state, "rounds"),
         "diagnosis": diagnosis,
         **({"retrieval_guidance": guidance} if guidance is not None else {}),
@@ -1214,6 +1228,7 @@ def _summary(root, plan, state):
         "schema_version": 1, "task": plan["task"], "condition": plan["condition"],
         "state": state["state"], "planned_rounds": plan["round_limit"],
         "completed_rounds": len(rounds), "selected_candidate": selected,
+        **({"round_execution": plan["round_execution"]} if "round_execution" in plan else {}),
         "final_assessment": final["assessment"] if final else None,
         **(_ordinary_final_history(state) if plan.get("allow_final_continuation") else {}),
         "optimization_speedup": (
@@ -1366,6 +1381,12 @@ def _assess_execution(root, directory, plan, pending, execution, assess):
     if (execution.get("status") not in ("completed", "failed")
             or type(execution.get("returncode")) is not int or execution["returncode"] < 0):
         raise ValueError("Execution did not finish normally; candidate result cannot resume search")
+    if plan.get("round_execution", {}).get("box", "off") != "off":
+        from ..executor.serving.packaged_runtime import assess_packaged_task
+
+        return evaluator.assess_ordinary(
+            root, directory, plan, execution, assess_packaged=assess_packaged_task,
+        )
     mechanism = pending.get("mechanism")
     return (assess(root, directory, plan, execution, mechanism=mechanism) if mechanism is not None
             else assess(root, directory, plan, execution))
@@ -1390,6 +1411,8 @@ def _publish_attempt(root, plan, state, record):
         summary.update(integrity_error=state["integrity_error"], optimization_speedup=None,
                        selected_candidate=None)
     atomic_write_json(root / "summary.json", summary)
+    if record["kind"] == "round":
+        _search_profile.capture(root, plan, state)
     return status(root)
 
 
@@ -1477,7 +1500,7 @@ def _dispatch_downstream_after_precheck(root, plan, state, pending, assess, dead
             validate_frozen_files(root / "frozen", plan["frozen_files"])
         except (OSError, ValueError) as error:
             return _reject_frozen_attempt(root, plan, state, error)
-    if service and pending.get("async_round"):
+    if pending.get("async_round"):
         directory = service_io.safe_path(root, relative)
         dispatch = worker._dispatch_state(directory, pending["attempt_id"], deadline)
         if dispatch is None:
@@ -1663,6 +1686,7 @@ def _advance_pre_check(
     if plan.get(static_round.LEVEL_KEY) == _screening.LEVEL and (
         not modern or pc.get("candidate_pre_check") != _screening.LEVEL
         or config["level"] != _screening.LEVEL or pc.get("s2") != config["s2"]
+        or pc.get("s2_policy") != config.get("s2_policy")
     ):
         raise timing.Refusal("conflicting_screening_plan")
     frozen = l1_round.load(root, plan, pending) if modern else None
@@ -1720,7 +1744,9 @@ def _advance_pre_check(
         if handoff is not None:
             if not owns_scan_lock:
                 static_round.persist_l0_handoff(root, pending, handoff)
-            admitted = static_round.admit_handoff(pending, handoff, now=now)
+            admitted = static_round.admit_handoff(
+                pending, handoff, now=now, retained_files=cand_files,
+            )
             completed_at = admitted.get("completed_at")
         handoff_audit = {}
         if handoff is not None:
@@ -1918,13 +1944,17 @@ def _advance_pre_check(
         return _settle_pre_check_rejection(root, plan, state, pending, assess, pc["feedback"])
     if not pc["allow_downstream"]:
         return _stop_static_round(root, plan, state, pending)
-    if (owns_scan_lock and frozen and pc.get("candidate_pre_check") == _screening.LEVEL
-            and "mindie_screening" in plan.get("evaluation_settings", {})
-            and not plan.get("box_round") and pc.get("s2") != "device"):
+    if owns_scan_lock and frozen and _predict_after_scan(plan, pc):
         return None
     return _dispatch_downstream_after_precheck(
         root, plan, state, pending, assess, outer_deadline
     )
+
+
+def _predict_after_scan(plan, pc):
+    return (pc.get("candidate_pre_check") == _screening.LEVEL
+            and "mindie_screening" in plan.get("evaluation_settings", {})
+            and not plan.get("box_round") and pc.get("s2") != "device")
 
 
 def _wait_for_l1_static_deadline(root, relative, deadline, lock_deadline, assess):
@@ -2013,7 +2043,7 @@ def _continue_l1_round(root, view, assess=None, *, cancel=None):
                         pc["l1_deadline"],
                         min(pc["evaluation_deadline"], pc["search_deadline"]),
                     )
-            if pc["phase"] == "settled":
+            if pc["phase"] in ("settled", "l1_running") and _predict_after_scan(plan, pc):
                 from ..executor.serving import _mindie
 
                 _mindie.predict(root, plan, pending)
@@ -2219,6 +2249,14 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
             pending["selection_reason"] = selection_reason
         if not final and static_round.enabled(plan):
             pending["attempt_id"] = attempt_id
+        policy = plan.get("round_execution", {})
+        if not final and (policy.get("async_overlap") or policy.get("box", "off") != "off"):
+            pending.update(
+                attempt_id=attempt_id, round_number=count + 1,
+                async_round=policy["async_overlap"],
+                parent_sha256=state["best"]["sha256"],
+                evaluation_deadline=min(deadline, time.time() + plan["evaluation_timeout_seconds"]),
+            )
         static_round.begin(root, plan, pending, deadline)
         if continuation is not None:
             if time.time() >= deadline:
@@ -2238,28 +2276,38 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
         if static_round.has_check(pending):
             static_round.retain_record(root, pending)
             return status(root)
+        if pending.get("async_round"):
+            return async_round.submit(root, pending)
         if not final:
             agent_trace.observe_evaluation_start(root, attempt_id)
-        try:
-            execution = execute(root, directory, plan, deadline)
-        except (Exception, SystemExit) as error:
-            # A completed child may have persisted its receipt before the caller
-            # failed. Collect it without launching the same candidate again.
-            path = directory / "execution/execution.json"
-            atomic_write_json(directory / "coordinator-error.json", {
-                "type": _type_name(error), "error": str(error)})
-            if path.is_file():
-                execution = json.loads(path.read_text(encoding="utf-8"))
-            else:
-                execution = {"status": "error", "returncode": None,
-                             "coordinator_error": str(error), "cleanup_verified": None}
-                if _type_name(error) == "SystemExit":
-                    execution["coordinator_error_type"] = "SystemExit"
-                # No receipt does not prove termination. The resulting blocked
-                # session cannot launch more work or claim device cleanup.
-                path.parent.mkdir(exist_ok=True)
-                atomic_write_json(path, execution)
+        execution = _ordinary_execution(root, directory, plan, deadline, execute)
         return _settle(root, plan, state, pending, execution, assess)
+
+
+def _ordinary_execution(root, directory, plan, deadline, execute):
+    """Collect exactly one execution receipt, including after coordinator interruption."""
+    try:
+        from ..executor.serving import packaged_runtime
+
+        execution = packaged_runtime.execute_ordinary(root, directory, plan, deadline, execute)
+    except (Exception, SystemExit) as error:
+        # A completed child may have persisted its receipt before the caller
+        # failed. Collect it without launching the same candidate again.
+        path = directory / "execution/execution.json"
+        atomic_write_json(directory / "coordinator-error.json", {
+            "type": _type_name(error), "error": str(error)})
+        if path.is_file():
+            execution = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            execution = {"status": "error", "returncode": None,
+                         "coordinator_error": str(error), "cleanup_verified": None}
+            if _type_name(error) == "SystemExit":
+                execution["coordinator_error_type"] = "SystemExit"
+            # No receipt does not prove termination. The resulting blocked
+            # session cannot launch more work or claim device cleanup.
+            path.parent.mkdir(exist_ok=True)
+            atomic_write_json(path, execution)
+    return execution
 
 
 def read_session_records(root: Path) -> tuple[dict, dict, dict]:
@@ -2412,6 +2460,13 @@ def _recover_attempt(root, plan, state, assess, *, manual):
         root, attempt, receipt_present=receipt_present, earlier=earlier,
     )
     blocked = attempt_recovery.unconfirmed(root, state, attempt, launches)
+    policy = plan.get("round_execution", {})
+    if policy.get("box", "off") != "off":
+        if any(entry["observation"] == "live" for entry in launches):
+            raise ValueError("A packaged evaluation is still running")
+        from ..executor.serving.packaged import recover_attempt
+
+        recover_attempt(root, attempt, policy)
     if gate is None and (blocked or not receipt_present):
         reference = _record_recovery_snapshot(
             root, state, attempt, launches, blocked, receipt_present=receipt_present
@@ -2446,9 +2501,17 @@ def _recover_attempt(root, plan, state, assess, *, manual):
     return _settle(root, plan, state, pending, execution, assess)
 
 
-def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_check=None) -> dict:
+def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_check=None,
+            cleanup_receipt=None) -> dict:
     with _locked(root):
         control_plan, control = _control(root)
+        if async_round.live_async_pending(root, control):
+            raise ValueError("An async round is running. Wait for it to settle before recovery.")
+        if cleanup_receipt is not None:
+            from ._service_search import reconcile_resident_owner
+
+            if reconcile_resident_owner(root, cleanup_receipt) is None:
+                raise ValueError("No packaged Box owner needs reconciliation")
         if static_round.enabled(control_plan):
             static_round.reap_abandoned(root)
         if control["state"] == "blocked" and (error := control.get("integrity_error")):
@@ -2466,6 +2529,12 @@ def recover(root: Path, assess, *, confirm_domain_empty=False, cancel_static_che
         if confirm_domain_empty and not state.get("cleanup_unconfirmed"):
             raise ValueError("No interrupted cleanup is awaiting confirmation")
         if state["pending"] is None and not state.get("cleanup_unconfirmed"):
+            policy = plan.get("round_execution", {})
+            if policy.get("box", "off") != "off" and state["state"] == "blocked":
+                from ..executor.serving.packaged import retire
+
+                if not retire(root, policy):
+                    raise ValueError("Packaged service retirement is unconfirmed")
             static_round.repair_reports(root, plan, state)
             atomic_write_json(root / "summary.json", _summary(root, plan, state))
             return status(root)
@@ -2606,6 +2675,8 @@ def _service_load(root, plan, state, *, read_only=False, observed_contexts=None)
         _require_writable_service(plan)
     executor.validate_service_settings(plan["evaluation_settings"])
     active_plan = _retained_service_plan(root, plan, state)
+    if plan.get(static_round.LEVEL_KEY) == "multistage":
+        stages.validate_screening(active_plan["evaluation_settings"])
     executor.validate_service_conditions(
         state["conditions"], adapter=active_plan["evaluation_settings"].get("box_adapter")
     )
@@ -3097,7 +3168,7 @@ def _service_summary(root, plan, state, *, attempts=None, budget_time=None):
         **{k: plan[k] for k in ("baseline_rule", "s4_policy") if k in plan},
         "planned_rounds": plan["round_limit"],
         "completed_rounds": sum(item["terminal"] for item in state["rounds"]),
-        "selected_candidate": state["best"],
+        "selected_candidate": (state["final"] or {}).get("selected_at_final", state["best"]),
         "selection": plan["selection"],
         **_service_final_view(state, stage),
         "final_attempts": _service_final_attempts(state),
@@ -3378,6 +3449,10 @@ def _service_settle(root, plan, state, pending, execution, *, cancel_reason=None
                          stop_reason=record["hypothesis"] if record.get("end_search") else reason)
         elif not record.get("admission_failure"):
             state["state"] = "blocked"
+    if stages.gpu_s1_enabled(plan):
+        from ..executor.serving import _gpu_s1
+
+        _gpu_s1.record_settlement(root, plan, record)
     _service_account_capture(root, state, pending, record["execution"])
     state["last_profiling_error"] = record["execution"].get("profiling_error")
     state["attempts"].append(record)
@@ -3799,6 +3874,8 @@ def service_command(root, request, *, ranking_policy_for=None):
     _require_writable_service(plan)
     with _locked(root), ExitStack() as scratch:
         _, live_control = _control(root)
+        dispatch = _service_controller.admission(root, live_control, request)
+        target = dispatch.get("target") if dispatch else None
         live_pending = async_round.live_async_pending(root, live_control)
         if live_pending and not (
             getattr(request, "cancel_static_check", None)
@@ -4165,6 +4242,13 @@ def service_command(root, request, *, ranking_policy_for=None):
             if end_search:
                 admission = admission or "search_ended"
             selected = state["best"]
+            if target is not None:
+                selected = service_final_source(
+                    root, plan, state, target["attempt_id"], target,
+                    operator=stages.operator_verifier(plan),
+                )
+                if not selected:
+                    raise ValueError("target_changed")
             source = (
                 service_io.safe_path(root, selected["path"])
                 if selected
@@ -4183,15 +4267,16 @@ def service_command(root, request, *, ranking_policy_for=None):
         directory = service_io.safe_path(root, relative)
         # Timed admission counts input preparation against the search budget, but
         # must not publish an attempt directory before the last budget check.
+        controlled_round = kind == "round" and dispatch is not None
         prepared = (
             Path(scratch.enter_context(TemporaryDirectory(prefix=".admission-", dir=root)))
             / directory.name
-            if timeout else directory
+            if timeout or controlled_round else directory
         )
         prepared.mkdir(parents=True)
         protocol_path = "frozen/protocol" if transition else state["protocol_path"]
-        if kind == "final" and state["best"] is not None:
-            protocol_path = state["best"]["protocol_path"]
+        if kind == "final" and selected is not None:
+            protocol_path = selected["protocol_path"]
         if repaired_protocol:
             candidates.retain(repaired_protocol, prepared / "protocol", fingerprint=False)
             protocol_path = relative + "/protocol"
@@ -4221,6 +4306,11 @@ def service_command(root, request, *, ranking_policy_for=None):
                 if executor.service_revision(source, plan["candidate_includes"]) != commit:
                     raise ValueError("Candidate revision changed while retaining inputs")
                 source_repo = str(source)
+            if controlled_round:
+                if snapshot_id is None:
+                    raise ValueError("missing_candidate_snapshot")
+                if snapshot_id in dispatch["excluded_snapshots"]:
+                    raise ValueError("snapshot_already_measured")
         elif kind == "final" and selected:
             source_repo = selected.get("source_repo")
         else:
@@ -4251,6 +4341,13 @@ def service_command(root, request, *, ranking_policy_for=None):
             "contexts": list(state["contexts"]),
             "admission_failure": admission,
         }
+        if dispatch and dispatch.get("service_devices"):
+            pending["service_devices"] = dispatch["service_devices"]
+        if getattr(request, "dispatch_id", None) is not None:
+            pending["dispatch_id"] = request.dispatch_id
+        if kind == "final" and target is not None:
+            pending["source_attempt_id"] = selected["attempt_id"]
+            pending["selected_at_final"] = selected
         if refs is not None:
             pending["knowledge_refs"] = refs
         pending.update(stages.binding(state, plan))
@@ -4271,9 +4368,11 @@ def service_command(root, request, *, ranking_policy_for=None):
             needed = timeout + (transition["first_round_timeout_seconds"] if transition else 0)
             if remaining < needed:
                 raise ValueError("Insufficient search time at stage admission")
+        if timeout or controlled_round:
             directory.parent.mkdir(parents=True, exist_ok=True)
             prepared.rename(directory)
             scratch.close()
+        if timeout:
             pending["stage_timeout_seconds"] = timeout
             pending["evaluation_deadline"] = min(search_end, pending["started_at"] + timeout)
         if transition:
@@ -4313,8 +4412,9 @@ def service_command(root, request, *, ranking_policy_for=None):
             pending.update(diagnosis)
             if state.get("reference_guard_state") is not None:
                 pending["reference_guard_before"] = dict(state["reference_guard_state"])
-            if async_mode:
+            if async_mode or controlled_round:
                 pending["snapshot_id"] = snapshot_id
+            if async_mode:
                 pending["async_round"] = True
                 pending["caller_lock_path"] = f"{relative}/{_round_worker.LOCK}"
                 pending.setdefault("evaluation_deadline", _service_deadline(state) - reserve)

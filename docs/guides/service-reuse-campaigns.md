@@ -220,8 +220,11 @@ topology support.
 
 ### Paired multistage baseline
 
-New `service_reuse` sessions started with `--multistage` freeze
-`baseline_rule="paired-service/v2"`. Existing v1 plans keep 95% for all roles.
+New service sessions started with `--evaluation-config` and `--multistage`
+freeze `baseline_rule="paired-service/v4"`. The legacy `--evaluation-mode
+service_reuse` entry point uses the same rule. Like v3, these sessions do not measure,
+record or gate on stable output prefixes. Existing v1 and v2 plans keep their prefix
+checks for both execution and replay. Only v1 uses 95% for all roles.
 Ordinary managed and one-shot sessions keep
 their original lifecycle. The rule supersedes the previous automatic choice of
 adaptive sampling for large matrix budgets. The client and workload are separate
@@ -279,13 +282,13 @@ for every scenario and reach convergence before applying the performance gate.
 A1 establishes the reference output. With Top-5 evidence, budget at least two
 baseline waves. Compare later waves against the first on common histories,
 including the first divergence. The threshold is 0.965 times the average
-agreement across those waves. A2 checks that threshold and the stable A1
-prefixes independently. An alert records at least half the waves below the
-threshold, a strict majority diverging inside a prefix, or missing coverage.
-Only subsequent trials use prefixes confirmed across both launches. Token-only
-matrices retain the prefix check without a Top-5 requirement. The usual matrix
-precision checks and task business gates still apply. Missing business evidence
-cannot be replaced by a consistency score.
+agreement across those waves. A2, candidates and final runs use the frozen
+threshold. A Top-5 alert means at least half of the waves fell below it.
+For task profiles, an alert triggers KL review as described below. For a
+matrix with Top-5 evidence, an alert still counts as a built-in quality
+violation. Token-only matrices keep their per-request precision checks
+without a cross-wave output gate. Missing business evidence cannot be
+replaced by a consistency score.
 
 The target declaration, calibration method, evidence and `attainable_value`
 are required at start. Omit `baseline_samples` for this rule. The plan records
@@ -299,7 +302,20 @@ The merged matrix reference retains `values`, `s4_e2e_ms` and `s4_groups`
 for scoring, bucket comparisons and online observation.
 The absolute difference of the two aggregates gives noise in the objective's
 gain units, including for media. A relative gain uses the merged reference
-as denominator. At least one attainable target must strictly exceed its noise.
+as denominator. In v4, at least one gain threshold must strictly exceed its
+own measured noise. The comparison uses the recorded decimal values for
+relative, absolute and percentage-point gains. Equality fails the check.
+All other baseline checks still apply.
+
+For each gain objective, `target_review` records `attainable_gain` and the
+calibration `decision`. If the estimated gain exceeds the finite float range,
+v4 preserves it as an exact integer or fraction in a string.
+A nonpositive estimate or a threshold above the estimate
+produces `outside_attainable_range`. In v4 this warns about the proposed goal.
+The independent `exceeds_noise` flag controls admission even when that warning
+is present. Candidate selection and final evaluation keep the frozen targets.
+Frozen v1–v3 sessions still require at least one `supported` decision and
+retain their original record format during execution and replay.
 
 Read the committed result at
 `baseline/attempt-<id>/baseline.json` relative to the session root. It records
@@ -312,8 +328,8 @@ request and process receipts. Only a passing pair establishes the initial
 reference and first comparison parent. A retained business reference keeps its
 original source. Otherwise A1 supplies the measured quality reference.
 
-A missing or invalid launch, failed A2 check, unusable calibration or lack of
-a supported target makes the baseline `INCONCLUSIVE`. Inspect the attempt
+A missing or invalid launch, failed A2 check, unusable calibration or failure
+of the frozen target rule makes the baseline `INCONCLUSIVE`. Inspect the attempt
 receipts. After confirming cleanup, explicitly retry with `session baseline
 --retry-of <id> --repair-reason <reason>` under the original protocol and
 remaining campaign budget. The retry starts from A1. No candidate can use
@@ -366,10 +382,10 @@ unless the task already supplied `sampling.kl_limits`. Each limit must be
 finite and `0 <= mean <= max`. A2 cannot revise either limit.
 
 The built-in task check requires complete calibration and a passing KL review
-when triggered. An incomplete or over-limit KL review is `INCONCLUSIVE`
-and blocks selection. Stable prefixes are checked independently. A task-owned
-business scorer remains authoritative. Inspect `execution.s4_review.kl` for
-the review result, or `null` when no review was needed.
+when triggered. A passing review resolves the alert even if the chosen token
+changed. An incomplete or over-limit KL review is `INCONCLUSIVE` and blocks
+selection. A task-owned business scorer remains authoritative. Inspect
+`execution.s4_review.kl` for the review result, or `null` when no review was needed.
 
 ### Adaptive mixed baseline for S4 tasks
 
@@ -490,7 +506,11 @@ profiling settings.
 ### S4 request matrix
 
 Start a service campaign with `session start project --multistage`. S0 and S2
-admit a candidate to S4 once. S4 supplies the formal measurements and quality
+admit a candidate to S4 once. New sessions require the
+[S2 CPU check](candidate-static-check.md#s2-routing) on every route.
+Only device coverage gaps confirmed at session creation can be skipped
+without affecting selection. Missing mandatory evidence still blocks selection.
+S4 supplies the formal measurements and quality
 decision for that attempt. The campaign records one observation, compares the
 candidate with its parent and initial reference, and applies the usual
 selection, retry, profiling and final verification policies.
@@ -990,25 +1010,39 @@ qualification `INCONCLUSIVE`.
 
 ## Native managed rounds
 
-For opt-in formal rounds, the evaluation configuration can declare a qualified
-`box_adapter` for native eager `vllm` or `vllm_ascend`. Supply `id`, `device`,
-`participant`, the `qualification` and `round_qualification` evidence references,
-`reset_items`, `workload`, `workload_input`, `warmup_requests`, and `native_serve`.
-Set `qualified_registration` to the registration recorded in that qualification
-evidence for the approved adapter, conditions, and evaluation protocol. The
-registration can be recorded during qualification with
-`runtime_box_round_adapter(...).registration`, using `conditions_digest` and
-`protocol_digest` for the qualified inputs. A missing or mismatched registration
-routes the round to cold evaluation.
-Use `workload_input.witness_policy: all_ranks` for tensor parallel size greater
-than one. The ready and activation records bind every rank to its PID.
+`protocol.hot_reload_box=on` uses local runtime admission by default, as in
+local screening. No `box_adapter`, `box_local_spec`, `--box-profile` or
+prior qualification is required. Formal rounds can promote a candidate
+directly. Screening results remain `search_only`.
 
-The adapter supplies the launcher. Its executable, serving arguments and
-environment can use retained path replacements such as `{protocol}` and
-`{candidate}`. In `native_serve.source_roots`, map each qualified Python package
-to its directory under `{candidate}`. For a standalone module, use the directory
-containing its Python file. New helpers require a qualified `create_module_roots`
-entry. The project service command supplies independent starts.
+Harness uses the frozen model, eager engine options, serving arguments,
+environment and candidate Python sources. It reads serving arguments from
+`conditions.effective_config.hardware_profile` or directly from
+`conditions.effective_config`. Native vLLM-Ascend supplies its worker extension.
+Other native vLLM deployments can supply their existing Box-capable worker
+through `engine_args.worker_extension_cls` or `--worker-extension-cls` in
+`serve_args`. Conflicting engine settings prevent hot reload.
+
+The host provides the shared absolute `INFERRSI_BOX_LEASE_DIR`. Hot and cold
+rounds lock the same physical devices. A launch prefix can narrow the host's
+visible devices. If hot setup fails, including in graph mode, `session round`
+and `session final` can run cold without an assigned group when the frozen
+device count and effective visibility identify the exact physical devices.
+If the session could not freeze a shared lease directory,
+that directory changes, or physical devices cannot be identified, both
+`session round` and `session final` return `INCONCLUSIVE` without launching.
+
+Explicit `box_adapter` and `--box-profile` configurations retain their existing
+qualification checks and device names. Cold launches lock the declared device
+or PD devices together with any assigned group keys. For single-service vLLM
+deployments, local residents and cold launches also lock the launcher indices
+alongside the physical devices. For example, container index `0` mapped to
+NPU 2 uses both `0` and `npu-2`. This applies even when the profile already
+names `npu-2`. For each cold launch, Harness checks the effective visibility
+against the frozen device count and allocation, then starts the service with
+that same environment. Without an assigned group, the host or deployment
+must identify the exact devices. Missing, wider or conflicting visibility
+blocks the launch.
 
 The round checks the complete Git diff against the approved source scope and
 verifies each changed callable on every participating rank. A hot transaction
@@ -1096,12 +1130,11 @@ its scenario, aggregate, metric key, unit, direction and threshold type in calib
 The target declaration carries its exact gain threshold.
 For a [paired multistage baseline](#paired-multistage-baseline), freeze the proposal
 and attainable value at start and supply samples through the two launches.
-Other campaigns and reviews for new reference conditions retain the existing
-requirement for repeated calibration samples.
+Other campaigns and reviews for new reference conditions still require
+repeated calibration samples and at least one supported gain objective.
 Baseline samples and the attainable value use the metric's units and domain. The review
 uses the configured mean or median and the same relative-percent, absolute or percentage-point
-change as the evaluator. It records every decision. At least one gain objective must be
-supported, matching the service's any-gain rule. All runtime regression guards still apply.
+change as the evaluator. It records every decision. All runtime regression guards still apply.
 
 If conditions change, supply a new review with
 `refresh-references --conditions <json> --target-review <review.json> --reason <text>`.

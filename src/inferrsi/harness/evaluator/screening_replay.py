@@ -867,7 +867,10 @@ def _replay_settlement(
         raise timing.Refusal("conflicting_l1_settlement_id")
     if digest(audit["probe_receipt"]) != digest(receipt):
         raise timing.Refusal("conflicting_l1_probe_receipt")
+    if "device_checks" in computed:
+        result["device_checks"] = computed["device_checks"]
     return result
+
 
 def _replay_l1(
     root: Path,
@@ -995,11 +998,13 @@ def _replay_l1(
             baseline_id=expected_baseline, workload_id=workload_id, config=config,
             started_at=started_at_f, outer=outer_deadline,
             at=timing.clock(admission, "admitted_at"),
+            retained_files=None if changed else cand_files,
         )
         timing.check_admission(admission, expected, audit)
     elif handoff is not None:
         admitted = _screening.admit(
             config, handoff,
+            retained_files=None if changed else cand_files,
             attempt_id=attempt_id,
             baseline_id=expected_baseline,
             snapshot_id=expected_snapshot,
@@ -1300,6 +1305,7 @@ def _replay_l1(
         "level": plan["candidate_pre_check"],
         "attempt_path": attempt_path,
         "attempt_id": attempt_id,
+        **({"snapshot_id": verified_snapshot} if "dispatch_id" in record else {}),
         "verdict": verdict,
         "feedback": feedback,
         "allow_downstream": recomputed["allow_downstream"] and not inverted,
@@ -1311,6 +1317,7 @@ def _replay_l1(
         "recorded_verdict": recorded_assessment.get("verdict"),
         "hard_gate_reasons": recomputed.get("hard_gate_reasons"),
         "l1_plan": recomputed_l1_plan,
+        **({"device_checks": recomputed["device_checks"]} if "device_checks" in recomputed else {}),
     }
 
 

@@ -5,7 +5,7 @@ import math
 import time
 from pathlib import Path
 
-from ..evaluator import _diagnostics, _screening, _screening_evidence
+from ..evaluator import _diagnostics, _s2_policy, _screening, _screening_evidence
 from ..evaluator import _l1_gate as l1_gate
 from ..evaluator import _static_check as checker
 from ..executor import _git_worker, candidates
@@ -137,14 +137,14 @@ def write_private_audit(root: Path, attempt_id: str, updates: dict) -> dict:
     return merged
 
 
-def admit_handoff(pending, handoff, *, now):
+def admit_handoff(pending, handoff, *, now, retained_files=None):
     check = pending[PRE_CHECK]
     return _screening.admit(
-        {"level": check.get("candidate_pre_check"), "s2": check.get("s2")}, handoff,
+        {**check, "level": check.get("candidate_pre_check")}, handoff,
         attempt_id=pending["attempt_id"], baseline_id=check["baseline_id"],
         snapshot_id=check["snapshot_id"], workload_id=check["workload_id"],
         rules_version=check["rules_version"], deadline=check["deadline"],
-        started_at=check.get("started_at"), now=now,
+        started_at=check.get("started_at"), now=now, retained_files=retained_files,
     )
 
 
@@ -191,6 +191,8 @@ def configuration(enabled, timeout, *, pre_check=None, l1_timeout=None, multista
         "timeout_seconds": timeout or checker.DEFAULT_TIMEOUT,
         "rules_version": checker.rules_version(),
     }
+    if level == _screening.LEVEL:
+        config["s2_policy"] = _s2_policy.freeze()
     if level in ("l1", _screening.LEVEL):
         config.update({
             "l1_timeout_seconds": l1_timeout or l1_gate.DEFAULT_L1_TIMEOUT,
@@ -278,6 +280,7 @@ def begin(root, plan, pending, search_deadline, *, snapshot_id=None):
     pending[PRE_CHECK] = {
         "candidate_pre_check": level,
         **({"s2": config["s2"]} if level == _screening.LEVEL else {}),
+        **({"s2_policy": config["s2_policy"]} if "s2_policy" in config else {}),
         "phase": "l0_waiting",
         "verdict": "waiting",
         "feedback": checker.FEEDBACK["waiting"],
@@ -347,14 +350,15 @@ def require_version(plan):
     level = effective_level(plan)
     if level is None:
         return
+    version = plan[CONFIG]["rules_version"]
     if level == _screening.LEVEL and "precision_policy" in plan[CONFIG]:
         from ..evaluator import _s0_precision
 
         _s0_precision.validate_policy(plan[CONFIG]["precision_policy"])
-        expected = _s0_precision.rules_version()
+        supported = _s0_precision.supports_version(version)
     else:
-        expected = checker.rules_version()
-    if plan[CONFIG]["rules_version"] != expected:
+        supported = version == checker.rules_version()
+    if not supported:
         raise ValueError("Static check rules changed; use the frozen runtime to recover")
     if (level in ("l1", _screening.LEVEL)
             and plan[CONFIG].get("l1_rules_version") != l1_gate.rules_version()):

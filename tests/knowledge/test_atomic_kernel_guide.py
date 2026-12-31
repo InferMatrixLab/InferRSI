@@ -1,7 +1,6 @@
 """Reopen the released kernel guide, including the Case files readable under its own identity."""
 
 import json
-import shutil
 from pathlib import PurePosixPath
 
 import pytest
@@ -13,7 +12,11 @@ from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.catalog import _skill_search_source
 from inferrsi.knowledge.decision_cards import DecisionSource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge.pinned_library_fixtures import (
+    revise_composition_nodes,
+    stage_historical_atom,
+    stage_historical_composition,
+)
 from tests.knowledge.test_atomic_casebooks import (
     ATOMS,
     FIXTURES,
@@ -45,8 +48,7 @@ def installed(tmp_path_factory):
     author = make_author_root(root)
     pinned = _io_path(root / "native")
     spec_file = ATOMS.parent / "compositions" / (NAME + ".json")
-    shutil.copyfile(spec_file, author / "compositions" / spec_file.name)
-    spec = json.loads(spec_file.read_bytes())
+    spec = stage_historical_composition(spec_file, author)
     nodes = spec["metadata"]["composition"]["nodes"]
     assert spec["directory_resources"].keys() == RELEASE["required_resources"].keys() | {
         (GUIDE_DIRECTORY / "references" / filename).as_posix()
@@ -54,9 +56,10 @@ def installed(tmp_path_factory):
     }
     for logical, label in spec["directory_resources"].items():
         atom = ATOMS / (nodes[label]["ref"].removeprefix("checkout:") + ".json")
-        source = json.loads(atom.read_bytes())["metadata"]["sources"][0]
+        stage_historical_atom(atom, author, pinned)
+        source = json.loads((author / "atoms" / atom.name).read_bytes())["metadata"]["sources"][0]
         assert (source["commit"], source["path"]) == (NATIVE_COMMIT, LIBRARY + logical)
-        stage_library_atom(atom, author, pinned)
+    revise_composition_nodes(author, pinned, spec, spec_file)
     target = root / "installed"
     generation = build_generation(
         author, target, permits=allow,

@@ -4,6 +4,8 @@ import sys
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, replace
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -80,6 +82,55 @@ pathlib.Path(sys.argv[3]).write_text(json.dumps(out))
         control, "campaign", adapter, root, contract(improver_snapshot=digest(snapshot.document()))
     )
     return control, adapter, snapshot, settings, initial
+
+
+def expire_at_settlement(control, monkeypatch):
+    from inferrsi.harness.manager.search import gvo, vats, work_control
+
+    settle = control.settle
+
+    def expire(campaign, operation, receipt, **kwargs):
+        deadline = control.read(campaign)["operations"][operation]["deadline"]
+        clock = SimpleNamespace(time=lambda: deadline, monotonic=time.monotonic)
+        for module in (work_control, vats, gvo):
+            monkeypatch.setattr(module, "time", clock)
+        return settle(campaign, operation, receipt, **kwargs)
+
+    monkeypatch.setattr(control, "settle", expire)
+
+
+def test_expired_preparation_retains_paid_decision(runtime, monkeypatch):
+    control, *_ = runtime
+    search = start_search_for_final(runtime)
+    expire_at_settlement(control, monkeypatch)
+    with pytest.raises(ValueError, match="Preparation deadline exceeded"):
+        search.run()
+    doc, record, _ = search.read()
+    ticket, = (op for op in doc["operations"].values() if op["category"] == "preparation")
+    assert ticket["status"] == "settled" and ticket["expired"] and not doc["blocked"]
+    assert record["spent_ms"] == ticket["actual_ms"] > 0
+    step, = record["trace"]
+    assert step["menu"] == ticket["receipt"]["menu"]
+    assert record["active_action"]["action"] == step["action"]
+
+
+def test_expired_training_retains_paid_checkpoint(runtime, monkeypatch):
+    control, adapter, snapshot, settings, root = runtime
+    records = collect_group(
+        control, "campaign", adapter, root, snapshot, settings, group_id="first", size=2, seed=12
+    )
+    expire_at_settlement(control, monkeypatch)
+    with pytest.raises(ValueError, match="Training exceeded its frozen budget"):
+        train_group(
+            control, "campaign", records, snapshot, snapshot, cap_ms=5000, learning_rate=0.01
+        )
+    doc = control.read("campaign")
+    entry, = doc["state"]["training"]
+    ticket = doc["operations"][entry["operation"]]
+    assert ticket["status"] == "settled" and ticket["expired"] and not doc["blocked"]
+    checkpoint = ticket["receipt"]["checkpoint"]
+    assert doc["state"]["checkpoint"] == checkpoint != snapshot.document()
+    assert entry["checkpoint"] == digest(checkpoint)
 
 
 def test_real_process_search_group_training_checkpoint_and_fresh_search(runtime):
@@ -808,6 +859,132 @@ def test_resume_after_receipt_before_state_commit_never_executes_twice(runtime, 
     assert len(list((adapter.root / "candidates").iterdir())) == before
 
 
+@pytest.mark.parametrize(
+    "delivery", ["normal", "recovery", "overrun", "late-return", "late-recovery", "late-unknown"]
+)
+def test_first_quality_receipt_and_replay(runtime, monkeypatch, delivery):
+    from inferrsi.harness.manager.search import vats, work_control
+
+    control, adapter, snapshot, settings, root = runtime
+    settings = replace(settings, max_steps=2)
+    search = Search(control, "campaign", root.contract.search_id, snapshot, settings, adapter)
+    search.start(root, seed=2, collect=False)
+    verify = Mock(wraps=adapter.verify)
+    save = adapter._save
+    before = None
+
+    def advance_past_deadline(deadline):
+        clock = SimpleNamespace(time=lambda: deadline + 0.25, monotonic=time.monotonic)
+        monkeypatch.setattr(work_control, "time", clock)
+        monkeypatch.setattr(vats, "time", clock)
+
+    def save_and_deliver(operation, binding, result):
+        nonlocal before
+        if binding.get("check") != "quality":
+            return save(operation, binding, result)
+        doc, record, current = search.read()
+        ticket = doc["operations"][operation]
+        child = binding["candidate"]["candidate_id"]
+        deadline = ticket["deadline"]
+        assert ticket["status"] == "launched"
+        assert record["selected"] == root.root_id
+        assert tree.evidence(current, child)["objective"].objective == 3
+        assert result["verdict"] == "PASS" and result["cleanup_verified"]
+        if delivery == "overrun":
+            result = result | {"elapsed_ms": ticket["cap_ms"] + 1}
+        result = save(operation, binding, result)
+        before = doc, current, operation, child, result
+        assert time.time() < deadline
+        assert deadline + 0.25 < doc["deadline"]
+        if delivery.startswith("late-"):
+            advance_past_deadline(deadline)
+        if delivery == "late-unknown":
+            return result | {"cleanup_verified": False}
+        if delivery.endswith("recovery"):
+            raise ConnectionError("lost quality response")
+        return result
+
+    monkeypatch.setattr(adapter, "verify", verify)
+    monkeypatch.setattr(adapter, "_save", save_and_deliver)
+    if delivery.endswith("recovery") or delivery == "late-unknown":
+        if delivery == "late-unknown":
+            with pytest.raises(ValueError, match="cleanup remains unknown"):
+                search.run()
+            original, previous, operation, _, _ = before
+            retained, pending, current = search.read()
+            assert retained["operations"][operation]["status"] == "unknown"
+            assert retained["spent_ms"] == original["spent_ms"]
+            assert control.available(retained) == control.available(original)
+            assert pending["pending"]["operation"] == operation
+            assert pending["selected"] == root.root_id and current == previous
+        else:
+            with pytest.raises(ConnectionError, match="lost quality response"):
+                search.run()
+            retained = before[0]
+        control = WorkControl(RunStore(control.store.root, control.store.namespace))
+        search = Search(control, "campaign", root.contract.search_id, snapshot, settings, adapter)
+        assert search.read()[0] == retained
+        search.recover()
+    elif delivery == "overrun":
+        with pytest.raises(ValueError, match="cleanup remains unknown"):
+            search.run()
+        search.recover()
+    else:
+        search.run()
+
+    assert before is not None
+    original, previous, operation, child, result = before
+    after, record, current = search.read()
+    ticket = after["operations"][operation]
+    assert ticket["status"] == "settled" and record["pending"] is None
+    assert after["deadline"] == original["deadline"]
+    assert ticket["deadline"] == original["operations"][operation]["deadline"]
+    assert ticket["receipt"] == result
+    assert ticket["actual_ms"] == result["elapsed_ms"] > 0
+    assert after["spent_ms"] - original["spent_ms"] == ticket["actual_ms"]
+    old_record = original["state"]["searches"][root.contract.search_id]
+    assert record["spent_ms"] - old_record["spent_ms"] == ticket["actual_ms"]
+    release, = (
+        event for event in after["events"]
+        if event["operation"] == operation and event["kind"] == "released"
+    )
+    assert current.receipts[:len(previous.receipts)] == previous.receipts
+    assert sum(r.attempt.attempt_id == operation for r in current.receipts) <= 1
+    assert tree.evidence(current, root.root_id) == tree.evidence(previous, root.root_id)
+    evidence = tree.evidence(current, child)
+    if delivery in ("normal", "recovery"):
+        assert release["at"] < ticket["deadline"]
+        assert evidence["quality"].attempt.attempt_id == operation
+        assert record["selected"] == child
+        advance_past_deadline(ticket["deadline"])
+    elif delivery == "overrun":
+        assert after["blocked"] and evidence == tree.evidence(previous, child)
+        assert record["selected"] == root.root_id
+    else:
+        assert ticket["actual_ms"] <= (ticket["deadline"] - ticket["started_at"]) * 1000
+        assert ticket["deadline"] < release["at"] < after["deadline"]
+        assert record["selected"] == tree.accept(current).candidate_id
+
+    usage = dict(actual_ms=result["elapsed_ms"], cleanup_verified=True)
+    assert control.settle("campaign", operation, result, **usage) == after
+    with pytest.raises(ValueError, match="Conflicting duplicate"):
+        control.settle("campaign", operation, result | {"verdict": "FAIL"}, **usage)
+    assert control.read("campaign") == after
+    search.recover()
+    assert search.read()[0] == after
+    assert [call.args[1] for call in verify.call_args_list] == ["objective", "quality"]
+    assert verify.call_args.args[2] == operation
+    if delivery.startswith("late-"):
+        assert ("quality" in evidence, record["selected"] == child) == (False, False)
+        assert not after["blocked"]
+        assert evidence == tree.evidence(previous, child)
+        assert record["selected"] == root.root_id
+        assert tree.accept(current).candidate_id == root.root_id
+        assert [r.verdict.value for r in current.receipts if r.attempt.attempt_id == operation] == [
+            "INCONCLUSIVE"
+        ]
+
+
 def test_durable_accept_recovers_without_another_policy_decision(runtime, monkeypatch):
     control, adapter, snapshot, settings, root = runtime
     snapshot = replace(snapshot, policy=(0.0,) * 8)
@@ -1166,7 +1343,8 @@ def test_late_continuation_preserves_the_consumed_step_budget(runtime):
     assert control.read("campaign") == before
 
 
-def test_forced_accept_recovers_after_copy_without_dispatch(runtime, monkeypatch):
+@pytest.mark.parametrize("expired", [False, True])
+def test_forced_accept_recovers_after_copy_without_dispatch(runtime, monkeypatch, expired):
     from inferrsi.harness.manager.search.search_continuations import continue_from
     from inferrsi.harness.manager.search.vats import Action
 
@@ -1182,9 +1360,14 @@ def test_forced_accept_recovers_after_copy_without_dispatch(runtime, monkeypatch
             raise RuntimeError("crash after continuation copy")
 
         patch.setattr(Search, "finish", crash)
+        if expired:
+            expire_at_settlement(control, patch)
         with pytest.raises(RuntimeError, match="continuation copy"):
             continue_from(*args, copy_cap_ms=3000, seed=91)
     before = control.read("campaign")
+    ticket = before["operations"]["copy-accept-suffix"]
+    assert ticket.get("expired", False) is expired
+    assert before["state"]["searches"]["accept-suffix"] == ticket["receipt"]["record"]
     record = continue_from(*args, copy_cap_ms=3000, seed=91)
     assert record["stop_reason"] == "forced_accept" and record["selected"] == root.root_id
     assert len(record["trace"]) == 1

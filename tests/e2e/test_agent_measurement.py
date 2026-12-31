@@ -12,6 +12,8 @@ from subprocess import CalledProcessError, CompletedProcess
 
 import agent_measurement
 import benchmark_profile
+import hunyuan_accuracy
+import omni_accuracy
 import optimization_artifacts
 import pytest
 import test_agent_optimization as omni
@@ -21,6 +23,7 @@ from test_agent_optimization import _turn_summary
 from test_benchmark_optimization import _settle, _validated_reply, ask
 
 from inferrsi.apps.cli.arguments import parser
+from inferrsi.benchmark.comparison import TOKEN_COVERAGE_RULE
 from inferrsi.harness import manager
 from inferrsi.harness.analyzer import diagnosis_draft
 from inferrsi.harness.executor import candidates
@@ -88,7 +91,7 @@ def test_turbo_accuracy_leaves_output_creation_to_upstream(tmp_path, monkeypatch
 
     if stale:
         write_report()
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(omni_accuracy, "run_measurement", run)
     result = omni.check_turbo(tmp_path, "model", work, artifact, 60, suite=suite)
     assert result == ("INCONCLUSIVE" if stale else "PASS")
     assert json.loads(artifact.read_bytes())["verdict"] == result
@@ -134,7 +137,7 @@ def test_failed_accuracy_preserves_only_current_redacted_server_log(tmp_path, mo
             }))
         return CompletedProcess(argv, 1)
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(omni_accuracy, "run_measurement", run)
     verdict = omni.check_turbo(tmp_path, "model", tmp_path / "work", artifact, 60, suite=suite)
     result = json.loads(artifact.read_bytes())
     assert verdict == result["verdict"] == ("FAIL" if failure == "quality" else "INCONCLUSIVE")
@@ -474,6 +477,96 @@ def test_static_errors_retry_before_measurement(tmp_path, monkeypatch, patch_rep
 
 @pytest.mark.parametrize(("previous", "source", "error"), [
     (
+        "def old(get=lambda: missing):\n    return get()\n\n"
+        "def live(get=lambda: 0):\n    return get()\n",
+        "def live(get=lambda: missing):\n    return get()\n\n"
+        "def old(get=lambda: 0):\n    return get()\n",
+        "1 F821",
+    ),
+    (
+        "def old(get=lambda: missing):\n    return get()\n\n"
+        "def live(get=lambda: 0):\n    value = get()\n    return value\n",
+        "def live(get=lambda: 0):\n    value = get()\n    return value\n\n"
+        "def old(get=lambda: missing):\n    return get()\n",
+        None,
+    ),
+    (
+        "async def old(\n    get=lambda: missing,\n):\n    return get()\n",
+        "# shifted\nasync def live(\n    get=lambda: missing,\n):\n    return get()\n",
+        "3 F821",
+    ),
+    (
+        "async def old(\n    get=lambda: missing,\n):\n    return get()\n",
+        "# shifted\nasync def old(\n    get=lambda: missing,\n):\n    return get()\n",
+        None,
+    ),
+    (
+        "@missing\nclass Old:\n    pass\n\nclass Live:\n    pass\n",
+        "@missing\nclass Live:\n    pass\n\nclass Old:\n    pass\n",
+        "1 F821",
+    ),
+    (
+        "v = 0\ndef outer():\n    def old(f=v):\n        pass\n    v = 1\n",
+        "v = 0\ndef outer():\n    def live(f=v):\n        pass\n    v = 1\n",
+        "3 F823",
+    ),
+    (
+        "def old(f=lambda: missing, x=0):\n    pass\n",
+        "def old(f=lambda: missing, x=1):\n    pass\n",
+        None,
+    ),
+    (
+        "def old(f=lambda: missing, x=0): pass\n",
+        "def old(f=lambda: missing, x=1): pass\n",
+        None,
+    ),
+    (
+        "def old(f=lambda: missing, x=0): return f()\n",
+        "def old(f=lambda: 0, x=missing): return f()\n",
+        "1 F821",
+    ),
+    (
+        "def old(f=lambda: missing): return 0\n",
+        "def old(f=lambda: 0): return missing\n",
+        "1 F821",
+    ),
+    (
+        "def old(f=lambda: 0): return missing\n",
+        "def old(f=lambda: missing): return 0\n",
+        "1 F821",
+    ),
+    (
+        "def old(\n    μ=missing, x=0): return μ\n",
+        "def old(\n    μ=missing, x=1): return μ\n",
+        None,
+    ),
+    ("x = missing\npass\n", "class C(missing):\n    pass\n", "1 F821"),
+    (
+        "def f(x=missing, y=0):\n    pass\n",
+        "def f(x=0, y=missing):\n    pass\n",
+        "1 F821",
+    ),
+    (
+        "def f(x=missing):\n    return x\ndef f(y=0):\n    return y\n",
+        "def f(y=missing):\n    return y\ndef f(x=0):\n    return x\n",
+        "1 F821",
+    ),
+    (
+        "def f(x=missing):\n    return x\ndef f(y=0):\n    return y\n",
+        "def f(y=0):\n    return y\ndef f(x=missing):\n    return x\n",
+        None,
+    ),
+    (
+        "x = missing\ndef middle():\n    return 1\nx = 0\n",
+        "x = 0\ndef middle():\n    return 1\nx = missing\n",
+        "4 F821",
+    ),
+    (
+        "def old(f=missing): return f\ndef live():\n    return 0\n",
+        "def live():\n    return 0\ndef old(f=missing): return f\n",
+        None,
+    ),
+    (
         "def old():\n    return missing\ndef live():\n    return 0\n",
         "def old():\n    return 0\ndef live():\n    return missing\n",
         "4 F821",
@@ -760,6 +853,78 @@ def test_packaged_round_measurements_survive_failure_without_duplicates(tmp_path
     assert second["round"] == 2 and second["measurements"] == []
     assert second["reason"] == "infrastructure_failure"
     assert "private-path" not in path.read_text()
+
+
+def test_h3_turn_usage_is_never_a_complete_session(tmp_path):
+    log = tmp_path / "agent.jsonl"
+
+    def usage():
+        return optimization_artifacts.h3_usage(agent_measurement.codex_usage(log))
+
+    assert usage()["coverage"] == "unknown" and usage()["observed_tokens"] is None
+    start = '{"type":"turn.started"}\n'
+    counts = {"input_tokens": 10, "cached_input_tokens": 7, "output_tokens": 3}
+    log.write_text(start + json.dumps({"type": "turn.completed", "usage": counts}) + "\n")
+    measured = usage()
+    assert measured["token_coverage_rule"] == TOKEN_COVERAGE_RULE
+    assert measured["source"] == "codex_exec_turn_completed"
+    assert measured["turn_coverage"] == "complete" and measured["coverage"] == "partial"
+    assert measured["observed_tokens"] == 13 and measured["total_tokens"] is None
+    with log.open("a") as stream:
+        stream.write(start)
+    assert usage()["turn_coverage"] == "partial" and usage()["observed_tokens"] == 13
+
+
+def test_packaged_h3_rejected_media_keeps_only_diagnostic_timings_and_safe_reasons():
+    rejected = {
+        "failure": "candidate_failure", "raw_samples_s": [6, 5, 7], "raw_median_s": 6,
+        "request_failures": [
+            {"stage": "warmup", "index": 1, "http_code": 200, "reasons": ["audio_mismatch"]},
+            {"stage": "run", "index": 2, "http_code": 200, "reasons": ["layout_mismatch"]},
+        ],
+    }
+    assessment = {
+        "status": "candidate_failure", "verdict": "FAIL", "reason": "invalid_output_50step,8step",
+        "candidate_sha256": "a" * 64, "quality_passed": None, "gate_ratio": None,
+        "score": None, "speedup": None, "violations": [], "diagnostic": "/private/log",
+        "scenarios": {"8step": {**rejected, "ratio": .1, "median_s": 6},
+                      "50step": {"failure": "candidate_failure"}, "/private/input": {}},
+    }
+    record = {"assessment": assessment, "candidate_sha256": "a" * 64}
+    attempt = optimization_artifacts.packaged_attempt(record, 2, None)
+    for candidate in (None, "c" * 64):
+        unbound = {**record, "candidate_sha256": candidate}
+        with pytest.raises(ValueError, match="different candidate"):
+            optimization_artifacts.packaged_attempt(unbound, 2, None)
+    assert attempt["reason"] == assessment["reason"] and attempt["candidate_sha256"] == "a" * 64
+    sample, = attempt["measurements"]
+    metrics = sample["benchmark_metrics"]
+    assert metrics["score"] is metrics["speedup"] is metrics["gate_ratio"] is None
+    assert metrics["quality_passed"] is None and "target_met" not in metrics
+    assert metrics["scenarios"]["8step"] == rejected
+    assert metrics["scenarios"]["50step"] == {"failure": "candidate_failure"}
+    assert "private" not in json.dumps(attempt, allow_nan=False)
+    assessment["reason"] = "invalid_output_8step,private_log"
+    assert optimization_artifacts.packaged_reason(assessment) == "candidate_failure"
+
+
+def test_packaged_h3_final_retains_quality_failures_without_paths_or_logs():
+    failure = {"stage": "quality", "index": 2, "http_code": 200, "reasons": ["invalid_audio"]}
+    decision = {"determinism_psnr_db": "inf", "psnr_db": 35., "ssim": .995, "passed": False,
+                "reasons": ["audio_mismatch", "psnr_below_threshold"]}
+    assessment = {
+        "scenarios": {"50step": {"median_s": 5, "ratio": .5, "prompt": "/private/request"}},
+        "quality_passed": False, "verdict": "FAIL", "score": None, "speedup": 2,
+        "quality": {"passed": False, "tier": "strict", "scenarios": {"50step": {
+            **decision, "reference_video": "/private/clip",
+            "request_failures": [{**failure, "log": "/private/log", "reasons": [
+                "invalid_audio", "/private/audio"]}],
+        }}},
+    }
+    metrics = optimization_artifacts.packaged_metrics(assessment)
+    assert metrics["score"] is None and metrics["speedup"] == 2
+    assert metrics["quality"]["scenarios"]["50step"] == {**decision, "request_failures": [failure]}
+    assert "private" not in json.dumps(metrics, allow_nan=False)
 
 
 @pytest.mark.parametrize(("interrupted", "rejected", "final_failure"), [
@@ -1242,7 +1407,7 @@ def test_final_retest_provenance_retains_original_initiator(tmp_path, monkeypatc
 
 
 @pytest.mark.skipif(os.name != "posix", reason="The relay requires POSIX file flags")
-@pytest.mark.parametrize("action", ["idle", "profile", "final", "early_timeout"])
+@pytest.mark.parametrize("action", ["idle", "profile", "final", "early_final", "early_timeout"])
 def test_search_deadline_protects_retest_budget(tmp_path, monkeypatch, action):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
@@ -1255,7 +1420,8 @@ def test_search_deadline_protects_retest_budget(tmp_path, monkeypatch, action):
 
     def start(*args, **kwargs):
         if action != "idle":
-            request = {"action": "final" if action == "final" else "profile", "reason": "ready"}
+            request = {"action": "final" if action.endswith("final") else "profile",
+                       "reason": "ready"}
             (mailbox / "one.request.json").write_text(json.dumps(request))
         return agent
 
@@ -1288,14 +1454,14 @@ def test_search_deadline_protects_retest_budget(tmp_path, monkeypatch, action):
         "state": "completed" if calls else "active", "blocked_action": None,
         "remaining_seconds": 130 - now, "remaining_search_seconds": 110 - now,
         "can_finalize": True, "no_candidate_selected": False, "round_limit": 4,
-        "allocated_rounds": 1, "best": {"score": 1.05 if action == "final" else 1.01},
+        "allocated_rounds": 4 if action == "final" else 2, "best": {"score": 1.06},
     })
     monkeypatch.setattr(manager, "read_session_records", lambda _: (
         {}, {"attempts": [{"kind": "final", "attempt_id": "verified"}]}, {},
     ))
     args = (["agent"], prompt, tmp_path / "agent.log", tmp_path, {}, {}, 30,
             ["inferrsi"], tmp_path / "campaign")
-    options = dict(profile=profile, search_deadline=110, minimum_score=1.05)
+    options = dict(profile=profile, search_deadline=110)
     if action == "early_timeout":
         with pytest.raises(subprocess.TimeoutExpired):
             agent_measurement.run_agent(*args, **options)
@@ -1303,6 +1469,10 @@ def test_search_deadline_protects_retest_budget(tmp_path, monkeypatch, action):
         return
     summary, initiators = agent_measurement.run_agent(*args, **options)
     assert summary is None
+    if action == "early_final":
+        response = json.loads((mailbox / "one.response.json").read_bytes())
+        assert response["returncode"] == 2
+        assert "search time budget" in response["stderr"]
     assert calls == [30 if action == "final" else 20]
     assert initiators == {"verified": "agent" if action == "final" else "pytest_fallback"}
     agent.kill.assert_called_once()
@@ -1314,15 +1484,25 @@ def test_run_agent_binds_pytest_fallback_to_final_attempt(
 ):
     prompt = tmp_path / "prompt.txt"
     prompt.write_text("Optimize the project", encoding="utf-8")
-    monkeypatch.setattr(agent_measurement, "_run_agent_turn", lambda *args: 0)
+    turns = []
+
+    def turn(*args):
+        turns.append(prompt.read_text(encoding="utf-8"))
+        return 0
+
+    monkeypatch.setattr(agent_measurement, "_run_agent_turn", turn)
     monkeypatch.setattr(agent_measurement, "_session_status", lambda *args: {
         "state": "active", "blocked_action": None, "remaining_seconds": 60,
         "can_finalize": True, "no_candidate_selected": False,
-        "round_limit": 4, "allocated_rounds": 1,
+        "round_limit": 4, "allocated_rounds": 2 * len(turns), "completed_rounds": 2 * len(turns),
+        "remaining_search_seconds": 30, "best": {"kind": "candidate", "score": 1.06},
+        "next_action": "round", "latest_observation": {}, "summary": {},
     })
     calls = []
 
     def finalize(command, **kwargs):
+        assert len(turns) == 2
+        assert "Round slots remaining: 2" in turns[1]
         calls.append(command)
         return CompletedProcess(command, exit_code, "warning: non-JSON output\n", "diagnostic\n")
 
@@ -1361,3 +1541,152 @@ def test_nightly_rejects_unchanged_source_in_frozen_scope(tmp_path, monkeypatch,
 
     engine.write_text("version = 2", encoding="utf-8")
     assert not agent_measurement._unchanged_candidate(tmp_path / "campaign", tmp_path)
+
+
+@pytest.mark.parametrize(("outcome", "verdict"), [
+    ("pass", "PASS"), ("below_threshold", "FAIL"), ("skipped", "INCONCLUSIVE"),
+    ("wrong_source", "INCONCLUSIVE"), ("missing_score", "INCONCLUSIVE"),
+    ("wrong_reference", "INCONCLUSIVE"), ("timeout", "INCONCLUSIVE"),
+    ("false_pass", "INCONCLUSIVE"), ("false_failure", "INCONCLUSIVE"),
+    ("missing_log", "INCONCLUSIVE"), ("log_error", "INCONCLUSIVE"),
+    ("high_ssim", "INCONCLUSIVE"), ("low_ssim", "INCONCLUSIVE"),
+    ("high_threshold", "INCONCLUSIVE"), ("low_threshold", "INCONCLUSIVE"),
+    ("huge_ssim", "INCONCLUSIVE"), ("huge_threshold", "INCONCLUSIVE"),
+    ("huge_psnr", "INCONCLUSIVE"), ("lower_bound", "PASS"),
+])
+def test_hunyuan_final_accuracy(tmp_path, monkeypatch, outcome, verdict):
+    config = json.loads((Path(__file__).parent / "task/hunyuan-image-3-agent.json").read_bytes())
+    campaign = tmp_path / "campaign"
+    frozen = campaign / "frozen/protocol/upstream-omni"
+    (frozen / "tests").mkdir(parents=True)
+    (frozen / "benchmarks/accuracy").mkdir(parents=True)
+    (frozen / "benchmarks/accuracy/common.py").touch()
+    (frozen / "pyproject.toml").touch()
+    snapshot = campaign / "selected"
+    (snapshot / "vllm_omni").mkdir(parents=True)
+    if sys.platform == "win32":
+        monkeypatch.setattr(Path, "symlink_to", lambda self, *a, **kw: self.mkdir())
+    monkeypatch.setenv("YIBU_API_KEY", "private-test-value")
+
+    def run(argv, *, cwd, env, stdout, **kwargs):
+        test = "test_hunyuan_image3_dit_tp4_it2i_online"
+        assert "tests/e2e/accuracy/test_hunyuan_image3.py::" + test in argv
+        assert "hunyuan_inputs" in argv and (cwd / "hunyuan_inputs.py").is_file()
+        assert "YIBU_API_KEY" not in env and env["HUNYUAN_IMAGE3_MODEL"] == "weights"
+        assert (cwd / "benchmarks/accuracy/common.py").is_file()
+        assert env["INFERRSI_OMNI_SOURCE"] == str(snapshot.resolve())
+        stdout.write(b"private-test-value: accuracy\n")
+        if outcome in ("timeout", "missing_log", "log_error"):
+            raise subprocess.TimeoutExpired(argv, 1)
+        junit = Path(argv[argv.index("--junitxml") + 1])
+        tag = {"skipped": "<skipped/>", "below_threshold": "<failure/>"}.get(outcome, "")
+        if outcome == "false_failure":
+            tag = "<failure/>"
+        junit.write_text(f'<testsuite><testcase name="{test}[server]">{tag}</testcase></testsuite>')
+        results = Path(env["ACC_BENCH_RESULT_DIR"])
+        source = "baseline" if outcome == "wrong_source" else str(snapshot.resolve())
+        (results / "service-source-1.json").write_text(json.dumps({"snapshot": source}))
+        receipt = {
+            "model_id": config["model"]["repo_id"], "dataset": "image_similarity",
+            "label": "dit_tp4_it2i_online", "device_profile": "default",
+            "quantization": "disabled", "reference": "hunyuan_image3_dit_distill_it2i_ref_npu.png",
+            "ssim": 0.1 if outcome in ("below_threshold", "false_pass") else 1.0, "psnr": "inf",
+            "baseline": {"default": {"ssim": 0.95, "psnr": 29.0}},
+        }
+        invalid = {"high": 1.5, "low": -1.5, "huge": 10**400}
+        kind, _, field = outcome.partition("_")
+        if kind in invalid:
+            if field == "threshold":
+                receipt["baseline"]["default"]["ssim"] = invalid[kind]
+            else:
+                receipt[field] = invalid[kind]
+        if outcome == "lower_bound":
+            receipt["ssim"] = receipt["baseline"]["default"]["ssim"] = -1
+        if outcome == "wrong_reference":
+            receipt["reference"] = "other.png"
+        if outcome == "missing_score":
+            del receipt["ssim"]
+        (results / "result_acc_fixture.json").write_text(json.dumps(receipt))
+        return CompletedProcess(argv, int(outcome in ("below_threshold", "false_failure")))
+
+    def save_log(*args):
+        if outcome == "log_error":
+            raise OSError("log unavailable")
+        return False
+
+    if outcome in ("missing_log", "log_error"):
+        monkeypatch.setattr(omni_accuracy, "save_redacted_log", save_log)
+    monkeypatch.setattr(hunyuan_accuracy, "run_measurement", run)
+    artifact = tmp_path / "accuracy.json"
+    report = {
+        "selected_candidate": {"kind": "candidate", "verified": True, "path": snapshot.name},
+        "final": {"binding": {"verified": True}},
+        "acceptance": {"verdict": "FAIL"},
+    }
+    actual = omni._final_accuracy(
+        config, report, campaign, {"INFERRSI_E2E_MODEL_SNAPSHOT": "weights"},
+        tmp_path / "work", artifact, time.monotonic() + 60, nullcontext,
+    )
+    saved = json.loads(artifact.read_bytes())
+    assert actual == saved["verdict"] == verdict
+    if verdict == "PASS":
+        expected = -1 if outcome == "lower_bound" else 1.0
+        assert saved["metrics"] == {"ssim": expected, "psnr": "inf"}
+    elif outcome in ("false_pass", "false_failure"):
+        assert saved["error"] == "InconsistentAccuracyResult"
+    elif outcome in ("missing_log", "log_error"):
+        assert saved["error"] == "TimeoutExpired"
+        assert saved["server_log_error"] == ("OSError" if outcome == "log_error" else "unavailable")
+    elif outcome.startswith(("high_", "low_", "huge_")):
+        assert "metrics" not in saved and "thresholds" not in saved
+    else:
+        assert "private-test-value" not in (tmp_path / saved["server_log"]).read_text()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux NPU job process groups")
+@pytest.mark.parametrize("timeout", [False, True])
+def test_measurement_reaps_workers_after_runner_exit(tmp_path, timeout):
+    from inferrsi.harness.executor import process_group_empty
+
+    marker = tmp_path / "group"
+    script = """
+import os, subprocess, sys, time
+from pathlib import Path
+subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+Path("group").write_text(str(os.getpgrp()))
+if sys.argv[1] == "True":
+    time.sleep(30)
+sys.exit(1)
+"""
+    command = [sys.executable, "-c", script, str(timeout)]
+    if timeout:
+        with pytest.raises(subprocess.TimeoutExpired):
+            agent_measurement.run_measurement(command, timeout=2, cwd=tmp_path)
+    else:
+        result = agent_measurement.run_measurement(command, timeout=10, cwd=tmp_path)
+        assert result.returncode == 1
+    group = int(marker.read_text())
+    assert group != os.getpgrp()
+    assert process_group_empty(group) is True
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux NPU job session inspection")
+def test_profile_guard_allows_cli_parent_and_blocks_live_worker(tmp_path):
+    runner = """
+import subprocess, sys
+from inferrsi.benchmark.omni_http.trial import _check_profile_cleanup
+_check_profile_cleanup()
+with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"]) as child:
+    try:
+        _check_profile_cleanup()
+    except RuntimeError as error:
+        assert "1 live processes" in str(error)
+    else:
+        raise AssertionError("unexpected retry with a live worker")
+    finally:
+        child.kill()
+_check_profile_cleanup()
+"""
+    cli = "import subprocess,sys; subprocess.check_call([sys.executable, '-c', sys.argv[1]])"
+    env = {**os.environ, "PYTHONPATH": str(omni.REPOSITORY / "src")}
+    omni._run_profile([sys.executable, "-c", cli, runner], tmp_path, env, time.monotonic() + 15)

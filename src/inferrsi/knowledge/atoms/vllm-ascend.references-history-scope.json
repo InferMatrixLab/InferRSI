@@ -116,9 +116,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-ascend/references/history-scope.md",
-        "sha256": "7c57b79dcd2e920e241d50cfa2a40d31fbad62768c7b55254017e51b1d7b7945"
+        "sha256": "4c64646591089d33c18b31af083a30797867ab89ff28895c1ae25f3d0441f0f4"
       },
       {
         "type": "git",
@@ -228,9 +228,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/systems/engines/vllm-ascend/references/history-scope.md",
         "byte_range": [
           0,
-          4092
+          4102
         ],
-        "sha256": "7c57b79dcd2e920e241d50cfa2a40d31fbad62768c7b55254017e51b1d7b7945"
+        "sha256": "4c64646591089d33c18b31af083a30797867ab89ff28895c1ae25f3d0441f0f4"
       }
     }
   },

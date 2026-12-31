@@ -1,6 +1,6 @@
 """Offline Continuous Lane primitives (sibling of sync parallel_round).
 
-Caller-driven open / claim / serve / status / drain — no round barrier.
+Caller-driven open / claim / narrow / serve / status / drain — no round barrier.
 Trunk HEAD advances only through a durable merge receipt, then a projected
 head.json (contract: receipt is the sole promote commit point).
 
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import time
@@ -93,6 +94,12 @@ def _refusal(**fields) -> dict:
     return body
 
 
+def _ticket_attempt_charged(campaign_dir: Path, ticket_id: str, ticket: dict | None = None) -> bool:
+    if ticket and ticket.get("measure_budget_started"):
+        return True
+    return ticket_id in _load_budget(campaign_dir).get("attempts", {})
+
+
 def _segment(value: object) -> bool:
     return (
         isinstance(value, str)
@@ -103,6 +110,17 @@ def _segment(value: object) -> bool:
 
 def _match(path: str, patterns: list[str]) -> bool:
     return any(fnmatch(path, pattern) for pattern in patterns)
+
+
+def _ticket_globs_are_literal(ticket: dict) -> bool:
+    """Narrowed ownership stores exact relative paths, not fnmatch patterns."""
+    return bool(ticket.get("globs_narrowed"))
+
+
+def _path_in_scope(path: str, globs: list[str], *, literal: bool) -> bool:
+    if literal:
+        return path in globs
+    return _match(path, globs)
 
 
 def _plan_path(campaign_dir: Path) -> Path:
@@ -186,6 +204,31 @@ def _claim_lease_live(campaign_dir: Path, ticket_id: str) -> bool:
         return False
 
 
+def _cleanup_abandoned_claim_trees(campaign_dir: Path, ticket: dict, ticket_id: str) -> None:
+    """Remove only the managed trees of an abandoned claim."""
+    managed = _managed_claim_trees(campaign_dir, ticket_id)
+    if managed is None:
+        return
+    work, base = managed
+    for key, expected in (("work_tree", work), ("base_tree", base)):
+        raw = ticket.get(key)
+        if not raw:
+            continue
+        try:
+            if Path(os.path.abspath(raw)) != expected:
+                return
+        except OSError:
+            return
+    if _path_is_dir_alias(work) or _path_is_dir_alias(base):
+        return
+    lease = _claim_lease_path(campaign_dir, ticket_id)
+    if lease.is_file():
+        lease.unlink(missing_ok=True)
+    for tree in (work, base):
+        if tree.exists() and not tree.is_symlink():
+            shutil.rmtree(tree, ignore_errors=True)
+
+
 def _managed_claim_trees(campaign_dir: Path, ticket_id: str) -> tuple[Path, Path] | None:
     """Derive lexical work/base paths from ticket_id under resolved work/."""
     if not ticket_id or ticket_id != Path(ticket_id).name or "/" in ticket_id or "\\" in ticket_id:
@@ -209,16 +252,48 @@ def _path_is_dir_alias(path: Path) -> bool:
 
 
 def _reclaim_orphan_claim_placeholders(campaign_dir: Path) -> int:
-    """Drop claimed tickets that never bound base_digest and have no live lease."""
+    """Drop unbound claim placeholders whose claim lease is gone.
+
+    ``claim`` releases the lease when it returns, so a bound ``claimed`` ticket
+    is owned by the live caller even with no lease. Recovery must not drop that
+    ticket by age: a long edit would otherwise lose the work tree. A crash after
+    ``base_digest`` is written leaves the lane busy until the caller cancels.
+    A charged ticket whose baseline was never bound is failed once its claim
+    lease is gone, so recovery can free the lane without measuring.
+    """
     tickets_dir = campaign_dir / "tickets"
     if not tickets_dir.is_dir():
         return 0
     reclaimed = 0
     for path in list(tickets_dir.glob("*.json")):
         ticket = _read_json(path)
+        tid = str(ticket.get("ticket_id") or "")
+        if (
+            not ticket.get("base_digest")
+            and ticket.get("status") in {"claimed", "measuring"}
+            and tid
+            and not _claim_lease_live(campaign_dir, tid)
+            and _ticket_attempt_charged(campaign_dir, tid, ticket)
+        ):
+            expected_ticket = tickets_dir / f"{tid}.json"
+            if path.resolve() != expected_ticket.resolve():
+                # A stray copy must not fail or delete the ticket it names.
+                ticket["status"] = "discarded"
+                ticket["result"] = "reclaim_ticket_file_mismatch"
+                write_json(path, ticket)
+                reclaimed += 1
+                continue
+            _fail_charged_ticket(
+                path,
+                ticket,
+                "charged claim baseline was never bound",
+                attempt_charged=True,
+            )
+            _cleanup_abandoned_claim_trees(campaign_dir, ticket, tid)
+            reclaimed += 1
+            continue
         if ticket.get("status") != "claimed" or ticket.get("base_digest"):
             continue
-        tid = str(ticket.get("ticket_id") or "")
         if not tid or _claim_lease_live(campaign_dir, tid):
             continue
         expected_ticket = tickets_dir / f"{tid}.json"
@@ -367,9 +442,12 @@ def read_tree_metric(tree: Path, metric_file: str) -> float:
     if not path.is_file():
         raise ValueError(f"missing metric file: {metric_file}")
     text = path.read_text(encoding="utf-8").strip()
-    value = float(text.splitlines()[0])
-    if value != value:  # NaN
-        raise ValueError("metric is NaN")
+    lines = text.splitlines()
+    if not lines:
+        raise ValueError(f"empty metric file: {metric_file}")
+    value = float(lines[0])
+    if not math.isfinite(value):  # NaN / +inf / -inf never persist JSON-safe
+        raise ValueError("metric is not finite")
     return value
 
 
@@ -388,38 +466,52 @@ def _delta_pct(metric: float, baseline: float, better: str) -> float:
             improved = metric > 0.0
         return -_ZERO_BASE_DELTA if improved else _ZERO_BASE_DELTA
     if better == "lower":
-        return (metric - baseline) / abs(baseline) * 100.0
-    return (baseline - metric) / abs(baseline) * 100.0
+        delta = (metric - baseline) / abs(baseline) * 100.0
+    else:
+        delta = (baseline - metric) / abs(baseline) * 100.0
+    if not math.isfinite(delta):
+        raise ValueError("metric delta is not finite")
+    return delta
 
 
 def _beats(metric: float, baseline: float, better: str, threshold: float) -> bool:
     return _delta_pct(metric, baseline, better) < -abs(threshold)
 
 
-def _changed_relpaths(work: Path, base: Path, globs: list[str]) -> dict[str, Path]:
+def _changed_relpaths(
+    work: Path, base: Path, globs: list[str], *, literal: bool = False
+) -> dict[str, Path]:
     """Map relative path -> work file for in-glob files that differ from base."""
     out: dict[str, Path] = {}
     for path in work.rglob("*"):
         if not path.is_file() or _tree_noise(path, work):
             continue
         rel = path.relative_to(work).as_posix()
-        if not _match(rel, globs):
+        if not _path_in_scope(rel, globs, literal=literal):
             continue
         other = base / rel
-        if other.is_file() and other.read_bytes() == path.read_bytes():
-            continue
+        try:
+            if other.is_file() and other.read_bytes() == path.read_bytes():
+                continue
+        except OSError:
+            # Concurrent editors can replace or delete a file between is_file
+            # and read_bytes. Treat the path as changed so ownership stays
+            # conservative and the campaign lock holder does not crash.
+            pass
         out[rel] = path
     return out
 
 
-def _managed_deletes(work: Path, base: Path, globs: list[str]) -> list[str]:
+def _managed_deletes(
+    work: Path, base: Path, globs: list[str], *, literal: bool = False
+) -> list[str]:
     """In-glob files present on base but missing on work (M0 refuses these)."""
     deleted: list[str] = []
     for path in base.rglob("*"):
         if not path.is_file() or _tree_noise(path, base):
             continue
         rel = path.relative_to(base).as_posix()
-        if not _match(rel, globs):
+        if not _path_in_scope(rel, globs, literal=literal):
             continue
         if not (work / rel).is_file():
             deleted.append(rel)
@@ -439,16 +531,289 @@ def _overlay_parent_clash(stacked: Path, rel: str) -> str | None:
     return None
 
 
+def _glob_atoms(pattern: str) -> list[str]:
+    """Split a fnmatch pattern into literal/wildcard atoms for overlap checks."""
+    atoms: list[str] = []
+    i = 0
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch in "*?":
+            atoms.append(ch)
+            i += 1
+        elif ch == "[":
+            j = i + 1
+            if j < len(pattern) and pattern[j] in "!^":
+                j += 1
+            if j < len(pattern) and pattern[j] == "]":
+                j += 1
+            while j < len(pattern) and pattern[j] != "]":
+                j += 1
+            if j >= len(pattern):
+                atoms.append("[")
+                i += 1
+            else:
+                atoms.append(pattern[i : j + 1])
+                i = j + 1
+        else:
+            atoms.append(ch)
+            i += 1
+    return atoms
+
+
+def _single_char_overlap(a: str, b: str) -> bool:
+    """True when both atoms can match at least one common single character."""
+    if a in "*?" or b in "*?":
+        return True
+    if len(a) == 1:
+        return fnmatch(a, b)
+    if len(b) == 1:
+        return fnmatch(b, a)
+    # Two bracket classes: conservatively assume a shared character.
+    return True
+
+
+def _patterns_overlap(a: str, b: str) -> bool:
+    """True when two fnmatch patterns can match the same relative path."""
+    pa = _glob_atoms(a)
+    pb = _glob_atoms(b)
+    n, m = len(pa), len(pb)
+    seen: set[tuple[int, int]] = set()
+
+    def reach(i: int, j: int) -> bool:
+        if i == n and j == m:
+            return True
+        if (i, j) in seen:
+            return False
+        seen.add((i, j))
+        # A '*' can match the empty string and be skipped.
+        if i < n and pa[i] == "*" and reach(i + 1, j):
+            return True
+        if j < m and pb[j] == "*" and reach(i, j + 1):
+            return True
+        # Otherwise both sides consume one common character.
+        if i < n and j < m and _single_char_overlap(pa[i], pb[j]):
+            ni = i if pa[i] == "*" else i + 1
+            nj = j if pb[j] == "*" else j + 1
+            if reach(ni, nj):
+                return True
+        return False
+
+    return reach(0, 0)
+
+
 def _globs_overlap(left: list[str], right: list[str]) -> bool:
-    for a in left:
-        for b in right:
-            if a == b:
-                return True
-            a_pref = a.rstrip("*").rstrip("/")
-            b_pref = b.rstrip("*").rstrip("/")
-            if a_pref and b_pref and (a_pref.startswith(b_pref) or b_pref.startswith(a_pref)):
-                return True
-    return False
+    return any(_patterns_overlap(a, b) for a in left for b in right)
+
+
+_LIVE_TICKET_STATUSES = frozenset({"claimed", "measuring", "queued_merge", "merging"})
+
+
+def _ticket_scope_globs(ticket: dict) -> list[str]:
+    """Recommended globs stay the edit hint; narrowed globs are serve ownership."""
+    recommended = ticket.get("recommended_globs")
+    if isinstance(recommended, list) and recommended and all(type(g) is str for g in recommended):
+        return list(recommended)
+    return list(ticket.get("globs") or [])
+
+
+def _ticket_caller_narrowed(ticket: dict) -> bool:
+    """Keep the literal scope of older narrowed tickets with no provenance flag."""
+    return bool(ticket.get("caller_narrowed", _ticket_globs_are_literal(ticket)))
+
+
+def _ticket_pattern_allowlist(ticket: dict) -> list[str] | None:
+    """Only an explicit caller allowlist is matched as fnmatch patterns."""
+    allowed = ticket.get("allowed_globs")
+    if (
+        isinstance(allowed, list)
+        and allowed
+        and all(type(pattern) is str and pattern for pattern in allowed)
+    ):
+        return list(allowed)
+    return None
+
+
+def _ticket_legacy_literal_paths(ticket: dict) -> list[str] | None:
+    """Older narrowed tickets stored literal owned paths, not patterns."""
+    if _ticket_pattern_allowlist(ticket) is not None:
+        return None
+    if not ticket.get("globs_narrowed") or ticket.get("caller_narrowed") is False:
+        return None
+    globs = ticket.get("globs")
+    if (
+        isinstance(globs, list)
+        and globs
+        and all(type(path) is str and path for path in globs)
+    ):
+        return list(globs)
+    return None
+
+
+def _uncharged_owned_relpaths(ticket: dict) -> list[str]:
+    """Live ownership before a durable charge.
+
+    An aborted pre-budget freeze must not hide later recommended-scope edits.
+    An explicit caller narrow stays inside that allowlist. A legacy narrowed
+    snapshot stays a literal path set.
+    """
+    work = Path(ticket["work_tree"])
+    base = Path(ticket["base_tree"])
+    allowed = _ticket_pattern_allowlist(ticket)
+    if allowed is not None:
+        return _owned_relpaths(work, base, allowed, literal=False)
+    legacy = _ticket_legacy_literal_paths(ticket)
+    if legacy is not None:
+        return _owned_relpaths(work, base, legacy, literal=True)
+    return _owned_relpaths(work, base, _ticket_scope_globs(ticket), literal=False)
+
+
+def _owned_relpaths(
+    work: Path, base: Path, globs: list[str], *, literal: bool = False
+) -> list[str]:
+    """Changed and deleted paths under ``globs`` — the live ownership set."""
+    if not work.is_dir() or not base.is_dir() or not globs:
+        return []
+    owned = set(_changed_relpaths(work, base, globs, literal=literal))
+    owned.update(_managed_deletes(work, base, globs, literal=literal))
+    return sorted(owned)
+
+
+def _has_frozen_ticket_ownership(ticket: dict) -> bool:
+    globs = ticket.get("globs")
+    return bool(
+        ticket.get("globs_frozen")
+        and _ticket_globs_are_literal(ticket)
+        and isinstance(globs, list)
+        and globs
+        and all(type(path) is str and path for path in globs)
+    )
+
+
+def _ticket_durably_charged(campaign_dir: Path, ticket: dict) -> bool:
+    ticket_id = ticket.get("ticket_id")
+    return bool(
+        ticket.get("measure_budget_started")
+        or ticket.get("status") == "measuring"
+        or (ticket_id and ticket_id in _load_budget(campaign_dir).get("attempts", {}))
+    )
+
+
+def _ticket_reserved_relpaths(ticket: dict, *, charged: bool = False) -> list[str]:
+    """Charged tickets keep frozen literal globs even if the work tree later reverts."""
+    if charged:
+        if _has_frozen_ticket_ownership(ticket):
+            return list(ticket.get("globs") or [])
+        return []
+    return _uncharged_owned_relpaths(ticket)
+
+
+def _apply_literal_globs(ticket: dict, owned: list[str]) -> bool:
+    """Store exact owned paths. Empty owned leaves the ticket unchanged."""
+    if not owned:
+        return False
+    ticket.setdefault("caller_narrowed", _ticket_caller_narrowed(ticket))
+    if "recommended_globs" not in ticket:
+        ticket["recommended_globs"] = list(ticket.get("globs") or [])
+    if list(ticket.get("globs") or []) == list(owned) and ticket.get("globs_narrowed"):
+        return False
+    ticket["globs"] = list(owned)
+    ticket["globs_narrowed"] = True
+    return True
+
+
+def _live_tickets(campaign_dir: Path) -> list[dict]:
+    tickets_dir = campaign_dir / "tickets"
+    if not tickets_dir.is_dir():
+        return []
+    live: list[dict] = []
+    for path in tickets_dir.glob("*.json"):
+        ticket = _read_json(path)
+        if ticket.get("status") in _LIVE_TICKET_STATUSES:
+            live.append(ticket)
+    return live
+
+
+def _claim_baseline_unbound(ticket: dict) -> bool:
+    """An in-flight claim has not bound a readable baseline yet."""
+    return not ticket.get("base_digest")
+
+
+def _unbound_claim_refusal(ticket: dict, *, attempt_charged: bool) -> dict | None:
+    """Refuse ownership changes until this ticket's own baseline is bound."""
+    if not _claim_baseline_unbound(ticket):
+        return None
+    return _refusal(
+        reason="claim baseline not bound",
+        ticket=ticket,
+        attempt_charged=attempt_charged,
+    )
+
+
+def _ownership_clash(campaign_dir: Path, ticket: dict, owned: list[str]) -> list[str]:
+    """Paths this ticket shares with another live ticket's current ownership."""
+    if not owned:
+        return []
+    mine = set(owned)
+    clash: set[str] = set()
+    for other in _live_tickets(campaign_dir):
+        if other.get("ticket_id") == ticket.get("ticket_id"):
+            continue
+        other_charged = _ticket_durably_charged(campaign_dir, other)
+        if not other_charged and _claim_baseline_unbound(other):
+            # Claim publishes the ticket before the baseline copy finishes.
+            # A half-copied base is not an edit and must not reserve paths.
+            continue
+        if other_charged and not _has_frozen_ticket_ownership(other):
+            clash.add(f"unknown ownership: {other.get('ticket_id') or 'unknown'}")
+            continue
+        other_owned = set(
+            _ticket_reserved_relpaths(other, charged=other_charged)
+        )
+        clash.update(mine & other_owned)
+    return sorted(clash)
+
+
+def _charged_ownership_error(campaign_dir: Path, ticket: dict) -> str | None:
+    if not _has_frozen_ticket_ownership(ticket):
+        return "charged ticket has no frozen literal ownership; refusing unsafe resume"
+    return None
+
+
+def _charged_overlap_refusal(
+    campaign_dir: Path, ticket: dict, *, attempt_charged: bool
+) -> dict | None:
+    """Keep a charged ticket retryable when another live ticket shares a path."""
+    overlaps = _ownership_clash(
+        campaign_dir, ticket, list(ticket.get("globs") or [])
+    )
+    if not overlaps:
+        return None
+    return _refusal(
+        reason="charged ticket overlaps live ticket paths: " + ", ".join(overlaps),
+        ticket=ticket,
+        paths=overlaps,
+        attempt_charged=attempt_charged,
+    )
+
+
+def _fail_charged_ticket(
+    path: Path,
+    ticket: dict,
+    reason: str,
+    *,
+    attempt_charged: bool,
+) -> dict:
+    ticket["status"] = "failed"
+    ticket["result"] = "failed"
+    ticket["error"] = reason
+    if attempt_charged:
+        ticket["measure_budget_started"] = True
+    write_json(path, ticket)
+    return _refusal(
+        reason=reason,
+        ticket=ticket,
+        attempt_charged=attempt_charged,
+    )
 
 
 def _list_merge_receipts(campaign_dir: Path) -> list[dict]:
@@ -591,6 +956,7 @@ def recover_continuous_lane_head(campaign_dir: Path) -> dict:
     named in any durable receipt (including retain / discard_members) are
     settled to the matching terminal status. Orphan claim placeholders
     (``claimed`` with no ``base_digest`` and no live claim lease) are dropped.
+    Bound ``claimed`` tickets stay until cancel or serve.
     """
     campaign_dir = campaign_dir.resolve()
     plan = _load_plan(campaign_dir)
@@ -684,7 +1050,12 @@ def open_continuous_lane(
         raise CampaignPlanError(
             "metric needs name, better (lower|higher), and file (relative path)"
         )
-    threshold = float(metric.get("min_improvement_pct", 0))
+    try:
+        threshold = float(metric.get("min_improvement_pct", 0))
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise CampaignPlanError("metric min_improvement_pct must be finite") from exc
+    if not math.isfinite(threshold):
+        raise CampaignPlanError("metric min_improvement_pct must be finite")
     budget_total = spec.get("budget_total", 12)
     if type(budget_total) is not int or budget_total < 1:
         raise CampaignPlanError("budget_total must be a positive int")
@@ -704,11 +1075,9 @@ def open_continuous_lane(
         if not isinstance(globs, list) or not globs or any(type(g) is not str for g in globs):
             raise CampaignPlanError(f"{lane_id} needs path globs")
         seen.add(lane_id)
+        # Plan globs are recommended edit hints and may overlap across lanes.
+        # Live ownership is the narrowed changed-path set at serve.
         normalized.append({"id": lane_id, "globs": list(globs)})
-    for index, lane in enumerate(normalized):
-        for other in normalized[index + 1 :]:
-            if _globs_overlap(lane["globs"], other["globs"]):
-                raise CampaignPlanError(f"{lane['id']} overlaps {other['id']}")
 
     campaign_dir = campaign_dir.resolve()
     if campaign_dir.exists() and any(campaign_dir.iterdir()):
@@ -765,7 +1134,6 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
     if not recovered.get("ok"):
         return recovered
     plan = _load_plan(campaign_dir)
-    head = _load_head(campaign_dir)
     lane = _lane(plan, lane_id)
     ticket_id = f"{lane_id}-{uuid.uuid4().hex[:8]}"
     work = campaign_dir / "work" / ticket_id
@@ -793,8 +1161,11 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
         lease_handle = None
 
     try:
-        # Idle check + durable occupancy + claim lease under one lock.
+        # Idle check + durable occupancy + claim lease under one lock. Read HEAD
+        # under the same lock so a concurrent drain that advances HEAD between
+        # recovery and claim cannot bind the ticket to a stale baseline.
         with _campaign_lock(campaign_dir):
+            head = _load_head(campaign_dir)
             if _lane_busy(campaign_dir, lane_id):
                 return _refusal(reason="lane busy", lane_id=lane_id)
             budget = _load_budget(campaign_dir)
@@ -804,6 +1175,7 @@ def claim_continuous_lane_ticket(campaign_dir: Path, lane_id: str) -> dict:
                 "ticket_id": ticket_id,
                 "lane_id": lane_id,
                 "globs": list(lane["globs"]),
+                "recommended_globs": list(lane["globs"]),
                 "base_digest": None,
                 "baseline_metric": head["metric"],
                 "work_tree": str(work.resolve()),
@@ -862,7 +1234,8 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
 
     Under the campaign lock, only ``claimed`` / ``measuring`` tickets may
     charge or resume — a concurrent cancel that already wrote a terminal
-    status must not be resurrected into ``measuring``.
+    status must not be resurrected into ``measuring``. An unchanged work
+    tree is ``no_edit`` and does not charge.
     """
     campaign_dir = campaign_dir.resolve()
     path = _ticket_path(campaign_dir, ticket_id)
@@ -870,25 +1243,73 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
         return _refusal(reason="unknown ticket", ticket_id=ticket_id)
     with _campaign_lock(campaign_dir):
         ticket = _read_json(path)
+        budget = _load_budget(campaign_dir)
+        attempt_charged = ticket_id in budget.get("attempts", {})
         status = ticket.get("status")
         if status not in {"claimed", "measuring"}:
             return _refusal(
                 reason=f"ticket not chargeable: {status}",
                 ticket=ticket,
-                attempt_charged=ticket_id in _load_budget(campaign_dir).get("attempts", {}),
+                attempt_charged=attempt_charged,
             )
-        if ticket.get("measure_budget_started"):
-            return {"ok": True, "ticket": ticket, "charged": False}
-        plan = _load_plan(campaign_dir)
-        budget = _load_budget(campaign_dir)
-        # Resume: budget durable but ticket flag missing after a crash.
-        if ticket_id in budget.get("attempts", {}):
-            ticket["measure_budget_started"] = True
-            ticket["status"] = "measuring"
-            write_json(path, ticket)
+        unbound = _unbound_claim_refusal(
+            ticket,
+            attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, ticket),
+        )
+        if unbound is not None:
+            return unbound
+        charged = bool(ticket.get("measure_budget_started") or attempt_charged)
+        if status == "measuring" and not charged:
+            return _fail_charged_ticket(
+                path,
+                ticket,
+                "measuring ticket has no durable budget attempt",
+                attempt_charged=False,
+            )
+        if charged:
+            ownership_error = _charged_ownership_error(campaign_dir, ticket)
+            if ownership_error:
+                return _fail_charged_ticket(
+                    path,
+                    ticket,
+                    ownership_error,
+                    attempt_charged=True,
+                )
+            overlap = _charged_overlap_refusal(
+                campaign_dir, ticket, attempt_charged=True
+            )
+            if overlap is not None:
+                return overlap
+            if not ticket.get("measure_budget_started"):
+                ticket["measure_budget_started"] = True
+                ticket["status"] = "measuring"
+                write_json(path, ticket)
             return {"ok": True, "ticket": ticket, "charged": False, "budget": budget}
+        plan = _load_plan(campaign_dir)
+        owned = _uncharged_owned_relpaths(ticket)
+        clash = _ownership_clash(campaign_dir, ticket, owned)
+        if clash:
+            return _refusal(
+                reason="overlapping live ticket paths",
+                ticket=ticket,
+                paths=clash,
+                attempt_charged=False,
+            )
+        if not owned:
+            return _refusal(
+                reason="no_edit",
+                ticket=ticket,
+                attempt_charged=False,
+            )
         if budget["attempt_count"] >= plan["budget_total"]:
             return _refusal(reason="budget exhausted", ticket_id=ticket_id)
+        # First charge snapshots paths owned now, even if an earlier narrow
+        # listed a path that was later reverted.
+        _apply_literal_globs(ticket, owned)
+        ticket["globs_frozen"] = True
+        # Persist frozen ownership before the durable budget charge so a crash
+        # between budget.json and the ticket flag cannot re-derive wildcards.
+        write_json(path, ticket)
         # Charge budget first (durable), then stamp the ticket flag.
         budget["attempts"][ticket_id] = True
         budget["attempt_count"] = len(budget["attempts"])
@@ -897,6 +1318,139 @@ def mark_measure_budget_started(campaign_dir: Path, ticket_id: str) -> dict:
         ticket["status"] = "measuring"
         write_json(path, ticket)
         return {"ok": True, "ticket": ticket, "charged": True, "budget": budget}
+
+
+def narrow_continuous_lane_ticket_globs(
+    campaign_dir: Path,
+    ticket_id: str,
+    globs: list[str] | None = None,
+) -> dict:
+    """Rewrite ticket globs to the paths this ticket actually owns.
+
+    Call before serve. ``globs`` defaults to the claim-time recommended set;
+    a caller may pass a wider allowlist so drain applies those edits too.
+    Empty ownership is ``no_edit`` — cancel at 0 attempt. Does not charge.
+    """
+    campaign_dir = campaign_dir.resolve()
+    path = _ticket_path(campaign_dir, ticket_id)
+    if not path.is_file():
+        return _refusal(reason="unknown ticket", ticket_id=ticket_id)
+    if globs is not None and (
+        not isinstance(globs, list) or not globs or any(type(g) is not str or not g for g in globs)
+    ):
+        return _refusal(reason="narrow globs must be a non-empty string list", ticket_id=ticket_id)
+    with _campaign_lock(campaign_dir):
+        ticket = _read_json(path)
+        charged = bool(ticket.get("measure_budget_started")) or ticket_id in _load_budget(
+            campaign_dir
+        ).get("attempts", {})
+        if ticket.get("status") != "claimed" or charged:
+            return _refusal(
+                reason=f"ticket not narrowable: {ticket.get('status')}",
+                ticket=ticket,
+                attempt_charged=charged,
+            )
+        unbound = _unbound_claim_refusal(ticket, attempt_charged=charged)
+        if unbound is not None:
+            return unbound
+        work = Path(ticket["work_tree"])
+        base = Path(ticket["base_tree"])
+        if globs is not None:
+            owned = _owned_relpaths(work, base, list(globs), literal=False)
+        else:
+            owned = _uncharged_owned_relpaths(ticket)
+        if not owned:
+            return _refusal(reason="no_edit", ticket=ticket, attempt_charged=False)
+        clash = _ownership_clash(campaign_dir, ticket, owned)
+        if clash:
+            return _refusal(
+                reason="overlapping live ticket paths",
+                ticket=ticket,
+                paths=clash,
+                attempt_charged=False,
+            )
+        if "recommended_globs" not in ticket:
+            ticket["recommended_globs"] = list(ticket.get("globs") or [])
+        if globs is not None:
+            ticket["allowed_globs"] = list(globs)
+            ticket["caller_narrowed"] = True
+        else:
+            ticket["caller_narrowed"] = _ticket_caller_narrowed(ticket)
+        _apply_literal_globs(ticket, owned)
+        write_json(path, ticket)
+        return {"ok": True, "ticket": ticket, "globs": list(owned)}
+
+
+def _prepare_serve_ownership(campaign_dir: Path, ticket_id: str) -> dict:
+    """Narrow uncharged tickets and refuse live path clashes before charge."""
+    path = _ticket_path(campaign_dir, ticket_id)
+    with _campaign_lock(campaign_dir):
+        ticket = _read_json(path)
+        if ticket.get("status") not in {"claimed", "measuring"}:
+            return _refusal(
+                reason=f"ticket not servable: {ticket.get('status')}",
+                ticket=ticket,
+                attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, ticket),
+            )
+        unbound = _unbound_claim_refusal(
+            ticket,
+            attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, ticket),
+        )
+        if unbound is not None:
+            return unbound
+        budget = _load_budget(campaign_dir)
+        attempt_charged = bool(ticket.get("measure_budget_started")) or ticket_id in budget.get(
+            "attempts", {}
+        )
+        charged = (
+            attempt_charged
+            or ticket.get("status") == "measuring"
+        )
+        if charged:
+            if ticket.get("status") == "measuring" and not attempt_charged:
+                return _fail_charged_ticket(
+                    path,
+                    ticket,
+                    "measuring ticket has no durable budget attempt",
+                    attempt_charged=False,
+                )
+            ownership_error = _charged_ownership_error(campaign_dir, ticket)
+            if ownership_error:
+                return _fail_charged_ticket(
+                    path,
+                    ticket,
+                    ownership_error,
+                    attempt_charged=attempt_charged,
+                )
+            overlap = _charged_overlap_refusal(
+                campaign_dir, ticket, attempt_charged=attempt_charged
+            )
+            if overlap is not None:
+                return overlap
+            if not ticket.get("measure_budget_started"):
+                ticket["measure_budget_started"] = True
+                ticket["status"] = "measuring"
+                write_json(path, ticket)
+            return {"ok": True, "ticket": ticket}
+        owned = _uncharged_owned_relpaths(ticket)
+        if not owned:
+            return _refusal(
+                reason="no_edit",
+                ticket=ticket,
+                attempt_charged=False,
+            )
+        clash = _ownership_clash(campaign_dir, ticket, owned)
+        if clash:
+            return _refusal(
+                reason="overlapping live ticket paths",
+                ticket=ticket,
+                paths=clash,
+                attempt_charged=False,
+            )
+        # Pre-charge narrowing tracks the live owned set; first charge freezes it.
+        if _apply_literal_globs(ticket, owned):
+            write_json(path, ticket)
+        return {"ok": True, "ticket": ticket}
 
 
 def serve_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
@@ -908,7 +1462,16 @@ def serve_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
         return _refusal(reason="unknown ticket", ticket_id=ticket_id)
     ticket = _read_json(path)
     if ticket.get("status") not in {"claimed", "measuring"}:
-        return _refusal(reason=f"ticket not servable: {ticket.get('status')}", ticket=ticket)
+        return _refusal(
+            reason=f"ticket not servable: {ticket.get('status')}",
+            ticket=ticket,
+            attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, ticket),
+        )
+
+    prepared = _prepare_serve_ownership(campaign_dir, ticket_id)
+    if not prepared.get("ok"):
+        return prepared
+    ticket = prepared["ticket"]
 
     if not ticket.get("measure_budget_started"):
         started = mark_measure_budget_started(campaign_dir, ticket_id)
@@ -920,44 +1483,77 @@ def serve_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
     better = plan["metric"]["better"]
     threshold = float(plan["metric"]["min_improvement_pct"])
     work = Path(ticket["work_tree"])
-    deletes = _managed_deletes(work, Path(ticket["base_tree"]), list(ticket["globs"]))
+    deletes = _managed_deletes(
+        work,
+        Path(ticket["base_tree"]),
+        list(ticket["globs"]),
+        literal=_ticket_globs_are_literal(ticket),
+    )
+    measure_error = None
+    metric = None
     if deletes:
-        ticket["status"] = "failed"
-        ticket["result"] = "failed"
-        ticket["error"] = (
-            "managed path deletes are refused in M0: " + ", ".join(deletes)
-        )
-        write_json(path, ticket)
-        return {"ok": True, "ticket": ticket, "enqueued": False, "managed_deletes": deletes}
-    try:
-        metric = read_tree_metric(work, metric_file)
-    except ValueError as exc:
-        ticket["status"] = "failed"
-        ticket["result"] = "failed"
-        ticket["error"] = str(exc)
-        write_json(path, ticket)
-        return {"ok": True, "ticket": ticket, "enqueued": False}
+        measure_error = "managed path deletes are refused in M0: " + ", ".join(deletes)
+    else:
+        try:
+            metric = read_tree_metric(work, metric_file)
+        except (OSError, ValueError) as exc:
+            measure_error = str(exc)
 
-    baseline = float(ticket["baseline_metric"])
-    delta_pct = _delta_pct(metric, baseline, better)
-    passed = delta_pct < -abs(threshold)
-    ticket["metric"] = metric
-    ticket["delta_pct"] = delta_pct
-    if passed:
-        ticket["status"] = "queued_merge"
-        ticket["result"] = "pass"
-        with _campaign_lock(campaign_dir):
+    try:
+        baseline = float(ticket["baseline_metric"])
+        if not math.isfinite(baseline):
+            raise ValueError("baseline metric is not finite")
+    except (KeyError, OverflowError, TypeError, ValueError) as exc:
+        measure_error = measure_error or f"invalid baseline metric: {exc}"
+        baseline = 0.0
+    delta_pct = None
+    if metric is not None and measure_error is None:
+        try:
+            delta_pct = _delta_pct(metric, baseline, better)
+        except (OverflowError, TypeError, ValueError) as exc:
+            measure_error = str(exc)
+    passed = delta_pct is not None and delta_pct < -abs(threshold)
+
+    # Settle under one lock and re-read the ticket first: a concurrent
+    # cancel / drain / recover that already wrote a terminal status must not
+    # be resurrected into queued_merge or retain by this stale in-memory copy.
+    with _campaign_lock(campaign_dir):
+        current = _read_json(path)
+        if current.get("status") not in {"claimed", "measuring"}:
+            return _refusal(
+                reason=f"ticket no longer servable: {current.get('status')}",
+                ticket=current,
+                attempt_charged=_ticket_attempt_charged(campaign_dir, ticket_id, current),
+            )
+        if measure_error is not None:
+            current["status"] = "failed"
+            current["result"] = "failed"
+            current["error"] = measure_error
+            write_json(path, current)
+            if deletes:
+                return {
+                    "ok": True,
+                    "ticket": current,
+                    "enqueued": False,
+                    "managed_deletes": deletes,
+                }
+            return {"ok": True, "ticket": current, "enqueued": False}
+        current["metric"] = metric
+        current["delta_pct"] = delta_pct
+        if passed:
+            current["status"] = "queued_merge"
+            current["result"] = "pass"
             queue = _load_queue(campaign_dir)
             if ticket_id not in queue:
                 queue.append(ticket_id)
                 _save_queue(campaign_dir, queue)
-        enqueued = True
-    else:
-        ticket["status"] = "retain"
-        ticket["result"] = "retain"
-        enqueued = False
-    write_json(path, ticket)
-    return {"ok": True, "ticket": ticket, "enqueued": enqueued}
+            enqueued = True
+        else:
+            current["status"] = "retain"
+            current["result"] = "retain"
+            enqueued = False
+        write_json(path, current)
+        return {"ok": True, "ticket": current, "enqueued": enqueued}
 
 
 def continuous_lane_ticket_status(campaign_dir: Path, ticket_id: str) -> dict:
@@ -984,15 +1580,53 @@ def cancel_continuous_lane_ticket(campaign_dir: Path, ticket_id: str) -> dict:
         charged = bool(ticket.get("measure_budget_started")) or ticket_id in budget.get(
             "attempts", {}
         )
+        status = ticket.get("status")
+        # A refused cancellation must not rewrite a queued, in-flight drain,
+        # or settled ticket. Only live pre-queue tickets can fail here.
+        if status not in {"claimed", "measuring"}:
+            return _refusal(
+                reason="already charged" if charged else f"cannot cancel: {status}",
+                ticket=ticket,
+                attempt_charged=charged,
+            )
+        if status == "measuring" and not charged:
+            return _fail_charged_ticket(
+                path,
+                ticket,
+                "measuring ticket has no durable budget attempt",
+                attempt_charged=False,
+            )
         if charged:
+            if _claim_baseline_unbound(ticket) and not _claim_lease_live(
+                campaign_dir, ticket_id
+            ):
+                failed = _fail_charged_ticket(
+                    path,
+                    ticket,
+                    "charged claim baseline was never bound",
+                    attempt_charged=True,
+                )
+                _cleanup_abandoned_claim_trees(campaign_dir, ticket, ticket_id)
+                return failed
+            ownership_error = _charged_ownership_error(campaign_dir, ticket)
+            if ownership_error:
+                return _fail_charged_ticket(
+                    path,
+                    ticket,
+                    ownership_error,
+                    attempt_charged=True,
+                )
+            overlap = _charged_overlap_refusal(
+                campaign_dir, ticket, attempt_charged=True
+            )
+            if overlap is not None:
+                return overlap
             if ticket_id in budget.get("attempts", {}) and not ticket.get(
                 "measure_budget_started"
             ):
                 ticket["measure_budget_started"] = True
                 write_json(path, ticket)
             return _refusal(reason="already charged", ticket=ticket, attempt_charged=True)
-        if ticket.get("status") not in {"claimed"}:
-            return _refusal(reason=f"cannot cancel: {ticket.get('status')}", ticket=ticket)
         ticket["status"] = "discarded"
         ticket["result"] = "cancelled"
         write_json(path, ticket)
@@ -1034,6 +1668,57 @@ def drain_continuous_lane_merge(
     try:
         with _campaign_lock(campaign_dir):
             queue = _load_queue(campaign_dir)
+            for ticket_id in queue:
+                path = _ticket_path(campaign_dir, ticket_id)
+                if not path.is_file():
+                    continue
+                ticket = _read_json(path)
+                if ticket.get("status") != "queued_merge":
+                    continue
+                if _has_frozen_ticket_ownership(ticket):
+                    continue
+                merge_seq = _allocate_merge_seq(campaign_dir)
+                head = _load_head(campaign_dir)
+                reason = "queued ticket has no frozen literal ownership"
+                receipt = {
+                    "merge_seq": merge_seq,
+                    "target_head_digest": head["digest"],
+                    "members": [
+                        {
+                            "ticket_id": ticket_id,
+                            "attempt_id": ticket_id,
+                            "base_digest": ticket.get("base_digest"),
+                            "pre_metric": ticket.get("metric"),
+                        }
+                    ],
+                    "pre_metrics": {ticket_id: ticket.get("metric")},
+                    "gate_digest": plan.get("campaign_digest"),
+                    "verdict": "discard_members",
+                    "close_metric_source": None,
+                    "new_head_digest": None,
+                    "stack_digest": None,
+                    "snapshot": None,
+                    "conflicts": ["unsafe_legacy_ownership"],
+                    "stale_remeasure": False,
+                    "reason": reason,
+                }
+                write_json(
+                    campaign_dir / "merges" / f"m{merge_seq:04d}.json",
+                    receipt,
+                )
+                _settle_receipt_members(campaign_dir, receipt)
+                _save_queue(
+                    campaign_dir,
+                    [queued_id for queued_id in queue if queued_id != ticket_id],
+                )
+                return {
+                    "ok": True,
+                    "drained": True,
+                    "promoted": False,
+                    "reason": reason,
+                    "receipt": receipt,
+                    "head": head,
+                }
             if not queue:
                 inflight = []
                 tickets_dir = campaign_dir / "tickets"
@@ -1139,13 +1824,14 @@ def drain_continuous_lane_merge(
                 work_tree = Path(ticket["work_tree"])
                 base_tree = Path(ticket["base_tree"])
                 globs = list(ticket["globs"])
-                deletes = _managed_deletes(work_tree, base_tree, globs)
+                literal = _ticket_globs_are_literal(ticket)
+                deletes = _managed_deletes(work_tree, base_tree, globs, literal=literal)
                 if deletes:
                     # Refuse before measure/receipt — do not silently keep HEAD
                     # copies of paths the candidate deleted under its globs.
                     conflict_paths.extend(f"delete:{rel}" for rel in deletes)
                     continue
-                changes = _changed_relpaths(work_tree, base_tree, globs)
+                changes = _changed_relpaths(work_tree, base_tree, globs, literal=literal)
                 for rel, src in changes.items():
                     head_file = current_head_tree / rel
                     base_file = base_tree / rel
@@ -1178,7 +1864,7 @@ def drain_continuous_lane_merge(
                 stacked, conflicts, close_metric, stack_digest = _apply_and_measure(
                     head_tree
                 )
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 # Never leave merging without a durable non-promote receipt.
                 stacked = campaign_dir / "work" / f"stack_m{merge_seq:04d}"
                 conflicts = [f"apply_error:{type(exc).__name__}"]
@@ -1246,7 +1932,45 @@ def drain_continuous_lane_merge(
                     stale_remeasure = True
                     continue
 
-                promoted = _beats(close_metric, float(head["metric"]), better, threshold)
+                try:
+                    promoted = _beats(close_metric, float(head["metric"]), better, threshold)
+                except (OverflowError, TypeError, ValueError) as exc:
+                    receipt = {
+                        "merge_seq": merge_seq,
+                        "target_head_digest": head["digest"],
+                        "members": members,
+                        "pre_metrics": pre_metrics,
+                        "gate_digest": gate_digest,
+                        "close_metric": close_metric,
+                        "close_metric_source": "stack_measure",
+                        "stack_digest": stack_digest,
+                        "snapshot": None,
+                        "verdict": "discard_members",
+                        "new_head_digest": None,
+                        "conflicts": [f"comparison_error:{type(exc).__name__}"],
+                        "stale_remeasure": stale_remeasure,
+                        "reason": f"stack_comparison_failed:{type(exc).__name__}",
+                    }
+                    write_json(
+                        campaign_dir / "merges" / f"m{merge_seq:04d}.json",
+                        receipt,
+                    )
+                    for ticket in live:
+                        ticket["status"] = "apply_failed"
+                        ticket["result"] = "apply_failed"
+                        ticket["batch_id"] = merge_seq
+                        write_json(
+                            _ticket_path(campaign_dir, ticket["ticket_id"]),
+                            ticket,
+                        )
+                    return {
+                        "ok": True,
+                        "drained": True,
+                        "promoted": False,
+                        "receipt": receipt,
+                        "head": head,
+                        "deferred": deferred,
+                    }
                 if not promoted:
                     receipt = {
                         "merge_seq": merge_seq,

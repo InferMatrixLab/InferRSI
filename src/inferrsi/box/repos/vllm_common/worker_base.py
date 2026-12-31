@@ -262,6 +262,7 @@ class WorkerService:
         targets = discover_targets(
             source_root,
             module,
+            allow_source_deltas=self.config.allow_source_deltas,
             allow_target=allowed,
             branch=self.branch,
             read_class_guard=self.read_class_guard,
@@ -279,6 +280,8 @@ class WorkerService:
             source_root,
             module,
             targets,
+            allow_source_deltas=self.config.allow_source_deltas,
+            allow_frozen_captures=self.config.allow_frozen_captures,
             instrument=instrument,
             allow_target=lambda name: self._target_allowed(module_name, name),
             branch=self.branch,
@@ -352,7 +355,7 @@ class WorkerService:
                 command.transaction_id,
                 command.deadline,
                 command.expected,
-                {"module": module_role(raw_module)[1]},
+                {**command.payload, "module": module_role(raw_module)[1]},
             )
         return self.endpoint.handle(command.wire())
 
@@ -994,8 +997,14 @@ class WorkerExtension:
         allow_pd_decode_graphs = (
             graphs is not None and getattr(config, "pd_role", None) == "kv_consumer"
         )
+        # graph_factory has already checked the actual V2 runner, engine mode,
+        # graph managers, update backend and all captured speculator graphs.
+        managed_decode = getattr(config, "runtime_graph_binding", False) is True
+        if managed_decode and graphs is None:
+            raise BoxError("restart_required", "the declared decode graph is absent")
         if config.auto_bind_modules and (
-            not native_http or (graphs is not None and not allow_pd_decode_graphs)
+            not native_http or (graphs is not None and not allow_pd_decode_graphs
+                                and not managed_decode)
         ):
             raise BoxError("restart_required", "runtime Box binding requires native eager serving")
         if graphs is None:
@@ -1096,6 +1105,7 @@ class WorkerExtension:
             or (
                 service.graphs is not None
                 and getattr(service.config, "pd_role", None) != "kv_consumer"
+                and getattr(service.config, "runtime_graph_binding", False) is not True
             )
             or service.endpoint._isolated
             or service.observation is not None

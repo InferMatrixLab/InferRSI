@@ -273,16 +273,14 @@ absolute `INFERRSI_BOX_LEASE_DIR` (`--box-profile` and optional matching
 `search_only`; independent cold `session baseline`, `session round` and
 `session final` remain mandatory.
 
-For formal managed rounds, set `protocol.hot_reload_box=on` in intake. For a
-qualified native eager adapter, put `box_adapter` in the managed evaluation
-configuration and use the host's absolute `INFERRSI_BOX_LEASE_DIR`. Launch
-preparation checks the independently recorded `qualified_registration` and
-freezes the adapter and its qualification in the session plan.
-The formal round derives module and target bindings from the submitted Git
-diff and the live workers. A campaign without a matching adapter uses normal
-cold evaluation.
+For formal managed rounds, confirm `protocol.hot_reload_box=on` and use
+`session round`. Harness prepares Box from the frozen service deployment.
+Local admission requires no profile, Box configuration or prior qualification.
+The host provides the shared absolute `INFERRSI_BOX_LEASE_DIR`. If preparation
+or runtime admission fails, the round records the reason and falls back to
+cold evaluation once cleanup and device ownership are verified. Explicit
+profiles, adapters and previously frozen campaigns keep their existing checks.
 
-Previously frozen registered-profile campaigns keep their existing reader.
 Hot and cold rounds use the same frozen performance, quality, and selection
 flow. The independent final starts cold. See
 [native managed rounds](service-reuse-campaigns.md#native-managed-rounds).

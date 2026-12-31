@@ -1156,6 +1156,11 @@ def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_
         task = _plan_run_task(command_parser(argument_parser, args.command), args, supplied)
     try:
         if args.command == "stream-pool":
+            if getattr(args, "pool_action", None) in ("search", "status"):
+                from ..integrations.stream_pool.search import run
+
+                _print(run(args))
+                return 0
             if getattr(args, "pool_action", None) == "archive":
                 from ..integrations.stream_pool.archive import archive
 

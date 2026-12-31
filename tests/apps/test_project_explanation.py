@@ -13,6 +13,7 @@ from inferrsi.harness.manager import read_session_records
 from inferrsi.harness.records.artifact_primitives import digest
 from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.diagnosis import diagnosis_args
+from tests.fixtures.search_profiler import fake_msprof as fake_msprof
 
 # Device-wide factor applied to every timed value of one measurement call, cycling per
 # call. It scales all regions together, as clocks or temperature would.
@@ -71,11 +72,28 @@ def start(project, capsys, *extra, repetitions=8):
         "--repetitions", str(repetitions), "--warmups", "1", "--min-improvement-pct", "1",
         "--rounds", "4", "--round-mode", "up_to", "--max-minutes", "5",
         "--evaluation-timeout-seconds", "20", *extra,
-    ]))
+    ], overrides={"protocol.profiling": "yes"} if "--profiling" in extra else None))
     if code == 0:  # Rounds require a retained bottleneck diagnosis (#519).
         assert main(diagnosis_args(root, "session")) == 0
     capsys.readouterr()
     return code
+
+
+def test_project_and_packaged_search_share_profile_receipts(project, capsys, fake_msprof):
+    assert start(project, capsys, "--profiling", "auto", repetitions=2) == 0
+    root = project[-1]
+    command = ["session", "profile", "--session", str(root), "--round", "0"]
+    assert main(command) == 0
+    baseline = json.loads(capsys.readouterr().out)["profiling"]
+    assert baseline["available"] and baseline["trigger"] == "baseline", baseline
+    assert baseline["operators"][0]["total_us"] == 20
+    assert main(command) == 0
+    assert json.loads(capsys.readouterr().out)["profiling"] == baseline
+    submit(project, capsys, FUSED)
+    plan, state, _ = read_session_records(root)
+    assert plan["search_profiling"]["mode"] == "auto"
+    assert [p["trigger"] for p in state["search_profiles"]] == ["baseline", "advance"]
+    assert state["search_profiles"][-1]["binding"]["source_sha256"] == state["best"]["sha256"]
 
 
 def submit(project, capsys, config, mechanism=None):

@@ -12,9 +12,9 @@
       {
         "type": "git",
         "repo": "https://github.com/InferMatrixLab/InferRSI",
-        "commit": "e2f3be102c66c358803ed2186ed67bf627ebcbdf",
+        "commit": "d04e50d9b4dd0e569f0bcb9ee306b19bb2430500",
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/diagnose-attention-bottlenecks/SKILL.md",
-        "sha256": "dabb1e8f06875a72dfa78c4d684fb4bf380667d34151dbc1a6355b355a432df9"
+        "sha256": "9b5e366134a7700fbe8a3b1fb9dc95aa78eccb3428c51c298383c98c774433bc"
       },
       {
         "type": "unknown",
@@ -51,9 +51,9 @@
         "path": "src/inferrsi/knowledge/data/skill_library/systems/platforms/cuda/diagnose-attention-bottlenecks/SKILL.md",
         "byte_range": [
           0,
-          9691
+          9909
         ],
-        "sha256": "dabb1e8f06875a72dfa78c4d684fb4bf380667d34151dbc1a6355b355a432df9"
+        "sha256": "9b5e366134a7700fbe8a3b1fb9dc95aa78eccb3428c51c298383c98c774433bc"
       }
     }
   },
@@ -86,9 +86,9 @@
       "layer": "L2",
       "byte_range": [
         2948,
-        9691
+        9909
       ],
-      "sha256": "7f84ffe1440255db258d6c1eb8fa087c1fd99456c2ec90aa10754a9f0fd7653a"
+      "sha256": "5be8cb22a6143cc3720b30777e5cf2db4747ba610451b405f8ebe120ba020203"
     }
   }
 }

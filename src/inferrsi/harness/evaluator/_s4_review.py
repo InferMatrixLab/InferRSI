@@ -132,7 +132,7 @@ def _matrix_window(private, documents):
     return waves, [0] * len(waves)
 
 
-def _calibrate(waves, excess, settings):
+def _calibrate(waves, excess, settings, legacy_prefixes):
     sampling = settings["sampling"]
     task = "request_profile" in sampling
     result = {}
@@ -143,6 +143,8 @@ def _calibrate(waves, excess, settings):
         if task and matrix.builtin(settings):
             mixed.validate_kl_limits(result["kl_limits"])
         result["mass_excess_steps"] = excess
+    if not legacy_prefixes:
+        return result
     anchor = mixed._tokens(waves[0])
     if len(waves) == 1:
         return {"prefixes": anchor}
@@ -154,7 +156,7 @@ def _calibrate(waves, excess, settings):
     }
 
 
-def _review(root, anchor, waves, excess, confirmation):
+def _review(root, anchor, waves, excess, confirmation, legacy_prefixes):
     source = service_io.safe_path(root, anchor["path"]).parent
     private = s4.private_directory(root, source)
     calibration = service_io.read(service_io.safe_path(private, "review.json"))
@@ -168,8 +170,8 @@ def _review(root, anchor, waves, excess, confirmation):
         ))
         if "review_skipped" in confirmed:
             return {"review_skipped": "invalid_reference"}
-        calibration["prefixes"] = confirmed["confirmed_prefixes"]
-    outputs = [mixed._tokens(w) for w in waves]
+        if legacy_prefixes:
+            calibration["prefixes"] = confirmed["confirmed_prefixes"]
     if "reference" in calibration:
         kl = "kl_limits" in calibration
         reference = calibration["reference"]
@@ -178,20 +180,18 @@ def _review(root, anchor, waves, excess, confirmation):
         review = mixed.review_outputs(calibration, reference, waves, excess, kl=kl)
     else:
         review = {}
-    if "prefix" not in review:
-        prefix = mixed.review_prefixes(calibration["prefixes"], outputs)
-        review["prefix"] = prefix
-        review["review_required"] = bool(
-            review.get("review_required") or prefix["alerts"] or prefix["missing"]
-        )
+    if not legacy_prefixes:
+        return review
+    mixed.add_prefix_review(review, calibration["prefixes"], waves)
     if confirmation:
         review["confirmed_prefixes"] = mixed._common_prefixes(
-            calibration["prefixes"], review["prefix"]["first_difference"], len(outputs),
+            calibration["prefixes"], review["prefix"]["first_difference"], len(waves),
         )
     return review
 
 
-def evaluate(root, directory, settings, job, documents, measured, final_baseline, task, *, replay):
+def evaluate(root, directory, settings, job, documents, measured, final_baseline, task, *,
+             baseline_rule, replay):
     """Keep ordinals, reference tokens, differences and overlap details outside public records."""
     private = s4.private_directory(root, directory)
     if task:
@@ -200,14 +200,16 @@ def evaluate(root, directory, settings, job, documents, measured, final_baseline
     else:
         waves, excess = _matrix_window(private, documents)
     anchor = final_baseline or job.get("initial")
+    legacy_prefixes = baseline_rule in s4.PREFIX_RULES
     if waves is None:
         result = {"review_skipped": "invalid_probabilities"}
     elif anchor:
-        result = _review(root, anchor, waves, excess, job.get("reference_kind") == "confirmation")
+        result = _review(root, anchor, waves, excess, job.get("reference_kind") == "confirmation",
+                         legacy_prefixes)
     else:
         if job["role"] != "baseline":
             raise ValueError("Missing S4 calibration")
-        result = _calibrate(waves, excess, settings)
+        result = _calibrate(waves, excess, settings, legacy_prefixes)
     result.update(probability_review(task, settings) or {})
     result.update(binding=documents[0]["binding"],
                   rates=measured["samples"][settings["ranking"][0]])

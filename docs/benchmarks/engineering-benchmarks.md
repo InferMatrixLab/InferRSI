@@ -5,13 +5,13 @@ defines its inputs, measurement and validation protocol, and license.
 All packages live directly under
 `src/inferrsi/benchmark/tasks/`.
 
-For a complete optimization benchmark driven by the current Agent, use the
-[iterative session workflow](optimization-benchmarks.md) with
-`qwen21-denoise-npu`, `vllm-omni-qwen-image-npu`, `vllm-omni-minicpmo-duplex-npu`,
-`moe-forward-npu`,
-`qwen4-35b-ttft-npu`, or `qwen4-35b-pd-decode-npu`. It binds knowledge delivery, candidate
-snapshots, round feedback, selection, independent final evaluation and cumulative
-usage exports. For `minimax-h3-t2va`, see the [four-device walkthrough](minimax-h3-t2va-benchmark.md).
+All ten packages support the [iterative session workflow](optimization-benchmarks.md).
+It binds knowledge delivery, candidate snapshots, round feedback, selection,
+independent final evaluation and usage exports. The
+[search execution matrix](optimization-benchmarks.md#search-execution-by-package)
+lists the scope of Box and the default async policy for each task.
+Only new Qwen4 TTFT sessions request both by default.
+For `minimax-h3-t2va`, see the [four-device walkthrough](minimax-h3-t2va-benchmark.md).
 The entries in the table below are the individual task measurement operations.
 Tasks from public suites such as Φ-Bench are not packaged here; run them with
 the [public benchmark adapter](public-benchmarks.md).
@@ -25,6 +25,7 @@ the [public benchmark adapter](public-benchmarks.md).
 | `qwen3-tts-npu` | Real 1.7B CustomVoice text-to-audio generation and service scheduling on one NPU | `inferrsi benchmarks run qwen3-tts-npu` |
 | `qwen4-35b-pd-decode-npu` | Real Qwen4-35B-A3B W4A8 1P1D disaggregated Decode output throughput optimization on vLLM-Ascend (4 NPUs on A2) | `inferrsi benchmarks run qwen4-35b-pd-decode-npu` |
 | `qwen4-35b-ttft-npu` | Real Qwen4-35B-A3B W4A8 128K cold-prefill TTFT serving optimization on vLLM-Ascend (TP2 on A2) | `inferrsi benchmarks run qwen4-35b-ttft-npu` |
+| `vllm-gr-onerec-npu` | Offline OneRec-1.7B constrained beam search on one Ascend NPU | `inferrsi benchmarks run vllm-gr-onerec-npu` |
 | `vllm-omni-minicpmo-duplex-npu` | MiniCPM-o 4.5 full-duplex speech over a realtime WebSocket on one A2 | `inferrsi benchmarks run vllm-omni-minicpmo-duplex-npu` |
 | `vllm-omni-qwen-image-npu` | Full Qwen-Image 2.1 Turbo HTTP generation and independent image accuracy on one A2 | `inferrsi benchmarks run vllm-omni-qwen-image-npu` |
 
@@ -42,6 +43,7 @@ inferrsi benchmarks show qwen21-denoise-npu
 inferrsi benchmarks show qwen3-tts-npu
 inferrsi benchmarks show qwen4-35b-pd-decode-npu
 inferrsi benchmarks show qwen4-35b-ttft-npu
+inferrsi benchmarks show vllm-gr-onerec-npu
 inferrsi benchmarks show vllm-omni-minicpmo-duplex-npu
 inferrsi benchmarks show vllm-omni-qwen-image-npu
 ```
@@ -71,6 +73,7 @@ inferrsi benchmarks run qwen21-denoise-npu --help
 inferrsi benchmarks run qwen3-tts-npu --help
 inferrsi benchmarks run qwen4-35b-pd-decode-npu --help
 inferrsi benchmarks run qwen4-35b-ttft-npu --help
+inferrsi benchmarks run vllm-gr-onerec-npu --help
 inferrsi benchmarks run vllm-omni-minicpmo-duplex-npu --help
 inferrsi benchmarks run vllm-omni-qwen-image-npu --help
 ```
@@ -89,10 +92,19 @@ and launches the selected entry with its original arguments and exit status.
 [Harness](../../src/inferrsi/harness/README.md) freezes iterative task protocol
 inputs and supplies the executor to entries that use it.
 
+- [Omni HTTP](../../src/inferrsi/benchmark/tasks/omni-http-e2e/TASK.md)
+  runs the frozen upstream workload on both source snapshots and checks the
+  retained server identities and raw reports. Keep the model cache immutable
+  and preserve the separate image accuracy test where applicable.
 - [MoE forward](moe-forward-benchmark.md) runs a reviewed candidate through the
   existing external executor. The worker performs two-rank validation and
   interleaved baseline/candidate measurement, then the parent verifies samples,
   source identity and cleanup.
+- [OneRec offline inference](../../src/inferrsi/benchmark/tasks/vllm-gr-onerec-npu/TASK.md)
+  compares two vLLM-GR checkouts across six batch and prompt shapes. It checks
+  ranked semantic IDs, scores, decoded text and graph replays for each measured
+  batch. Use `evaluate` for paired runs, `assess` to recheck saved results on CPU,
+  or a native session to evaluate cumulative Ascend backend patches.
 - [Qwen-Image denoising](qwen21-denoise-benchmark.md) can be copied out of the
   package and run directly. It checks every latent step against an independent
   FP32 reference and measures complete requests with paired samples. Its model
@@ -100,6 +112,9 @@ inputs and supplies the executor to entries that use it.
 - [Qwen3-TTS](tts-benchmark.md) provides `prepare / serve / collect / assess`.
   It retains real model weights, text and voice inputs, PCM audio and request
   timing. Independent ASR and speaker scores supply the quality evidence.
+  The [iterative protocol](../../src/inferrsi/benchmark/tasks/qwen3-tts-npu/TASK.md#iterative-sessions)
+  accepts cumulative Python source edits and runs both AB and BA with fresh
+  service launches and the frozen independent scorer.
 - [Qwen4-35B-A3B 1P1D Decode throughput](qwen4-35b-pd-decode-benchmark.md)
   provides `prepare / serve / collect / assess / verify-baseline / evaluate` and an
   iterative `optimization.py` protocol targeting cumulative `vllm_ascend/` Git patches in
@@ -356,16 +371,8 @@ A valid speedup below the 50% median latency reduction goal remains measurable.
 
 ## MiniMax-H3 T2VA HTTP
 
-Use the [four-device walkthrough](minimax-h3-t2va-benchmark.md) for the native CUDA or
-Ascend commands and the optional [Ascend A2 container runner](../../tools/experiments/minimax_h3_container.sh).
-Like the Qwen-Image HTTP task, this package takes a clean engine checkout, a local
-model and a cumulative patch. It generates the reference once, then requires the
-same host, runtime and ordered physical devices for every evaluation.
-
-The [task manifest](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/task.json)
-pins the upstream engine, model and two text-to-video-with-audio workloads.
-Each runs one warmup and three timed requests to `POST /v1/videos/sync`.
-Neither median may exceed its initial reference. Only candidates that pass the
-[video and audio checks](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/TASK.md#quality)
-receive a score: the smaller of the two speedups. The final independently
-retests the selected patch.
+`minimax-h3-t2va` measures complete video and audio delivery on four Ascend or
+CUDA devices. Neither the 8-step nor the 50-step request may regress against
+its initial reference. See the [task rules](../../src/inferrsi/benchmark/tasks/minimax-h3-t2va/TASK.md)
+for scoring and quality checks. [Measure a baseline or retest a patch](minimax-h3-t2va-benchmark.md),
+or [compare Direct and InferRSI](minimax-h3-t2va-benchmark.md#自动对照) on an allocated Ascend host.

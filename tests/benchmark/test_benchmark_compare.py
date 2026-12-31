@@ -27,6 +27,7 @@ from inferrsi.knowledge.atomic import skill_catalog
 from inferrsi.knowledge.knowledge_operations import KnowledgeReader
 from tests.fixtures.legacy_catalog import legacy_package as legacy_package
 from tests.fixtures.legacy_catalog import legacy_records as legacy_records
+from tests.fixtures.search_profiler import fake_msprof as fake_msprof
 from tests.fixtures.skill_yaml import _use_c_safe_loader
 from tests.fixtures.skill_yaml import retrieval_skill_yaml as retrieval_skill_yaml
 
@@ -943,6 +944,23 @@ def test_prepare_failure_does_not_publish_partial_experiment(experiment, monkeyp
             "--output", str(output)]))
     assert not output.exists()
     assert not list(root.parent.glob(".compare-*"))
+
+
+def test_only_inferrsi_focus_inherits_the_shared_default(monkeypatch):
+    from inferrsi.apps.cli.arguments import parser
+    from inferrsi.harness.profiler import search
+
+    args = parser()
+    command = ["benchmarks", "compare"]
+    for flags in ([], ["--focus", "knowledge"], ["--focus", "indexer"]):
+        assert "profiling" not in compare.resolve_config(args.parse_args(command + flags))[0]
+        with pytest.raises(ValueError, match="requires --focus inferrsi"):
+            compare.resolve_config(args.parse_args(command + flags + ["--profiling", "each"]))
+    monkeypatch.setattr(search, "DEFAULT_MODE", "first")
+    command.extend(["--focus", "inferrsi"])
+    assert compare.resolve_config(args.parse_args(command))[0]["profiling"] == "first"
+    assert compare.resolve_config(args.parse_args(command + ["--profiling", "off"]))[0][
+        "profiling"] == "off"
 
 
 def test_cli_overrides_config_and_reports_sources(tmp_path):
@@ -2693,6 +2711,180 @@ def test_inferrsi_rejects_different_selection_in_either_arm(experiment):
         assert not compare._matches_campaign(plan, trial, campaign, host)
 
 
+def test_inferrsi_profiles_are_private_and_never_count_as_finals(experiment, fake_msprof):
+    pair = _optimizer_pair(experiment)
+    managed, plain = [t["id"] for t in pair[1]["trials"]]
+    assert pair[1]["config"]["profiling"] == "auto"
+    campaign, treatment = finish(pair, managed, knowledge=True, factor=4, final_score=3)
+    agent = _plain_job(pair, plain)
+    baseline = operation(pair, "profile", plain, "--step", "1")["profiling"]
+    assert baseline["available"], baseline
+    (agent / "candidate.py").write_text("FACTOR = 2\n")
+    graded = operation(pair, "grade", plain, "--step", "1", "--description", "Change factor")
+    assert graded["feedback"]["score"] == graded["final"]["score"] == 2
+    assert "profiling" not in graded["final"]
+    control = _plain_record(pair, plain)
+    for root, arm in [(campaign, treatment), (agent.parent / "campaign", control)]:
+        assert arm["eligible"], arm["gaps"]
+        profile = arm["trace"][0]["profiling"]
+        assert profile["available"] and not profile["formal_evidence"]
+        assert profile["operators"][0] == {"name": "MatMul", "calls": 2, "total_us": 20.0}
+        assert profile["trigger"] == "baseline" and profile["binding"]["before_round"] == 1
+        assert str(root) not in json.dumps(profile)
+        assert len(list((root / "search-profiles").iterdir())) == 1
+    assert baseline == control["trace"][0]["profiling"]
+    assert baseline["capture_id"] != treatment["trace"][0]["profiling"]["capture_id"]
+
+
+def test_plain_baseline_collector_timeout_can_still_grade_and_finalize(experiment, fake_msprof):
+    fake_msprof.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(30)\n")
+    pair = _optimizer_pair(experiment, "--evaluation-timeout-seconds", "2")
+    plain = pair[1]["trials"][1]["id"]
+    agent = _plain_job(pair, plain, parallel=True)
+    profile = operation(pair, "profile", plain, "--step", "1")["profiling"]
+    assert profile["reason"] == "replay_timeout" and not profile["available"]
+    assert not (agent.parent / "campaign/search-profiles/inflight.json").exists()
+    (agent / "candidate.py").write_text("FACTOR = 2\n")
+    result = operation(pair, "grade", plain, "--step", "1", "--description", "Double")
+    assert result["feedback"]["score"] == result["final"]["score"] == 2
+    assert _plain_record(pair, plain)["eligible"]
+
+
+@pytest.mark.parametrize("outcome", ["expired", "timeout", "missing", "invalid", "uncertain"])
+def test_clean_diagnostic_failure_keeps_the_round_and_permits_final(
+        experiment, fake_msprof, monkeypatch, outcome):
+    from inferrsi.harness.executor import search_profile
+
+    pair = _optimizer_pair(experiment, "--rounds", "2", "--profiling", "each")
+    plain = pair[1]["trials"][1]["id"]
+    agent = _plain_job(pair, plain, parallel=True)
+    campaign = agent.parent / "campaign"
+    parent = campaign / "search-profiles"
+    execute = search_profile.execute_trial
+    if outcome == "timeout":
+        fake_msprof.write_text(
+            f"#!{sys.executable}\nfrom pathlib import Path\nimport time\n"
+            "Path('collector-entered').touch()\ntime.sleep(30)\n"
+        )
+
+    def trial(argv, cwd, output, deadline, metric, **kwargs):
+        if outcome in ("expired", "timeout"):
+            deadline = time.monotonic() + (2 if outcome == "timeout" else -1)
+        result = execute(argv, cwd, output, deadline, metric, **kwargs)
+        if outcome == "missing":
+            (output.parent / "capture.json").unlink()
+        elif outcome == "invalid":
+            (output.parent / "capture.json").write_text("{")
+        elif outcome == "uncertain":
+            result["cleanup_verified"] = False
+        return result
+
+    monkeypatch.setattr(search_profile, "execute_trial", trial)
+    (agent / "candidate.py").write_text("FACTOR = 2\n")
+    grade = (pair, "grade", plain, "--step", "1", "--description", "First")
+    if outcome == "uncertain":
+        with pytest.raises(SystemExit):
+            operation(*grade)
+        assert (parent / "inflight.json").exists()
+        state = json.loads((campaign / "state.json").read_bytes())
+        assert state["rounds"][0]["assessment"]["score"] == state["best"]["score"] == 2
+        with pytest.raises(ValueError, match="cleanup unconfirmed"):
+            benchmark_grading._state._load(campaign)
+        return
+    result = operation(*grade)
+    assert result["feedback"]["score"] == 2
+    receipt = result["feedback"]["profiling"]
+    assert not receipt["available"] and not (parent / "inflight.json").exists()
+    if outcome in ("expired", "timeout"):
+        assert receipt["reason"] == "replay_timeout"
+        directory = parent / receipt["capture_id"]
+        launch = json.loads((directory / "launch-profile.json").read_bytes())
+        assert launch["spawned"] is (outcome == "timeout")
+        assert (directory / "collector-entered").exists() is (outcome == "timeout")
+    else:
+        assert receipt["reason"] == "invalid_diagnostic_output"
+    (agent / "candidate.py").write_text("FACTOR = 1.5\n")
+    second = operation(pair, "grade", plain, "--step", "2", "--description", "Second")
+    assert second["feedback"]["score"] == 1.5 and second["final"]["score"] == 2
+    assert _plain_record(pair, plain)["eligible"]
+
+
+def test_collector_failure_keeps_scores_but_reports_asymmetric_availability(
+        experiment, fake_msprof):
+    pair = _optimizer_pair(experiment)
+    managed, plain = [t["id"] for t in pair[1]["trials"]]
+    _, treatment = finish(pair, managed, knowledge=True)
+    assert treatment["eligible"]
+    fake_msprof.write_text(f"#!{sys.executable}\nraise SystemExit(1)\n")
+    agent = _plain_job(pair, plain)
+    profile = operation(pair, "profile", plain, "--step", "1")["profiling"]
+    assert profile["reason"] == "replay_failed" and not profile["available"]
+    (agent / "candidate.py").write_text("FACTOR = 2\n")
+    reply = operation(pair, "grade", plain, "--step", "1", "--description", "Double")
+    assert reply["feedback"]["score"] == reply["final"]["score"] == 2
+    assert _plain_record(pair, plain)["eligible"]
+    report = operation(pair, "report")
+    assert report["assessment"]["counts"]["eligible_pairs"] == 0
+    assert "Paired diagnostic availability differs" in json.dumps(report)
+
+
+def test_managed_async_profile_arrives_at_settlement_and_excludes_final(experiment, fake_msprof):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"box": "off", "adapter": "python_worker", "async_overlap": True}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
+    pair = _optimizer_pair(experiment, "--profiling", "each", "--rounds", "2")
+    managed = pair[1]["trials"][0]["id"]
+    capsys = pair[2]
+
+    def submit(argv):
+        session = argv[argv.index("--session") + 1]
+        for step in (1, 2):
+            assert main(argv) == 0
+            pending = json.loads(capsys.readouterr().out)
+            assert pending["status"] == "submitted" and "profiling" not in pending
+            assert main(["session", "wait", "--session", session,
+                         "--attempt", pending["attempt_id"], "--until", "settled"]) == 0
+            settled = json.loads(capsys.readouterr().out)
+            assert settled["reached"] == "settled"
+            if step == 1:
+                assert settled["profiling"]["binding"]["before_round"] == 2
+                assert settled["profiling"]["available"]
+                Path(argv[argv.index("--candidate") + 1]).write_text("FACTOR = 3\n")
+            else:
+                assert "profiling" not in settled
+        return 0
+
+    campaign, arm = finish(pair, managed, knowledge=True, round_submit=submit)
+    assert arm["eligible"], arm["gaps"]
+    assert len(list((campaign / "search-profiles").iterdir())) == 2
+    assert arm["final"]["speedup"] == 3
+
+
+def test_plain_each_profiles_after_cold_settlement_on_retained_best(experiment, fake_msprof):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"box": "off", "adapter": "python_worker", "async_overlap": False}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
+    pair = _optimizer_pair(experiment, "--async-overlap", "on", "--box", "off",
+                           "--profiling", "each", "--rounds", "2")
+    plain = pair[1]["trials"][1]["id"]
+    agent = _plain_job(pair, plain, parallel=True)
+    (agent / "candidate.py").write_text("FACTOR = 2\n")
+    plan, _, _ = manager.read_session_records(agent.parent / "campaign")
+    assert not plan["round_execution"]["async_overlap"] and plan["round_execution"]["box"] == "off"
+    assert plan["search_profiling"]["mode"] == "each"
+    first = operation(pair, "grade", plain, "--step", "1", "--description", "Double")
+    next_profile = first["feedback"]["profiling"]
+    assert next_profile["available"] and next_profile["trigger"] == "each", next_profile
+    assert next_profile["binding"]["before_round"] == 2
+    assert next_profile["binding"]["source_sha256"] == hashlib.sha256(b"FACTOR = 2\n").hexdigest()
+    (agent / "candidate.py").write_text("FACTOR = 1.5\n")
+    assert operation(pair, "profile", plain, "--step", "2")["profiling"] == next_profile
+    second = operation(pair, "grade", plain, "--step", "2", "--description", "Smaller")
+    assert second["feedback"]["score"] == 1.5 and second["final"]["score"] == 2
+    control = _plain_record(pair, plain)
+    assert [r["profiling"]["trigger"] for r in control["trace"]] == ["baseline", "each"]
+
+
 def test_inferrsi_pair_uses_plain_grader_and_independent_finals(experiment):
     pair = _optimizer_pair(experiment)
     managed, plain = [t["id"] for t in pair[1]["trials"]]
@@ -2763,6 +2955,9 @@ def test_inferrsi_excludes_numeric_final_that_fails_quality(experiment):
 
 
 def test_inferrsi_plain_steps_are_ordered_and_not_replayed(experiment):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"box": "auto", "adapter": "python_worker", "async_overlap": True}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
     pair = _optimizer_pair(experiment, "--rounds", "2", "--repeats", "2")
     assert [t["condition"] for t in pair[1]["trials"]] == [
         "inferrsi", "plain", "plain", "inferrsi"]
@@ -2798,6 +2993,8 @@ def test_inferrsi_plain_steps_are_ordered_and_not_replayed(experiment):
     assert [row["adopted"] for row in result["trace"]] == [True, False]
     operation(pair, "retry", plain)
     retry = operation(pair, "dispatch", plain, "--parallel")
+    assert "before drafting or editing" in retry["handoff"]["prompt"]
+    assert "separate draft" not in retry["handoff"]["prompt"]
     new = Path(retry["handoff"]["workspace"])
     assert new != agent
     assert (new / "candidate.py").read_bytes() == (agent / "baseline.py").read_bytes()
@@ -2925,3 +3122,203 @@ def test_inferrsi_grade_withholds_feedback_if_binding_changes(experiment, monkey
         operation(pair, "grade", plain, "--step", "1", "--description", "Edit")
     output = pair[2].readouterr()
     assert not output.out and "binding changed during evaluation" in output.err
+
+
+@pytest.mark.parametrize("overrides", [False, True])
+def test_inferrsi_freezes_execution_by_condition_across_reversed_pairs(experiment, overrides):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    default = {"adapter": "ascend_ttft", "box": "auto", "async_overlap": True}
+    (task / "task.json").write_text(json.dumps({"devices": 2, "round_execution": default}))
+    flags = ["--box", "on", "--box-zygote", "on", "--async-overlap", "on"] if overrides else []
+    pair = _optimizer_pair(experiment, "--evaluation-prefix", "runner", "--repeats", "2", *flags)
+    plan = json.loads((pair[0] / "experiment.json").read_bytes())
+    managed = {**default, "box": "on", "box_zygote": "on"} if overrides else default
+    plain = {**default, "box": "off", "box_zygote": "off", "async_overlap": False}
+    for trial in pair[1]["trials"]:
+        expected, other = (plain, managed) if trial["condition"] == "plain" else (managed, plain)
+        campaign = compare._campaign_settings(plan, trial, "host")
+        assert campaign["round_execution"] == trial["round_execution"] == expected
+        campaign["round_execution"] = other
+        assert not compare._matches_campaign(plan, trial, campaign, {"job_id": "host"})
+    prompt = operation(pair, "dispatch", pair[1]["trials"][0]["id"])["handoff"]["prompt"]
+    assert "session wait" in prompt
+    if overrides:
+        argv = json.loads(re.search(r"Start argv .*?: (\[.*\])\n", prompt).group(1))
+        for flag in flags[::2]:
+            assert argv[argv.index(flag) + 1] == "on"
+
+
+def test_project_execution_overrides_remain_shared_outside_inferrsi_focus(experiment):
+    root, _, capture = experiment
+    task = root.parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"adapter": "python_worker", "box": "off", "async_overlap": False}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
+    config = root.parent / "config.json"
+    config.write_text(json.dumps({**json.loads(config.read_bytes()), "box": "auto",
+                                  "async_overlap": "on", "evaluation_prefix": "runner"}))
+    shared = root.parent / "knowledge"
+    assert main(["benchmarks", "compare", "--config", str(config), "--output", str(shared)]) == 0
+    capture.readouterr()
+    plan, _ = compare._load(shared)
+    requested = {**policy, "box": "auto", "async_overlap": True}
+    for trial in plan["trials"]:
+        assert compare._campaign_settings(plan, trial, "host")["round_execution"] == requested
+    managed, plain = _optimizer_pair(experiment, "--async-overlap", "off")[1]["trials"]
+    assert managed["round_execution"] == {**requested, "async_overlap": False}
+    assert plain["round_execution"] == {**policy, "box_zygote": "off"}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Box source worker requires a Unix socket")
+def test_inferrsi_managed_overlap_and_plain_cold_grade_remain_comparable(experiment):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"adapter": "python_worker", "box": "off", "async_overlap": False}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
+    pair = _optimizer_pair(experiment, "--box", "auto", "--async-overlap", "on")
+    managed, plain = [row["id"] for row in pair[1]["trials"]]
+
+    def submit(args):
+        assert main(args) == 0
+        response = json.loads(pair[2].readouterr().out)
+        receipt = response.get("receipt", response)
+        assert receipt["status"] == "submitted"
+        return main(["session", "wait", "--session", args[args.index("--session") + 1],
+                     "--attempt", receipt["attempt_id"], "--until", "settled"])
+
+    _, treatment = finish(pair, managed, knowledge=True, round_submit=submit)
+    assert treatment["eligible"], treatment["gaps"]
+    assert treatment["round_execution"] == {**policy, "box": "auto", "async_overlap": True}
+    assert "box_execution" in treatment["trace"][0]
+    agent = _plain_job(pair, plain)
+    campaign = agent.parent / "campaign"
+    cold = {**policy, "box_zygote": "off"}
+    assert manager.read_session_records(campaign)[0]["round_execution"] == cold
+    assert "grade-status" not in operation(pair, "status")["next_action"]["grading"]
+    with pytest.raises(SystemExit):
+        operation(pair, "grade-status", plain, "--step", "1")
+    assert "requires an asynchronous plain submission" in pair[2].readouterr().err
+    (agent / "candidate.py").write_text("FACTOR = 2\n")
+    grade = operation(pair, "grade", plain, "--step", "1", "--description", "Double")
+    assert grade["feedback"]["score"] == grade["final"]["score"] == 2
+    state = manager.read_session_records(campaign)[1]
+    assert not state["rounds"][0].get("async_round") and not state["final"].get("async_round")
+    assert not list(campaign.rglob("box-execution.json"))
+    control = _plain_record(pair, plain)
+    assert control["eligible"] and control["round_execution"] == cold
+    report = operation(pair, "report")
+    assert report["assessment"]["counts"]["eligible_pairs"] == 1
+    assert _document(report)["trials"][1]["round_execution"] == cold
+    for key in ("markdown", "html"):
+        text = Path(report["reports"][key]).read_text(encoding="utf-8")
+        assert "Box off · Zygote off · Async overlap off" in text
+        assert "Box auto · Async overlap on" in text
+
+
+def _shared_execution_pair(experiment, *extras):
+    """Recreate the pre-split plan format before dispatching either arm."""
+    pair = _optimizer_pair(experiment, *extras)
+    root = pair[0]
+    settings = json.loads((root / "experiment.json").read_bytes())["task_settings"]
+    task = settings["test-work"]
+    task["round_execution"] = task.pop("round_execution_by_arm")["inferrsi"]
+    _replace_plan_field(root, "task_settings", {"task_settings": settings})
+    return root, operation(pair, "status"), pair[2]
+
+
+def test_legacy_plain_async_submission_is_scoped_and_keeps_grading_reservation(experiment):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"box": "off", "adapter": "python_worker", "async_overlap": False}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
+    entry = task / "benchmark.py"
+    entry.write_text(
+        "import time\nfrom pathlib import Path\nPath('entered').touch()\n"
+        "while not Path('continue').exists(): time.sleep(0.02)\n" + entry.read_text()
+    )
+    pair = _shared_execution_pair(experiment, "--async-overlap", "on", "--box", "off")
+    root, _, _ = pair
+    plan = json.loads((root / "experiment.json").read_bytes())
+    managed, plain = plan["trials"]
+    for trial in (managed, plain):
+        execution = compare._campaign_settings(plan, trial, "host")["round_execution"]
+        assert execution == {**policy, "async_overlap": True}
+    agent = _plain_job(pair, plain["id"], parallel=True)
+    campaign = agent.parent / "campaign"
+    (agent / "candidate.py").write_text("FACTOR = 2\n")
+    grade = [sys.executable, "-B", "-m", "inferrsi", "benchmarks", "compare",
+             "--action", "grade", "--output", str(root), "--trial", plain["id"],
+             "--step", "1", "--description", "Change factor"]
+    with subprocess.Popen(grade, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            deadline = time.monotonic() + 30
+            while (not (campaign / "entered").exists() and proc.poll() is None
+                   and time.monotonic() < deadline):
+                time.sleep(0.02)
+            assert proc.poll() is None, proc.stderr.read()
+            receipt = operation(pair, "grade-status", plain["id"], "--step", "1")
+            assert receipt["status"] == "submitted"
+            assert set(receipt) == {"trial", "step", "status", "attempt_id"}
+            expected = (agent / "baseline.py").read_bytes()
+            assert (campaign / "work/candidate.py").read_bytes() == expected
+            with pytest.raises(BlockingIOError):
+                compare._grade(root, plan, compare._load(root)[1], plain["id"], 1, "Second")
+            (agent / "draft.py").write_text("FACTOR = 3\n")
+        finally:
+            (campaign / "continue").touch()
+        stdout, stderr = proc.communicate(timeout=60)
+        assert proc.returncode == 0, stderr
+        result = json.loads(stdout)
+        assert result["feedback"]["score"] == result["final"]["score"] == 2
+        state = json.loads((campaign / "state.json").read_bytes())
+        assert state["rounds"][0]["attempt_id"] == receipt["attempt_id"]
+        assert len(state["rounds"]) == 1 and not state["final"].get("async_round")
+
+
+def test_legacy_plain_grade_status_rejects_exchanged_ledgers_and_host_jobs(experiment):
+    task = experiment[0].parent / "source/inferrsi/benchmark/tasks/test-work"
+    policy = {"box": "off", "adapter": "python_worker", "async_overlap": True}
+    (task / "task.json").write_text(json.dumps({"devices": 1, "round_execution": policy}))
+    pair = _shared_execution_pair(experiment, "--repeats", "2")
+    root, initial, capture = pair
+    a, b = [t["id"] for t in initial["trials"] if t["condition"] == "plain"]
+    first = _plain_job(pair, a, parallel=True)
+    second = _plain_job(pair, b, parallel=True)
+    (second / "candidate.py").write_text("FACTOR = 2\n")
+    operation(pair, "grade", b, "--step", "1", "--description", "Second repeat")
+
+    def status(trial):
+        return operation(pair, "grade-status", trial, "--step", "1")
+
+    def exchange(left, right):
+        saved = root / "exchange"
+        left.rename(saved)
+        right.rename(left)
+        saved.rename(right)
+
+    assert status(a)["status"] == "await_submission"
+    assert status(b)["status"] == "await_grade_feedback"
+    for left, right, message in (
+        (first.parent / "campaign", second.parent / "campaign", "Plain grading inputs differ"),
+        (root / "jobs" / a, root / "jobs" / b, "running, bound plain trial"),
+    ):
+        exchange(left, right)
+        with pytest.raises(SystemExit):
+            status(a)
+        output = capture.readouterr()
+        assert not output.out and message in output.err
+        exchange(left, right)
+
+    # A self-consistent ledger must bind both the native job and all frozen settings.
+    campaign = first.parent / "campaign"
+    original = json.loads((campaign / "plan.json").read_bytes())
+    other = json.loads((second.parent / "campaign/plan.json").read_bytes())
+    for field in ("grading_job", "condition"):
+        assert original[field] != other[field]
+        plan = {**original, field: other[field]}
+        (campaign / "plan.json").write_text(json.dumps(plan))
+        for file in ("campaign.json", "state.json"):
+            document = json.loads((campaign / file).read_bytes())
+            document["plan_digest"] = compare.digest(plan)
+            (campaign / file).write_text(json.dumps(document))
+        with pytest.raises(SystemExit):
+            status(a)
+        output = capture.readouterr()
+        assert not output.out and "Plain grading inputs differ" in output.err

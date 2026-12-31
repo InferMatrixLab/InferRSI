@@ -7,6 +7,16 @@ from dataclasses import dataclass
 from ..records.profile_evidence import DecoderVersion, raw_limit
 from ..records.service_io import positive_number
 
+DEFAULT_STALL = 3
+
+
+def stall_streak(previous_failures, interval):
+    """Count the current failure and reset after each diagnostic interval."""
+    count = 0
+    for failed in previous_failures:
+        count = (count + 1) % interval if failed else 0
+    return count + 1
+
 
 def validate_trace_pattern(pattern: object) -> str:
     if (

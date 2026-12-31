@@ -1,7 +1,4 @@
-"""Qwen3-TTS streaming service task: CLI, streaming observations and offline assessment.
-
-The evaluation and its CLI share this one file, so no sibling module is loaded by path.
-"""
+"""Qwen3-TTS streaming service task: CLI, streaming observations and offline assessment."""
 
 import argparse
 import array
@@ -13,6 +10,7 @@ import io
 import json
 import math
 import os
+import runpy
 import statistics
 import sys
 import time
@@ -625,4 +623,7 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["iterate"]:
+        protocol = runpy.run_path(str(Path(__file__).with_name("optimization.py")))
+        raise SystemExit(protocol["run"](sys.argv[2:]))
     raise SystemExit(main())

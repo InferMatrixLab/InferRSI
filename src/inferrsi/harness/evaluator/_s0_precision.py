@@ -17,6 +17,7 @@ from ._s0_settings import (
 )
 
 VERSION = 1
+ROUTE_VERSION = "+ascend-triton-v1"
 _OFF = {"0", "false", "none", "off", "no", "disabled", "[]"}
 _ON = {"1", "true", "yes", "on", "enabled"}
 _BITS = {
@@ -31,7 +32,12 @@ _BITS = {
 
 def rules_version() -> str:
     """Version the extension separately so historical L0 and L1 remain reproducible."""
-    return f"{_static_check.rules_version()}+s0-precision-v{VERSION}"
+    return f"{_static_check.rules_version()}+s0-precision-v{VERSION}{ROUTE_VERSION}"
+
+
+def supports_version(version: str) -> bool:
+    current = rules_version()
+    return version in (current, current.removesuffix(ROUTE_VERSION))
 
 
 def validate_policy(policy: dict) -> None:

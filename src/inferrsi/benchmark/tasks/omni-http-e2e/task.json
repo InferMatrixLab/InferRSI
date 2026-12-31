@@ -1,6 +1,7 @@
 {
   "id": "omni-http-e2e-v1",
   "backend": "ascend",
+  "round_execution": {"adapter": "python_sources", "box": "off", "async_overlap": false},
   "entrypoint": "benchmark.py",
   "measurement": {
     "scope": "HTTP requests against a vLLM-Omni source snapshot",

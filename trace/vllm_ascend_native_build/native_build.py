@@ -19,6 +19,8 @@ from glob import glob
 from pathlib import Path
 from time import monotonic
 
+# Resolve the lazily initialized Python ABI before concurrent prechecks start.
+_SOABI = sysconfig.get_config_var("SOABI")
 _ASCEND_ENV = (
     Path("/usr/local/Ascend/ascend-toolkit/set_env.sh"),
     Path("/usr/local/Ascend/nnal/atb/set_env.sh"),
@@ -167,7 +169,7 @@ def _fingerprint(config, workspace, catlass_digest, env, excluded):
             "ascend_env": {str(path): _sha256(path) for path in _ASCEND_ENV},
             "toolchain": pins,
             "runtime": config.get("runtime_identity"),
-            "python": [sys.executable, sys.version, sysconfig.get_config_var("SOABI")],
+            "python": [sys.executable, sys.version, _SOABI],
             "env": env,
         }
         fingerprint = hashlib.sha256(_json(identity).encode()).hexdigest()

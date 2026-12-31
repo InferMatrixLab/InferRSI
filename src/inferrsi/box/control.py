@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import math
-from collections import deque
-from collections.abc import Callable
+from collections import ChainMap, deque
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import asdict, replace
 from threading import Event, Lock
@@ -12,7 +12,16 @@ from time import monotonic
 from typing import Protocol
 from uuid import uuid4
 
-from .patch import CompoundPatchSpec, PatchSpec, module_key, validate_source
+from .patch import (
+    CompoundPatchSpec,
+    PatchSpec,
+    SourceDelta,
+    install_specs,
+    module_key,
+    rebuild_sources,
+    validate_delta_source,
+    validate_source,
+)
 from .protocol import (
     MUTATIONS,
     BoxError,
@@ -51,7 +60,9 @@ class Lab(Protocol):
 class Box:
     """Control one admitted participant at a time and quarantine uncertain outcomes."""
 
-    def __init__(self, lab: Lab, *, timeout: float = 5.0):
+    def __init__(
+        self, lab: Lab, *, timeout: float = 5.0, source_bases: Mapping[str, str] | None = None
+    ):
         if not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("Box timeout must be finite and positive")
         self._lab = lab
@@ -61,6 +72,10 @@ class Box:
         self._timeout = timeout
         self._lock = Lock()
         self._patches: dict[str, PatchHistory] = {}
+        self._source_bases = {
+            identifier(key): validate_delta_source(value)
+            for key, value in (source_bases or {}).items()
+        }
         self._modules: dict[str, tuple[str, dict]] = {}
         self._settled: dict[str, tuple[bytes, bytes, Command | None, Callable | None]] = {}
         self._pending_dispatch = None
@@ -113,11 +128,11 @@ class Box:
         pipeline; they must be given together, and omitting both keeps the
         single-stage module key.
         """
-        return self._run(
-            "source",
-            {"module": module_key(role, module, stage_id=stage_id, model_role=model_role)},
-            **options,
-        )
+        key = module_key(role, module, stage_id=stage_id, model_role=model_role)
+        payload = {"module": key}
+        if isinstance(key, str) and key in self._source_bases:
+            payload["delta"] = True
+        return self._run("source", payload, **options)
 
     def install(
         self,
@@ -269,7 +284,8 @@ class Box:
             try:
                 if operation == "install":
                     for edit in payload.get("edits", (payload,)):
-                        validate_source(edit["source"])
+                        if not isinstance(edit["source"], dict):
+                            validate_source(edit["source"])
                 key = encode(
                     {
                         "operation": operation,
@@ -326,7 +342,12 @@ class Box:
             elif cancellation is not None and cancellation.is_set():
                 result = receipt(command, current, "cancelled")
             else:
-                if recorder is None and (operation in MUTATIONS or operation == "reset_respawn"):
+                record_check = (
+                    operation == "check"
+                    and getattr(self.transaction_recorder, "record_checks", False) is True
+                )
+                if recorder is None and (operation in MUTATIONS or operation == "reset_respawn"
+                                         or record_check):
                     recorder = self.transaction_recorder
                     if recorder is not None:
                         self._write_dispatch(command, key, recorder, operation_id is None)
@@ -369,9 +390,25 @@ class Box:
         return self._in_doubt(command, reason, late["details"].get("failure_diagnostics")), late
 
     def _exchange(self, command: Command, cancellation: Event | None) -> tuple[dict, dict | None]:
+        candidates = {}
+        parents = self._source_bases
         try:
             data = command.wire()
             Command.parse(data)
+            if parents and self._patches:
+                parents = ChainMap(
+                    *(item.sources for item in reversed(self._patches.values())),
+                    self._source_bases,
+                )
+            if command.operation == "install":
+                patch_id, edits = install_specs(command.payload)
+                if any(isinstance(edit.source, SourceDelta) for edit in edits):
+                    edits = rebuild_sources(edits, parents)
+                if parents:
+                    candidates = {
+                        key: edit.source for edit in edits for key in edit.module_keys()
+                        if key in self._source_bases
+                    }
         except BoxError as exc:
             return receipt(command, self._identity, exc.code, details={"reason": str(exc)}), None
         try:
@@ -382,6 +419,7 @@ class Box:
                 self._patches,
                 self._modules,
                 self._reset_items,
+                local_sources=ChainMap(candidates, parents) if candidates else parents,
             )
             if monotonic() >= command.deadline or (
                 cancellation is not None and cancellation.is_set()
@@ -432,23 +470,16 @@ class Box:
             return self._in_doubt(command, "control transport failed"), None
         details = result["details"]
         if result["code"] == "ok" and command.operation == "install":
-            from .patch import install_specs, module_key
-
-            patch_id, edits = install_specs(command.payload)
             previous, targets = {}, {}
             for edit in edits:
-                roles = ("worker", "core") if edit.role == "all" else (edit.role,)
-                for role in roles:
-                    name = module_key(
-                        role, edit.module, stage_id=edit.stage_id, model_role=edit.model_role
-                    )
+                for name in edit.module_keys():
                     if name in details.get("first_bindings", ()):
                         previous[name] = (None, None)
                         targets[name] = ()
                     else:
                         previous[name] = self._modules.get(name, (edit.base_hash, None))
                         targets[name] = edit.targets
-            self._patches[patch_id] = PatchHistory(previous, targets)
+            self._patches[patch_id] = PatchHistory(previous, targets, candidates)
         if result["code"] == "ok":
             if command.operation == "source":
                 if details.get("registered", True) is not False:

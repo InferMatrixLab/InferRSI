@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const { createHash, generateKeyPairSync } = require('node:crypto');
+const { readFileSync } = require('node:fs');
 const { copyFile, mkdtemp, mkdir, writeFile, rm } = require('node:fs/promises');
 const http = require('node:http');
 const { spawnSync } = require('node:child_process');
@@ -17,7 +18,9 @@ const userKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey
 const fingerprint = 'SHA256:' + createHash('sha256').update(utils.parseKey(hostKey).getPublicSSH())
   .digest('base64').replace(/=+$/u, '');
 const status = utils.sftp.STATUS_CODE;
-const root = '/workspace/repository';
+const feedback = process.argv[2] === '--feedback';
+const root = feedback ? process.argv[3] : '/workspace/repository';
+const transfers = { lists: 0, opens: 0 };
 const files = new Map([
   [root, { directory: true }],
   [root + '/bench.py', { content: Buffer.from('print("benchmark")\n') }],
@@ -32,6 +35,7 @@ let authentications = 0;
 let delayPlatform = false;
 let delayDashboard = false;
 let waitingChannel;
+let runFeedbackExport;
 const commands = [];
 const payloads = [];
 const peers = new Set();
@@ -93,7 +97,10 @@ function serveSftp(sftp) {
     if (!file) return sftp.status(id, status.NO_SUCH_FILE);
     sftp.attrs(id, attributes(file));
   });
-  sftp.on('OPENDIR', (id, filename) => handle(id, { directory: resolved(filename), done: false }));
+  sftp.on('OPENDIR', (id, filename) => {
+    transfers.lists++;
+    handle(id, { directory: resolved(filename), done: false });
+  });
   sftp.on('READDIR', (id, token) => {
     const value = handles.get(token.toString());
     if (value.done) return sftp.status(id, status.EOF);
@@ -103,6 +110,7 @@ function serveSftp(sftp) {
     sftp.name(id, entries);
   });
   sftp.on('OPEN', (id, filename, flags, attrs) => {
+    transfers.opens++;
     const real = resolved(filename);
     if ((flags & utils.sftp.OPEN_MODE.CREAT) !== 0) {
       if (files.has(real)) return sftp.status(id, status.FAILURE);
@@ -148,6 +156,55 @@ const dashboardServer = http.createServer((request, response) => {
   response.end(JSON.stringify({ dashboard: true, path: request.url }));
 });
 
+async function checkFeedbackTransfer(options, sessionId) {
+  const [bundle, output] = process.argv.slice(4);
+  const { installRemote } = require(path.join(bundle, 'remote-host.cjs'));
+  let route, tool, dispose;
+  installRemote({
+    effect: factory => { dispose = factory(); },
+    on() {},
+    connection: { fetch: { register: value => { route = value; } } },
+    tools: { register: value => { tool = value; } },
+  }, path.join(bundle, 'runtime'));
+  try {
+    const connect = async options => {
+      const response = await route.fetch(new Request('http://localhost' + route.path, {
+        method: 'POST', body: JSON.stringify({ action: 'test', options, sessionId }),
+      }));
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    assert.deepEqual(await connect(options), { status: 'verify_host', fingerprint });
+    const { connectionId } = await connect({ ...options, fingerprint });
+    const context = { agent: { id: sessionId }, signal: new AbortController().signal };
+    const args = ['export', '--input', 'campaign', '--output', output];
+
+    const archive = readFileSync(path.join(bundle, 'remote-runtime.zip')).toString('base64');
+    const metadata = require(path.join(bundle, 'package.json')).inferrsiRemoteRuntime;
+    const source = readFileSync(path.join(bundle, 'remote.cjs'), 'utf8');
+    const bootstrap = source.split('const BOOTSTRAP = String.raw`')[1].split('`;')[0];
+    for (const [argv, exitCode] of [[args, 0], [[...args, '--synthetic-private-option'], 2]]) {
+      const request = { mode: 'cli', repository: root, args: argv, archive,
+        entry_protocol: metadata.entryProtocol };
+      runFeedbackExport = payload => {
+        assert.deepEqual(payload, request);
+        return spawnSync(process.env.INFERRSI_TEST_PYTHON, ['-I', '-S', '-u', '-c', bootstrap],
+          { cwd: root, input: JSON.stringify(request), timeout: 45000 });
+      };
+      const input = { connectionId, operation: 'cli', args: argv };
+      const response = await tool.execute(input, context);
+      assert.deepEqual(response, { status: 'ok', exitCode, stdout: '', stderr: '', truncated: false });
+      const blocks = tool.output.render(input, response);
+      assert.deepEqual(blocks.map(block => block.type), ['text']);
+      assert.doesNotMatch(blocks[0].text, /Synthetic score 12|synthetic-private-option|candidate\.py/);
+      assert.deepEqual(JSON.parse(blocks[0].text), response);
+      assert.deepEqual(transfers, { lists: 0, opens: 0 });
+    }
+  } finally {
+    await dispose();
+  }
+}
+
 async function main() {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'inferrsi-remote-check-'));
   const runtimeDir = path.join(directory, 'runtime');
@@ -192,6 +249,15 @@ async function main() {
           channel.on('data', chunk => { text += chunk.toString('utf8'); });
           channel.on('end', () => {
             const payload = JSON.parse(text);
+            if (feedback) {
+              const result = runFeedbackExport(payload);
+              assert.ifError(result.error);
+              if (result.stdout.length) channel.write(result.stdout);
+              if (result.stderr.length) channel.stderr.write(result.stderr);
+              channel.exit(result.status);
+              channel.end();
+              return;
+            }
             payloads.push(payload);
             if (payload.args?.[0] === 'dashboard') {
               if (delayDashboard) return;
@@ -260,6 +326,10 @@ async function main() {
     benchmark: 'bench.py', quality: 'quality.sh' };
   const sessionId = 'synthetic-session';
   try {
+    if (feedback) {
+      await checkFeedbackTransfer(options, sessionId);
+      return;
+    }
     if (process.argv.includes('--serve')) {
       const keyFile = path.join(directory, 'synthetic-user-key.pem');
       await writeFile(keyFile, userKey, { mode: 0o600 });
@@ -324,12 +394,18 @@ async function main() {
     const search = await manager.run(sessionId, id, { operation: 'cli', args: findArgs });
     assert.equal(search.exitCode, 0);
     assert.deepEqual(payloads.at(-1).args, findArgs);
+    const exportArgs = ['export', '--input', 'campaign', '--output', 'delivery'];
+    const exported = await manager.run(sessionId, id, { operation: 'cli', args: exportArgs });
+    assert.equal(exported.exitCode, 0);
+    assert.deepEqual(payloads.at(-1).args, exportArgs);
     const beforeUnsupported = commands.length;
     for (const args of [
       ['plugin', 'capabilities', '--json'], ['plugin', 'capabilities', '--operation-modes'],
       ['plugin', 'invoke', 'standalone_local', 'read', 'x', '--revision', 'r'],
       ['plugin', 'invoke', 'session_bound', 'find', 'x', '--session', '/remote/s'],
       ['task', 'preview', '/remote/task.yaml', '--json'], ['profile'], ['evaluate'],
+      ['task', 'intake', 'evaluate', '--record', 'intake.json', '--json'],
+      ['task', 'input'], ['feedback', 'publish'],
     ]) {
       const cached = { operation_modes: [{ id: 'profile' }, { id: 'task.preview' }] };
       await assert.rejects(manager.run(sessionId, id, { operation: 'cli', args, cached }),

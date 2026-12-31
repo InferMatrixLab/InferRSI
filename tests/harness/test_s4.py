@@ -343,9 +343,12 @@ def test_s2_rejection_never_enters_s4(campaign, tmp_path, monkeypatch):
         "entries": {"L1_B": "models/layer.py"},
     }))
     campaign["start"].extend(["--l1-probe-manifest", str(manifest)])
-    start(campaign, configuration(), module="models/layer.py")
+    config = configuration()
+    config["conditions"]["model"] = "qwen2"
+    start(campaign, config, module="models/layer.py")
     _install_device_probe_dispatch(monkeypatch, {
         "stage": "S2", "status": "failed", "device_executed": True, "precision_ok": False,
+        "host": "passed",
     })
     record = submit(campaign, a=80)["latest_observation"]
     assert record["pre_check"]["verdict"] == "FAIL"
@@ -354,22 +357,23 @@ def test_s2_rejection_never_enters_s4(campaign, tmp_path, monkeypatch):
     assert replay(campaign["root"], record["path"])["status"] == "verified"
 
 
-@pytest.mark.parametrize("latency, verdict", [(500, "INCONCLUSIVE"), (70, "FAIL")])
-def test_missing_s2_evidence_distinguishes_performance_and_precision(campaign, latency, verdict):
+@pytest.mark.parametrize("latency, verdict", [(80, "PASS"), (500, "FAIL"), (70, "FAIL")])
+def test_s4_decides_performance_and_precision_without_s2_adapter(campaign, latency, verdict):
     baseline = start(campaign, configuration(), module="models/layer.py")
-    result = submit(campaign, a=latency, expected=2 if verdict == "INCONCLUSIVE" else 0)
+    result = submit(campaign, a=latency)
     record = result["latest_observation"]
-    assert record["pre_check"]["verdict"] == "INCONCLUSIVE"
+    assert record["pre_check"]["verdict"] == "PASS"
     assert record["assessment"]["verdict"] == verdict
     execution = record["execution"]
     if latency == 500:
         assert execution["assessment"]["reason"] == "performance_gate_not_met"
         assert execution["measurements"] is not None and "s4_stop" not in execution
-    else:
+    elif latency == 70:
         assert execution["assessment"]["reason"] == "s4_early_stop"
         assert execution["s4_stop"]["trigger"]["reason"] == "precision"
-    assert result["completed_rounds"] == int(verdict == "FAIL")
-    assert result["best"] == baseline["best"]
+    assert result["completed_rounds"] == 1
+    assert record["selected"] is (verdict == "PASS")
+    assert (result["best"] == baseline["best"]) is (verdict == "FAIL")
     assert replay(campaign["root"], record["path"])["status"] == "verified"
 
 
@@ -473,6 +477,16 @@ def test_precision_stop_and_replay(campaign):
     assert replay(root, observed["path"])["status"] == "refused"
 
 
+def assert_no_prefix_records(root):
+    reviews = list((root / ".private/s4").rglob("review.json"))
+    assert reviews
+    retired = {
+        "prefixes", "stable_tokens", "pilot_first_difference", "prefix", "confirmed_prefixes",
+    }
+    for path in reviews:
+        assert retired.isdisjoint(json.loads(path.read_text())), path
+
+
 def test_same_private_selection_for_all_repetitions_and_final(campaign):
     config = configuration()
     task = json.loads((Path(__file__).parents[2] / "trace/s4_vllm/task.json").read_text())
@@ -484,6 +498,7 @@ def test_same_private_selection_for_all_repetitions_and_final(campaign):
     final = call(campaign, "final", "--reason", "Confirm equivalence")["final"]
     assert final["assessment"]["verdict"] == "PASS"
     root = campaign["root"]
+    assert_no_prefix_records(root)
     selections = []
     for receipt in root.glob("**/execution/measure-*/s4.json"):
         ledger = json.loads(receipt.read_text())
@@ -555,6 +570,8 @@ def test_performance_observation_requires_full_measurement_and_quality(campaign,
     execution = observed["execution"]
     assert execution["cleanup_verified"] and "s4_stop" not in execution
     assert execution["measurements"] is not None and execution["quality_score"] is not None
+    assert set(execution["s4_review"]) == {"rates"}
+    assert_no_prefix_records(campaign["root"])
     score = observed["assessment"]["performance"]["metrics"]["a"]
     assert score["parent_speedup"] < 1 and len(score["buckets"]) == 7
     assert not score["limits_passed"]
@@ -579,6 +596,7 @@ def test_refresh_comparison_uses_the_new_initial_samples(campaign):
         campaign, "refresh-references", "--reason", "Updated workload", "--conditions", changed
     )
     initial, parent = refresh["latest_observation"]["execution"]["references"]
+    assert_no_prefix_records(campaign["root"])
     ledger = campaign["root"] / ".private/s4" / parent["path"]
     anchor = json.loads((ledger.parent / "execution/measure-001/s4.json").read_text())["anchor"]
     assert anchor == initial["binding"] and anchor != parent["binding"]

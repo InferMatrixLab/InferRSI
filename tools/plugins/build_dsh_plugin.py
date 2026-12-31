@@ -13,7 +13,7 @@ import textwrap
 import zipfile
 from pathlib import Path
 
-from tools.plugins.plugin_bundle import PROJECT, _io_path, _version, bundle_runtime
+from tools.plugins.plugin_bundle import PROJECT, _io_path, _version, bundle_feedback, bundle_runtime
 
 
 def client_bundle() -> str:
@@ -93,6 +93,7 @@ def build_bundle(output: Path) -> dict:
         count = bundle_runtime(
             source, package / "runtime", plugin_version=manifest["version"],
             runtime_version=runtime_version, include_generation=True,
+            feedback_files=bundle_feedback(PROJECT, asset.parent),
         )
         protocol = manifest["inferrsiRemoteRuntime"]
         remote_path = package / "remote-runtime.zip"

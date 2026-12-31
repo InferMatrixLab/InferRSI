@@ -280,6 +280,9 @@ def test_unsupported_target_calibration(tmp_path, updates, error):
     write_review(path, ctx, {"a": record}, {"a": 4})
     with pytest.raises(ValueError, match=error):
         review_targets(path, ctx, [obj])
+    if "baseline_samples" not in updates:
+        with pytest.raises(ValueError, match=error):
+            review_targets(path, ctx, [obj], defer=True)
 
 
 def test_percentage_point_review_uses_native_units_and_the_service_aggregate(tmp_path):
@@ -298,6 +301,43 @@ def test_percentage_point_review_uses_native_units_and_the_service_aggregate(tmp
     assert (row["decision"], row["baseline"], row["observed_noise"], row["attainable_gain"]) == (
         "supported", 91, 3, 4,
     )
+
+
+@pytest.mark.parametrize("kind,unit", [
+    ("relative_percent", "tokens/s"), ("absolute", "tokens/s"), ("percentage_point", "%"),
+])
+@pytest.mark.parametrize("direction,sign", [("minimize", -1), ("maximize", 1)])
+@pytest.mark.parametrize("towards", [0, None, 5], ids=["below", "equal", "above"])
+def test_paired_noise_gate_is_independent_of_estimated_gain(kind, unit, direction, sign, towards):
+    from inferrsi.harness.evaluator.project_objectives import measured_targets
+    from tests.fixtures.target_review import calibration
+
+    noise = 4 if kind == "relative_percent" else 2
+    target = noise if towards is None else nextafter(noise, towards)
+    obj = dict(objective(direction, kind), key="metric", unit=unit, gain_threshold=target)
+    goal = dict(calibration(unit, direction), threshold_type=kind, target=target,
+                source="user", target_reference="Synthetic goal")
+    measured = {"samples": {"a": [49, 51]}, "values": {"a": 50}}
+    for estimate in (45, 48, 49, 50, 51, 52, 55):
+        review = {"objectives": {"a": dict(goal, attainable_value=estimate)}}
+        row = measured_targets({"objectives": [obj]}, review, measured, advisory=True)["a"]
+        assert row["observed_noise"] == noise and row["exceeds_noise"] is (target > noise)
+        gain = sign * (estimate - 50) * (2 if kind == "relative_percent" else 1)
+        assert row["attainable_gain"] == gain
+        assert (row["decision"] == "outside_attainable_range") is (gain < target)
+
+
+def test_large_valid_estimate_cannot_block_the_measured_noise_gate():
+    from inferrsi.harness.evaluator.project_objectives import measured_targets
+    from tests.fixtures.target_review import calibration
+
+    obj = dict(objective("maximize"), key="metric", domain={"min": 0, "max": 1e308})
+    goal = dict(calibration("ms", "maximize"), target=4, source="user",
+                target_reference="Synthetic goal", attainable_value=1e307)
+    measured = {"samples": {"a": [1, 1]}, "values": {"a": 1}}
+    row = measured_targets({"objectives": [obj]}, {"objectives": {"a": goal}}, measured,
+                           advisory=True)["a"]
+    assert row["exceeds_noise"] and row["attainable_gain"] == str(100 * (10**307 - 1))
 
 
 @pytest.mark.parametrize("target", [70, nextafter(70, 100)])

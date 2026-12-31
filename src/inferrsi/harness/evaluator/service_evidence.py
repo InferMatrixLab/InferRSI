@@ -187,6 +187,23 @@ def service_choice(pending, execution):
     }
 
 
+def service_reference_cleanup(directory, result):
+    """Check the native owner and stop receipts for this service launch."""
+    try:
+        binding = result["binding"]
+        owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
+        stop = service_io.read(service_io.safe_path(directory, "execution/stop/result.json"))
+        return (
+            result["cleanup_verified"] is True
+            and owner["domain_empty"] is True
+            and all(owner.get(k) == v for k, v in binding.items())
+            and stop.get("binding") == binding
+            and stop["cleanup_complete"] is True
+        )
+    except (KeyError, ValueError, OSError, TypeError, AttributeError):
+        return False
+
+
 def service_reference_result(root, directory, plan, job, result, *, operator=None):
     """Verify cleanup independently of the quality and performance receipts."""
     assessment = result.get("assessment") or {}
@@ -197,19 +214,7 @@ def service_reference_result(root, directory, plan, job, result, *, operator=Non
             operator=operator,
         ))
         return cleaned, False
-    try:
-        binding = result["binding"]
-        owner = service_io.read(service_io.safe_path(directory, "service/owner.json"))
-        stop = service_io.read(service_io.safe_path(directory, "execution/stop/result.json"))
-        cleaned = (
-            result["cleanup_verified"] is True
-            and owner["domain_empty"] is True
-            and all(owner.get(k) == v for k, v in binding.items())
-            and stop.get("binding") == binding
-            and stop["cleanup_complete"] is True
-        )
-    except (KeyError, ValueError, OSError, TypeError, AttributeError):
-        return False, False
+    cleaned = service_reference_cleanup(directory, result)
     performance_only = job.get("reference_kind") in ("parent", "final_baseline")
     valid = (
         cleaned
@@ -321,6 +326,16 @@ def _box_ready(root, plan, record, execution, ready, receipt):
         return False
     native_http = windows["mode"] == "native_vllm_pause"
     adapter = plan["box_round"].get("adapter")
+    profile = plan["box_round"].get("registration")
+    if plan["box_round"].get("enrollment_mode") == service_io.LOCAL_BOX_ROUND:
+        if (not isinstance(adapter, dict)
+                or box.get("enrollment_mode") != service_io.LOCAL_BOX_ROUND
+                or "box_adapter" in plan["evaluation_settings"]):
+            return False
+        profile = adapter["id"]
+    elif (adapter is not None
+          and plan["evaluation_settings"]["box_adapter"].get("qualified_registration") != profile):
+        return False
     if adapter is not None:
         install = box["install"]["details"]
         runtime_targets = install.get("runtime_targets")
@@ -329,8 +344,6 @@ def _box_ready(root, plan, record, execution, ready, receipt):
         if (
             not native_http
             or (type(native_ranks) is not int and not valid_pd_ranks)
-            or plan["evaluation_settings"]["box_adapter"].get("qualified_registration")
-            != plan["box_round"]["registration"]
             or not isinstance(runtime_targets, dict)
             or not runtime_targets
             or not any(runtime_targets.values())
@@ -459,7 +472,7 @@ def _box_ready(root, plan, record, execution, ready, receipt):
                 return False
     if not (
         activation["revision"] == record["revision"]
-        and activation["profile"] == plan["box_round"]["registration"]
+        and profile and activation["profile"] == profile
         and activation["loaded_revision"] == owner["revision"]
         and activation["loaded_root"] == ready["loaded_root"] == owner["cwd"]
         and binding["service_id"] == owner["service_id"]
@@ -561,7 +574,7 @@ def _box_ready(root, plan, record, execution, ready, receipt):
             observed.add(request_id)
     required_phases = (
         ("measure", "quality")
-        if _box_warmup_skipped(root, plan)
+        if adapter is None and _box_warmup_skipped(root, plan)
         else ("warmup", "measure", "quality")
     )
     required = {step["id"] for step in execution["steps"]
@@ -958,7 +971,8 @@ def evaluation_reason(root, plan, record, *, operator=None):
         if private_s4 and plan.get("baseline_rule"):
             s4_review = _s4_review.evaluate(
                 root, directory, settings, record, docs, measured,
-                execution.get("final_baseline"), task, replay=True,
+                execution.get("final_baseline"), task,
+                baseline_rule=plan["baseline_rule"], replay=True,
             )
             if not service_io.same_json(execution["s4_review"], s4_review):
                 return "unverifiable_evaluation_evidence"
@@ -1148,6 +1162,22 @@ def unsettled_s4_window(plan, record):
             or execution.get("failed_stage") == "median_ci")
 
 
+def service_final_source(root, plan, state, attempt_id, target, *, operator=None):
+    """Recheck a retained acceptance without making it the session's local parent."""
+    source = next((row for row in state["attempts"] if row["attempt_id"] == attempt_id), None)
+    if (not source or source["kind"] != "round" or source["role"] != "candidate"
+            or attempt_id not in state["accepted_attempt_ids"]
+            or source["assessment"]["verdict"] != "PASS"
+            or source["reference_epoch"] != state["reference_epoch"]
+            or source["conditions"] != state["conditions"]
+            or source["protocol_path"] != state["protocol_path"]
+            or any(source[key] != target[key] for key in (
+                "revision", "candidate_id", "protocol_path", "reference_epoch"))
+            or service_settlement_reason(root, plan, state, source, operator=operator)):
+        return None
+    return service_choice(source, source["execution"])
+
+
 def service_settlement_reason(root, plan, state, record, *, operator=None, task_checks=None):
     """Recheck the evidence needed to settle this attempt's verdict."""
     kind = record["kind"]
@@ -1183,6 +1213,14 @@ def service_settlement_reason(root, plan, state, record, *, operator=None, task_
     if kind == "baseline":
         return None
     selected = state["best"] if kind == "final" else None
+    if kind == "final" and "source_attempt_id" in record:
+        source = service_final_source(
+            root, plan, state, record["source_attempt_id"], record, operator=operator,
+        )
+        if (not source or source["parent_reference_at_acceptance"] != record["parent"]
+                or source != record.get("selected_at_final")):
+            return "unverifiable_selected_attempt_binding"
+        selected = None
     reason = service_references_reason(
         root, plan, state, record["parent"], record["initial"], selected, operator=operator,
     )

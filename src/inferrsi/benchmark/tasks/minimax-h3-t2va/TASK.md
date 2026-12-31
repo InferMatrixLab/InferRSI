@@ -5,15 +5,13 @@ Optimize vLLM-Omni text-to-video-with-audio serving for both scenarios in
 ordered four physical devices: Ascend (910B1 preferred) or CUDA, never mixed.
 Use the local model root containing `FL2VA/`. The evaluator checks all 81 model
 assets against `model-assets.json` and applies your patch to a fresh checkout of
-the pinned engine revision.
+the pinned vLLM-Omni v0.34.0 revision.
 
 ## Measurement
 
-On Ascend, the task sets `HCCL_DETERMINISTIC=true` for every server, including
-quality repeats and independent retests. The reference records this setting in
-`serve_env` and the workload fingerprint. Regenerate older Ascend references;
-changing the reduction order can change both video and audio for the same seed.
-Replay existing sessions with their original frozen task.
+Generate a fresh v2 reference on either backend. On Ascend, every server uses
+`HCCL_DETERMINISTIC=true` to keep reduction order stable. The reference binds
+this setting in `serve_env` and the workload fingerprint.
 
 The evaluator times `POST /v1/videos/sync` through complete MP4 delivery.
 Use one warmup and three timed requests per scenario at 1344×768, seed 1101:
@@ -21,10 +19,17 @@ Use one warmup and three timed requests per scenario at 1344×768, seed 1101:
 - 8 steps: 8.7 seconds, 209 frames, 24 fps.
 - 50 steps: 5 seconds, lossless; omit frame count and fps for server alignment.
 
-Neither median may exceed its **initial** reference. The score is the smaller
-of the two reference-to-candidate speedups. Only a nonempty patch beating the
-current best can advance. Report both medians and the quality decision. Use
-`session final` to independently retest the selected change.
+Neither median may exceed its **initial** reference. `gate_ratio` is the
+worst candidate/reference ratio and only guards against regressions. After
+both timing and quality pass, v2 scores nonempty patches by the geometric
+mean of the two speedups: `sqrt((ref8 / time8) * (ref50 / time50))`.
+Only a patch beating the current best can advance. An empty patch cannot
+advance or earn a speedup from noise. Report both medians and quality.
+
+If the operator supplied `--target-speedup` in the frozen evaluation arguments,
+a smaller valid improvement may still advance even when `target_met` is false.
+Only the independent `session final` establishes whether the selected patch
+met the target. Never rescore an older frozen session under v2.
 
 ## Quality
 

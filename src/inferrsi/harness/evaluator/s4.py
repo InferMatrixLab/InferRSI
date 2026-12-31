@@ -17,8 +17,10 @@ from .service import (
     service_metric_change,
 )
 
-BASELINE_RULE = "paired-service/v2"
-PAIRED_RULES = ("paired-service/v1", BASELINE_RULE)
+BASELINE_RULE = "paired-service/v4"
+PREFIX_RULES = ("paired-service/v1", "paired-service/v2")
+ATTAINABILITY_REQUIRED = (*PREFIX_RULES, "paired-service/v3")
+PAIRED_RULES = (*ATTAINABILITY_REQUIRED, BASELINE_RULE)
 
 
 def request_level(sampling):

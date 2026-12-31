@@ -29,19 +29,26 @@ def validate_frozen_files(frozen, expected):
         raise ValueError("Frozen task resources changed (content or file set)")
 
 
-def benchmark_command(entry, arguments, *, python=None, prefix=(), launch_directory=None):
+def benchmark_command(entry, arguments, *, python=None, prefix=(), launch_directory=None,
+                      boxed_child=None):
     """Build argv for the installed child, including its optional launch-receipt directory."""
+    runner = boxed_child or _benchmark_child
     command = [*prefix, sys.executable if python is None else python,
-               str(Path(_benchmark_child.__file__).resolve())]
+               str(Path(runner.__file__).resolve())]
     if launch_directory is not None:
         command.extend(("--session-launch-directory", str(launch_directory)))
     return [*command, str(entry), *arguments]
 
 
-def execute_ordinary(root, directory, plan, deadline):
+def execute_ordinary(root, directory, plan, deadline, *, boxed_child=None):
     from inferrsi.harness.executor import run_task_protocol
     from inferrsi.harness.executor.trials.external import execute_trial
 
+    boxed = plan.get("round_execution", {}).get("box", "off") != "off"
+    if (boxed != (boxed_child is not None)
+            or (boxed and Path(boxed_child.__file__).resolve()
+                != Path(_benchmark_child.__file__).resolve().with_name("_packaged_child.py"))):
+        raise ValueError("Packaged Box policy does not match the selected benchmark launcher")
     if plan["task_source"] == "project":
         return _project_execute(root, directory, plan, deadline)
     task = root / "frozen"
@@ -52,7 +59,8 @@ def execute_ordinary(root, directory, plan, deadline):
     )
     execution = directory / "execution"
     command = benchmark_command(task / "benchmark.py", arguments, python=plan["python"],
-                                prefix=plan["evaluation_prefix"], launch_directory=execution)
+                                prefix=plan["evaluation_prefix"], launch_directory=execution,
+                                boxed_child=boxed_child)
     timeout = min(plan["evaluation_timeout_seconds"], max(0, deadline - time.time()))
     environment = dict(os.environ)
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -110,9 +118,7 @@ def _project_execute(root, directory, plan, deadline):
     return record
 
 
-def _project_step(root, output, plan, end, step, source, baseline, *, sequential=False):
-    from inferrsi.harness.executor.trials.external import execute_trial
-
+def project_invocation(root, output, plan, step, source, baseline, *, deadline, sequential=False):
     values = {"candidate": str(source), "baseline": str(baseline),
               "protocol": str(root / "frozen/protocol"), "python": plan["python"],
               "session": str(root), "attempt_dir": str(output.parent),
@@ -121,13 +127,9 @@ def _project_step(root, output, plan, end, step, source, baseline, *, sequential
                                    else "search")}
     if sequential:
         values["attempt_dir"] = str(output.parent)
-    from ..evaluator.project_runtime import step_limit
-
-    limit = step_limit(plan["evaluation_settings"], step.get("phase"))
-    if limit is not None:
-        end = min(end, time.monotonic() + limit)
-    values["remaining_seconds"] = str(max(0, end - time.monotonic()))
-    values["deadline_utc"] = str(time.time() + max(0, end - time.monotonic()))
+    remaining = max(0, deadline - time.monotonic())
+    values["remaining_seconds"] = str(remaining)
+    values["deadline_utc"] = str(time.time() + remaining)
     command = []
     for arg in step["argv"]:
         for key, value in values.items():
@@ -139,6 +141,20 @@ def _project_step(root, output, plan, end, step, source, baseline, *, sequential
         os.pathsep.join((str(source), inherited)) if inherited else str(source)
     )
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
+    return command, environment
+
+
+def _project_step(root, output, plan, end, step, source, baseline, *, sequential=False):
+    from inferrsi.harness.executor.trials.external import execute_trial
+
+    from ..evaluator.project_runtime import step_limit
+
+    limit = step_limit(plan["evaluation_settings"], step.get("phase"))
+    if limit is not None:
+        end = min(end, time.monotonic() + limit)
+    command, environment = project_invocation(
+        root, output, plan, step, source, baseline, deadline=end, sequential=sequential,
+    )
     return execute_trial((*plan["evaluation_prefix"], *command), source,
                          output / step["id"], end, None, environment=environment,
                          include_cleanup=sequential,

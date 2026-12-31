@@ -14,7 +14,7 @@ from ...evaluator.reference_guard import validate_reference_guard
 from ...records import service_io
 from ...records.atomic_json import atomic_write_json
 from ..candidates import members, private_git_environment, retain, stage_frozen_inputs
-from .hardware import validate_hardware
+from .hardware import MINDIE_SCHEMA, validate_hardware
 
 DEFAULT_RESIDENT_IDLE_TIMEOUT_SECONDS = 300.0
 DEFAULT_ZYGOTE_HBM_TOLERANCE_MB = 2048.0
@@ -193,11 +193,24 @@ def validate_mindie(settings):
     config = conditions["effective_config"]
     try:
         identity = policy["identity"]
+        schema = identity.get("schema", 2)
+        if type(schema) is not int or schema not in (1, 2, MINDIE_SCHEMA):
+            raise ValueError("Invalid MindIE identity schema")
+        if schema == MINDIE_SCHEMA:
+            launch = identity["launch"]
+            ascend = conditions["runtime"].casefold().replace("_", "-") == "vllm-ascend"
+            fields = {"options", "env"} if ascend else set()
+            if (not isinstance(launch, dict) or launch.keys() != fields
+                    or not all(isinstance(v, dict) for v in launch.values())):
+                raise ValueError("Invalid MindIE launch inputs")
+        dp = identity.get("dp", 1)
+        expert = identity.get("expert_parallel", False)
         if (identity["conditions"] != conditions or not identity["version"]
                 or identity["protocol_id"] != settings["protocol_id"]
                 or not isinstance(identity["model"], str)
                 or not identity["sku"].startswith("Ascend")
                 or type(identity["tp"]) is not int or identity["tp"] < 1
+                or type(dp) is not int or dp < 1 or type(expert) is not bool
                 or type(policy["reuse"]) is not int or policy["reuse"] < 1
                 or not service_io.finite_number(policy["noise"]) or policy["noise"] < 0
                 or not service_io.finite_number(policy["preparation_seconds"])
@@ -223,7 +236,8 @@ def validate_mindie(settings):
         if policy.get("short_measurement"):
             hotspot = policy["hotspot"]
             if (settings["protocol_id"] != "ascend-hotspot-cold-v2"
-                    or not settings.get("verify_cold_operator") or identity["tp"] != 1
+                    or not settings.get("verify_cold_operator")
+                    or identity["tp"] * dp != 1 or expert
                     or settings["cold_device_lease"] != config["lease"]
                     or hotspot["sku"] != identity["sku"] or not hotspot["occurrence"]
                     or ("occurrence_key" in config
@@ -586,7 +600,8 @@ def validate_retained_service_protocol(root, plan, protocol_path):
     members(service_io.safe_path(root, protocol_path))
 
 
-def prepare_service(root, args, *, require_reference_guard=False, review_targets=None):
+def prepare_service(root, args, *, require_reference_guard=False, review_targets=None,
+                    validate_screening=None):
     from inferrsi import __version__
 
     settings = service_io.read(args.evaluation_config)
@@ -608,6 +623,10 @@ def prepare_service(root, args, *, require_reference_guard=False, review_targets
     transitions = stages(settings, protocol, args.rounds)
     policies = {}
     if multistage:
+        if validate_screening is not None:
+            validate_screening(settings)
+            for row in transitions:
+                validate_screening(row["settings"])
         initial = settings["staged_evaluation"]["initial_stage_id"] if transitions else "initial"
         _s4_isolated.validate_inputs(settings, protocol)
         policies[initial] = _s4_matrix.sampling_policy(settings)

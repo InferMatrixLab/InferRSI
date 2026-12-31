@@ -6,12 +6,15 @@ import pytest
 from inferrsi.harness.evaluator.project_objectives import review_one_shot_targets
 
 
-@pytest.mark.parametrize(('threshold', 'attainable', 'expected'), [
-    (0, 50, 'supported'),
-    (1, 50, 'indistinguishable_from_baseline'),
-    (0, 101, 'outside_attainable_range'),
+@pytest.mark.parametrize(('comparison', 'threshold', 'attainable', 'expected'), [
+    ('reference_then_candidate', 0, 50, 'supported'),
+    ('reference_then_candidate', 1, 50, 'indistinguishable_from_baseline'),
+    ('reference_then_candidate', 0, 101, 'outside_attainable_range'),
+    ('abba', 0, 50, 'indistinguishable_from_baseline'),
 ])
-def test_zero_retention_preserves_real_calibration_noise(tmp_path, threshold, attainable, expected):
+def test_zero_retention_preserves_real_calibration_noise(
+    tmp_path, comparison, threshold, attainable, expected,
+):
     settings = {
         'scope': 'synthetic test', 'decision': 'point',
         'measure_command': ['measure'], 'quality_command': ['quality'],
@@ -23,7 +26,7 @@ def test_zero_retention_preserves_real_calibration_noise(tmp_path, threshold, at
         'scope', 'decision', 'measure_command', 'quality_command', 'quality_benchmark',
         'quality_key', 'warmups', 'repetitions')}
     context.update(baseline_snapshot='synthetic', device_scope='CPU',
-                   comparison='reference_then_candidate', python='python',
+                   comparison=comparison, python='python',
                    evaluation_prefix=[], protocol_files={})
     calibration = {'context': context, 'objectives': {'latency': {
         'metric': 'latency', 'unit': 'ms', 'direction': 'minimize',
@@ -40,7 +43,7 @@ def test_zero_retention_preserves_real_calibration_noise(tmp_path, threshold, at
     def review():
         return review_one_shot_targets(
             path, {'evaluation_settings': settings, 'frozen_files': {}},
-            baseline='synthetic', device_scope='CPU', comparison='reference_then_candidate',
+            baseline='synthetic', device_scope='CPU', comparison=comparison,
             python='python', evaluation_prefix=[])
 
     if expected == 'supported':

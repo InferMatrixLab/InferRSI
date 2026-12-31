@@ -554,6 +554,11 @@ def _documents(report, json_digest):
         status = trial["status"]
         eligibility = "eligible for comparison" if trial["eligible"] else "excluded from comparison"
         paragraph(f"{status.capitalize()} · {eligibility}")
+        if policy := trial.get("round_execution"):
+            overlap = "on" if policy["async_overlap"] else "off"
+            zygote = f" · Zygote {policy['box_zygote']}" if "box_zygote" in policy else ""
+            paragraph(f"Frozen search policy · Box {policy['box']}{zygote} · "
+                      f"Async overlap {overlap}")
         if len(trial.get("attempts") or []) > 1:
             heading("Attempts", 4)
             table(("Attempt", "Status", "Eligible", "Attempt wall (s)", "Campaign wall (s)",

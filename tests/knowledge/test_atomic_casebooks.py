@@ -12,6 +12,7 @@ import pytest
 
 from inferrsi.apps.cli.atomic_knowledge import AtomicKnowledgeCLI
 from inferrsi.apps.workflows.knowledge import read_selection
+from inferrsi.knowledge.atomic.ranking_policy import DEFAULT_RANKING_POLICY
 from inferrsi.knowledge.atomic_build import build_generation
 from inferrsi.knowledge.atomic_generation import InstalledGeneration
 from inferrsi.knowledge.decision_cards import DecisionSource, UnknownFinding
@@ -177,6 +178,52 @@ def installed_cases(tmp_path_factory, originals):
     generation = build_generation(author, target, permits=allow,
                                   source_roots={RELEASE_COMMIT: release})
     return InstalledGeneration(target, expected=generation)
+
+
+def test_session_case_read_includes_the_ranked_risk_and_its_limits(installed_cases):
+    ref = "checkout:case.qwen-ascend-rejected-directions"
+    cli = AtomicKnowledgeCLI(installed_cases)
+    source = cli.find_source(
+        "fusion attention precise", kinds=("case",), backend=None, repo=None, tier=None,
+        scenario=None, revisions=None, limit=5, explain=False,
+        ranking_policy=DEFAULT_RANKING_POLICY,
+    )
+    tokens, expanded, ranked = source.rank()
+    result = source.project(tokens, expanded, len(ranked), ranked[:5])
+    hit = next(row for row in result["items"] if row["material_ref"] == ref)
+    finding = hit["findings"][0]
+    assert finding["scope"] == "regime_bound" and finding["outcome"] == "no_gain"
+    assert hit["limitations_withheld"]
+    revision = installed_cases.compositions[ref]["revision"]
+    selector = CASES[ref]["findings"][2]["selector"]
+    assert hit["material_read_args"] == [
+        "read", ref, "--revision", revision, "--layer", "L1", "--finding", selector,
+    ]
+    reader = cli.retaining_reader()
+    request = dict(revision=revision, layer="L1", finding=selector, context={},
+                   operations=("retain",))
+    read = reader.read_selection(ref, max_bytes=100_000, **request)
+    assert read.receipt["status"] == "delivered"
+    body = b"".join(read.bodies).decode()
+    assert "No cross-device or HTTP-serving qualification" in body
+    assert finding["direction"] in body and finding["revisit_when"] in body
+    assert_empty(reader.read_selection(ref, max_bytes=1, **request), "over_budget")
+
+
+@pytest.mark.parametrize(("scope", "outcome"), [
+    ("general", "rejected"), ("", "no_gain"), ("regime_bound", "adopted"),
+])
+def test_session_preserves_navigation_for_other_leads(installed_cases, scope, outcome):
+    ref = "checkout:case.qwen-ascend-rejected-directions"
+    cli = AtomicKnowledgeCLI(installed_cases)
+    revision = installed_cases.compositions[ref]["revision"]
+    document = cli.findings.document(ref, revision)
+    lead = replace(document.findings[0], scope=scope, outcome=outcome)
+    # A negative finding lower in the list must not redirect the requested lead.
+    document.findings = (lead, *document.findings[1:])
+    assert cli.findings.session_read_args(document, revision, []) == [
+        "read", ref, "--revision", revision,
+    ]
 
 
 def test_public_finding_uses_sealed_card_and_original(installed_cases, originals):

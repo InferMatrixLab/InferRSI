@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import time
+from copy import deepcopy
 from importlib.metadata import version
 from pathlib import Path
 from statistics import median
@@ -31,7 +32,9 @@ def predict(case):
                                    else "simulation_unavailable")
             return []
         result = json.loads(Path(run["result_path"]).read_bytes())
-        case["cpu_seconds"] = result["cpu_seconds"]
+        for name in ("cpu_seconds", "unavailable", "gaps", "resolved_launch"):
+            if name in result:
+                case[name] = result[name]
         return result["table"]
 
 
@@ -58,31 +61,43 @@ def hotspot(report, config, sku):
             "driver": config["driver"], "cann": config["cann"]}
 
 
-def _key(row):
-    return row["phase"], tuple(row["lengths"]), row.get("prefix", 0)
-
-
 def prepare(settings, case, *, report=None, cached=None):
     """Return a small, data-only extension to the task's reviewed evaluation settings."""
+    from inferrsi.harness.executor.serving import _mindie_sim
+    from inferrsi.harness.executor.serving._mindie_sim import step_key
+    from inferrsi.harness.records.service_io import same_json
+
     started = time.monotonic()
     cpu = time.process_time()
     conditions = settings["conditions"]
     config = conditions["effective_config"]
-    target = {key: case[key] for key in ("model", "sku", "tp")}
+    parallel = _mindie_sim.parallelism(conditions, adapter=settings.get("box_adapter"))
+    if not parallel or any(not same_json(case.get(k, v), v) for k, v in parallel.items()):
+        raise ValueError("Invalid or mismatched MindIE parallel deployment")
+    target = dict(model=case["model"], sku=case["sku"], **parallel)
+    if report is not None and (settings["protocol_id"] != "ascend-hotspot-cold-v2"
+                               or target["tp"] * target["dp"] != 1 or target["expert_parallel"]):
+        raise ValueError("S3 requires the single-device Ascend hotspot protocol")
     if (not target["sku"].startswith("Ascend") or not case["steps"]
             or type(case["reuse"]) is not int or case["reuse"] < 1):
         raise ValueError("Expected an Ascend target, at least one step and positive reuse")
-    identity = dict(target, schema=2, conditions=conditions, protocol_id=settings["protocol_id"],
+    identity = dict(target, schema=_mindie_sim.SCHEMA, conditions=deepcopy(conditions),
+                    launch=_mindie_sim.launch_inputs(conditions, settings.get("box_adapter")),
+                    protocol_id=settings["protocol_id"],
                     version=version("mindie-agent"), inferrsi_version=version("inferrsi"))
-    shapes = {_key(shape): shape for shape in case["steps"]}
+    shapes = {step_key(shape): shape for shape in case["steps"]}
     rows = {}
-    if cached and cached["identity"] == identity:
-        rows = {_key(row): row for row in cached["table"] if _key(row) in shapes}
+    gaps = []
+    if cached and same_json({"dp": 1, "expert_parallel": False, **cached["identity"]}, identity):
+        rows = {step_key(row): row for row in cached["table"] if step_key(row) in shapes}
+        gaps = [gap for gap in cached.get("gaps", []) if step_key(gap) in shapes]
     history = case.get("history", {})
     times = [median(values) for values in history.values() if values]
     missing = [s for key, s in shapes.items() if key not in rows]
     estimate = case.get("estimate_seconds", 0)
     prepared = dict(identity=identity, reuse=case["reuse"], history=history, noise=case["noise"])
+    if rows and "resolved_launch" in cached:
+        prepared["resolved_launch"] = cached["resolved_launch"]
     job = dict(identity=identity, steps=missing)
     if missing and not times:
         prepared["deferred"] = dict(python=sys.executable, steps=missing,
@@ -94,17 +109,19 @@ def prepare(settings, case, *, report=None, cached=None):
             if estimate:
                 job["steps"] = missing[:int(limit / estimate)]
             for row in predict(job):
-                rows[_key(row)] = row
-            if "unavailable" in job:
-                prepared["unavailable"] = job["unavailable"]
+                rows[step_key(row)] = row
+            for name in ("unavailable", "gaps", "resolved_launch"):
+                if name in job:
+                    prepared[name] = job[name]
     prepared["table"] = [rows[k] for k in shapes if k in rows]
+    _mindie_sim.merge_step_gaps(prepared, gaps, rows)
     if not prepared["table"] and "deferred" not in prepared and "unavailable" not in prepared:
-        raise ValueError("No prepared step fits the budget. Reuse a compatible table.")
+        if len(prepared.get("gaps", [])) != len(shapes):
+            raise ValueError("No prepared step fits the budget. Reuse a compatible table.")
+        prepared["unavailable"] = "unsupported_steps"
     if "window" in case:
         prepared["window"] = case["window"]
     if report is not None:
-        if settings["protocol_id"] != "ascend-hotspot-cold-v2" or target["tp"] != 1:
-            raise ValueError("S3 requires the single-device Ascend hotspot protocol")
         prepared["hotspot"] = hotspot(report, config, target["sku"])
     prepared["preparation_seconds"] = time.monotonic() - started
     prepared["cpu_seconds"] = time.process_time() - cpu + job.get("cpu_seconds", 0)

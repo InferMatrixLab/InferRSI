@@ -3,6 +3,7 @@
 
 import datetime
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -14,8 +15,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from contextlib import contextmanager
 from importlib import metadata
 from pathlib import Path
@@ -24,10 +23,10 @@ from optimization import (
     SCENARIOS,
     SERVE_FLAG_KEYS,
     SPEC,
-    TASK_DIR,
-    TASK_FILES,
+    TASK_BYTES,
     InfrastructureError,
     PatchError,
+    _request_failures,
     audio_digest,
     check_inputs,
     check_reference_video,
@@ -48,6 +47,10 @@ from optimization import (
     static_patch_result,
     timing_gate,
     validate_devices,
+    verified_patch,
+    verify_reference,
+    verify_snapshot,
+    verify_task,
     workload_sha256,
 )
 
@@ -272,22 +275,139 @@ def _wait_group(pgid, proc, seconds):
     return proc.poll() is not None and not _group_exists(pgid)
 
 
-def stop_server(proc):
+def stop_server(proc, *, ipc_root=None):
     # The service starts a new session: its children can outlive the leader.
+    proc.poll()  # Reap an already exited leader before signalling the group.
     for sig, timeout in ((signal.SIGTERM, 60), (signal.SIGKILL, 10)):
         try:
             os.killpg(proc.pid, sig)
         except ProcessLookupError:
             pass
         if _wait_group(proc.pid, proc, timeout):
-            if hasattr(proc, "_h3_ipc_root"):
-                shutil.rmtree(proc._h3_ipc_root, ignore_errors=True)
+            root = ipc_root or getattr(proc, "_h3_ipc_root", None)
+            if root is not None:
+                shutil.rmtree(root, ignore_errors=True)
             return
     raise InfrastructureError("server process group did not exit")
 
 
+_PROC = Path("/proc") if sys.platform == "linux" else None
+
+
+def _listener_inodes(port):
+    # The client uses IPv4. Include wildcard and IPv4-mapped listeners that could
+    # share this endpoint, but not a service on a different interface.
+    loopback = socket.inet_aton("127.0.0.1")
+    mapped = bytes(10) + b"\xff\xff"
+    conflicts = {bytes(4), bytes(16), mapped + loopback, mapped + bytes(4)}
+    for table in ("tcp", "tcp6"):
+        try:
+            rows = (_PROC / "net" / table).read_text().splitlines()
+        except FileNotFoundError:
+            if table == "tcp6":  # IPv6 can be disabled in the kernel.
+                continue
+            raise
+        for row in rows[1:]:
+            fields = row.split()
+            if fields[3] != "0A":  # TCP_LISTEN
+                continue
+            host, number = fields[1].split(":")
+            if int(number, 16) != port:
+                continue
+            # procfs prints each 32-bit address word in host byte order.
+            address = b"".join(int(host[i:i + 8], 16).to_bytes(4, sys.byteorder)
+                               for i in range(0, len(host), 8))
+            # Only the exact --host binding is positive evidence. For instance,
+            # the IPv6 wildcard row does not say whether it accepts IPv4 at all.
+            if address in conflicts:
+                raise InfrastructureError(f"ambiguous listener on port {port}")
+            if address == loopback:
+                yield int(fields[9])
+
+
+def _group_holds(pgid, inode):
+    target = f"socket:[{inode}]"
+    for entry in _PROC.iterdir():
+        if not entry.name.isdigit():
+            continue
+        pid = int(entry.name)
+        try:
+            if os.getpgid(pid) != pgid:
+                continue
+            for fd in (entry / "fd").iterdir():
+                try:
+                    if os.readlink(fd) == target and os.getpgid(pid) == pgid:
+                        return True
+                except FileNotFoundError:
+                    continue  # A descriptor closed during inspection.
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+    return False
+
+
+def _launch_listener(pgid, port):
+    # /proc/net is namespace-wide. Join the unique socket to an actual file
+    # descriptor held by this launch, including workers serving for the leader.
+    try:
+        sockets = set(_listener_inodes(port))
+        if not sockets:
+            return None
+        if len(sockets) != 1 or 0 in sockets:
+            raise InfrastructureError(f"ambiguous listener on port {port}")
+        inode = sockets.pop()
+        if _group_holds(pgid, inode):
+            return inode
+    except (OSError, ValueError, IndexError) as error:
+        raise InfrastructureError(f"cannot verify listener on port {port}: {error}") from None
+    raise InfrastructureError(f"cannot attribute listener on port {port} to the launched group")
+
+
+def _healthy(port):
+    # A configured proxy or a redirected endpoint cannot attest to this listener.
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request("GET", "/health")
+        with connection.getresponse() as response:
+            return response.status == 200
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def _wait_ready(proc, port, log_path, timeout_s):
+    def check_leader():
+        code = proc.poll()
+        if code is not None:
+            raise ServiceStartError(f"server exited early with {code}; see {log_path}")
+
+    def confirm(listener):
+        current = _launch_listener(proc.pid, port)
+        check_leader()
+        if current != listener:
+            raise InfrastructureError(f"listener changed during startup on port {port}")
+
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        check_leader()
+        listener = _launch_listener(proc.pid, port)
+        if listener is not None and _healthy(port):
+            # A connection can still return 200 after its listener has closed.
+            check_leader()
+            confirm(listener)
+            waited = timeout_s - (deadline - time.monotonic())
+            log(f"healthy on port {port} in {waited:.0f}s")
+            confirm(listener)  # Flushing the log can block before handoff.
+            return
+        time.sleep(3)
+    raise ServiceStartError(f"health timeout after {timeout_s}s; see {log_path}")
+
+
 def start_server(python, engine, root, port, log_path, timeout_s=1800, *, backend, overrides):
     require_free_port(port)
+    if _PROC is None:
+        raise InfrastructureError("H3 service startup requires Linux procfs to verify the listener")
+    proc = None
     ipc_root = _short_ipc_root()
     try:
         env = server_environment(engine, log_path, backend, ipc_root)
@@ -297,29 +417,20 @@ def start_server(python, engine, root, port, log_path, timeout_s=1800, *, backen
         with open(log_path, "w", encoding="utf-8") as handle:
             proc = subprocess.Popen(argv, stdout=handle, stderr=subprocess.STDOUT,
                                     env=env, cwd=engine, start_new_session=True)
-    except BaseException:
-        shutil.rmtree(ipc_root, ignore_errors=True)
-        raise
-    proc._h3_ipc_root = ipc_root
-    log(f"server pid {proc.pid}, log {log_path}")
-    try:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                raise ServiceStartError(
-                    f"server exited early with {proc.returncode}; see {log_path}")
+        proc._h3_ipc_root = ipc_root
+        log(f"server pid {proc.pid}, log {log_path}")
+        _wait_ready(proc, port, log_path, timeout_s)
+        return proc, effective
+    except BaseException as error:
+        if proc is None:
+            shutil.rmtree(ipc_root, ignore_errors=True)
+        else:
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as resp:
-                    if resp.status == 200:
-                        waited = timeout_s - (deadline - time.monotonic())
-                        log(f"healthy on port {port} in {waited:.0f}s")
-                        return proc, effective
-            except (urllib.error.URLError, OSError):
-                pass
-            time.sleep(3)
-        raise ServiceStartError(f"health timeout after {timeout_s}s; see {log_path}")
-    except BaseException:
-        stop_server(proc)
+                stop_server(proc, ipc_root=ipc_root)
+            except (OSError, InfrastructureError) as cleanup:
+                if isinstance(error, KeyboardInterrupt):
+                    raise error from cleanup
+                raise
         raise
 
 
@@ -419,9 +530,11 @@ def write_snapshot(output, candidate):
     snapshot = output / "snapshot"
     snapshot.mkdir()
     shutil.copyfile(candidate, snapshot / "candidate.py")
-    for name in TASK_FILES:
-        shutil.copyfile(TASK_DIR / name, snapshot / name)
-    _write_json(output / "identity.json", collect_tree_hashes(snapshot))
+    for name, data in TASK_BYTES.items():
+        (snapshot / name).write_bytes(data)
+    identity = collect_tree_hashes(snapshot)
+    _write_json(output / "identity.json", identity)
+    return identity
 
 
 def write_reference(output, identity, serve_args, describe):
@@ -462,10 +575,30 @@ def serving(args, engine, backend, overrides, *, quality=False):
         stop_server(proc)
 
 
+def diagnostic(args, engine, backend, overrides, reference, settings):
+    # Replay the real requests in a separate process. Do not create scorable raw files.
+    output = args.output_dir
+    with serving(args, engine, backend, overrides) as (port, _):
+        for name, spec in SCENARIOS.items():
+            clip = output / "mp4" / f"diagnostic_{name}.mp4"
+            row = run_request(port, clip, spec)
+            if _request_failures([row], "diagnostic", reference["audio_sha256"][name],
+                                 reference["layouts"][name]):
+                raise InfrastructureError(f"Unusable diagnostic response for {name}")
+    candidate_sha, _ = verified_patch(output, args.candidate, expected=settings["snapshot"])
+    reference_files = settings["reference_files"]
+    verify_reference(args.reference, reference_files)
+    _write_json(output / "diagnostic.json", {
+        "candidate_sha256": candidate_sha, "scenarios": list(SCENARIOS),
+        "reference_sha256": reference_files["reference.json"],
+    })
+    return 0
+
+
 def run(args):
     output = args.output_dir = args.output_dir.resolve()
     candidate = args.candidate
-    reference = check_inputs(args)
+    reference, reference_files = check_inputs(args)
     if output.exists() and (candidate or not output.is_dir() or any(output.iterdir())):
         fail(f"output must be new (or empty for a reference): {output}")
     require_media_tools()
@@ -473,31 +606,39 @@ def run(args):
     args.model = args.model.resolve(strict=True)
     commit = SPEC["revision"]
     identity = reference_identity(args.model)
+    verify_task()
     backend = validate_devices(identity["devices"])
     if candidate:
         changed = [key for key, value in identity.items() if value != reference.get(key)]
         if changed:
             fail(f"reference provenance mismatch: {', '.join(changed)}")
-        settings = {"reference": str(args.reference.resolve()), "tier": args.tier,
-                    "reference_files": collect_tree_hashes(args.reference)}
+        verify_reference(args.reference, reference_files)
+        settings = {"reference": str(args.reference), "tier": args.tier,
+                    "target_speedup": args.target_speedup,
+                    "reference_files": reference_files}
     output.mkdir(parents=True, exist_ok=not candidate)
     with tempfile.TemporaryDirectory(prefix="h3-engine-") as temporary:
         engine = Path(temporary) / "engine"
         try:
             patch = b""
             if candidate:
-                write_snapshot(output, candidate)
-                patch = read_patch(candidate)
+                settings["snapshot"] = write_snapshot(output, candidate)
+                patch = read_patch(output / "snapshot/candidate.py")
                 (output / "engine.patch").write_bytes(patch)
             checkout_engine(repo, commit, patch, engine)
             overrides = serve_overrides(engine)
         except PatchError as error:
-            if not candidate:
+            if not candidate or args.diagnostic_only:
                 raise
-            _write_json(output / "result.json", static_patch_result(candidate, error.reason))
+            result = static_patch_result(output / "snapshot/candidate.py", error.reason)
+            verify_snapshot(output, candidate, expected=settings["snapshot"])
+            verify_reference(args.reference, reference_files)
+            _write_json(output / "result.json", result)
             print(error, file=sys.stderr)
             return 2
         (output / "mp4").mkdir()
+        if args.diagnostic_only:
+            return diagnostic(args, engine, backend, overrides, reference, settings)
         with serving(args, engine, backend, overrides) as (port, options):
             for name in SCENARIOS:
                 data = run_scenario(name, port, output / "mp4")
@@ -524,7 +665,11 @@ def main():
     cli.add_argument("--candidate", type=Path, help="Encoded cumulative patch with --reference")
     cli.add_argument("--output-dir", type=Path, required=True)
     cli.add_argument("--python", default=sys.executable)
+    cli.add_argument("--diagnostic-only", action="store_true",
+                     help="Profile one request per scenario without producing a score")
     args = cli.parse_args()
+    if args.diagnostic_only and not args.candidate:
+        cli.error("--diagnostic-only requires --candidate and --reference")
     if bool(args.candidate) != bool(args.reference):
         cli.error("Supply both --candidate and --reference, or omit both to measure a reference")
     try:

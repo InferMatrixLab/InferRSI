@@ -9,7 +9,7 @@ from statistics import median
 from ...records import service_io as io
 from ...records.atomic_json import atomic_write_json, durable_write_json
 from . import _mindie_sim
-from ._mindie_sim import compatible as _compatible
+from ._screening_window import window_ms as _window_ms
 
 
 def _path(root, attempt, name):
@@ -93,6 +93,24 @@ def is_baseline(plan, pending):
     )
 
 
+def _compatible(root, conditions, identity, box_round):
+    frozen = box_round or {}
+    adapter = frozen.get("adapter")
+    if "pd_ranks" in frozen:
+        return False
+    if "native_tensor_parallel_size" in frozen:
+        if not io.same_json(frozen["native_tensor_parallel_size"], identity["tp"]):
+            return False
+        if "adapter" not in frozen:
+            try:
+                adapter = io.read_verified_round_profile_data(root, frozen.get("registration"))
+            except (OSError, TypeError, ValueError):
+                return False
+        if not isinstance(adapter, dict) or not isinstance(adapter.get("native_serve"), dict):
+            return False
+    return _mindie_sim.compatible(conditions, identity, adapter=adapter)
+
+
 def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None,
                     compute_s=None):
     if not (io.positive_number(steady) and steady <= seconds and mode in ("cold", "warm")):
@@ -110,10 +128,12 @@ def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None
         group["preparation_seconds"] = policy["preparation_seconds"]
         group["cpu_seconds"] = policy.get("cpu_seconds", 0)
         if (policy.get("deferred") and is_baseline(plan, pending)
-                and _compatible(pending["conditions"], policy["identity"])):
+                and _compatible(root, pending["conditions"], policy["identity"],
+                                plan.get("box_round"))):
             start = time.monotonic()
             try:
                 prepared = _prepare_missing(root, pending, policy, seconds, deadline)
+                _mindie_sim.merge_step_gaps(prepared, policy.get("gaps"), policy["table"])
             except (OSError, ValueError):
                 prepared = {"unavailable": "preparation_error"}
             group["preparation_seconds"] += time.monotonic() - start
@@ -134,38 +154,23 @@ def _budget(group, policy, mode):
     return max(0.0, median(costs) / 10 - share)
 
 
-def _window_ms(window, table, batches):
-    """Advance a single virtual device through one equal-work request window."""
-    remaining = dict(enumerate(window["requests"]))
-    if any(type(r["length"]) is not int or r["length"] < 1
-           or not io.finite_number(r.get("arrival_ms", 0)) or r.get("arrival_ms", 0) < 0
-           for r in remaining.values()):
-        raise ValueError("Invalid request window")
-    now = 0.0
-    for batch in batches:
-        if not isinstance(batch, list) or not batch or not all(
-                type(i) is int and i in remaining for i in batch):
-            raise ValueError("Invalid batch")
-        rows = [remaining.pop(i) for i in batch]
-        lengths = [r["length"] for r in rows]
-        start = max(now, max(r.get("arrival_ms", 0) for r in rows))
-        cost = next((row["ms"] for row in table if row["phase"] == window["phase"]
-                     and row["prefix"] == window.get("prefix", 0)
-                     and row["lengths"] == lengths), None)
-        if cost is None:
-            return None
-        now = start + cost
-    if remaining or not io.positive_number(now):
-        raise ValueError("Incomplete window")
-    return now
-
-
 def _prediction(root, plan, pending, policy, buckets, deadline):
     table = policy["table"]
+    current_schema = policy["identity"].get("schema") == _mindie_sim.SCHEMA
     result = {"status": "completed", "advice": "unknown", "buckets": buckets}
+    if current_schema:
+        missing = {
+            "R1_kernel": "kernel_implementation_unmodeled",
+            "R3_model_graph": "model_graph_unmodeled",
+            "R4_loader_infra": "loader_unmodeled",
+        }
+        if not policy.get("window"):
+            missing["R2_scheduler"] = "missing_scheduler_window"
+        result["gaps"] = [missing[b] for b in buckets if b in missing]
     if "R1_kernel" in buckets and policy.get("hotspot"):
-        result.update(step=table[0], hotspot=policy["hotspot"],
-                      reason="kernel_implementation_unmodeled")
+        result.update(hotspot=policy["hotspot"], reason="kernel_implementation_unmodeled")
+        if not current_schema:
+            result["step"] = table[0]
     elif "R2_scheduler" in buckets and (window := policy.get("window")):
         from .. import artifact_sandbox
 
@@ -192,6 +197,12 @@ def _prediction(root, plan, pending, policy, buckets, deadline):
         delta = current / baseline - 1
         result.update(window_ms=current, parent_ms=baseline, relative_change=delta,
                       advice=_advice(delta, policy["noise"]))
+        if result.get("gaps"):
+            result.update(window_advice=result["advice"], advice="unknown",
+                          reason="incomplete_coverage")
+    elif current_schema:
+        result["reason"] = (result["gaps"][0] if len(result["gaps"]) == 1
+                            else "incomplete_coverage")
     else:
         result.update(step=table[0], reason="no_comparable_change")
     return result
@@ -209,10 +220,11 @@ def predict(root, plan, pending, *, box=False):
 
     admission = _l1_timing.read_evidence(root, pending["attempt_id"], "admission", optional=True)
     if admission is not None:
-        begin(root, plan, pending, admission["l1_plan"]["matched_buckets"], box=box)
+        begin(root, plan, pending, admission["l1_plan"]["matched_buckets"], box=box,
+              task_checks=admission["l1_plan"].get("task_checks"))
 
 
-def begin(root, plan, pending, buckets, *, box=False, hot=False):
+def begin(root, plan, pending, buckets, *, box=False, hot=False, task_checks=None):
     """Reuse an existing observation when recovering the same attempt."""
     start = time.monotonic()
     path = _path(root, pending, "s1")
@@ -233,12 +245,14 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False):
         conditions = pending["conditions"]
         if (conditions != settings["conditions"] or conditions != parent["conditions"]
                 or policy["identity"]["conditions"] != conditions
-                or not _compatible(conditions, policy["identity"])):
+                or not _compatible(root, conditions, policy["identity"],
+                                   plan.get("box_round") if box else None)):
             result = _skip("deployment_changed")
         else:
             _, _, group = _series(root, plan, pending)
             prepared = group.get("prepared", {})
             policy = dict(policy, table=policy["table"] + prepared.get("table", []),
+                          gaps=prepared.get("gaps", policy.get("gaps", [])),
                           preparation_seconds=group.get("preparation_seconds",
                                                         policy["preparation_seconds"]))
             budget = _budget(group, policy, mode)
@@ -256,6 +270,15 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False):
         result = {"status": "inconclusive", "reason": "unavailable_input", "advice": "unknown"}
     with suppress(OSError):
         epoch = _epoch(plan, pending)
+        if policy["identity"].get("schema") == _mindie_sim.SCHEMA:
+            if result["status"] == "completed":
+                result["comparable"] = "relative_change" in result
+            if result.get("comparable"):
+                result["scope"] = "scheduler_window"
+            if policy.get("gaps"):
+                result["unmodeled_steps"] = policy["gaps"]
+            if task_checks:
+                result["required_task_checks"] = task_checks
         _write(root, pending, "s1", {
             "startup": mode, "snapshot_id": pending["pre_check"]["snapshot_id"],
             "stage_id": pending.get("stage_id"), "protocol_id": settings["protocol_id"],

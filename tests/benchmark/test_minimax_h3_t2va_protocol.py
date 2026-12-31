@@ -23,7 +23,7 @@ SCENARIOS = [item["id"] for item in SPEC["scenarios"]]
 AUDIO = {name: hashlib.sha256(("pcm-" + name).encode()).hexdigest() for name in SCENARIOS}
 NPU_DEVICES = ["npu:0", "npu:1", "npu:2", "npu:3"]
 GPU_DEVICES = [f"GPU-abcdef{index:02d}-0000-0000-0000-000000000000" for index in range(4)]
-FIXED_REVISION = "ddb644a2d157af48fbddad33ca4e112cd8918763"
+FIXED_REVISION = "06a28821a7f72bdb436c3df656b10f67fded0846"
 FIXED_MODEL_REVISION = "12253298adb81e36757eabebb81d2ba1c0cc70cc"
 
 
@@ -65,10 +65,10 @@ def repo_patch(repo, edits):
     return subprocess.check_output(["git", "diff", "--cached", "--no-renames"], cwd=repo, text=True)
 
 
-def make_reference(root, commit):
+def make_reference(root, commit, medians=(100., 200.)):
     reference = root / "reference"
     videos = {}
-    e2e = {"8step": 100.0, "50step": 200.0}
+    e2e = dict(zip(SCENARIOS, medians, strict=True))
     for name in SCENARIOS:
         rel = f"reference/{name}_run1.mp4"
         (reference / rel).parent.mkdir(parents=True, exist_ok=True)
@@ -139,6 +139,7 @@ def engine(tmp_path, monkeypatch):
     write_json(task / "task.json", {**SPEC, "revision": commit})
     monkeypatch.setitem(PROTOCOL.SPEC, "revision", commit)
     monkeypatch.setattr(PROTOCOL, "TASK_DIR", task)
+    monkeypatch.setitem(PROTOCOL.TASK_BYTES, "task.json", (task / "task.json").read_bytes())
     model = tmp_path / "model"
     for name in PROTOCOL.SPEC["model_sha256"]:
         path = model / name
@@ -209,7 +210,8 @@ def test_validate_devices_requires_four_unique_same_backend_identities():
 
 def test_validate_arguments_freezes_the_reference_and_arguments(engine):
     tmp_path, repo, _, task, model, reference = engine
-    settings = settings_for(task, reference, repo, model)
+    settings = settings_for(task, reference, repo, model, "--target-speedup", "1.2")
+    assert settings["target_speedup"] == 1.2
     assert settings["reference"] == str(reference.resolve())
     assert settings["reference_files"]["reference.json"] == sha(reference / "reference.json")
     for name in SCENARIOS:
@@ -220,6 +222,16 @@ def test_validate_arguments_freezes_the_reference_and_arguments(engine):
         output=tmp_path / "attempt" / "measurement", settings=settings)
     assert argv[:2] == ["--candidate", str(tmp_path / "candidate.py")]
     assert "--output-dir" in argv and "--reference" in argv and "--tier" in argv
+    assert argv[argv.index("--target-speedup") + 1] == "1.2"
+
+
+@pytest.mark.parametrize("value", ["1", "0.5", "nan", "inf"])
+def test_target_must_be_a_finite_speedup(engine, value):
+    _, repo, _, _, model, reference = engine
+    args = PROTOCOL.parser().parse_args(["--repo", str(repo), "--model", str(model),
+                                         "--reference", str(reference), "--target-speedup", value])
+    with pytest.raises(ValueError, match="target-speedup"):
+        PROTOCOL.check_inputs(args)
 
 
 @pytest.mark.parametrize("key,value,message", [
@@ -304,9 +316,10 @@ def measured(engine, bench, monkeypatch):
         return dict(record, mp4_sha256=sha(path))
 
     def fake_probe(path):
-        if path.parent == reference / "reference":
-            return run_record(1., path.name.split("_")[0])["mp4"]
-        return json.loads(path.read_bytes())
+        data = path.read_bytes()
+        if data.startswith(b"fake-reference-"):
+            return run_record(1., data.removeprefix(b"fake-reference-").decode())["mp4"]
+        return json.loads(data)
 
     monkeypatch.setattr(PROTOCOL, "probe_mp4", fake_probe)
 
@@ -411,7 +424,8 @@ def test_observed_terminal_error_still_rejects_candidate(measured, stage, index,
     ]
 
 
-def test_real_media_replay(engine, bench, monkeypatch):
+@pytest.fixture
+def real_replay(engine, bench, monkeypatch):
     if not all(shutil.which(tool) for tool in ("ffmpeg", "ffprobe")):
         pytest.skip("requires FFmpeg and ffprobe")
     root, repo, _, task, model, reference = engine
@@ -427,7 +441,7 @@ def test_real_media_replay(engine, bench, monkeypatch):
     write_json(task / "task.json", manifest)
     for key in ("request", "quality"):
         monkeypatch.setitem(PROTOCOL.SPEC, key, manifest[key])
-    monkeypatch.setattr(bench, "TASK_DIR", task)
+    monkeypatch.setitem(PROTOCOL.TASK_BYTES, "task.json", (task / "task.json").read_bytes())
     settings = {"reference": str(reference), "tier": "strict"}
     output = root / "measurement"
     (output / "mp4").mkdir(parents=True)
@@ -467,8 +481,13 @@ def test_real_media_replay(engine, bench, monkeypatch):
             task, sha(task / "optimization.py"), "assess", directory=root, settings=settings,
             execution={"status": "completed", "returncode": 0})
 
+    return output, clip, settings, quality, result, replay
+
+
+def test_real_media_replay(real_replay):
+    output, clip, _, quality, result, replay = real_replay
     accepted = replay()
-    assert accepted["eligible"] and accepted["score"] == 10
+    assert accepted["eligible"] and accepted["score"] == pytest.approx((10 * 20) ** 0.5)
     target = output / "mp4/quality2_50step_run1.mp4"
     target.unlink()
     assert_inconclusive(replay())
@@ -492,34 +511,91 @@ def test_real_media_replay(engine, bench, monkeypatch):
     write_json(output / "quality.json", quality)
     write_json(output / "result.json", result)
     assert replay()["eligible"]
-    raw = output / "raw/50step_quality2.json"
-    second = json.loads(raw.read_bytes())
-    repeat = output / "mp4/quality2_50step_run1.mp4"
-    # Even matching file digests cannot stand in for decoded PCM or repeat fidelity.
-    for video, audio in (("testsrc2=s=64x36:r=24:d=0.25", "sine=f=880:d=0.25"),
-                         ("color=blue:s=64x36:r=24:d=0.25", "sine=d=0.25")):
-        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", video,
-                        "-f", "lavfi", "-i", audio, "-c:v", "mpeg4", "-c:a", "aac", str(repeat)],
-                       check=True, timeout=30)
-        changed = bench.probe_mp4(repeat)
-        assert changed["layout"] == media["layout"] and sha(repeat) != sha(clip)
-        assert (changed["audio_sha256"] != media["audio_sha256"]) == ("880" in audio)
-        result["media_sha256"][repeat.name] = second["runs"][0]["mp4_sha256"] = sha(repeat)
+
+
+@pytest.mark.parametrize("side", ["candidate", "reference"])
+@pytest.mark.parametrize("operation", ["probe_mp4", "quality_metrics"])
+def test_replay_pins_media_during_ffmpeg(real_replay, monkeypatch, side, operation):
+    output, clip, settings, quality, result, replay = real_replay
+    execution = {"status": "completed", "returncode": 0}
+    assert PROTOCOL.assess(output.parent, settings, execution)["eligible"]
+    reference = Path(settings["reference"])
+    rel = quality["scenarios"]["50step"]["reference_video"]
+    target = output / "mp4/quality2_50step_run1.mp4" if side == "candidate" else reference / rel
+    # Keep the layout but change only PCM for decode, or only pixels for comparison.
+    decode = operation == "probe_mp4"
+    video = "testsrc2=s=64x36:r=24:d=0.25" if decode else "color=blue:s=64x36:r=24:d=0.25"
+    audio = "sine=f=880:d=0.25" if decode else "sine=d=0.25"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", video,
+                    "-f", "lavfi", "-i", audio, "-c:v", "mpeg4", "-c:a", "aac", str(target)],
+                   check=True, timeout=30)
+    changed = PROTOCOL.probe_mp4(target)
+    media = PROTOCOL.probe_mp4(clip)
+    assert changed["layout"] == media["layout"] and sha(target) != sha(clip)
+    assert (changed["audio_sha256"] != media["audio_sha256"]) == decode
+    if side == "candidate":
+        raw = output / "raw/50step_quality2.json"
+        second = json.loads(raw.read_bytes())
+        result["media_sha256"][target.name] = second["runs"][0]["mp4_sha256"] = sha(target)
         write_json(raw, second)
         write_json(output / "result.json", result)
-        assert_inconclusive(replay())
+    else:
+        settings["reference_files"][rel] = sha(target)
+    assert_inconclusive(replay())
+
+    # Show the good clip only while FFmpeg runs, restoring the bad bytes before the final hash.
+    retained, run = target.read_bytes(), getattr(PROTOCOL, operation)
+    inputs = set()
+
+    def swap(*paths):
+        inputs.update(paths)
+        shutil.copyfile(clip, target)
+        try:
+            return run(*paths)
+        finally:
+            target.write_bytes(retained)
+
+    monkeypatch.setattr(PROTOCOL, operation, swap)
+    assert_inconclusive(PROTOCOL.assess(output.parent, settings, execution))
+    assert inputs and not any(path.exists() for path in inputs)
+
+
+@pytest.mark.parametrize("time50,target,met", [
+    (19.9999, "1.5", True), (20., "1.5", True), (20.0001, "1.5", False),
+    (21., "1.4638501094227998", False),  # Rounded score equals target; exact gain is lower.
+])
+def test_geometric_target_boundary(measured, engine, time50, target, met):
+    # (15 / 11) * (33 / 20) == 9 / 4, but dividing in float first rounds down.
+    make, _, _, _ = measured
+    root, repo, commit, task, model, _ = engine
+    reference = make_reference(root, commit, (15., 33.))
+    settings = settings_for(task, reference, repo, model, "--target-speedup", target)
+    candidate = make(medians=(11., time50))
+    output = candidate.parent / "measurement"
+    result = PROTOCOL.evaluate(output, candidate, settings)
+    write_json(output / "result.json", result)
+    execution = {"status": "completed", "returncode": 0}
+    replay = PROTOCOL.assess(candidate.parent, settings, execution)
+    for observation in (result, replay):
+        assert observation["status"] == "completed" and observation["eligible"] is True
+        assert observation["target_met"] is met
+        assert observation["verdict"] == ("PASS" if met else "FAIL")
+        if time50 == 20.:
+            assert observation["score"] == 1.5
 
 
 @pytest.mark.parametrize("patch,medians,ratio,eligible", [
     ("change", (90, 180), .9, True), ("change", (65, 190), .95, True),
-    ("change", (100, 180), 1., False), ("", (95, 190), .95, False)])
+    ("change", (100, 180), 1., True), ("", (95, 190), .95, False)])
 def test_scoring_replay(measured, patch, medians, ratio, eligible):
     make, evaluate, assess, commit = measured
     options = {} if patch else {"patch": ""}
     result = evaluate(make(medians=medians, **options))
     assert result["status"] == "completed" and result["verdict"] == "PASS"
     assert result["revision"] == commit and result["gate_ratio"] == pytest.approx(ratio)
-    assert result["score"] == result["speedup"] == pytest.approx(1 / ratio)
+    geometric = ((100 / medians[0]) * (200 / medians[1])) ** 0.5
+    assert result["score"] == result["speedup"] == pytest.approx(geometric if patch else 1.)
+    assert "target_met" not in result
     assert result["quality_passed"] is True and result["eligible"] is eligible
     checked = assess(result)
     assert checked["status"] == "completed" and checked["score"] == result["score"]
@@ -532,7 +608,7 @@ def test_either_slow_scenario_rejects_the_patch(measured, medians, failed):
     make, evaluate, assess, _ = measured
     result = evaluate(make(medians=medians))
     assert result["violations"] == [failed] and result["gate_ratio"] == pytest.approx(1.01)
-    assert result["score"] is None and result["quality_passed"] is None
+    assert result["score"] is result["speedup"] is result["quality_passed"] is None
     checked = assess(result)
     assert checked["status"] == "candidate_failure"
     assert checked["reason"] == "cap_exceeded_" + failed
@@ -635,6 +711,55 @@ def test_invalid_quality_evidence(measured, field, value):
         evaluate(candidate)
 
 
+@pytest.mark.parametrize("changed", [
+    "engine.patch", "snapshot/candidate.py", "raw/8step_measure.json",
+    "mp4/quality1_8step_run1.mp4",
+])
+def test_replay_rejects_late_evidence_drift(measured, monkeypatch, changed):
+    make, evaluate, assess, _ = measured
+    candidate = make()
+    result = evaluate(candidate)
+    stable = assess(result)
+    assert stable["verdict"] == "PASS"
+    assert stable["evidence_files"]["measurement/engine.patch"] == result["patch_sha256"]
+    metrics = PROTOCOL.quality_metrics
+
+    def replace_during_replay(*args):
+        (candidate.parent / "measurement" / changed).write_bytes(b"")
+        return metrics(*args)
+
+    monkeypatch.setattr(PROTOCOL, "quality_metrics", replace_during_replay)
+    assert_inconclusive(assess(result))
+
+
+@pytest.mark.parametrize("name", [
+    "quality.json", "raw/50step_measure.json", "raw/8step_quality1.json",
+])
+@pytest.mark.parametrize("transient", [False, True])
+def test_replay_never_scores_a_late_document(measured, monkeypatch, name, transient):
+    make, evaluate, assess, _ = measured
+    candidate = make()
+    result = evaluate(candidate)
+    path = candidate.parent / "measurement" / name
+    content = path.read_bytes()
+    path.unlink()
+    probe, metrics = PROTOCOL.probe_mp4, PROTOCOL.quality_metrics
+
+    def restore(clip):
+        monkeypatch.setattr(PROTOCOL, "probe_mp4", probe)
+        path.write_bytes(content)
+        return probe(clip)
+
+    def compare(*args):
+        if transient:
+            path.unlink(missing_ok=True)
+        return metrics(*args)
+
+    monkeypatch.setattr(PROTOCOL, "probe_mp4", restore)
+    monkeypatch.setattr(PROTOCOL, "quality_metrics", compare)
+    assert_inconclusive(assess(result))
+
+
 def test_tampered_candidate_cannot_be_assessed(measured):
     make, evaluate, assess, _ = measured
     candidate = make(quality=quality_entry(psnr="inf"))
@@ -695,8 +820,9 @@ def test_static_checkout_allows_scoped_patch_and_serve_override(engine, bench):
     assert "--diffusion-offload-config" not in cuda_argv
 
 
-def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, monkeypatch):
-    tmp_path, repo, commit, task, model, _ = engine
+@pytest.fixture
+def cli_service(engine, bench, monkeypatch):
+    _, _, _, _, model, _ = engine
     first = next(iter(bench.SPEC["model_sha256"]))
     monkeypatch.setitem(bench.SPEC, "model_sha256", {
         first: sha(model / first)})
@@ -722,10 +848,20 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
     monkeypatch.setattr(bench, "start_server", start)
     monkeypatch.setattr(bench, "stop_server", lambda proc: None)
     monkeypatch.setattr(bench, "run_request", fake_request)
-    monkeypatch.setattr(PROTOCOL, "ffmpeg_metric",
-                        lambda reference, candidate, filter_name, pattern: (
-                            "inf" if filter_name == "psnr" and "quality2" in str(candidate)
-                            else (0.995 if filter_name == "ssim" else 45.0)))
+
+    def fake_metric(reference, candidate, filter_name, pattern):
+        if filter_name == "ssim":
+            return 0.995
+        return "inf" if reference == candidate or candidate.name.startswith("quality2_") else 45.
+
+    monkeypatch.setattr(PROTOCOL, "ffmpeg_metric", fake_metric)
+    return start, times
+
+
+def test_reference_and_candidate_cli_run_with_stubbed_service(
+        engine, bench, monkeypatch, cli_service):
+    tmp_path, repo, commit, task, model, _ = engine
+    start, times = cli_service
     reference_dir = tmp_path / "frozen-reference"
     times.update({"8step": [100.0, 100.0, 100.0, 100.0],
                   "50step": [200.0, 200.0, 200.0, 200.0]})
@@ -754,19 +890,195 @@ def test_reference_and_candidate_cli_run_with_stubbed_service(engine, bench, mon
                   "50step": [10.0, 180.0, 180.0, 180.0, 180.0, 180.0]})
     sys.argv = ["benchmark.py", "--candidate", str(candidate), "--output-dir", str(output),
                 "--repo", str(repo), "--model", str(model), "--reference", str(reference_dir),
-                "--python", sys.executable]
+                "--python", sys.executable, "--target-speedup", "1.2"]
     assert bench.main() == 0
     # Reference, candidate timing and quality must all receive the device backend.
     assert [call.kwargs["backend"] for call in start.call_args_list] == ["ascend"] * 3
     result = json.loads((output / "result.json").read_bytes())
-    assert result["status"] == "completed" and result["verdict"] == "PASS"
+    # The independent goal must not prevent adopting a valid, smaller improvement.
+    assert result["status"] == "completed" and result["verdict"] == "FAIL"
+    assert result["target_met"] is False and result["eligible"] is True
     assert result["gate_ratio"] == pytest.approx(0.9)
     assert result["score"] == pytest.approx(1 / 0.9)
 
-    settings = settings_for(task, reference_dir, repo, model)
+    settings = settings_for(task, reference_dir, repo, model, "--target-speedup", "1.2")
     assessed = PROTOCOL.assess(tmp_path, settings, {"status": "completed", "returncode": 0})
     assert assessed["status"] == "completed"
     assert assessed["score"] == pytest.approx(1 / 0.9)
+    settings["target_speedup"] = 1.05
+    execution = {"status": "completed", "returncode": 0}
+    assert_inconclusive(PROTOCOL.assess(tmp_path, settings, execution))
+    assert PROTOCOL.evaluate(output, candidate, settings)["target_met"] is True
+
+    # A diagnostic uses both real request shapes but is never a reference or an assessment.
+    separate = tmp_path / "diagnostic"
+    sys.argv[sys.argv.index("--output-dir") + 1] = str(separate)
+    sys.argv.append("--diagnostic-only")
+    times.update({name: [5.] for name in SCENARIOS})
+    assert bench.main() == 0 and not any(times.values())
+    assert not (separate / "result.json").exists()
+    assert not (separate / "reference.json").exists()
+    assert json.loads((separate / "diagnostic.json").read_bytes()) == {
+        "candidate_sha256": sha(candidate),
+        "reference_sha256": sha(reference_dir / "reference.json"),
+        "scenarios": SCENARIOS,
+    }
+
+
+@pytest.mark.parametrize("phase", ["reference", "measure", "quality", "diagnostic"])
+@pytest.mark.parametrize("error", ["InfrastructureError", "ServiceStartError"])
+def test_unverified_listener_blocks_workload_and_scoring(
+        engine, bench, cli_service, monkeypatch, capsys, phase, error):
+    root, repo, _, task, model, reference = engine
+    start, times = cli_service
+    output, port = root / "measurement", 19800
+    argv = ["benchmark.py", "--repo", str(repo), "--model", str(model),
+            "--output-dir", str(output), "--port", str(port)]
+    if phase != "reference":
+        settings = settings_for(task, reference, repo, model, "--port", str(port))
+        candidate = root / "candidate.py"
+        candidate.write_text(repr(repo_patch(repo, {"vllm_omni/a.py": "VALUE = 2\n"})))
+        argv.extend(["--candidate", str(candidate), "--reference", str(reference)])
+    if phase == "diagnostic":
+        argv.append("--diagnostic-only")
+    monkeypatch.setattr(sys, "argv", argv)
+
+    def launch(python, engine, model, service_port, log_path, **options):
+        if phase == "quality" and service_port == port:
+            return object(), PROTOCOL.serve_defaults(options["backend"])
+        # Even a traceback pointing to the edited line cannot establish candidate fault.
+        log_path.parent.mkdir(exist_ok=True)
+        log_path.write_text('Traceback (most recent call last):\n'
+                            '  File "vllm_omni/a.py", line 1\nValueError: synthetic failure\n')
+        raise getattr(bench, error)("unverified listener")
+
+    start.side_effect = launch
+    times.update({name: [10.] * 4 for name in SCENARIOS})
+    requests = Mock(wraps=bench.run_request)
+    monkeypatch.setattr(bench, "run_request", requests)
+    with pytest.raises(SystemExit) as exc:
+        bench.main()
+    assert exc.value.code == 1 and "unverified listener" in capsys.readouterr().err
+    quality = phase == "quality"
+    ports = [call.args[3] for call in start.call_args_list]
+    assert ports == ([port, port + 1] if quality else [port])
+    assert [call.args[0] for call in requests.call_args_list] == ([port] * 8 if quality else [])
+    for name in ("reference.json", "result.json", "quality.json", "diagnostic.json"):
+        assert not (output / name).exists()
+    raw = {p.name for p in (output / "raw").glob("*.json")}
+    assert raw == ({f"{name}_measure.json" for name in SCENARIOS} if quality else set())
+    if quality:
+        gate = PROTOCOL.timing_gate(output, PROTOCOL.reference_static(reference))
+        assert gate["reason"] is None and gate["speedup"] is None
+    if phase != "reference":
+        PROTOCOL.verify_reference(reference, settings["reference_files"])
+    if phase in ("measure", "quality"):
+        result = run_task_protocol(
+            task, sha(task / "optimization.py"), "assess", directory=root, settings=settings,
+            execution={"status": "failed", "returncode": exc.value.code})
+        assert_inconclusive(result)
+        assert result["reason"] == "missing_task_result" and result["quality_passed"] is None
+
+
+def test_quality_pins_reference_across_alias_switch(engine, bench, monkeypatch, cli_service):
+    root, repo, _, _, model, reference = engine
+    alias = root / "active-reference"
+    try:
+        alias.symlink_to(reference, target_is_directory=True)
+    except OSError:
+        pytest.skip("requires directory symlinks")
+    other = shutil.copytree(reference, root / "other-reference")
+    with (other / "reference.json").open("ab") as stream:
+        stream.write(b"\n")  # Distinguish receipts without changing the workload.
+    _, times = cli_service
+    for name in SCENARIOS:
+        times[name] = [1.] * 6
+        (other / "reference" / f"{name}_run1.mp4").write_bytes(name.encode())
+    quality = bench.quality_check
+
+    def switch(*args):
+        alias.unlink()
+        alias.symlink_to(other, target_is_directory=True)
+        return quality(*args)
+
+    def metrics(source, first, second):
+        same = source.read_bytes() == first.read_bytes()
+        return {"psnr_db": "inf" if same else 18., "ssim": 1., "determinism_psnr_db": "inf"}
+
+    candidate, output = root / "candidate.py", root / "measurement"
+    candidate.write_text("''")
+    monkeypatch.setattr(bench, "quality_check", switch)
+    monkeypatch.setattr(bench, "quality_metrics", metrics)
+    monkeypatch.setattr(sys, "argv", ["benchmark.py", "--candidate", str(candidate),
+                                     "--repo", str(repo), "--model", str(model),
+                                     "--reference", str(alias), "--output-dir", str(output)])
+    assert bench.main() == 2
+    result = json.loads((output / "result.json").read_bytes())
+    assert result["quality_passed"] is False and result["score"] is None
+    assert result["reference_sha256"] == sha(reference / "reference.json")
+
+
+@pytest.mark.parametrize("drift", ["malformed", "candidate", "snapshot/task.json", "engine.patch",
+                                   "reference", "task_seed", "rejected_candidate",
+                                   "stable_rejection"])
+def test_standalone_receipt_requires_the_checked_inputs(engine, bench, monkeypatch, drift):
+    root, repo, _, task, model, reference = engine
+    candidate, output = root / "candidate.py", root / "measurement"
+    candidate.write_text("malformed" if drift == "malformed" else "''")
+    argv = ["benchmark.py", "--candidate", str(candidate), "--output-dir", str(output),
+            "--repo", str(repo), "--model", str(model), "--reference", str(reference)]
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(bench, "require_media_tools", lambda: None)
+    ref = reference / "reference.json"
+
+    def identity(_):
+        doc = json.loads(ref.read_bytes())
+        if drift == "reference":
+            write_json(ref, {**doc, "host": "changed-host"})
+        elif drift == "task_seed":
+            path = task / "task.json"
+            changed = json.loads(path.read_bytes())
+            changed["request"]["seed"] += 1
+            write_json(path, changed)
+        return {k: doc[k] for k in ("host", "devices", "model_revision", "runtime_id",
+                                     "workload_sha256", "serve_env")}
+
+    monkeypatch.setattr(bench, "reference_identity", identity)
+    if drift in ("rejected_candidate", "stable_rejection"):
+        candidate.write_text(repr("diff --git a/absent b/absent\n"))
+        checkout = bench.checkout_engine
+
+        def reject(*args):
+            if drift == "rejected_candidate":
+                candidate.write_text("''")
+            return checkout(*args)
+
+        monkeypatch.setattr(bench, "checkout_engine", reject)
+        if drift == "stable_rejection":
+            assert bench.main() == 2
+            recorded = json.loads((output / "result.json").read_bytes())
+            assert recorded == PROTOCOL.static_patch_result(candidate, "patch_apply_failed")
+            return
+    else:
+        argv.append("--diagnostic-only")
+        monkeypatch.setattr(bench, "start_server", lambda *a, **k: (object(), {}))
+        monkeypatch.setattr(bench, "run_request",
+                            lambda port, clip, spec: run_record(1, spec["id"]))
+
+        def stop(_):
+            if drift == "candidate":
+                candidate.write_text("'changed'")
+            elif drift in ("snapshot/task.json", "engine.patch"):
+                (output / drift).write_text("changed")
+
+        monkeypatch.setattr(bench, "stop_server", stop)
+    with pytest.raises(SystemExit) as exc:
+        bench.main()
+    assert exc.value.code == 1
+    assert not (output / "result.json").exists()
+    assert not (output / "diagnostic.json").exists()
+    if drift in ("reference", "task_seed"):
+        assert not output.exists()  # Reject before launching a server.
 
 
 def test_device_identity_accepts_ascend_lease_in_assigned_order(monkeypatch, bench):

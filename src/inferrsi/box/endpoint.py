@@ -22,6 +22,7 @@ from .protocol import (
     fields,
     identifier,
     receipt,
+    source_hash,
 )
 
 
@@ -185,9 +186,11 @@ class Endpoint:
     def _dispatch(self, command: Command) -> tuple[str, dict]:
         operation, payload = command.operation, command.payload
         if operation == "source":
-            name = identifier(fields(payload, {"module"})["module"])
+            delta = payload.get("delta") is True
+            fields(payload, {"module", "delta"} if delta else {"module"})
+            name = identifier(payload["module"])
             registered = name in self.log.modules
-            details = self.log.inspect_module(name).describe()
+            details = self.log.inspect_module(name).describe(delta=delta)
             details["patch_stack"] = [entry.patch_id for entry in self.log.stack]
             details["registered"] = registered
             return "ok", details
@@ -207,6 +210,12 @@ class Endpoint:
                     observed = observe(self.workloads[name], payload["input"], targets)
                 except Exception as exc:
                     raise BoxError("workload_error", "registered workload failed") from exc
+                hashes = {
+                    key: source_hash(module.source) for key, module in self.log.modules.items()
+                    if module.allow_source_deltas
+                }
+                if hashes:
+                    observed["source_hashes"] = hashes
             else:
                 observed = self._observe_check(command, targets)
             self.log.verify()

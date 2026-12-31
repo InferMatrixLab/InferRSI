@@ -1,37 +1,4 @@
 {
   "schema_version": 1,
-  "frozen": [
-    {
-      "ref": "checkout:diagnose-attention-bottlenecks.7ad48dfd.original",
-      "reason": "Historical 7ad48dfd revision pinned by reason-blackwell-kernels"
-    },
-    {
-      "ref": "checkout:kernel-writing-guide.363c551f.original",
-      "reason": "Historical 363c551f revision pinned by reason-moe-kernels"
-    },
-    {
-      "ref": "checkout:kernel-writing-guide.7ad48dfd.original",
-      "reason": "Historical 7ad48dfd revision pinned by reason-blackwell-kernels"
-    },
-    {
-      "ref": "checkout:performance-ceiling-analysis.17939c60.acceptance-criteria",
-      "reason": "Historical 17939c60 revision pinned by performance-ceiling-analysis"
-    },
-    {
-      "ref": "checkout:performance-ceiling-analysis.17939c60.original",
-      "reason": "Historical 17939c60 revision pinned by performance-ceiling-analysis"
-    },
-    {
-      "ref": "checkout:reason-blackwell-kernels.363c551f.original",
-      "reason": "Historical 363c551f revision pinned by reason-moe-kernels"
-    },
-    {
-      "ref": "checkout:reason-hopper-kernels.363c551f.original",
-      "reason": "Historical 363c551f revision pinned by reason-moe-kernels"
-    },
-    {
-      "ref": "checkout:reason-hopper-kernels.7ad48dfd.original",
-      "reason": "Historical 7ad48dfd revision pinned by reason-blackwell-kernels"
-    }
-  ]
+  "frozen": []
 }

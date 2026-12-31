@@ -43,7 +43,7 @@ def _prepare_synthetic(tmp_path, name="prepared", **overrides):
         baseline_vllm_ascend_commit=_TEST_BASE_COMMIT,
         target_prompt_tokens=256,
         prompt_token_tolerance=32,
-        max_cached_prefix_tokens=32,
+        max_cached_prefix_tokens=0,
         tokenizer_mode="whitespace",
         gates={
             "min_improvement_pct": 10.0,
@@ -574,7 +574,7 @@ def test_malformed_finish_choice(tmp_path, peer, error):
         {"omit_usage": True},
         {"prompt_tokens_override": 64},
         {"completion_tokens_override": 129},
-        {"cached_tokens": 128},
+        {"cached_tokens": 1},
         {"cached_tokens": None},
         {"empty_output": True},
     ],
@@ -1159,7 +1159,7 @@ def test_tampered_evidence_is_inconclusive(comparison, tamper):
         elif tamper == "tpot_edit":
             row["tpot_ms"] = 0.001
         elif tamper == "cached_tokens_high":
-            row["cached_tokens"] = 999
+            row["cached_tokens"] = 1
         elif tamper == "cached_tokens_missing":
             row["cached_tokens"] = None
         elif tamper == "duplicate_prefix":
@@ -1268,12 +1268,41 @@ def test_launcher_asset_verification_and_dry_run_profiles(tmp_path):
         assert cmd[1] == "serve"
         assert "--host" in cmd and "127.0.0.1" in cmd
         assert "--enable-prompt-tokens-details" in cmd
+        for args in (cmd, ident["serve_args"]):
+            assert "--no-enable-prefix-caching" in args
+            assert "--enable-prefix-caching" not in args
         assert env_ov["PYTHONPATH"].startswith(str(candidate_dir.resolve()))
         assert ident["profile"] == profile
         assert ident["image_digest"] == _TEST_IMAGE_DIGEST
         assert ident["allow_unverified_profile"] is opt_in
         assert ident["vllm_ascend_source"]["file_count"] == 1
         assert not ident_path.exists()
+
+
+@pytest.mark.parametrize(
+    "flag", ["--enable-prefix-caching", "--enable_prefix_caching", "--enable-pref"]
+)
+def test_launcher_rejects_prefix_caching_override(tmp_path, flag):
+    plan = _prepare_synthetic(tmp_path)
+    with pytest.raises(ValueError, match="prefix caching"):
+        _write_identity(plan, tmp_path, "identity.json", extra_serve_args=[flag])
+
+
+@pytest.mark.parametrize(
+    "override", [None, "--enable-prefix-caching", "--enable_prefix_caching", "--enable-pref"]
+)
+def test_identity_requires_explicitly_disabled_prefix_caching(tmp_path, override):
+    plan = _prepare_synthetic(tmp_path)
+    path = _write_identity(plan, tmp_path, "identity.json")
+    ident = qwen4.read(path)
+    if override is None:
+        ident["serve_args"].remove("--no-enable-prefix-caching")
+    else:
+        ident["serve_args"].append(override)
+    qwen4.write(path, ident)
+    profile = qwen4.read(plan / "task.json")["hardware_profiles"]["a2"]
+    with pytest.raises(ValueError, match="prefix caching"):
+        qwen4._verify_identity(path, qwen4.read(plan / "policy.json"), profile, "qwen4-35B")
 
 
 @pytest.mark.parametrize("profile", ["a2", "a3", "a5"])

@@ -18,6 +18,10 @@ for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
     signal.signal(signum, interrupted)
 try:
     payload = json.load(sys.stdin)
+    if payload['mode'] == 'cli' and payload['args'][:1] == ['export']:
+        with open(os.devnull, 'wb') as sink:
+            os.dup2(sink.fileno(), 1)
+            os.dup2(sink.fileno(), 2)
     root = os.path.realpath(payload['repository'])
     if root != payload['repository'] or not os.path.isdir(root):
         raise ValueError('repository changed')
@@ -579,8 +583,10 @@ function createRemoteManager({
     if (request.operation === 'cli') {
       const args = checkedArgs(request.args);
       if (!args.length || !['doctor', 'knowledge', 'find', 'collect', 'read', 'resource', 'context', 'skills',
-        'plan', 'run', 'status', 'report', 'session', 'evidence', 'campaign',
-        '--help', '-h', '--version'].includes(args[0])) fail('invalid_cli');
+        'plan', 'run', 'status', 'report', 'session', 'evidence', 'campaign', 'export',
+        '--help', '-h', '--version'].includes(args[0])) {
+        fail('invalid_cli');
+      }
       return execute(entry, BOOTSTRAP_COMMAND, await runtimePayload(entry, args), signal, token);
     }
     fail('invalid_operation');

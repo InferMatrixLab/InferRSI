@@ -76,7 +76,7 @@ def _elapsed(events: list[dict], attempt: str, pending: dict) -> float | None:
     matching = [e for e in events if e.get("attempt_id") == attempt]
     if any(e.get("stage") in ENDING for e in matching):
         return None
-    if pending.get("async_round"):
+    if pending.get("async_round") and "parent_sha256" not in pending:
         markers = [e for e in matching if e.get("stage") == "install_check"]
     else:
         markers = [e for e in matching if e["type"] == "evaluation_start"]

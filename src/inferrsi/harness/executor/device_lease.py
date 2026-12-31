@@ -177,19 +177,45 @@ class _Held:
         self._lock = lock
         self._marker = marker
         self._device_id = device_id
+        self._owner = None
+        self._guarded = False
+        self.directory = marker.parent
 
     def protect(self, owner: dict) -> None:
         """Persist the attempt before launch. Exiting the lock does not remove it."""
         _ensure_not_unsafe_path(self._marker, kind="quarantine marker", device_id=self._device_id)
         durable_write_json(self._marker, owner, exclusive=True)
+        self._owner = owner
+
+    def bind_launch(self, launches: dict) -> None:
+        """Bind the launch journal without changing the reservation identity."""
+        if not self._guarded or not _owned_by(self._marker, self._owner):
+            raise LeaseError("device quarantine owner changed")
+        owner = {**self._owner, "launches": launches}
+        durable_write_json(self._marker, owner)
+        self._owner = owner
+
+    @contextmanager
+    def guard(self, device_id: str):
+        """Require a separate native cleanup proof for each launch under this lock."""
+        if (device_id != self._device_id or self._owner is None or self._guarded
+                or not _owned_by(self._marker, self._owner)):
+            raise LeaseError("device reservation does not match the launch")
+        self._guarded = True
+        proof = _CleanupProof()
+        yield proof
+        if not proof.verified:
+            raise LeaseError("Control cleanup unconfirmed")
+        self._guarded = False
 
     def confirm_cleanup(self, owner: dict) -> None:
-        if not _owned_by(self._marker, owner):
+        if self._guarded or not _owned_by(self._marker, owner):
             raise LeaseError("device quarantine owner changed")
         self._marker.unlink()
         sync_directory(self._marker.parent)
 
     def release(self) -> None:
+        self._owner = None
         self._lock.__exit__(None, None, None)
 
     def __enter__(self):
@@ -279,6 +305,24 @@ class DeviceLease:
                 raise LeaseError(f"device quarantine does not match the attempt: {device_id}")
             yield
             held.confirm_cleanup(owner)
+
+    @contextmanager
+    def reserve_many(self, device_ids, owner):
+        """Keep the owner's protection until the entire group exits cleanly."""
+        with ExitStack() as locks:
+            fresh = []
+            recovered = False
+            for device in sorted(device_ids):
+                if self.protected_by(device, owner):
+                    locks.enter_context(self.recover(device, owner))
+                    recovered = True
+                else:
+                    fresh.append(locks.enter_context(self.acquire(device)))
+            for lock in fresh:
+                lock.protect(owner)
+            yield recovered
+            for lock in fresh:
+                lock.confirm_cleanup(owner)
 
     @contextmanager
     def guard(self, device_id: str):

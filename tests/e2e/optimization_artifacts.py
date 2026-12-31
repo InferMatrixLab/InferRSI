@@ -10,8 +10,9 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from inferrsi.benchmark.omni_http.trial import numeric_report_metrics, protocol_path
-from inferrsi.benchmark.summary import POLICY, single
+from inferrsi.benchmark.comparison import TOKEN_COVERAGE_RULE
+from inferrsi.benchmark.omni_http.trial import finite_number, numeric_report_metrics, protocol_path
+from inferrsi.benchmark.summary import POLICY, single, token_usage
 from inferrsi.harness.manager import read_session_records
 
 
@@ -79,8 +80,126 @@ def metric_prefix(task, *, started=None):
     return f"{prefix}{step}_" if step else prefix
 
 
+def h3_final_status(session_state, best_kind, outcome_kind, assessment):
+    """Classify a settled independent final, never a search observation."""
+    verdict = assessment.get("verdict")
+    if (session_state == "blocked" and assessment.get("status") == "candidate_failure"
+            and verdict == "FAIL" and assessment.get("eligible") is False
+            and assessment.get("score") is None and assessment.get("scenarios")):
+        return "final_rejected"
+    if (session_state == "completed" and assessment.get("status") == "completed"
+            and assessment.get("quality_passed") is True):
+        target = assessment.get("target_met")
+        if (best_kind == "baseline" and outcome_kind == "baseline_retained"
+                and assessment.get("score") == 1.0 and assessment.get("eligible") is False
+                and target is not True and verdict in ("PASS", "FAIL")):
+            return "baseline_retained"
+        score, speedup = assessment.get("score"), assessment.get("speedup")
+        if (best_kind == "candidate" and finite_number(score) and finite_number(speedup)
+                and score == speedup):
+            eligible = assessment.get("eligible")
+            if target is False and verdict == "FAIL" and outcome_kind == "undetermined":
+                if score == 1.0 and eligible is False:
+                    return "no_improvement"
+                if score > 1 and eligible is True:
+                    return "target_not_reached"
+            if (score > 1 and eligible is True and verdict == "PASS"
+                    and target is not False and outcome_kind == "improved"):
+                return "improved"
+    return "FAIL" if verdict == "FAIL" else "INCONCLUSIVE"
+
+
+def h3_usage(turns):
+    # Codex exec events are not a terminal, identity-bound native session receipt.
+    usage = token_usage({"value": turns, "scope": "codex_exec_turns", "source": turns["source"]})
+    return {
+        **turns, **usage, "token_coverage_rule": TOKEN_COVERAGE_RULE,
+        "turn_coverage": "unknown" if turns["coverage"] == "unavailable" else turns["coverage"],
+    }
+
+
+_H3_SCENARIOS = ("8step", "50step")
+_H3_REASONS = (
+    "http_error", "decode_error", "layout_mismatch", "invalid_audio", "audio_mismatch",
+    "invalid_output", "nondeterministic", "psnr_below_threshold", "ssim_below_threshold",
+)
+
+
+def _h3_fields(row, *keys):
+    values = {}
+    for key in keys:
+        if key not in row:
+            continue
+        value = row[key]
+        if key in ("samples_s", "raw_samples_s"):
+            if isinstance(value, list) and all(finite_number(s) for s in value):
+                values[key] = list(value)
+            continue
+        if key in ("passed", "eligible", "target_met", "quality_passed", "require_deterministic"):
+            valid = type(value) is bool
+        else:
+            valid = finite_number(value) or (key.endswith("psnr_db") and value == "inf")
+        if valid or value is None:
+            values[key] = value
+    return values
+
+
+def _h3_scenarios(source, *, quality=False):
+    scenarios = {}
+    for name, row in source["scenarios"].items():
+        if name not in _H3_SCENARIOS:
+            continue
+        if quality:
+            result = _h3_fields(row, "passed", "determinism_psnr_db", "psnr_db", "ssim")
+            if "reasons" in row:
+                result["reasons"] = [r for r in row["reasons"] if r in _H3_REASONS]
+        elif "failure" in row:
+            # Rejected media can still have diagnostic timings, never a valid ratio.
+            result = _h3_fields(row, "baseline_s", "raw_median_s", "raw_samples_s")
+            if row["failure"] == "candidate_failure":
+                result["failure"] = row["failure"]
+        else:
+            result = _h3_fields(row, "baseline_s", "median_s", "ratio", "over_cap", "samples_s")
+        if "request_failures" in row:
+            result["request_failures"] = [{
+                "stage": failure["stage"],
+                **_h3_fields(failure, "index", "http_code"),
+                "reasons": [r for r in failure["reasons"] if r in _H3_REASONS],
+            } for failure in row["request_failures"]
+                if failure.get("stage") in ("warmup", "run", "quality")]
+        scenarios[name] = result
+    return scenarios
+
+
+def _h3_metrics(assessment):
+    # Selection score, worst-case guardrail and optional user target are independent.
+    metrics = _h3_fields(assessment, "score", "speedup", "raw_speedup", "gate_ratio",
+                         "eligible", "quality_passed", "target_speedup", "target_met")
+    if assessment.get("verdict") in ("PASS", "FAIL", "INCONCLUSIVE"):
+        metrics["verdict"] = assessment["verdict"]
+    for key in ("revision", "candidate_sha256", "reference_sha256", "patch_sha256"):
+        value = assessment.get(key)
+        pattern = r"[a-f0-9]{40}" if key == "revision" else r"[a-f0-9]{64}"
+        if isinstance(value, str) and re.fullmatch(pattern, value):
+            metrics[key] = value
+    metrics["scenarios"] = _h3_scenarios(assessment)
+    if "violations" in assessment:
+        metrics["violations"] = [n for n in assessment["violations"] if n in _H3_SCENARIOS]
+    if quality := assessment.get("quality"):
+        summary = _h3_fields(quality, "passed")
+        if quality.get("tier") in ("strict", "parity"):
+            summary["tier"] = quality["tier"]
+        if "thresholds" in quality:
+            summary["thresholds"] = _h3_fields(quality["thresholds"], "psnr_db", "ssim",
+                                              "require_deterministic")
+        metrics["quality"] = {**summary, "scenarios": _h3_scenarios(quality, quality=True)}
+    return metrics
+
+
 def packaged_metrics(assessment):
     """Project the evaluator's checked measurements without logs or request payloads."""
+    if "scenarios" in assessment:
+        return _h3_metrics(assessment)
     metrics = {name: assessment[name] for name in (
         "verdict", "speedup", "raw_speedup", "baseline_s", "candidate_s", "reduction_pct",
         "target_met", "quality_passed", "ssim", "psnr_db", "revision",
@@ -93,26 +212,39 @@ def packaged_metrics(assessment):
 def packaged_reason(assessment):
     reason = assessment.get("reason")
     # Infrastructure errors can contain private paths or subprocess output.
-    if reason and not re.fullmatch(r"[a-z_0-9]+", reason):
-        return assessment.get("status")
-    return reason
+    if not reason or re.fullmatch(r"[a-z_0-9]+", reason):
+        return reason
+    category, _, names = reason.rpartition("_")
+    if (category in ("invalid_output", "cap_exceeded", "quality_rejected")
+            and all(name in _H3_SCENARIOS for name in names.split(","))):
+        return reason
+    return assessment.get("status")
 
 
 def packaged_attempt(record, number, profile_id):
     assessment = record["assessment"]
     outcome = (record.get("selection") or {}).get("outcome")
     measurements = []
-    if "candidate_s" in assessment or assessment.get("cases"):
+    candidate = record.get("candidate_sha256")
+    if "candidate_s" in assessment or assessment.get("cases") or assessment.get("scenarios"):
+        metrics = packaged_metrics(assessment)
+        receipt = assessment.get("evidence_files", {}).get("measurement/result.json")
+        if assessment.get("scenarios"):
+            # The session owns the candidate identity; never reconstruct it from a result.
+            if not candidate or candidate != metrics.get("candidate_sha256"):
+                raise ValueError("Packaged measurement belongs to a different candidate")
+            if not isinstance(receipt, str) or not re.fullmatch(r"[a-f0-9]{64}", receipt):
+                receipt = None
         measurements.append({
             "step": "measurement",
-            "receipt_sha256": assessment.get("evidence_files", {}).get("measurement/result.json"),
-            "benchmark_metrics": packaged_metrics(assessment),
+            "receipt_sha256": receipt,
+            "benchmark_metrics": metrics,
         })
     return {
         "kind": "round",
         "round": number,
         "candidate_id": record.get("candidate_id"),
-        "candidate_sha256": record.get("candidate_sha256"),
+        "candidate_sha256": candidate,
         "profile_id": profile_id,
         "elapsed_seconds": record.get("elapsed_seconds"),
         "status": assessment.get("status"),

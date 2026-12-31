@@ -2,23 +2,89 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from typing import Literal
 
 from .kernel.syntax import check_unstarted_edit as check_unstarted_edit
-from .protocol import MAX_SOURCE_BYTES, BoxError, fields, identifier
+from .protocol import MAX_SOURCE_BYTES, BoxError, fields, identifier, is_sha256, source_hash
+
+MAX_DELTA_SOURCE_BYTES = 1024 * 1024
+MAX_REBUILT_BYTES = 8 * 1024 * 1024
 
 
-def validate_source(source: object) -> str:
+def _utf8(source: object) -> bytes:
     if not isinstance(source, str):
         raise BoxError("invalid_request", "module source must be text")
     try:
-        size = len(source.encode("utf-8"))
+        return source.encode("utf-8")
     except UnicodeError as exc:
         raise BoxError("invalid_request", "module source must be valid Unicode") from exc
-    if size > MAX_SOURCE_BYTES:
+
+
+def validate_source(source: object) -> str:
+    if len(_utf8(source)) > MAX_SOURCE_BYTES:
         raise BoxError("oversize", "module source exceeds its size limit")
     return source
+
+
+def validate_delta_source(source: object) -> str:
+    if len(_utf8(source)) > MAX_DELTA_SOURCE_BYTES:
+        raise BoxError("oversize", "delta module exceeds its size limit")
+    return source
+
+
+@dataclass(frozen=True)
+class SourceDelta:
+    """Ordered half-open UTF-8 byte ranges in the parent and their replacement text."""
+
+    ranges: tuple[tuple[int, int, str], ...]
+    candidate_hash: str
+
+    @classmethod
+    def parse(cls, value):
+        fields(value, {"ranges", "candidate_hash"})
+        ranges = value["ranges"]
+        if not isinstance(ranges, (list, tuple)) or not is_sha256(value["candidate_hash"]):
+            raise BoxError("invalid_request", "invalid source delta")
+        end = size = 0
+        for item in ranges:
+            if not isinstance(item, (list, tuple)) or len(item) != 3:
+                raise BoxError("invalid_request", "invalid source range")
+            start, stop, text = item
+            if type(start) is not int or type(stop) is not int or not end <= start <= stop:
+                raise BoxError("invalid_request", "source ranges must be ordered and disjoint")
+            end = stop
+            size += len(_utf8(text))
+            if size > MAX_SOURCE_BYTES:
+                raise BoxError("oversize", "source delta exceeds its size limit")
+        return cls(tuple(map(tuple, ranges)), value["candidate_hash"])
+
+    def rebuild(self, parent, base_hash, remaining):
+        raw = _utf8(parent)
+        if len(raw) > MAX_DELTA_SOURCE_BYTES:
+            raise BoxError("oversize", "delta parent exceeds its size limit")
+        if source_hash(parent) != base_hash:
+            raise BoxError("base_mismatch", "delta parent differs from expected base")
+        size = len(raw)
+        for start, stop, text in self.ranges:
+            if stop > len(raw) or any(
+                pos < len(raw) and raw[pos] & 0xC0 == 0x80 for pos in (start, stop)
+            ):
+                raise BoxError("invalid_request", "source range is outside UTF-8 boundaries")
+            size += len(text.encode("utf-8")) - (stop - start)
+        if size > min(MAX_DELTA_SOURCE_BYTES, remaining):
+            raise BoxError("oversize", "rebuilt source exceeds module or transaction budget")
+        data = bytearray()
+        cursor = 0
+        for start, stop, text in self.ranges:
+            data.extend(raw[cursor:start])
+            data.extend(text.encode("utf-8"))
+            cursor = stop
+        data.extend(raw[cursor:])
+        source = data.decode("utf-8")
+        if source_hash(source) != self.candidate_hash:
+            raise BoxError("binding_mismatch", "rebuilt source differs from candidate")
+        return source, remaining - size
 
 
 def _field_name(name):
@@ -33,7 +99,7 @@ class PatchSpec:
     generation: int
     base_hash: str | None
     targets: tuple[str, ...]
-    source: str
+    source: str | SourceDelta
     baseline_revision: str | None = None
     candidate_revision: str | None = None
     role: str = "worker"
@@ -42,6 +108,18 @@ class PatchSpec:
     stage_id: int | None = None
     model_role: str | None = None
     attach_buffers: dict[str, dict] = field(default_factory=dict, hash=False)
+
+    @property
+    def candidate_hash(self):
+        if isinstance(self.source, SourceDelta):
+            return self.source.candidate_hash
+        return source_hash(self.source)
+
+    def module_keys(self):
+        return tuple(
+            module_key(role, self.module, stage_id=self.stage_id, model_role=self.model_role)
+            for role in (("worker", "core") if self.role == "all" else (self.role,))
+        )
 
     def payload(self) -> dict:
         value = asdict(self)
@@ -165,7 +243,10 @@ class PatchSpec:
                     raise BoxError(
                         "invalid_request", "attach_buffer needs a CPU clone and persistent=False"
                     )
-        validate_source(value["source"])
+        if isinstance(value["source"], dict) and value["action"] == "edit":
+            value["source"] = SourceDelta.parse(value["source"])
+        else:
+            validate_source(value["source"])
         return cls(**{**value, "targets": targets})
 
 
@@ -260,14 +341,28 @@ def install_specs(payload: dict) -> tuple[str, tuple[PatchSpec, ...]]:
     edits = tuple(PatchSpec.parse(item) for item in value["edits"])
     if any(edit.attach_buffers for edit in edits):
         raise BoxError("invalid_request", "buffer attachments require a single module edit")
-    modules = [
-        module_key(role, edit.module, stage_id=edit.stage_id, model_role=edit.model_role)
-        for edit in edits
-        for role in (("worker", "core") if edit.role == "all" else (edit.role,))
-    ]
+    modules = [key for edit in edits for key in edit.module_keys()]
     if any(edit.patch_id != patch_id for edit in edits) or len(modules) != len(set(modules)):
         raise BoxError("invalid_request", "compound patch has conflicting IDs or module roles")
     return patch_id, edits
+
+
+def rebuild_sources(edits, parents, *, worker=False):
+    """Resolve deltas against this participant's own effective sources before planning."""
+    remaining = MAX_REBUILT_BYTES
+    resolved = []
+    for edit in edits:
+        if isinstance(edit.source, SourceDelta):
+            keys = (edit.module,) if worker else edit.module_keys()
+            if any(key not in parents for key in keys):
+                raise BoxError("restart_required", "source delta requires a managed parent")
+            parent = parents[keys[0]]
+            if any(parents[key] != parent for key in keys[1:]):
+                raise BoxError("base_mismatch", "delta parents differ across roles")
+            source, remaining = edit.source.rebuild(parent, edit.base_hash, remaining)
+            edit = replace(edit, source=source)
+        resolved.append(edit)
+    return resolved
 
 
 def edit_summaries(edits: tuple[PatchSpec, ...]) -> list[dict]:

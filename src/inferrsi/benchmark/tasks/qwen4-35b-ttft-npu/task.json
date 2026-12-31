@@ -1,4 +1,9 @@
 {
+  "round_execution": {
+    "adapter": "ascend_ttft",
+    "box": "auto",
+    "async_overlap": true
+  },
   "schema_version": 1,
   "id": "qwen4-35b-ttft-npu-v1",
   "title": "Qwen4-35B-A3B W4A8 128K cold-prefill TTFT serving optimization on vLLM-Ascend",
@@ -21,11 +26,11 @@
       "median end-to-end request latency (ms)"
     ],
     "aggregation": "geometric mean of per-concurrency baseline/candidate median TTFT ratios after all gates pass",
-    "warmups": "explicit in frozen campaign policy; retained and excluded from speed score; distinct leading prefix nonces prevent cross-request prefix-cache reuse",
+    "warmups": "retained and excluded from scoring, with prefix caching disabled and a distinct leading nonce for every warmup and measured request",
     "cohort": "closed-loop concurrency 1 (C1) cold prefill; fresh service process per arm on the same allocated NPUs with paired AB/BA repeats",
     "target_prompt_tokens": 131072,
     "prompt_token_tolerance": 512,
-    "max_cached_prefix_tokens": 64
+    "max_cached_prefix_tokens": 0
   },
   "required_quality": [
     "deterministic Needle recall at early, middle, and late 128K context depths (temperature=0)",
@@ -90,7 +95,7 @@
         "4096",
         "--gpu-memory-utilization",
         "0.90",
-        "--enable-prefix-caching",
+        "--no-enable-prefix-caching",
         "--enable-prompt-tokens-details",
         "--enable-auto-tool-choice",
         "--tool-call-parser",
@@ -105,6 +110,71 @@
         "{\"cpu_offload\":true,\"dp_shared_memory\":false}",
         "--additional-config",
         "{\"enable_cpu_binding\":true,\"multistream_overlap_shared_expert\":true,\"enable_shared_expert_dp\":true}"
+      ]
+    },
+    "a2-box": {
+      "label": "Ascend A2 series (Box, non-eager FULL_DECODE_ONLY, TP2 x DP1, EP, W4A8)",
+      "status": "default_profile",
+      "devices": 2,
+      "verified_max_model_len": 524288,
+      "parallelism": {
+        "tp": 2,
+        "dp": 1,
+        "pp": 1,
+        "expert_parallel": true
+      },
+      "model": "Eco-Tech/Qwen4-35B-A3B-w4a8",
+      "model_revision": "2b3c63170839dd188025a5aaf96d73336fde2e49",
+      "served_model_name": "qwen4-35B",
+      "reference_images": [
+        "quay.io/ascend/vllm-ascend:nightly-releases-v0.34.0",
+        "quay.io/ascend/vllm-ascend:qwen4-35b-a3b"
+      ],
+      "env": {
+        "HCCL_BUFFSIZE": "1024",
+        "HCCL_OP_EXPANSION_MODE": "AIV",
+        "PYTORCH_NPU_ALLOC_CONF": "expandable_segments:True",
+        "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "3000",
+        "OMP_PROC_BIND": "false",
+        "OMP_NUM_THREADS": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "TASK_QUEUE_ENABLE": "1",
+        "VLLM_WORKER_MULTIPROC_METHOD": "spawn"
+      },
+      "serve_args": [
+        "--served-model-name",
+        "qwen4-35B",
+        "--trust-remote-code",
+        "--quantization",
+        "ascend",
+        "--data-parallel-size",
+        "1",
+        "--tensor-parallel-size",
+        "2",
+        "--enable-expert-parallel",
+        "--max-model-len",
+        "524288",
+        "--max-num-seqs",
+        "32",
+        "--max-num-batched-tokens",
+        "4096",
+        "--gpu-memory-utilization",
+        "0.90",
+        "--no-enable-prefix-caching",
+        "--enable-prompt-tokens-details",
+        "--enable-auto-tool-choice",
+        "--tool-call-parser",
+        "qwen4",
+        "--reasoning-parser",
+        "qwen4",
+        "--compilation-config",
+        "{\"cudagraph_mode\":\"FULL_DECODE_ONLY\",\"mode\":0,\"cudagraph_mm_encoder\":false}",
+        "--speculative-config",
+        "{\"method\":\"mtp\",\"num_speculative_tokens\":3}",
+        "--engram-config",
+        "{\"cpu_offload\":true,\"dp_shared_memory\":false}",
+        "--additional-config",
+        "{\"enable_cpu_binding\":true,\"multistream_overlap_shared_expert\":true,\"enable_shared_expert_dp\":true,\"ascend_compilation_config\":{\"enable_npugraph_ex\":false,\"enable_static_kernel\":false,\"enable_super_kernel\":false}}"
       ]
     },
     "a3": {
@@ -166,7 +236,7 @@
         "--gpu-memory-utilization",
         "0.9",
         "--enable-chunked-prefill",
-        "--enable-prefix-caching",
+        "--no-enable-prefix-caching",
         "--enable-prompt-tokens-details",
         "--engram-config",
         "{\"cpu_offload\":true,\"dp_shared_memory\":false}",
@@ -232,7 +302,7 @@
         "{\"cpu_offload\":true}",
         "--compilation-config",
         "{\"cudagraph_mode\":\"FULL_DECODE_ONLY\"}",
-        "--enable-prefix-caching",
+        "--no-enable-prefix-caching",
         "--enable-prompt-tokens-details",
         "--speculative-config",
         "{\"method\":\"mtp\",\"num_speculative_tokens\":3}"

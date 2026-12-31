@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from dataclasses import dataclass
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -88,6 +89,730 @@ def test_reuse_only_matching_costs(task, monkeypatch, changed):
     assert seen == [[extra]]
 
 
+@pytest.mark.parametrize("tp,dp,expert", [
+    (2, 1, False), (1, 2, False), (2, 2, False), (2, 1, True), (1, 2, True), (2, 2, True),
+])
+def test_parallel_s1_uses_the_frozen_deployment(task, tmp_path, tp, dp, expert):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    config = settings["conditions"]["effective_config"]
+    parallel = {"tp": tp, "dp": dp, "expert_parallel": expert}
+    args = ["-tp", str(tp), f"--data-parallel-size={dp}"]
+    if expert:
+        args.append("--enable-expert-parallel")
+    config["hardware_profile"] = {"devices": tp * dp, "parallelism": parallel, "serve_args": args}
+    case.update(tp=tp)
+    policy = settings["mindie_screening"] = prepare.prepare(settings, case)
+    _plan.validate_mindie(settings)
+    identity = policy["identity"]
+    assert parallel.items() <= identity.items()
+    ep = tp * dp if expert else 1
+    sim = Mock()
+    scenario = sim.resolve_scenario.return_value
+    scenario.model_spec.name = identity["model"]
+    scenario.hardware = SimpleNamespace(sku=identity["sku"], num_devices=tp * dp)
+    scenario.parallel = SimpleNamespace(tp=tp, dp=dp, ep=ep, pp=1, world_size=tp * dp)
+    scenario.spec.env.cann_version = config["cann"]
+    scenario.quant = SimpleNamespace(quant_method="bf16", weight_dtype="bf16",
+                                     activation_dtype="bf16", kv_cache_dtype="bf16")
+    assert _mindie_sim.resolve(sim, identity) is scenario
+    sim.HardwareTarget.assert_called_once_with(sku=identity["sku"], num_devices=tp * dp)
+    sim.ParallelSpec.assert_called_once_with(tp=tp, dp=dp, ep=ep, pp=1)
+    for obj, field in [(scenario.hardware, "num_devices"), (scenario.parallel, "world_size"),
+                       (scenario.parallel, "tp"), (scenario.parallel, "dp"),
+                       (scenario.parallel, "ep")]:
+        value = getattr(obj, field)
+        setattr(obj, field, value + 1)
+        with pytest.raises(ValueError, match="different deployment"):
+            _mindie_sim.resolve(sim, identity)
+        setattr(obj, field, value)
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"])
+    observation = read(tmp_path, "s1")["s1"]
+    assert not observation["comparable"] and "step" not in observation
+    assert observation["reason"] == "kernel_implementation_unmodeled"
+    with pytest.raises(ValueError, match="single-device"):
+        prepare.prepare(settings, case, report={})
+    policy.update(short_measurement=True, hotspot={})
+    with pytest.raises(ValueError, match="Incompatible"):
+        _plan.validate_mindie(settings)
+
+
+def test_launch_mapping_cache_and_frozen_profile(task, tmp_path):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    conditions = settings["conditions"]
+    conditions["runtime"] = "vllm-ascend"
+    config = conditions["effective_config"]
+    config.update(quantization="w4a8", engram_cpu_offload=True)
+    profile = config["hardware_profile"] = {
+        "parallelism": {"tp": 2, "expert_parallel": True},
+        "env": {"TASK_QUEUE_ENABLE": "1", "HCCL_BUFFSIZE": "1024", "OTHER": "ignored"},
+        "serve_args": [
+            "-tp", "2", "-ep", "--quantization", "ascend", "--no-enable-prefix-caching",
+            "--max-model-len", "524288", "--max-num-seqs=32", "--max-num-batched-tokens", "4096",
+            "--speculative-config", '{"method":"mtp","num_speculative_tokens":3}',
+            "--compilation-config", '{"cudagraph_mode":"FULL_DECODE_ONLY"}',
+            "--engram-config", '{"cpu_offload":true}',
+            "--additional-config", '{"enable_shared_expert_dp":true,'
+                                   '"multistream_overlap_shared_expert":true}',
+        ],
+    }
+    case["tp"] = 2
+    policy = settings["mindie_screening"] = prepare.prepare(settings, case)
+    _plan.validate_mindie(settings)
+    identity = policy["identity"]
+    launch = identity["launch"]
+    assert launch["env"] == {"CANN_VERSION": config["cann"], "TASK_QUEUE_ENABLE": "1",
+                             "HCCL_BUFFSIZE": "1024"}
+    assert launch["options"]["max_model_len"] == 524288
+    assert launch["options"]["max_num_seqs"] == 32
+    assert launch["options"]["max_num_batched_tokens"] == 4096
+    sim = Mock()
+
+    @dataclass
+    class Options:
+        quant: object = sim.UNSET
+        kv_cache_dtype: object = sim.UNSET
+        engram_cpu_offload: object = sim.UNSET
+
+    @dataclass
+    class Spec:
+        opt: Options
+
+    sim.from_launch.return_value = (Spec(Options()), SimpleNamespace(unconsumed_flags=[]))
+    spec = _mindie_sim._launch_spec(sim, identity, "hardware", {
+        "quant": "w4a8", "kv_cache_dtype": "bf16", "engram_cpu_offload": True,
+    })
+    assert spec.opt == Options("w4a8", "bf16", True)
+    argv, = sim.from_launch.call_args.args
+    assert "--no-enable-prefix-caching" in argv and "--enable-expert-parallel" in argv
+    for flag in ("speculative_config", "additional_config", "compilation_config"):
+        value, = [x.split("=", 1)[1] for x in argv if x.startswith("--" + flag.replace("_", "-"))]
+        assert json.loads(value) == launch["options"][flag]
+    case.pop("history")
+    assert prepare.prepare(settings, case, cached=policy)["table"] == policy["table"]
+    legacy = dict(policy, identity=dict(identity, schema=2))
+    legacy["identity"].pop("launch")
+    assert not prepare.prepare(settings, case, cached=legacy)["table"]
+    identity["launch"] = {"options": {}}
+    with pytest.raises(ValueError, match="launch"):
+        _plan.validate_mindie(settings)
+    identity["launch"] = launch
+    profile["serve_args"][profile["serve_args"].index("4096")] = "2048"
+    assert not prepare.prepare(settings, case, cached=policy)["table"]
+    with pytest.raises(ValueError, match="deployment"):
+        _plan.validate_mindie(settings)
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
+    assert read(tmp_path, "s1")["s1"] == {"status": "skipped", "reason": "deployment_changed"}
+
+
+def test_dotted_launch_fields_match_json_settings():
+    flags = [
+        "--compilation-config.cudagraph_mode=FULL_DECODE_ONLY",
+        "--speculative-config.method", "mtp", "--speculative-config.num_speculative_tokens=3",
+        "--additional-config.enable_shared_expert_dp", "true", "--additional-config.tag=demo",
+    ]
+    assert _mindie_sim._options(flags) == _mindie_sim._options([
+        "--compilation-config", '{"cudagraph_mode":"FULL_DECODE_ONLY"}',
+        "--speculative-config", '{"method":"mtp","num_speculative_tokens":3}',
+        "--additional-config", '{"enable_shared_expert_dp":true}',
+    ])
+
+
+def test_graph_coverage_and_legacy_step(task, tmp_path):
+    plan, pending, policy, _ = task
+    buckets = ["R2_scheduler", "R3_model_graph", "R4_loader_infra"]
+    policy.pop("window")
+    checks = ["L0_offline_sim", "cold_load_acceptance", "cold_load_allocation_recovery"]
+    screening.begin(tmp_path, plan, pending, buckets, task_checks=checks)
+    result = read(tmp_path, "s1")["s1"]
+    assert result["gaps"] == [
+        "missing_scheduler_window", "model_graph_unmodeled", "loader_unmodeled",
+    ]
+    assert result["required_task_checks"] == checks
+    assert "step" not in result and not result["comparable"] and result["advice"] == "unknown"
+    assert account.costs(tmp_path)[0]["s1_comparable"] is False
+    policy["identity"]["schema"] = 2
+    policy["identity"].pop("launch")
+    legacy = screening._prediction(tmp_path, plan, pending, policy, buckets, time.monotonic() + 1)
+    assert legacy["step"] == policy["table"][0] and legacy["reason"] == "no_comparable_change"
+
+
+def test_mixed_change_only_prices_the_scheduler_window(task, tmp_path, monkeypatch):
+    plan, pending, _, _ = task
+    monkeypatch.setattr(artifact_sandbox, "replay", lambda *a, **kw: [[[0, 1]]])
+    screening.begin(tmp_path, plan, pending, ["R2_scheduler", "R3_model_graph"])
+    result = read(tmp_path, "s1")["s1"]
+    assert result["comparable"] and result["scope"] == "scheduler_window"
+    assert result["advice"] == "unknown" and result["window_advice"] == "improvement"
+    assert result["gaps"] == ["model_graph_unmodeled"]
+    assert account.costs(tmp_path)[0]["s1_window_advice"] == "improvement"
+
+
+def test_native_launch_controls_participate_in_table_reuse(task, tmp_path):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm_ascend"
+    native = {"engine_args": {"max_num_seqs": 8, "enable_prefix_caching": False,
+                              "compilation_config": {"cudagraph_mode": "FULL_DECODE_ONLY"}},
+              "env": {"HCCL_BUFFSIZE": "1024", "UNRELATED": "ignored"},
+              "serve_args": ["--max-num-seqs", "16", "--max-model-len=8192"]}
+    adapter = settings["box_adapter"] = {"native_serve": native}
+    plan["box_round"] = {"adapter": adapter, "native_tensor_parallel_size": 1}
+    policy = settings["mindie_screening"] = prepare.prepare(settings, case)
+    options = policy["identity"]["launch"]["options"]
+    assert options == {"max_num_seqs": 16, "enable_prefix_caching": False,
+                       "compilation_config": {"cudagraph_mode": "NONE"},
+                       "max_model_len": 8192, "enforce_eager": True}
+    assert policy["identity"]["launch"]["env"] == {"HCCL_BUFFSIZE": "1024",
+                                                   "CANN_VERSION": "9.2.1"}
+    case.pop("history")
+    native["env"]["HCCL_BUFFSIZE"] = "512"
+    assert not prepare.prepare(settings, case, cached=policy)["table"]
+    native["env"]["HCCL_BUFFSIZE"] = "1024"
+    native["serve_args"][1] = "32"
+    assert not prepare.prepare(settings, case, cached=policy)["table"]
+    screening.begin(tmp_path, plan, pending, ["R2_scheduler"], box=True)
+    assert read(tmp_path, "s1")["s1"] == {"status": "skipped", "reason": "deployment_changed"}
+
+
+def test_native_launch_requires_profile_options(task, tmp_path):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    config = settings["conditions"]["effective_config"]
+    config["hardware_profile"] = {"serve_args": ["--max-model-len=8192"]}
+    engine = {"max_model_len": 8192}
+    adapter = settings["box_adapter"] = {"native_serve": {"engine_args": engine}}
+    plan["box_round"] = {"adapter": adapter, "native_tensor_parallel_size": 1}
+    policy = settings["mindie_screening"] = prepare.prepare(settings, case)
+    del engine["max_model_len"]
+    for cached in (None, policy):
+        with pytest.raises(ValueError, match="max_model_len"):
+            prepare.prepare(settings, case, cached=cached)
+    screening.begin(tmp_path, plan, pending, ["R2_scheduler"], box=True)
+    assert read(tmp_path, "s1")["s1"] == {"status": "skipped", "reason": "deployment_changed"}
+
+
+def test_launch_drift_rejects_conflicting_sources(task):
+    plan, _, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    config = settings["conditions"]["effective_config"]
+    config["hardware_profile"] = {"serve_args": ["--max-model-len=8192"]}
+    settings["box_adapter"] = {"native_serve": {"engine_args": {"max_model_len": 4096}}}
+    with pytest.raises(ValueError, match="max_model_len"):
+        prepare.prepare(settings, case)
+    config["hardware_profile"]["serve_args"] = []
+    config["enable_prefix_caching"] = False
+    with pytest.raises(ValueError, match="enable_prefix_caching"):
+        prepare.prepare(settings, case)
+    config.pop("enable_prefix_caching")
+    config["hardware_profile"]["env"] = {"CANN_VERSION": "other"}
+    with pytest.raises(ValueError, match="CANN_VERSION"):
+        prepare.prepare(settings, case)
+
+
+@pytest.mark.parametrize("path", ["example", "/models/example-W4A8"])
+def test_native_checkpoint_drift_rejects_table_and_round(task, tmp_path, path):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    if path != "example":
+        settings["conditions"]["effective_config"]["model_path"] = path
+    native = {"model": path}
+    adapter = settings["box_adapter"] = {"native_serve": native}
+    plan["box_round"] = {"adapter": adapter, "native_tensor_parallel_size": 1}
+    policy = settings["mindie_screening"] = prepare.prepare(settings, case)
+    native["model"] = "/other/" + path.split("/")[-1]
+    for cached in (None, policy):
+        with pytest.raises(ValueError, match="model"):
+            prepare.prepare(settings, case, cached=cached)
+    screening.begin(tmp_path, plan, pending, ["R2_scheduler"], box=True)
+    assert read(tmp_path, "s1")["s1"]["reason"] == "deployment_changed"
+
+
+@pytest.mark.parametrize("flag", ["async_scheduling", "enable_chunked_prefill"])
+def test_native_omitted_switch_is_distinct_from_explicit_off(task, flag):
+    plan, _, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    native = {"engine_args": {flag: False}}
+    settings["box_adapter"] = {"native_serve": native}
+    policy = prepare.prepare(settings, case)
+    assert flag not in policy["identity"]["launch"]["options"]
+    native["serve_args"] = ["--no-" + flag.replace("_", "-")]
+    case.pop("history")
+    explicit = prepare.prepare(settings, case, cached=policy)
+    assert not explicit["table"] and explicit["identity"]["launch"]["options"][flag] is False
+
+
+@pytest.mark.parametrize("box", [True, False])
+def test_automatic_eager_adapter_matches_cold_deployment(task, tmp_path, monkeypatch, box):
+    from inferrsi.harness.executor.serving import _local_box
+
+    plan, pending, original, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"].update(runtime="vllm-ascend", topology="single-service")
+    settings["conditions"]["effective_config"]["serve_args"] = [
+        "--enforce-eager", "--enable-prefix-caching", "--tensor-parallel-size", "1",
+    ]
+    plan.update(baseline_path="baseline", evaluation_prefix=[])
+    (tmp_path / "baseline").mkdir()
+    monkeypatch.setattr(_local_box, "native_device_assignment", lambda _: (["0"], ["0"]))
+    adapter = _local_box.derive_round_adapter(tmp_path, plan)
+    case.pop("history")
+    if not box:
+        settings["box_adapter"] = adapter
+    settings["mindie_screening"] = policy = prepare.prepare(settings, case)
+    plan["box_round"] = {"adapter": adapter, "native_tensor_parallel_size": 1}
+    worker = Mock(return_value={"table": original["table"]})
+    monkeypatch.setattr(screening, "_prepare_missing", worker)
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 20, 10,
+                              deadline=time.time() + 30)
+    worker.assert_called_once()
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"], box=box)
+    assert read(tmp_path, "s1")["s1"]["status"] == "completed"
+    adapter["native_serve"]["engine_args"]["enable_prefix_caching"] = False
+    assert not _mindie_sim.compatible(settings["conditions"], policy["identity"], adapter=adapter)
+
+
+def test_sequence_parallel_is_frozen_and_checked(task):
+    plan, _, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    native = {"serve_args": []}
+    adapter = settings["box_adapter"] = {"native_serve": native}
+    policy = prepare.prepare(settings, case)
+    case.pop("history")
+    for flag in (True, False):
+        additional = {"enable_sequence_parallel": flag}
+        native["serve_args"] = ["--additional-config.enable_sequence_parallel", json.dumps(flag)]
+        updated = prepare.prepare(settings, case, cached=policy)
+        assert not updated["table"]
+        previous = policy["identity"]
+        assert not _mindie_sim.compatible(settings["conditions"], previous, adapter=adapter)
+        identity = updated["identity"]
+        assert identity["launch"]["options"]["additional_config"] == additional
+        native["serve_args"] = ["--additional-config", json.dumps(additional)]
+        assert _mindie_sim.compatible(settings["conditions"], identity, adapter=adapter)
+        policy = dict(updated, table=policy["table"])
+
+
+@pytest.mark.parametrize("length,expected", [("128K", "128K"), ("128k", "128k"), ("512", 512)])
+def test_model_length_preserves_sdk_units(task, length, expected):
+    plan, _, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    config = settings["conditions"]["effective_config"]
+    config["serve_args"] = ["--max-model-len", length]
+    policy = prepare.prepare(settings, case)
+    assert policy["identity"]["launch"]["options"]["max_model_len"] == expected
+    config["serve_args"] = ["--max-model-len=invalid"]
+    with pytest.raises(ValueError):
+        prepare.prepare(settings, case)
+
+
+def test_gaps_follow_requested_steps_across_partial_reuse(task, tmp_path, monkeypatch):
+    plan, pending, policy, case = task
+    settings = plan["evaluation_settings"]
+    first, second = policy["table"]
+    gap = {**case["steps"][1], "prefix": 0, "reason": "vector_native_abi_unavailable",
+           "operator": "aclnnArgMax"}
+    cached = dict(policy, table=[first], gaps=[gap, dict(gap, prefix=8)])
+
+    def unsupported(job):
+        job.update(gaps=[gap], unavailable="unsupported_steps")
+        return []
+
+    monkeypatch.setattr(prepare, "predict", unsupported)
+    partial = prepare.prepare(settings, case, cached=cached)
+    assert partial["table"] == [first] and partial["gaps"] == [gap]
+    assert "unavailable" not in partial
+    skipped = prepare.prepare(settings, dict(case, estimate_seconds=1000), cached=cached)
+    assert skipped["gaps"] == [gap]
+    missing = dict(case, steps=case["steps"][1:])
+    empty = prepare.prepare(settings, missing, cached=cached)
+    assert empty["unavailable"] == "unsupported_steps" and not empty["table"]
+    no_retry = prepare.prepare(settings, dict(missing, estimate_seconds=1000), cached=empty)
+    assert no_retry["unavailable"] == "unsupported_steps" and no_retry["gaps"] == [gap]
+    monkeypatch.setattr(prepare, "predict", lambda job: [second])
+    full = prepare.prepare(settings, case, cached=cached)
+    assert full["table"] == [first, second] and not full.get("gaps")
+
+    case.pop("history")
+    settings["mindie_screening"] = deferred = prepare.prepare(settings, case, cached=cached)
+    assert deferred["gaps"] == [gap] and deferred["deferred"]["steps"] == case["steps"][1:]
+    monkeypatch.setattr(screening, "_prepare_missing", lambda *args: {"table": [second]})
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 20, 10)
+    screening.begin(tmp_path, plan, pending, ["R3_model_graph"])
+    assert "unmodeled_steps" not in read(tmp_path, "s1")["s1"]
+
+
+def test_missing_abi_only_excludes_that_step(task, monkeypatch):
+    _, _, policy, _ = task
+    sim = Mock(ModelingError=ValueError)
+    monkeypatch.setitem(sys.modules, "mindie_agent", SimpleNamespace(sim=sim))
+    monkeypatch.setattr(_mindie_sim, "resolve", lambda *_: SimpleNamespace(
+        parallel=SimpleNamespace(dp=1)))
+    monkeypatch.setattr(_mindie_sim, "version", lambda _: "fixture")
+    job = {"identity": policy["identity"], "steps": [
+        {"phase": "prefill", "lengths": [16]}, {"phase": "decode", "lengths": [16]},
+    ]}
+    sim.predict.side_effect = [Mock(span_ms=7), ValueError(
+        "vector_native_abi_unavailable:aclnnArgMax:rejected_unprobed")]
+    row, = _mindie_sim.predict(job)
+    assert row["phase"] == "prefill" and row["ms"] == 7
+    assert job["gaps"] == [{"phase": "decode", "lengths": [16], "prefix": 0,
+                            "reason": "vector_native_abi_unavailable", "operator": "aclnnArgMax"}]
+    sim.predict.side_effect = ValueError("invalid deployment")
+    with pytest.raises(ValueError, match="invalid deployment"):
+        list(_mindie_sim.predict(job))
+
+
+def test_parallel_cache_and_legacy_dp(task):
+    plan, _, policy, case = task
+    settings = plan["evaluation_settings"]
+    policy["identity"].pop("dp", None)
+    policy["identity"].pop("expert_parallel", None)
+    case.pop("history")
+    assert prepare.prepare(settings, case, cached=policy)["table"] == policy["table"]
+    settings["conditions"]["effective_config"]["data_parallel_size"] = 2
+    result = prepare.prepare(settings, dict(case, dp=2), cached=policy)
+    assert not result["table"] and result["deferred"]["steps"] == case["steps"]
+    assert _mindie_sim.compatible(settings["conditions"], result["identity"])
+    assert not _mindie_sim.compatible(settings["conditions"], policy["identity"])
+    config = settings["conditions"]["effective_config"]
+    config["enable_expert_parallel"] = True
+    assert not _mindie_sim.compatible(settings["conditions"], result["identity"])
+    updated = prepare.prepare(settings, case, cached=dict(result, table=policy["table"]))
+    assert updated["identity"]["expert_parallel"] and not updated["table"]
+
+
+@pytest.mark.parametrize("change", [
+    {"hardware_profile": "two-devices"},
+    {"hardware_profile": {"parallelism": []}},
+    {"hardware_profile": {"devices": 3, "parallelism": {"tp": 2}}},
+    {"hardware_profile": {"parallelism": {"pp": 2}}},
+    {"hardware_profile": {"parallelism": {"pp": True}}},
+    {"pipeline_parallel_size": 1.0},
+    {"hardware_profile": {"prefill": {}, "decode": {}}},
+    {"hardware_profile": {"parallelism": {"dp": 2}}, "data_parallel_size": 1},
+    {"hardware_profile": {"parallelism": {"expert_parallel": True}},
+     "enable_expert_parallel": False},
+    {"enable_expert_parallel": 1},
+])
+def test_invalid_parallel_deployment_is_not_simulated(task, change):
+    plan, _, policy, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["effective_config"].update(change)
+    assert not _mindie_sim.compatible(settings["conditions"], policy["identity"])
+    with pytest.raises(ValueError, match="parallel"):
+        prepare.prepare(settings, case)
+
+
+@pytest.mark.parametrize("args", [
+    ["--data-parallel-size", "1"], [], ["-dp", "2", "-tp", "2"],
+    ["-dp", "2", "--enable-expert-parallel"], ["-dp", "2", "--pipeline-parallel-size=2"],
+    ["-dp", "invalid"], ["-dp", 2], None,
+])
+def test_unnamed_profile_rejects_conflicting_launch(task, tmp_path, args):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    conditions = settings["conditions"]
+    conditions.update(topology="single-service", id="task", workload="decode", timing_scope="e2e")
+    profile = conditions["effective_config"]["hardware_profile"] = {
+        "devices": 2, "parallelism": {"tp": 1, "dp": 2, "pp": 1, "expert_parallel": False},
+        "serve_args": ["--data-parallel-size", "2"],
+    }
+    settings["mindie_screening"] = prepare.prepare(settings, case)
+    profile["serve_args"] = args
+    _plan.validate_service_conditions(conditions)
+    for cached in (None, settings["mindie_screening"]):
+        with pytest.raises(ValueError, match="parallel"):
+            prepare.prepare(settings, case, cached=cached)
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"])
+    assert read(tmp_path, "s1")["s1"] == {"status": "skipped", "reason": "deployment_changed"}
+
+
+@pytest.mark.parametrize("tp,dp,expert,engine,args,matches", [
+    (1, 2, False, {"tensor_parallel_size": 2, "data_parallel_size": 1}, [], False),
+    (2, 1, False, {"tensor_parallel_size": 2, "data_parallel_size": 1}, [], True),
+    (2, 1, True, {"tensor_parallel_size": 2}, [], False),
+    (2, 1, True, {"tensor_parallel_size": 2, "enable_expert_parallel": True}, [], True),
+    (1, 1, False, {}, ["-ep"], False),
+    (1, 1, False, {"enable_expert_parallel": True}, ["--no-enable-expert-parallel"], True),
+    (1, 1, False, {}, [], True),
+    (1, 2, False, {}, [], False),
+    (1, 1, False, {"enable-expert-parallel": True}, [], False),
+    (1, 1, False, {"enable-expert-parallel": True, "enable_expert_parallel": False}, [], False),
+    (1, 1, True, {"enable_expert_parallel": True, "no-enable-expert-parallel": True}, [], False),
+    (2, 1, False, {"tensor-parallel-size": 1, "tensor_parallel_size": 2}, [], False),
+    (1, 1, False, {"data_parallel_size": 1, "data-parallel-size": 2}, [], False),
+    (1, 1, False, {"pipeline_parallel-size": 2}, [], False),
+    (1, 1, True, {"max-model-len": 4096}, ["-ep"], True),
+    (1, 1, False, {"served_model_name": ["example", "--enable-expert-parallel"]}, [], False),
+    (1, 1, False, {"served_model_name": ("example", "-ep")}, [], False),
+    (1, 1, False, {"disable_log_stats": "--enable-expert-parallel"}, [], False),
+    (1, 1, False, {"served_model_name=example": "--enable_expert_parallel"}, [], False),
+    (1, 1, False, {"served_model_name": ["example", "-tp", "2"]}, [], False),
+    (1, 1, False, {"served_model_name": ["example", "--data_parallel_size=2"]}, [], False),
+    (1, 1, False, {"served_model_name": ["example", "-pp=2"]}, [], False),
+    (1, 1, True, {"enable_expert_parallel": True,
+                  "served_model_name": ["example", "--no-enable-expert-parallel"]}, [], False),
+    (1, 1, False, {"served_model_name": ["example", "example-v2"]}, [], True),
+    (1, 1, False, {"served_model_name": ("example", "alias--enable-expert-parallel"),
+                   "seed": -1, "additional_config": {"name": "-ep"}}, [], True),
+    (1, 1, False, {"served_model_name": "example --enable-expert-parallel"}, [], True),
+    (1, 1, True, {"served_model_name": ["example", "alias"]}, ["--enable_expert_parallel"], True),
+    (1, 1, False, {"enable_expert_parallel": True, "served_model_name": ["example", "alias"]},
+     ["--no-enable-expert-parallel"], True),
+])
+def test_native_box_s1_launch(task, tmp_path, monkeypatch, tp, dp, expert, engine, args, matches):
+    from inferrsi.box.repos.vllm_ascend.config import VllmAscendConfig
+    from inferrsi.box.repos.vllm_common import NativeHttpVllmLab
+    from inferrsi.harness.evaluator import _l1_timing
+    from inferrsi.harness.executor.serving.hardware import launch_parallelism
+
+    lab = NativeHttpVllmLab(VllmAscendConfig("example", engine_args=engine), "fixture", None,
+                            serve_args=tuple(args))
+    launch = launch_parallelism(lab._argv(tmp_path / "env", tmp_path / "uds"))
+    actual = (launch["tensor_parallel_size"], launch["data_parallel_size"],
+              launch["pipeline_parallel_size"], launch.get("enable_expert_parallel", False))
+    assert (actual == (tp, dp, 1, expert)) is matches
+
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    conditions = settings["conditions"]
+    conditions.update(topology="single-service", id="task", workload="decode", timing_scope="e2e")
+    conditions["effective_config"]["hardware_profile"] = {
+        "devices": tp * dp, "parallelism": {"tp": tp, "dp": dp, "pp": 1, "expert_parallel": expert},
+        "serve_args": ["-tp", str(tp), "-dp", str(dp)] + (["-ep"] if expert else []),
+    }
+    case["tp"] = tp
+    policy = settings["mindie_screening"] = json.loads(json.dumps(prepare.prepare(settings, case)))
+    adapter = settings["box_adapter"] = {"native_serve": {
+        "backend": "vllm_ascend", "engine_args": engine, "serve_args": args,
+    }}
+    _plan.validate_service_conditions(conditions, adapter=adapter)
+    _plan.validate_mindie(settings)
+    predict = Mock(wraps=prepare.predict)
+    monkeypatch.setattr(prepare, "predict", predict)
+    for cached in (None, policy):
+        if matches:
+            assert prepare.prepare(settings, case, cached=cached)["table"] == policy["table"]
+        else:
+            with pytest.raises(ValueError, match="parallel"):
+                prepare.prepare(settings, case, cached=cached)
+    assert predict.call_count == (1 if matches else 0)
+
+    plan["box_round"] = {
+        "adapter": adapter, "native_tensor_parallel_size": engine.get("tensor_parallel_size", 1),
+    }
+    settings["box_adapter"] = {"native_serve": {"engine_args": {"data_parallel_size": dp}}}
+    pending["kind"] = "round"
+    admission = {"l1_plan": {"matched_buckets": ["R2_scheduler"]}}
+    monkeypatch.setattr(_l1_timing, "read_evidence", lambda *a, **kw: admission)
+    replay = Mock(return_value=[[[0, 1]]])
+    monkeypatch.setattr(artifact_sandbox, "replay", replay)
+    screening.Attempt(tmp_path, plan, pending, SimpleNamespace(reused=False))
+    result = read(tmp_path, "s1")["s1"]
+    if matches:
+        assert result["status"] == "completed" and result["advice"] == "improvement"
+        replay.assert_called_once()
+    else:
+        assert result == {"status": "skipped", "reason": "deployment_changed"}
+        replay.assert_not_called()
+
+
+@pytest.mark.parametrize("native", [
+    {"engine_args": {"pipeline_parallel_size": 2}},
+    {"engine_args": {"data_parallel_size": True}},
+    {"engine_args": {"enable_expert_parallel": 0}},
+    {"engine_args": {"tensor_parallel_size": 1, "tensor-parallel-size": 1}},
+    {"engine_args": {"data_parallel_size=2": True}},
+    {"engine_args": {"no_enable_expert_parallel": True}},
+    {"engine_args": {"served_model_name": "--enable-expert-parallel"}},
+    {"engine_args": {"served_model_name": ["example", "--enable-expert-paral"]}},
+    {"engine_args": {"served_model_name": ["example", "--config", "extra.yaml"]}},
+    {"engine_args": {"served_model_name": ["example", "--enable-expert-parallel"]},
+     "serve_args": ["--no-enable-expert-parallel"]},
+    {"engine_args": {"enable_expert_paral": True}},
+    {"engine_args": {"disable_expert_parallel": True}},
+    {"serve_args": ["--enable-expert-paral"]},
+    {"engine_args": []}, {"serve_args": ["-tp", "bad"]}, {"pd": {}},
+])
+def test_invalid_native_box_s1_launch(task, native):
+    plan, _, policy, case = task
+    settings = plan["evaluation_settings"]
+    settings["box_adapter"] = {"native_serve": native}
+    with pytest.raises(ValueError, match="parallel"):
+        prepare.prepare(settings, case, cached=policy)
+
+
+@pytest.mark.parametrize("flags,expert", [
+    (["-ep", "--disable-expert-parallel"], False),
+    (["--disable_expert_parallel", "-ep"], True),
+    (["--additional-config.threshold", "-0.5", "-ep"], True),
+    (["--served-model-name", "_ep", "__enable_expert_parallel"], False),
+])
+def test_native_box_s1_trailing_args(task, flags, expert):
+    plan, _, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["box_adapter"] = {"native_serve": {"serve_args": flags}}
+    settings["conditions"]["effective_config"]["enable_expert_parallel"] = expert
+    assert prepare.prepare(settings, case)["identity"]["expert_parallel"] is expert
+
+
+@pytest.mark.parametrize("native", [True, False, "split"])
+@pytest.mark.parametrize("tag, matches", [("--additional-config.tag", False),
+                                          ("--additional-config.tag=demo", True)])
+def test_dotted_option_before_ep_override(task, tmp_path, monkeypatch, native, tag, matches):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    settings["conditions"]["runtime"] = "vllm-ascend"
+    profile = settings["conditions"]["effective_config"]["hardware_profile"] = {
+        "devices": 2, "parallelism": {"tp": 2}, "serve_args": ["-tp", "2"],
+    }
+    case["tp"] = 2
+    args = profile["serve_args"]
+    if native:
+        adapter = settings["box_adapter"] = {"native_serve": {
+            "engine_args": {"tensor_parallel_size": 2}, "serve_args": [],
+        }}
+        args = adapter["native_serve"]["serve_args"]
+        plan["box_round"] = {"adapter": adapter, "native_tensor_parallel_size": 2}
+    if native == "split":
+        names = ["example", "--additional-config.tag=demo"]
+        adapter["native_serve"]["engine_args"].update(
+            enable_expert_parallel=True, compilation_config={}, additional_config={},
+            served_model_name=names,
+        )
+        args.append("--no-enable-expert-parallel")
+    else:
+        args.extend(["-ep", "--additional-config.tag=demo", "--no-enable-expert-parallel"])
+    policy = settings["mindie_screening"] = prepare.prepare(settings, case)
+    if native == "split":
+        names[-1] = tag
+    else:
+        args[-2] = tag
+    replay = Mock(return_value=[[[0, 1]]])
+    monkeypatch.setattr(artifact_sandbox, "replay", replay)
+    for cached in (None, policy):
+        if matches:
+            assert prepare.prepare(settings, case, cached=cached)["table"] == policy["table"]
+        else:
+            with pytest.raises(ValueError, match="parallel"):
+                prepare.prepare(settings, case, cached=cached)
+    screening.begin(tmp_path, plan, pending, ["R2_scheduler"], box=bool(native))
+    result = read(tmp_path, "s1")["s1"]
+    if matches:
+        assert result["status"] == "completed" and result["advice"] == "improvement"
+        replay.assert_called_once()
+    else:
+        assert result == {"status": "skipped", "reason": "deployment_changed"}
+        replay.assert_not_called()
+
+
+@pytest.mark.parametrize("engine,changed,matches", [
+    ({"enable_expert_parallel": False}, False, True),
+    ({"enable_expert_parallel": True}, False, False),
+    ({"enable_expert_parallel": True}, True, False),
+    ({"served_model_name": ["example", "--enable-expert-parallel"]}, False, False),
+    ({"served_model_name": ["example", "alias"]}, False, True),
+])
+def test_native_box_s1_registered_profile(task, tmp_path, monkeypatch, engine, changed, matches):
+    from inferrsi.harness.records import service_io
+
+    plan, pending, policy, case = task
+    settings = plan["evaluation_settings"]
+    case.pop("history")
+    settings["mindie_screening"] = prepare.prepare(settings, case)
+    profile = {"round_qualification": "fixture", "native_serve": {"engine_args": engine}}
+    plan["box_round"] = {
+        "registration": service_io.box_profile_registration(profile),
+        "native_tensor_parallel_size": 1,
+    }
+    if changed:
+        engine.clear()
+    path = tmp_path / service_io.ROUND_PROFILE_PATH
+    path.parent.mkdir()
+    path.write_text(json.dumps(profile))
+    worker = Mock(return_value={"table": policy["table"]})
+    monkeypatch.setattr(screening, "_prepare_missing", worker)
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 100, 20)
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"], box=True)
+    result = read(tmp_path, "s1")["s1"]
+    if not matches:
+        worker.assert_not_called()
+        assert result == {"status": "skipped", "reason": "deployment_changed"}
+    else:
+        worker.assert_called_once()
+        assert result["status"] == "completed"
+
+
+def test_non_box_fallback_ignores_inactive_adapter(task, tmp_path):
+    plan, pending, _, _ = task
+    adapter = {"native_serve": {"engine_args": {"tensor_parallel_size": 2}}}
+    plan["evaluation_settings"]["box_adapter"] = adapter
+    plan["box_round"] = {"adapter": adapter, "native_tensor_parallel_size": 2}
+    screening.begin(tmp_path, plan, pending, ["R1_kernel"], box=False)
+    assert read(tmp_path, "s1")["s1"]["status"] == "completed"
+
+
+@pytest.mark.parametrize("field,value", [("tp", 1.0), ("dp", True), ("expert_parallel", 0)])
+def test_parallel_identity_requires_exact_types(task, field, value):
+    plan, _, policy, case = task
+    settings = plan["evaluation_settings"]
+    identity = {**policy["identity"], field: value}
+    assert not _mindie_sim.compatible(settings["conditions"], identity)
+    case.pop("history")
+    assert not prepare.prepare(settings, case, cached=dict(policy, identity=identity))["table"]
+
+
+@pytest.mark.parametrize("phase", ["prefill", "decode"])
+@pytest.mark.parametrize("lengths", [(128, 96, 64), (128,)])
+def test_dp_predicts_one_global_batch(monkeypatch, phase, lengths):
+    @dataclass
+    class Request:
+        request_views: tuple = ()
+
+    sim = Mock()
+    sim.PrefillRequest.return_value = sim.DecodeRequest.return_value = Request()
+    distributed = SimpleNamespace(requests_by_replica=((0, lengths[::2]), (1, lengths[1::2])))
+    implicit = SimpleNamespace(request_views=lengths,
+                               requests_by_replica=((0, lengths), (1, lengths)))
+    duplicated = SimpleNamespace(request_views=lengths * 2)
+    sim.resolve_step.side_effect = [implicit, distributed, implicit, implicit, duplicated]
+    sim.predict.return_value.span_ms = 7
+    scenario = SimpleNamespace(parallel=SimpleNamespace(dp=2))
+    monkeypatch.setitem(sys.modules, "mindie_agent", SimpleNamespace(sim=sim))
+    monkeypatch.setattr(_mindie_sim, "resolve", lambda *_: scenario)
+    monkeypatch.setattr(_mindie_sim, "version", lambda _: "fixture")
+    job = {"identity": {"version": "fixture"},
+           "steps": [{"phase": phase, "lengths": list(lengths), "prefix": 4}]}
+    row, = _mindie_sim.predict(job)
+    assert row["ms"] == 7 and row["lengths"] == list(lengths) and row["prefix"] == 4
+    sim.resolve_step.assert_called_with(scenario, Request(lengths))
+    sim.predict.assert_called_once_with(distributed)
+    with pytest.raises(ValueError, match="batch placement"):
+        list(_mindie_sim.predict(job))
+    with pytest.raises(ValueError, match="batch size"):
+        list(_mindie_sim.predict(job))
+    sim.predict.assert_called_once()
+
+
+@pytest.mark.parametrize("dp", [True, 0, -1, 1.5])
+def test_invalid_dp_never_reaches_sdk(task, dp):
+    plan, _, policy, case = task
+    settings = plan["evaluation_settings"]
+    with pytest.raises(ValueError, match="parallel"):
+        prepare.prepare(settings, dict(case, dp=dp))
+    policy["identity"]["dp"] = dp
+    with pytest.raises(ValueError, match="Invalid MindIE"):
+        _plan.validate_mindie(settings)
+
+
 def test_profiler_requires_a_unique_compatible_capture(task):
     plan, _, _, case = task
     settings = plan["evaluation_settings"]
@@ -128,8 +853,16 @@ def test_profiler_requires_a_unique_compatible_capture(task):
         prepare.prepare(settings, case, report=report)
 
 
-def test_cpu_replay_and_recovery(task, tmp_path):
-    plan, pending, _, _ = task
+@pytest.mark.parametrize("parallel", [False, True])
+def test_cpu_replay_and_recovery(task, tmp_path, parallel):
+    plan, pending, _, case = task
+    if parallel:
+        settings = plan["evaluation_settings"]
+        settings["conditions"]["effective_config"].update(
+            tensor_parallel_size=2, data_parallel_size=2, enable_expert_parallel=True,
+        )
+        del case["tp"]
+        settings["mindie_screening"] = prepare.prepare(settings, case)
     screening.begin(tmp_path, plan, pending, ["R2_scheduler"])
     result = read(tmp_path, "s1")["s1"]
     if result.get("reason") == "cpu_isolation_unavailable":
@@ -335,7 +1068,8 @@ def test_only_baseline_prepares_deferred_table(task, tmp_path, monkeypatch):
                                   deadline=time.time() + 30)
     worker.assert_called_once()
     screening.begin(tmp_path, plan, pending, ["R1_kernel"])
-    assert read(tmp_path, "s1")["s1"]["step"] == policy["table"][0]
+    assert screening._series(tmp_path, plan, pending)[2]["prepared"]["table"] == policy["table"]
+    assert not read(tmp_path, "s1")["s1"]["comparable"]
     refreshed = dict(pending, attempt_id="next", reference_epoch=1)
     _, _, group = screening._series(tmp_path, plan, refreshed)
     assert screening._budget(group, deferred, "cold") == 0
@@ -417,7 +1151,7 @@ def test_quantized_deployment(task, recipe, method, weight, kv):
     scenario = sim.resolve_scenario.return_value
     scenario.hardware = SimpleNamespace(sku=identity["sku"], num_devices=1)
     scenario.model_spec.name = identity["model"]
-    scenario.parallel = SimpleNamespace(tp=1, world_size=1, dp=1, pp=1)
+    scenario.parallel = SimpleNamespace(tp=1, world_size=1, dp=1, ep=1, pp=1)
     scenario.spec.env.cann_version = "9.2.1"
     scenario.spec.opt.engram_cpu_offload = True
     scenario.quant = SimpleNamespace(quant_method=method, weight_dtype=weight,
@@ -462,13 +1196,14 @@ def test_quantized_identity_and_cache(task):
 
 
 def test_resolved_precision_must_match_the_requested_deployment(task):
-    plan, _, policy, _ = task
+    plan, _, _, case = task
     plan["evaluation_settings"]["conditions"]["precision"] = "fp32"
+    policy = prepare.prepare(plan["evaluation_settings"], case)
     sim = Mock()
     sim.resolve_scenario.return_value = SimpleNamespace(
         hardware=SimpleNamespace(sku="Ascend910_9362", num_devices=1),
         model_spec=SimpleNamespace(name="example"),
-        parallel=SimpleNamespace(tp=1, world_size=1, dp=1, pp=1),
+        parallel=SimpleNamespace(tp=1, world_size=1, dp=1, ep=1, pp=1),
         quant=SimpleNamespace(quant_method="bf16", weight_dtype="bf16",
                               activation_dtype="bf16", kv_cache_dtype="bf16"),
     )

@@ -9,7 +9,7 @@ as an iterative benchmark task.
   `LICENSE` are distributed under Apache-2.0. Copyright InferRSI contributors
   for the task, workload and evaluator.
 - Engine: vLLM-Omni, pinned to upstream commit
-  `ddb644a2d157af48fbddad33ca4e112cd8918763`, is Apache-2.0 software; Copyright
+  `06a28821a7f72bdb436c3df656b10f67fded0846`, is Apache-2.0 software; Copyright
   contributors to the vLLM-Omni project. The engine is not redistributed here;
   the evaluator clones the pinned commit from the supplied repository.
 - Model weights: `MiniMaxAI/MiniMax-H3` at revision
@@ -23,12 +23,9 @@ as an iterative benchmark task.
   notes that the encoder uses Qwen3-VL-32B under Apache-2.0.
   "MiniMax H3 is licensed under the MiniMax H3 Community License Agreement,
   Copyright © 2026 MiniMax. All Rights Reserved."
-- Workload and gate: two scenarios (`8step`, `50step`) from the merged
-  protocol's `workload.json`; the per-scenario cap
-  `gate_ratio = max_i(e2e_i / reference_i / cap_i)` with `cap_i = 1.0`, and the
-  video/audio quality tiers (`strict`, `parity`). Both scenarios must not
-  regress against the fixed initial reference, quality must pass before
-  scoring, and the score is the smaller speedup across scenarios.
+- The task derives its two scenarios, per-scenario caps and quality tiers from
+  the merged protocol's `workload.json`. The [v2 scoring rule](TASK.md#measurement)
+  applies only to this package, not to the original nightly protocol.
 - Candidate form: a cumulative Git patch relative to the pinned baseline
   revision, encoded as one Python string literal in `candidate.py`, following
   the `vllm-omni-qwen-image-npu` benchmark package.

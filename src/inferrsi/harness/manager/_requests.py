@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Literal
 
+from ..profiler.search import Mode
+
 
 @dataclass(frozen=True, kw_only=True)
 class _Session:
@@ -21,6 +23,7 @@ class _StartSession(_Session):
     condition: str
     python: str = sys.executable
     evaluation_prefix: str = ""
+    profiling: Mode | None = None
     final_reserve_seconds: float | None = None
     knowledge: Literal["on", "off"] = "on"
     # A registered policy name, or a candidate configuration frozen by full value.
@@ -38,6 +41,9 @@ class _StartSession(_Session):
 class StartBenchmarkSession(_StartSession):
     task: str
     evaluation_args: str
+    box: Literal["auto", "on", "off"] | None = None
+    box_zygote: Literal["auto", "on", "off"] | None = None
+    async_overlap: Literal["on", "off"] | None = None
     round_mode: Literal["exact", "up_to"] = "exact"
     candidate_target_path: str | None = None
     # An opt-in direction-selection policy, frozen by full value (requires up_to rounds).
@@ -139,6 +145,8 @@ class BaselineSession(_Retryable):
 @dataclass(frozen=True, kw_only=True)
 class EvaluateSessionRound(_Retryable):
     action: ClassVar[str] = "round"
+    dispatch_id: str | None = None
+    defer_screening: bool = False
     candidate: Path
     hypothesis: str
     strategy: str | None = None
@@ -183,6 +191,7 @@ class ScreenServiceCandidates(_Session):
 
 @dataclass(frozen=True, kw_only=True)
 class FinalizeSession(_Retryable):
+    dispatch_id: str | None = None
     end_search: bool = False
     action: ClassVar[str] = "final"
     usage_export: Path | None = None

@@ -1,14 +1,72 @@
 """Resolve a task's hardware profile before freezing a service protocol."""
 
+import os
 from copy import deepcopy
 
+GPU_RUNTIMES = {"vllm", "vllm_cuda", "vllm-cuda", "cuda", "gpu"}
+MINDIE_SCHEMA = 3
 _SIZES = {
     "tp": "tensor_parallel_size", "dp": "data_parallel_size", "pp": "pipeline_parallel_size",
 }
 _FLAGS = {
     flag: k for k, name in _SIZES.items() for flag in ("-" + k, "--" + name.replace("_", "-"))
 }
+_EP_FLAGS = {"--enable-expert-parallel": True, "-ep": True, "--no-enable-expert-parallel": False}
 _ROLES = ("prefill", "decode")
+
+
+def service_device_environment(settings, devices, *, error_cls=ValueError):
+    """Keep the declared group intact without widening the host's visibility mask."""
+    runtime = str(settings["conditions"].get("runtime", "")).casefold()
+    cuda, ascend = "CUDA_VISIBLE_DEVICES", "ASCEND_RT_VISIBLE_DEVICES"
+    keys = (cuda, ascend)
+    if "mindie_screening" in settings or runtime in {
+        "cann", "ascend", "npu", "mindie", "vllm-ascend", "vllm_ascend",
+    }:
+        keys = (ascend,)
+    elif runtime in GPU_RUNTIMES:
+        keys = (cuda,)
+    visible = ",".join(devices)
+    for key in keys:
+        if key in os.environ:
+            allowed = {part.strip() for part in os.environ[key].split(",")}
+            if not allowed.issuperset(devices):
+                raise error_cls(f"Device group outside {key}")
+    return dict.fromkeys((*keys, "INFERRSI_SERVICE_DEVICES"), visible)
+
+
+def service_environment(settings, devices):
+    from .. import runtime_environment
+
+    environment = runtime_environment()
+    if devices:
+        environment.update(service_device_environment(settings, devices))
+    return environment
+
+
+def supports_gpu_screening(settings):
+    """Identify eligible deployments without loading a model or an optional backend."""
+    if "mindie_screening" in settings:
+        return False
+    conditions = settings.get("conditions") or {}
+    runtime = str(conditions.get("runtime", "")).casefold()
+    if runtime not in GPU_RUNTIMES:
+        return False
+    config = conditions.get("effective_config", {})
+    if not isinstance(config, dict):
+        return False
+    profile = config.get("hardware_profile", {})
+    if not isinstance(profile, dict):
+        return False
+    if "gpu_screening" in settings:
+        raw = settings["gpu_screening"]
+        return isinstance(raw, dict) and raw.get("enabled", True) is True
+    return (
+        runtime.startswith("vllm")
+        or "vllm" in config
+        or "vllm_version" in config
+        or ("model" in profile and ("serve_args" in profile or "prefill" in profile))
+    )
 
 
 def normalize_pd_plan(plan, *, error_cls=ValueError) -> tuple[tuple[str, str, dict], ...]:
@@ -28,6 +86,87 @@ def normalize_pd_plan(plan, *, error_cls=ValueError) -> tuple[tuple[str, str, di
     return tuple(instances)
 
 
+def strict_parallel_flag(token):
+    """Identify vLLM parallel options and reject launches that need further resolution."""
+    if not token.startswith("-") or token == "-":
+        return None
+    flag = token.partition("=")[0].replace("_", "-")
+    if flag in _FLAGS or flag in _EP_FLAGS:
+        return flag
+    if flag == "--disable-expert-parallel":
+        return "--no-enable-expert-parallel"
+    if flag == "--config" or any(option.startswith(flag) for option in (
+        *_FLAGS, *_EP_FLAGS, "--disable-expert-parallel",
+    )):
+        raise ValueError("Ambiguous parallel launch arguments")
+    return None
+
+
+def launch_parallelism(args, *, strict=False, remaining=None):
+    """Return only the parallel settings supplied by the launcher."""
+    options = {}
+    argv = iter(args)
+    for arg in argv:
+        flag, sep, value = (arg if strict else arg.replace("_", "-")).partition("=")
+        if strict:
+            if flag.startswith("--") and "." in flag and not sep:
+                value = next(argv, "")
+                if not value or (value.startswith("-") and not value[1:2].isdigit()):
+                    raise ValueError("Ambiguous dotted launch option")
+                if remaining is not None:
+                    remaining.extend((arg, value))
+                continue
+            flag = strict_parallel_flag(flag)
+        key = _FLAGS.get(flag)
+        if key:
+            options[_SIZES[key]] = int(value if sep else next(argv, ""))
+        elif flag in _EP_FLAGS:
+            options["enable_expert_parallel"] = _EP_FLAGS[flag]
+        elif remaining is not None:
+            remaining.append(arg)
+    return options
+
+
+_SWITCHES = {"enforce_eager", "enable_chunked_prefill", "enable_prefix_caching", "async_scheduling"}
+_VALUES = {
+    "max_num_seqs": int, "max_num_batched_tokens": int, "max_seq_prefill_tokens": int,
+    "long_prefill_token_threshold": int, "block_size": int, "gpu_memory_utilization": float,
+    "quantization": str, "kv_cache_dtype": str, "worker_extension_cls": str,
+}
+ENGINE_OPTIONS = {*_SIZES.values(), "enable_expert_parallel", *_SWITCHES, *_VALUES}
+
+
+def launch_options(args, *, remaining=None):
+    """Parse deployment flags shared by screening and native service launch."""
+    rest = []
+    options = launch_parallelism(args, strict=remaining is not None, remaining=rest)
+    argv = iter(rest)
+    for arg in argv:
+        flag, sep, value = arg.partition("=")
+        key = flag.removeprefix("--").replace("-", "_")
+        if key == "disable_prefix_caching":
+            key = "no_enable_prefix_caching"
+        switch = key.removeprefix("no_")
+        if flag.startswith("--") and switch in _SWITCHES:
+            if sep and value.casefold() not in ("true", "false"):
+                raise ValueError("Invalid boolean launch option")
+            value = (key == switch) != (value.casefold() == "false")
+            key = switch
+        elif flag.startswith("--") and key in _VALUES:
+            value = value if sep else next(argv, "")
+            if not value or value.startswith("--"):
+                raise ValueError("Missing native launch option value")
+            value = _VALUES[key](value)
+        else:
+            if remaining is not None:
+                remaining.append(arg)
+            continue
+        if remaining is not None and key in options and options[key] != value:
+            raise ValueError("Conflicting native launch options")
+        options[key] = value
+    return options
+
+
 def _service_topology(service):
     if not isinstance(service, dict):
         raise ValueError("Missing hardware profile service")
@@ -45,17 +184,9 @@ def _service_topology(service):
 
     # Existing NPU profiles omit unit dimensions. Check the launcher's effective defaults
     # without rewriting its arguments or treating EP as another device multiplier.
-    sizes = dict.fromkeys(_SIZES, 1)
-    expert = False
-    argv = iter(args)
-    for arg in argv:
-        flag, sep, value = arg.replace("_", "-").partition("=")
-        key = _FLAGS.get(flag)
-        if key:
-            sizes[key] = int(value if sep else next(argv, ""))
-        elif flag in ("--enable-expert-parallel", "-ep", "--no-enable-expert-parallel"):
-            expert = flag != "--no-enable-expert-parallel"
-    if any(parallel[k] != v for k, v in sizes.items()) or parallel["expert_parallel"] != expert:
+    options = launch_parallelism(args)
+    if (any(parallel[k] != options.get(name, 1) for k, name in _SIZES.items())
+            or parallel["expert_parallel"] != options.get("enable_expert_parallel", False)):
         raise ValueError("Hardware profile parallelism differs from serve_args")
     return {"devices": devices, "parallelism": dict(parallel)}
 

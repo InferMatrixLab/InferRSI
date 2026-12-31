@@ -229,7 +229,10 @@ def test_stop_server_kills_the_group_and_removes_ipc(tmp_path, bench):
         os.killpg(proc.pid, 0)
 
 
-def test_start_server_readiness_interrupt_cleans_up(tmp_path, monkeypatch, bench):
+@pytest.mark.parametrize("interrupt", ["log", "_launch_listener", "request", "cleanup_failure"])
+def test_start_server_readiness_interrupt_cleans_up(tmp_path, monkeypatch, bench, interrupt):
+    monkeypatch.setattr(bench, "signal", types.SimpleNamespace(SIGTERM=15, SIGKILL=9))
+    monkeypatch.setattr(bench, "_PROC", tmp_path)
     monkeypatch.setattr(bench, "require_free_port", lambda port: None)
     monkeypatch.setattr(bench, "_short_ipc_root", lambda: tmp_path / "h3-ipc-short")
     (tmp_path / "h3-ipc-short").mkdir()
@@ -238,15 +241,115 @@ def test_start_server_readiness_interrupt_cleans_up(tmp_path, monkeypatch, bench
     proc = types.SimpleNamespace(pid=12345, poll=lambda: None)
     monkeypatch.setattr(bench, "verify_engine_import", lambda *args: None)
     monkeypatch.setattr(bench.subprocess, "Popen", lambda *args, **kwargs: proc)
-    monkeypatch.setattr(bench.urllib.request, "urlopen", Mock(side_effect=KeyboardInterrupt))
+    monkeypatch.setattr(bench, "_launch_listener", Mock(return_value=123))
+    if interrupt in ("log", "cleanup_failure"):
+        def interrupt_pid_log(message):
+            if message.startswith("server pid"):
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(bench, "log", interrupt_pid_log)
+    else:
+        target = bench.http.client.HTTPConnection if interrupt == "request" else bench
+        monkeypatch.setattr(target, interrupt, Mock(side_effect=KeyboardInterrupt))
     kill = Mock()
     monkeypatch.setattr(bench.os, "killpg", kill, raising=False)
-    monkeypatch.setattr(bench, "_wait_group", lambda *args: True)
-    with pytest.raises(KeyboardInterrupt):
+    monkeypatch.setattr(bench, "_wait_group", lambda *args: interrupt != "cleanup_failure")
+    with pytest.raises(KeyboardInterrupt) as exc:
         bench.start_server(sys.executable, engine, tmp_path / "model", 19700,
                            tmp_path / "logs" / "server.log", overrides={}, backend="ascend")
+    if interrupt == "cleanup_failure":
+        assert isinstance(exc.value.__cause__, bench.InfrastructureError)
+        assert (tmp_path / "h3-ipc-short").is_dir()
+        return
     kill.assert_called_once_with(proc.pid, bench.signal.SIGTERM)
     assert not (tmp_path / "h3-ipc-short").exists()
+
+
+def test_service_start_requires_listener_evidence(tmp_path, bench, monkeypatch):
+    monkeypatch.setattr(bench, "_PROC", None)
+    monkeypatch.setattr(bench, "require_free_port", lambda port: None)
+    with pytest.raises(bench.InfrastructureError, match="procfs"):
+        bench.start_server(sys.executable, tmp_path, tmp_path, 19700, tmp_path / "log",
+                           backend="ascend", overrides={})
+    assert not (tmp_path / "log").exists()
+
+
+def test_listener_requires_one_socket_on_the_requested_endpoint(tmp_path, bench, monkeypatch):
+    monkeypatch.setattr(bench, "_PROC", tmp_path)
+    net = tmp_path / "net"
+    net.mkdir()
+    with pytest.raises(bench.InfrastructureError, match="cannot verify"):
+        bench._launch_listener(123, 19700)
+
+    def row(host, inode, state="0A"):
+        return f"0: {host}:{19700:04X} unused {state} 0 0 0 0 0 {inode}\n"
+
+    loopback = f"{socket.htonl(0x7f000001):08X}"
+    other = f"{socket.htonl(0x7f000002):08X}"
+    rows = "header\n" + row(other, 42) + row(loopback, 43, "01")
+    (net / "tcp").write_text(rows)
+    assert bench._launch_listener(123, 19700) is None
+    holds = Mock(return_value=True)
+    monkeypatch.setattr(bench, "_group_holds", holds)
+    rows += row(loopback, 44)
+    (net / "tcp").write_text(rows)
+    assert bench._launch_listener(123, 19700) == 44
+    holds.assert_called_once_with(123, 44)
+    (net / "tcp").write_text(rows + row("00000000", 45))
+    with pytest.raises(bench.InfrastructureError, match="ambiguous"):
+        bench._launch_listener(123, 19700)
+    (net / "tcp").write_text(rows)
+    (net / "tcp6").write_text("header\n" + row("0" * 32, 46))
+    with pytest.raises(bench.InfrastructureError, match="ambiguous"):
+        bench._launch_listener(123, 19700)
+    (net / "tcp").write_text("header\n")
+    with pytest.raises(bench.InfrastructureError, match="ambiguous"):
+        bench._launch_listener(123, 19700)
+
+
+@pytest.mark.parametrize("change", ["closed", "replaced", "leader_exit", "during_log"])
+def test_health_response_cannot_outlive_listener_or_leader(bench, monkeypatch, change):
+    proc = types.SimpleNamespace(pid=123, returncode=None)
+    proc.poll = lambda: proc.returncode
+    listener = Mock(return_value=44)
+    monkeypatch.setattr(bench, "_launch_listener", listener)
+
+    def healthy(port):
+        if change == "leader_exit":
+            proc.returncode = 0
+        if change in ("closed", "replaced"):
+            listener.return_value = None if change == "closed" else 45
+        return True
+
+    def log(message):
+        if change == "during_log":
+            listener.return_value = 45
+
+    monkeypatch.setattr(bench, "log", log)
+    monkeypatch.setattr(bench, "_healthy", healthy)
+    if change == "leader_exit":
+        with pytest.raises(bench.ServiceStartError, match="exited early with 0"):
+            bench._wait_ready(proc, 19700, "log", 5)
+    else:
+        with pytest.raises(bench.InfrastructureError, match="listener changed"):
+            bench._wait_ready(proc, 19700, "log", 5)
+
+
+def test_startup_polls_until_owned_and_healthy_or_timeout(bench, monkeypatch):
+    proc = types.SimpleNamespace(pid=123, poll=lambda: None)
+    monkeypatch.setattr(bench, "log", lambda message: None)
+    clock = Mock()
+    clock.monotonic.side_effect = lambda: 3 * clock.sleep.call_count
+    monkeypatch.setattr(bench, "time", clock)
+    monkeypatch.setattr(bench, "_launch_listener", Mock(side_effect=[None, 44, 44, 44, 44]))
+    health = Mock(side_effect=[False, True])
+    monkeypatch.setattr(bench, "_healthy", health)
+    bench._wait_ready(proc, 19700, "log", 9)
+    assert health.call_count == clock.sleep.call_count == 2
+    monkeypatch.setattr(bench, "_launch_listener", Mock(return_value=None))
+    with pytest.raises(bench.ServiceStartError, match="health timeout"):
+        bench._wait_ready(proc, 19700, "log", 3)
+    assert health.call_count == 2
 
 
 @pytest.mark.parametrize("rc,stdout", [(28, ""), (0, ""), (0, "__HTTP_CODE__:500\n")])

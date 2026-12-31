@@ -1517,6 +1517,12 @@ def _verify_identity(
     serve_args = ident.get("serve_args")
     if not isinstance(serve_args, list):
         raise ValueError("Service identity missing serve_args")
+    if "--no-enable-prefix-caching" not in serve_args:
+        raise ValueError("Service identity must explicitly disable prefix caching")
+    for arg in serve_args:
+        option = str(arg).partition("=")[0].replace("_", "-")
+        if option.startswith("--enable") and "--enable-prefix-caching".startswith(option):
+            raise ValueError("Service identity overrides disabled prefix caching")
     resolved_max_len = _resolve_final_max_model_len(serve_args)
     if (
         resolved_max_len is not None
@@ -2366,6 +2372,91 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
     return True
 
 
+def _measure_box(
+    box, prepared, repo, engine, model_path, output, *, tree, tokenizer_path,
+    max_model_len, collect_timeout_seconds,
+):
+    """Run the same SSE collector and live PID challenge on a managed service."""
+    policy, workload, _ = load_prepared(prepared)
+    if policy["profile"] != "a2-box" or policy["max_cached_prefix_tokens"] != 0:
+        raise ValueError("Box requires the non-eager a2-box zero prefix cache profile")
+    commit = policy["baseline_vllm_ascend_commit"]
+    launcher = runpy.run_path(str(prepared / "baseline.py"))
+    reference = read(output / "baseline-identity.json")
+
+    def prepare_parent(path):
+        if path.is_symlink():
+            raise ValueError("Invalid Box base path")
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+                fresh = Path(scratch) / "clean"
+                _checkout_and_patch(repo, commit, b"", fresh)
+                _stage_gitignored_build_artifacts(repo, fresh)
+                fresh.rename(path)
+        if launcher["hash_source_tree"](path) != reference["vllm_ascend_source"]:
+            raise ValueError("Box parent differs from the measured clean source")
+        if _hash_gitignored_build_artifacts(path) != _hash_gitignored_build_artifacts(repo):
+            raise ValueError("Box parent build artifacts changed")
+
+    # The launcher validates full assets and derives the exact same engine arguments.
+    # The inference proxy supplies its own loopback port after activation.
+    host = "127.0.0.1"
+    command, env, identity = launcher["build_launch_spec"](
+        task_root=prepared, model_path=str(model_path), port=_pick_free_port(host), host=host,
+        profile_name=policy["profile"], vllm_ascend_dir=engine, verify_mode="full",
+        allow_remote_model=False, extra_serve_args=[], base_env=dict(os.environ),
+        image_digest=policy["image_digest"], max_model_len=max_model_len,
+    )
+    if identity["serve_args"] != reference["serve_args"]:
+        raise ValueError("Box serving arguments differ from the clean baseline")
+    path = output / "candidate-identity.json"
+    requests = (len(workload) + policy["warmups"]) * len(policy["concurrencies"])
+    with box.open(
+        command=command, env=env, identity=identity, parent=prepare_parent,
+        engine=engine, tree=tree, commit=commit, requests=requests,
+        service_failure=_ServiceFailure,
+    ) as live:
+        if live is None:
+            return None
+        proc = live["process"]
+        url = live["endpoint"]
+        endpoint = urllib.parse.urlsplit(url)
+        if endpoint.hostname != host or not endpoint.port or endpoint.scheme != "http":
+            raise ValueError("Expected a managed loopback inference endpoint")
+        model = identity["served_model_name"]
+        ready = launcher["probe_models_endpoint"](url + "/v1/models", model, timeout=10.0)
+        if ready is None or proc.poll() is not None:
+            raise _ServiceFailure("Box service left its verified inference window")
+        session_id = secrets.token_hex(16)
+        server, thread, attestation = launcher["_start_session_attestation_server"](
+            bind_host=host, probe_host=host, bind_port=endpoint.port,
+            launch_session_id=session_id, proc=proc,
+        )
+        try:
+            identity.update(
+                bind_port=endpoint.port, launch_session_id=session_id, launch_pid=proc.pid,
+                session_attestation_url=attestation, launch_started_utc=live["started_utc"],
+                ready_at_utc=launcher["_utc_now"](), readiness=ready, service_lifetime="box",
+            )
+            launcher["_write_json_atomic_new"](path, identity)
+            collected = collect(
+                prepared, output / "candidate", endpoint=url + "/v1/chat/completions",
+                model=model, timeout=collect_timeout_seconds, service_identity=path,
+                tokenizer_path=tokenizer_path or model_path,
+            )
+            if collected.get("status") != "collected":
+                if collected.get("status") == "request_failure":
+                    raise _ServiceFailure("Candidate failed a managed request")
+                raise RuntimeError("Managed collection did not complete")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+    write(output / "box-receipt.json", live["receipt"])
+    return path, None
+
+
 def _measure_trial(
     prepared, engine, model_path, output, arm, scratch, *, ready_timeout_seconds,
     host="127.0.0.1", port=0, tokenizer_path=None, max_model_len=None,
@@ -2563,13 +2654,18 @@ def evaluate(
         shutil.copyfile(reference_identity, output / "baseline-identity.json")
         (output / "engine.patch").write_bytes(patch)
 
-        cand_identity_path, launcher_rc = _measure_trial(
+        box = globals().get("task_box")
+        measured = None if box is None else _measure_box(
+            box, prepared, repo, engine, model_path, output, tree=tree,
+            tokenizer_path=tokenizer_path, max_model_len=max_model_len,
+            collect_timeout_seconds=collect_timeout_seconds,
+        )
+        cand_identity_path, launcher_rc = measured or _measure_trial(
             prepared, engine, model_path, output, "candidate", scratch,
             host=host, port=port, tokenizer_path=tokenizer_path, max_model_len=max_model_len,
             extra_serve_args=extra_serve_args, ready_timeout_seconds=ready_timeout_seconds,
             collect_timeout_seconds=collect_timeout_seconds,
         )
-
 
         post_tree = subprocess.check_output(
             ["git", "write-tree"], cwd=engine, timeout=30
@@ -2596,7 +2692,7 @@ def evaluate(
 
         cand_ident = read(cand_identity_path)
         receipt = {
-            "schema_version": 1,
+            "schema_version": 2 if measured else 1,
             "commit": commit,
             "tree": tree,
             "status": status,
@@ -2604,8 +2700,8 @@ def evaluate(
             "staged_artifacts_sha256": staged_artifacts_sha,
             "source_tree_sha256": cand_ident["vllm_ascend_source"]["source_tree_sha256"],
             "candidate_identity_sha256": _sha_file(cand_identity_path),
-            "cleanup_confirmed": True,
-            "launcher_exit_code": launcher_rc,
+            **({"box_sha256": _sha_file(output / "box-receipt.json")} if measured else
+               {"cleanup_confirmed": True, "launcher_exit_code": launcher_rc}),
         }
         write(output / "checkout-receipt.json", receipt)
 
@@ -2664,7 +2760,7 @@ def main(argv=None) -> int:
     prep_cmd.add_argument("--baseline-vllm-ascend-commit", required=True)
     prep_cmd.add_argument("--target-prompt-tokens", type=int, default=131072)
     prep_cmd.add_argument("--prompt-token-tolerance", type=int, default=512)
-    prep_cmd.add_argument("--max-cached-prefix-tokens", type=int, default=64)
+    prep_cmd.add_argument("--max-cached-prefix-tokens", type=int, default=0)
     prep_cmd.add_argument(
         "--tokenizer-mode",
         choices=("hf", "server", "whitespace"),
@@ -2823,18 +2919,12 @@ def main(argv=None) -> int:
             print(str(exc), file=sys.stderr)
             return CLEANUP_FAILURE_EXIT_CODE
         except _ServiceFailure as exc:
-            # _measure_trial's finally block has confirmed launcher cleanup.
-            # Standalone launches use the package. Managed trials replay the frozen code.
-            helper = Path(__file__).with_name("candidate_errors.py")
-            if helper.is_file():
-                startup_failure = runpy.run_path(str(helper))["startup_failure"]
-            else:
-                from inferrsi.benchmark.candidate_errors import startup_failure
-
+            # The cold launcher or managed attempt has already confirmed cleanup.
             output = args.output_dir.resolve()
-            failure = startup_failure(
-                output, (output / "engine.patch").read_bytes(), _PATCH_ALLOWED_SCOPE,
-                ("server.log",), log_offset=exc.log_offset,
+            protocol = runpy.run_path(str(Path(__file__).with_name("optimization.py")))
+            failure = protocol["service_failure"](
+                output, args.repo, load_prepared(args.prepared)[0]["baseline_vllm_ascend_commit"],
+                exc.log_offset,
             )
             if not failure:
                 raise
