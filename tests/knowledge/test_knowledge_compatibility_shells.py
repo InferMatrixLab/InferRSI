@@ -133,9 +133,16 @@ def test_current_leaf_registers_both_new_packs():
     previous = LEAF["current_fragment"]
     old_registry, old_loader = previous["source"].split("\n\n\n", 1)
     old_types = ast.literal_eval(old_registry.removeprefix("REPO_TYPES = "))
-    registry, loader = text.split("\n\n\n", 1)
-    current_types = ast.literal_eval(registry.removeprefix("REPO_TYPES = "))
+    loader = text[text.index("def repository_pack("):].rstrip("\n")
     new_loader = extension["current_fragment"]["source"].split("\n\n\n", 1)[1]
+    tree = ast.parse(text)
+    current_types = next(
+        ast.literal_eval(node.value)
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == "REPO_TYPES"
+    )
     assert loader == old_loader == new_loader
     assert current_types == (*old_types[:2], "vllm_gr", "vllm_musa", *old_types[2:])
     assert hashlib.sha256(data).hexdigest() == (
