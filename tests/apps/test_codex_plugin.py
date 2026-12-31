@@ -421,6 +421,17 @@ def test_codex_bundle_includes_managed_round_evidence(distribution):
     assert_packaged_skill_references(distribution / "skills/inferrsi")
 
 
+@pytest.mark.parametrize("distribution", ["codex"], indirect=True)
+def test_latency_review_precedes_benchmark_submission(distribution):
+    entry = (distribution / "skills/inferrsi/SKILL.md").read_text(encoding="utf-8")
+    section = entry.split("## Complete an optimization task benchmark\n", 1)[1].split("\n## ", 1)[0]
+    review, submit, _ = " ".join(section.split()).partition("with `session round`")
+    assert submit
+    assert "trace the timed request" in review
+    assert "before each submission, even after an improvement" in review
+    assert "one concrete alternative elsewhere" in review
+
+
 def test_opt_in_guide_is_packaged_without_changing_task_text(distribution, tmp_path, monkeypatch):
     def read(*args):
         result = invoke(distribution, tmp_path, *args)

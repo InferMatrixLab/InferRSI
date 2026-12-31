@@ -284,6 +284,19 @@ record the round's starting line in a separate tool call before the first
 [managed-round evidence workflow](references/evidence-and-attribution.md#for-managed-rounds).
 In that condition, run any required frozen Find request and read the named
 card before submitting the first round.
+
+For latency benchmarks, trace the timed request from the caller's start to
+completion before the first edit. Mark which work each timer covers, including
+preparation, transfers, output conversion and delivery. A gap between separate
+medians is a clue. It cannot identify a stage or measure its cost.
+
+While the target is unmet, revisit that path before each submission, even
+after an improvement. Compare the likely additional time saved by the next
+change in the current component with one concrete alternative elsewhere on
+the path, if available. Check the executed code, overlap and remaining gap to
+the target. Use the existing selection reason to explain the choice and any
+uncertainty. Keep the frozen workload, output semantics and evaluation budget.
+
 Submit each candidate and hypothesis with `session round`, inspect independent
 feedback and retain failures. When a Codex rollout captured searches, close
 that search archive after the round using the linked procedure. Complete the
