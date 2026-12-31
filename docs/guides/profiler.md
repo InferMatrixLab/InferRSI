@@ -52,6 +52,28 @@ device operators ranked by summed duration. The window can include setup,
 warmups, multiple devices and overlapping work. Summed operator time cannot
 be interpreted as a fraction of a single request's TTFT.
 
+For new `msprof_*.json` search captures, `msprof-search-v2` computes device
+operator self time and calls within each trace, then sums across traces by
+sanitized name. Shapes share one name. Unsafe names fold into `other`.
+The 16 largest totals appear first, with ties ordered by name ascending.
+`omitted_operator_names` counts distinct names beyond those 16, including
+zero when all fit. This final cut keeps the diagnostic available. The public
+per-trace summary still shows up to 32 host and device groups. Host activity
+can no longer hide otherwise complete device timing from search.
+
+Each trace has its own clock. Equal process and thread labels cannot identify
+a shared physical lane or a duplicate event. Search neither deduplicates
+events nor infers nesting across files. Splitting a trace preserves totals
+only when it preserves each lane's self-time contributions. Parallel lane
+durations can overlap, so the sum does not measure end-to-end latency.
+
+Any incomplete operator lane, even a host-only one, makes the entire timing
+unavailable (`operator_timing_unavailable`). Malformed timelines, missing
+device activity or exceeding 32 traces, 256 MiB per archive or 65,536 distinct
+sanitized device names also yield no partial totals. Earlier `msprof-tar-v1`
+search receipts retain their original rows and order, with omissions unknown.
+CSV-only and Nsight receipts keep their existing formats.
+
 A missing collector, unusable export or verified failed replay yields an
 unavailable receipt. Preserve the formal score and use measured evidence
 that exists. If termination cannot be confirmed, the retained launch marker

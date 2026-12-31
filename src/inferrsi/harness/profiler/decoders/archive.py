@@ -15,6 +15,7 @@ from .kineto import (
     _SHAPE_INVALID,
     COMPRESSED_PROFILE_ERRORS,
     _accumulate_events,
+    _operator_totals,
     _read_trace,
     _shapes_value,
     _SummaryAccumulator,
@@ -257,10 +258,10 @@ def _stream_torch_npu_pass2(raw, hardware: set, origin: int | None, hw_name_cach
             hw_name_cache=hw_name_cache,
             parsed_shape=False,
         )
-    return acc.finalize()
+    return acc
 
 
-def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
+def _read_torch_npu(raw, *, extract_rank: bool):
     """Read CANN Chrome timelines, including lanes identified by process metadata."""
     first_metadata = {"distributedInfo": None} if extract_rank else {}
     hardware = set()
@@ -400,7 +401,7 @@ def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
     rank = _extract_distributed_rank(first_metadata) if extract_rank else None
 
     if overflowed:
-        summary = _stream_torch_npu_pass2(raw, hardware, origin, hw_name_cache)
+        acc = _stream_torch_npu_pass2(raw, hardware, origin, hw_name_cache)
     else:
         has_hw = bool(hardware)
         for (
@@ -434,8 +435,12 @@ def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
                 parsed_shape=True,
             )
         x_events.clear()
-        summary = acc.finalize()
+    return acc, rank, origin
 
+
+def _decode_torch_npu(raw, *, version: DecoderVersion, extract_rank: bool):
+    acc, rank, origin = _read_torch_npu(raw, extract_rank=extract_rank)
+    summary = acc.finalize()
     summary["decoder_version"] = version.value
     summary["coverage"].update(rank=rank, clock="ascend_trace_us")
     if origin is not None:
@@ -515,6 +520,26 @@ def kineto_device_times(raw, version, classify):
 
 def msprof(raw):
     return _directory(raw, DecoderVersion.MSPROF, torch_npu)
+
+
+def accumulate_msprof_devices(raw, add):
+    """Visit each device call on its own clock. Discard all totals on failure."""
+    def visit(row):
+        name, _, self_us = row
+        add(name, max(0, self_us), 1)
+
+    def decode(data):
+        try:
+            acc, _, _ = _read_torch_npu(data, extract_rank=False)
+        except RecursionError as error:
+            raise ValueError("msprof event exceeds nesting limit") from error
+        _, _, complete = _operator_totals(
+            acc.operators, acc.invalid_operators, visit_device=visit
+        )
+        if not acc.lanes or not complete:
+            raise ValueError("Missing or incomplete msprof operator lanes")
+
+    _directory(raw, DecoderVersion.MSPROF, decode)
 
 
 def torch_npu_directory(raw):
