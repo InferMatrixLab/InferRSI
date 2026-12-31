@@ -15,7 +15,7 @@ from inferrsi.knowledge.atomic_generation import PUBLIC_TASKS, InstalledGenerati
 from inferrsi.knowledge.atomic_reader import AtomicReader
 from inferrsi.knowledge.knowledge_operations import UnavailableRevision
 from inferrsi.knowledge.skill_catalog import primary_task_instructions, skill_resource
-from tests.knowledge.pinned_library_fixtures import stage_library_atom
+from tests.knowledge import pinned_library_fixtures as fixtures
 
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests/fixtures/atomic-reader"
@@ -77,6 +77,40 @@ def route_card(name):
     return {**OLD["entries"][name]["route_card"], **CURRENT_ROUTE_CARDS.get(name, {})}
 
 
+@pytest.mark.parametrize("name", [
+    "task-performance-navigation", "task-performance-intake-prelude",
+    "task-performance-release-procedure", "task-performance-support",
+    "task-performance-acceptance", "optimization-search-policy.original",
+])
+def test_performance_instructions_replay_after_author_edits(tmp_path, monkeypatch, name):
+    # Replay these historical spans even after the live descriptors move to a newer source.
+    with ZipFile(FIXTURES / "performance-instruction-descriptors.zip") as archive:
+        snapshot = archive.read("descriptors.json")
+    # The whole mapping is pinned so a different valid span cannot replace a named one.
+    assert hashlib.sha256(snapshot).hexdigest() == (
+        "e15918d678fa2822728cba55666cb160784a6ee03d734dfb3f5baff21f237ab5"
+    )
+    spec = json.loads(snapshot)[name]
+    descriptor = tmp_path / f"{name}.json"
+    descriptor.write_text(json.dumps(spec), encoding="utf-8")
+    metadata = spec["metadata"]
+    span = metadata["atom"]["source_span"]
+    source = metadata["sources"][span["source_index"]]
+    checkout = tmp_path / "checkout"
+    edited = checkout / source["path"]
+    edited.parent.mkdir(parents=True)
+    edited.write_bytes(b"Updated instructions.\n")
+    monkeypatch.setattr(fixtures, "REPO", checkout)
+
+    author, pinned = tmp_path / "author", tmp_path / "pinned"
+    (author / "atoms").mkdir(parents=True)
+    body = fixtures.stage_library_atom(descriptor, author, pinned)
+    raw = (pinned / source["path"]).read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == source["sha256"].removeprefix("sha256:")
+    assert body == raw[slice(*span["byte_range"])]
+    assert hashlib.sha256(body).hexdigest() == span["sha256"].removeprefix("sha256:")
+
+
 @pytest.fixture(scope="module")
 def generation(tmp_path_factory):
     stage = tmp_path_factory.mktemp("task-domain").resolve()
@@ -121,7 +155,7 @@ def generation(tmp_path_factory):
     for atom in sorted(atoms):
         if commit := PERFORMANCE_ATOM_SOURCES.get(f"package:{atom}"):
             pinned = source_roots.setdefault(commit, stage / commit)
-            stage_library_atom(library / "atoms" / f"{atom}.json", source, pinned)
+            fixtures.stage_library_atom(library / "atoms" / f"{atom}.json", source, pinned)
         else:
             copy_descriptor("atoms", atom)
     performance_commit = INTAKE_SOURCES["task-performance"]
