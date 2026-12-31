@@ -204,6 +204,26 @@ def _event(node, path, bindings, **fields):
     return record
 
 
+def _positional(args):
+    for arg in args:
+        if isinstance(arg, ast.Starred) and isinstance(arg.value, (ast.Tuple, ast.List)):
+            yield from _positional(arg.value.elts)
+        else:
+            yield arg
+
+
+def _keywords(keywords):
+    for kw in keywords:
+        value = kw.value
+        if kw.arg is None and isinstance(value, ast.Dict) and all(
+            isinstance(k, ast.Constant) and isinstance(k.value, str)
+            and len(k.value) <= 96 and k.value.isidentifier() for k in value.keys
+        ):
+            yield from {k.value: v for k, v in zip(value.keys, value.values)}.items()
+        else:
+            yield (kw.arg or "**")[:96], value
+
+
 def _call(node, path, bindings):
     name = _value(node.func, bindings)
     record = _event(node, path, bindings, call=name if isinstance(name, str) else "?")
@@ -218,11 +238,17 @@ def _call(node, path, bindings):
             return {"literal": item.value}
         return _value(item, bindings)
 
-    if node.args:
-        record["args"] = [argument(x) for x in node.args[:16]]
-    if node.keywords:
-        record["kwargs"] = [[(x.arg or "**")[:96], argument(x.value)] for x in node.keywords[:16]]
-    if len(node.args) > 16 or len(node.keywords) > 16:
+    args = []
+    for arg in _positional(node.args):
+        args.append(argument(arg))
+        if isinstance(arg, ast.Starred) or len(args) > 16:
+            break
+    kwargs = list(_keywords(node.keywords))
+    if args:
+        record["args"] = args[:16]
+    if kwargs:
+        record["kwargs"] = [[k, argument(v)] for k, v in kwargs[:16]]
+    if len(args) > 16 or len(kwargs) > 16:
         record["truncated"] = True
     return record
 
@@ -234,12 +260,33 @@ def operator_name(call, registration):
     return name
 
 
+def _same_operands(left, right):
+    if left.get("truncated") or right.get("truncated"):
+        return None
+    args, other = left.get("args", ()), right.get("args", ())
+    kwargs, named = dict(left.get("kwargs", ())), dict(right.get("kwargs", ()))
+    if len(args) != len(other) or kwargs.keys() != named.keys() or "**" in kwargs:
+        return None
+    equal = True
+    values = [*args, *kwargs.values()]
+    compared = [*other, *(named[k] for k in kwargs)]
+    for v, w in zip(map(repr, values), map(repr, compared)):
+        if "?" in v or "?" in w:
+            equal = None
+        elif v != w:
+            return False
+    return equal
+
+
 def _distinct(rows, other, registration, retained_ops, owner, parameters, helpers, module):
     def event_key(row):
         return tuple((k, v if k == "_syntax" else repr(v)) for k, v in row.items() if k != "line")
 
-    def operands(row):
-        return operator_name(row, registration), repr((row.get("args"), row.get("kwargs")))
+    def match_key(row):
+        name = operator_name(row, registration)
+        if name in retained_ops:
+            return name
+        return name, repr((row.get("args"), row.get("kwargs")))
 
     left = Counter(map(event_key, other))
     kept = []
@@ -252,12 +299,12 @@ def _distinct(rows, other, registration, retained_ops, owner, parameters, helper
                 kept.append(row)
         else:
             changes.append({k: v for k, v in row.items() if k != "_syntax"})
-    wanted = {operands(row) for row in changes if operator_name(row, registration) in retained_ops}
+    wanted = {operator_name(row, registration) for row in changes} & set(retained_ops)
     unchanged = defaultdict(list)
     expanded = 0
     for call in kept:
         guards = call.get("when", [])
-        unchanged[operands(call)].append(guards)
+        unchanged[match_key(call)].append((call, guards))
         if not wanted:
             continue
         fn, supplied = _local_call(call, owner, parameters, helpers)
@@ -272,11 +319,14 @@ def _distinct(rows, other, registration, retained_ops, owner, parameters, helper
                 item["truncated"] = True
             break
         for inner in visitor.calls:
-            if "call" in inner and (key := operands(inner)) in wanted:
-                unchanged[key].append(guards + inner.get("when", []))
+            if (name := operator_name(inner, registration)) in wanted:
+                unchanged[name].append((inner, guards + inner.get("when", [])))
     for row in changes:
-        if "call" in row and (guards := unchanged.get(operands(row))):
-            row["unchanged_when"] = guards
+        key = match_key(row)
+        for call, guards in unchanged.get(key, ()):
+            match = _same_operands(row, call) if key in wanted else True
+            if match is not False:
+                row.setdefault("unchanged_when", []).append(guards if match else [*guards, "?"])
         yield row
 
 

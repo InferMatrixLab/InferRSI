@@ -266,7 +266,10 @@ second fusion credit.
   and its operands across spellings such as `op` and `op.default`, keeping
   the original guard. For a retained call to an unchanged helper in the
   same file, S1 follows one call level, binds the supplied operands and
-  combines the caller and helper guards. The bound shows the exposed time of
+  combines the caller and helper guards. It expands literal tuple, list
+  and keyword dictionary arguments. If a retained quantizer might receive
+  the same input but the match is uncertain, only `reference` applies.
+  The bound shows the exposed time of
   the second quantization per rank and stream. This assumes the same
   quantization parameters, compatible consumers and full removal on the
   candidate path. It applies only to the covered baseline work. When
