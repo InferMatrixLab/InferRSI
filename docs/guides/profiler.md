@@ -117,9 +117,13 @@ no score and cannot replace a trial.
 Ascend daemon workers may leave raw CANN data. The controller moves each
 worker's capture to the diagnostic directory and drains the resident
 trace directory. The evaluation environment must provide `msprof` for
-offline export. The `torch-npu-ttft-op-summary-v1` decoder checks operator
-and communication counts against each device's statistics. Each logical
-collective counts once. It intersects the device intervals with
+offline export. Each worker PID and device ID is bound to its raw CANN
+directory before export. The `torch-npu-ttft-op-summary-v1` decoder checks
+each report's device ID against that directory and reconciles full-window
+counts and durations with device compute and communication statistics.
+It rejects zero-duration events and allows half a nanosecond per rounded
+event and summary row. Each logical collective counts once.
+The decoder intersects the device intervals with
 `[dispatch, first token)` using integer nanoseconds. Missing devices,
 misaligned clocks and incomplete reports yield no ranking. Detailed
 per-device aggregates stay in `ttft-operators.json`. Feedback includes the

@@ -108,15 +108,29 @@ def _nanoseconds(value):
 
 
 def _statistics(report, expected, communication):
-    """Full-window counts verify that the detail export includes every operator."""
+    """Record full-window counts and times before clipping any individual task."""
     for row in report:
         key = _op_key(row, communication)
         count = int(row.get("Count") or "0")
-        if count <= 0 or not _nanoseconds(row.get("Total Time(us)")):
+        duration = _nanoseconds(row.get("Total Time(us)"))
+        if count <= 0 or not duration:
             raise ValueError("Invalid msprof statistic")
-        expected[key] += count
-        if len(expected) > 65536:
+        calls, total, rows = expected.get(key, (0, 0, 0))
+        expected[key] = calls + count, total + duration, rows + 1
+        if len(expected) > _MAX_NAMES:
             raise ValueError("Too many operator types")
+
+
+def _consistent_totals(observed, expected):
+    if observed.keys() != expected.keys():
+        return False
+    for key, (calls, total) in observed.items():
+        count, duration, rows = expected[key]
+        # CANN rounds individual events and summary rows independently to ns.
+        # Each value contributes at most half a nanosecond of rounding error.
+        if calls != count or 2 * abs(total - duration) > calls + rows:
+            return False
+    return True
 
 
 def _op_key(row, communication):
@@ -127,7 +141,7 @@ def _op_key(row, communication):
 
 
 def _events(report, start, end):
-    observed, calls, durations = Counter(), Counter(), Counter()
+    observed, calls, durations = {}, Counter(), Counter()
     before = after = clipped = 0
     for row in report:
         communication = row.get("Task Type") == "COMMUNICATION"
@@ -136,17 +150,20 @@ def _events(report, start, end):
         if communication and row.get("Task ID") != "N/A":
             continue
         key = _op_key(row, communication)
-        observed[key] += 1
-        if len(observed) > 65536:
-            raise ValueError("Too many operator types")
         begin = _nanoseconds(row.get("Task Start Time(us)"))
         duration = _nanoseconds(row.get("Task Duration(us)"))
+        if not duration:
+            raise ValueError("Missing task duration")
+        count, total = observed.get(key, (0, 0))
+        observed[key] = count + 1, total + duration
+        if len(observed) > _MAX_NAMES:
+            raise ValueError("Too many operator types")
         finish = begin + duration
         if finish <= start:
             before += 1
         elif begin >= end:
             after += 1
-        elif duration:
+        else:
             overlap = min(end, finish) - max(start, begin)
             clipped += overlap < duration
             durations[key] += overlap
@@ -166,7 +183,7 @@ def _device_rows(report, devices):
         yield row
 
 
-def worker_statistics(directory, expected_devices, window):
+def worker_statistics(directory, capture_devices, window):
     """Intersect device activities with [dispatch, first token) before ranking."""
     start = window["dispatch_ns"] + window["epoch_offset_ns"]
     end = window["first_token_ns"] + window["epoch_offset_ns"]
@@ -182,10 +199,14 @@ def worker_statistics(directory, expected_devices, window):
         if family == "op_summary*.csv":
             observed[worker], details[worker] = _events(rows, start, end)
         else:
-            _statistics(rows, expected.setdefault(worker, Counter()), family.startswith("comm"))
+            _statistics(rows, expected.setdefault(worker, {}), family.startswith("comm"))
         if len(devices) != 1:
             raise ValueError("Expected one active device per report")
         device = devices.pop()
+        # Bind the CSV to the raw PROF_* directory that produced it. Comparing
+        # only the set of IDs would accept two workers' swapped exports.
+        if capture_devices.get(worker.parent) != device:
+            return missing, None
         previous, families = sources.setdefault(worker, (device, set()))
         if previous != device or family in families:
             raise ValueError("Duplicate or inconsistent worker report")
@@ -193,9 +214,10 @@ def worker_statistics(directory, expected_devices, window):
 
     devices = sorted(d for d, _ in sources.values())
     families = {frozenset(group) for _, group in sources.values()}
-    if (len(sources) != expected_devices or len(set(devices)) != expected_devices
+    if (len(sources) != len(capture_devices) or len(set(devices)) != len(capture_devices)
             or families != {frozenset(patterns)}
-            or set(details) != set(sources) or observed != expected
+            or set(details) != set(sources)
+            or any(not _consistent_totals(observed[w], expected[w]) for w in sources)
             or any({op["communication"] for op in d["operators"]} != {True, False}
                    for d in details.values())):
         return missing, None

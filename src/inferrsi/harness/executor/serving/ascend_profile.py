@@ -18,7 +18,7 @@ from ...records.atomic_json import atomic_write_json
 from ...records.optimization_log import read_regular
 from ...records.service_io import safe_path
 from .._ordinary import validate_frozen_files
-from .packaged_ascend import NativeRound
+from .packaged_ascend import NativeRound, _lease_devices
 
 
 def _clock_offset():
@@ -46,6 +46,7 @@ def _ttft_window(record, started, stopped, before, after):
 def _take_traces(source, target):
     """Separate the worker CANN directories from framework metadata before export."""
     workers = {}
+    seen_devices = set()
     for path in source.rglob("*"):
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             raise ValueError("Invalid Box profile output")
@@ -61,11 +62,31 @@ def _take_traces(source, target):
             raise ValueError("Expected one device per CANN capture")
         device = int(devices[0].name.removeprefix("device_"))
         info = json.loads(read_regular(devices[0] / f"info.json.{device}", 65536))
-        if device in workers or int(info["devices"]) != device:
+        if device in seen_devices or int(info["devices"]) != device:
             raise ValueError("Duplicate or inconsistent CANN device")
-        workers[device] = int(info["pid"])
-        capture.rename(target / capture.name)
+        seen_devices.add(device)
+        destination = target / capture.name
+        if destination.exists():
+            raise ValueError("Duplicate CANN capture")
+        workers[destination] = (device, int(info["pid"]))
+        capture.rename(destination)
     return workers
+
+
+def _matches_workers(captures, workers):
+    """Keep every PID paired with its own logical or mapped physical device."""
+    logical = {int(w["device"].removeprefix("npu:")): w["pid"] for w in workers}
+    observed = dict(captures.values())
+    if len(observed) != len(workers) or len(logical) != len(workers):
+        return False
+    if logical.keys() == observed.keys():
+        return logical == observed
+    # In a container CANN may export physical IDs while torch reports local ones.
+    if set(logical) != set(range(len(workers))):
+        return False
+    leases = _lease_devices(len(workers), {})
+    physical = {int(d.removeprefix("npu-")): logical[i] for i, d in enumerate(leases)}
+    return physical == observed
 
 
 @contextmanager
@@ -115,16 +136,15 @@ def run(directory, plan, binding, command, traces, tool):
         raise ValueError("Unverified single-token diagnostic")
     record = json.loads(read_regular(safe_path(output, "candidate/profile.json"), 65536))
     workers = bounds.pop("workers")
-    expected = sorted(w["pid"] for w in proof["routes"][-1]["workers"])
-    if sorted(workers.values()) != expected:
+    if (len(workers) != verified["devices"]
+            or not _matches_workers(workers, proof["routes"][-1]["workers"])):
         return {"available": False, "reason": "incomplete_device_coverage"}
+    devices = {path: device for path, (device, _) in workers.items()}
     window = _ttft_window(record, **bounds)
     try:
         subprocess.run([tool, "--export=on", "--type=all", f"--output={traces}"], check=True)
-        result, details = worker_statistics(traces, verified["devices"], window)
+        result, details = worker_statistics(traces, devices, window)
         if details is not None:
-            if result["devices"] != sorted(workers):
-                return {"available": False, "reason": "incomplete_device_coverage"}
             atomic_write_json(directory / "ttft-operators.json", details)
         return result
     except subprocess.CalledProcessError:
