@@ -1,0 +1,232 @@
+{
+  "metadata": {
+    "kind": "knowledge",
+    "title": "MiniMax-H3 adaLN projection cache budget: a 256 MiB default holds 14 of 50 steps and restages the rest",
+    "summary": "At its 256 MiB default, the adaLN projection cache is estimated to hold about 14 of 50 schedule steps for this MiniMax-H3 recipe, implying that later steps stage the offloaded weights again. Two same-session Ascend 910B1 comparisons of base against base plus the 2048 MiB budget measured 283.474 s to 213.224 s and 267.378 s to 214.691 s, with video and audio bit-identical to base. An earlier comparison of 261.03 s to 215.38 s is not conclusive because its baseline moved to 290.5 s in a later session.",
+    "applicability": {
+      "hardware": [
+        "4x Ascend 910B1, 50-step T2VA resident recipe with AdaLN host offload and a 2048 MiB projection cache"
+      ],
+      "software": [
+        "vLLM-Omni base 01f5a2e29",
+        "The 261.03 s / 215.38 s row was measured at 239562dd1; the two later sessions ran the stack of base plus #11898",
+        "Two commits after that measurement (48388e924 stager hoist, 905f90ae9 LoRA guard) were not re-benchmarked"
+      ],
+      "models": [
+        "MiniMax-H3 T2VA"
+      ],
+      "conditions": [
+        "1344x768, 50 steps, seed 1101, t2va, audio_flow_shift 3.0, USP4, AdaLN host offload",
+        "cache-config minimax_h3_adaln_cache true, minimax_h3_adaln_offload true; the only varied key is minimax_h3_adaln_cache_mb at 256 (default) versus 2048",
+        "First row: one session, 1 warmup + 3 measured per arm",
+        "Later rows: two sessions, base against base plus the 2048 MiB budget, video and audio bit-identical to base in both"
+      ]
+    },
+    "limitations": [
+      "Ascend 910B1 only. Another NPU needs its own measurement, and the H200 HSDP observation is carried by case.h3-rejected-directions because a backend: ascend record does not appear in a --backend cuda search.",
+      "The 261.03 s figure belongs to one session whose baseline did not reproduce; do not quote it as the gain. The supported deltas are the two later same-session sessions.",
+      "The two later sessions compared base against the stack of base plus the 2048 MiB budget on NPU, where the other slices in the campaign are SM90-only and do not run.",
+      "The cache budget is a different mechanism from the CUDA schedule-cache record: that entry precomputes finite-schedule tables and can release projection weights, this one sizes the resident projection cache."
+    ],
+    "state": "imported",
+    "verification": {
+      "locally_verified": false,
+      "evidence_level": "upstream_reported"
+    },
+    "repo": "vllm_omni",
+    "backend": "ascend",
+    "scenario": "diffusion.video_generation",
+    "sources": [
+      {
+        "type": "git",
+        "repo": "https://github.com/InferMatrixLab/InferRSI",
+        "commit": "214ef61d8a71c81c3c6c4608c2ba6a66b0e56d5a",
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.json",
+        "sha256": "3876c7b5765c73827fcba2a0606bb7395f7ae2f61d9f011457500ef6aa0424db"
+      },
+      {
+        "id": "pr-11898",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/11898",
+        "type": "upstream_report",
+        "authors": [
+          "Dong1017"
+        ],
+        "locator": "UTF-8 body, Performance evidence: the 4x Ascend 910B1 table and the paragraph after it",
+        "content_sha256": "2b2a8cc01a5e89ffadf7284d88a04f2f1fffc105ff92cca8b5834355372c92be"
+      },
+      {
+        "id": "pr-11902",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/11902",
+        "type": "upstream_report",
+        "authors": [
+          "Dong1017"
+        ],
+        "locator": "UTF-8 body, Known issue: the two later NPU sessions without this pull request",
+        "content_sha256": "3c348aba1a7ae403963700013dd426812e5992f472717a0ff2dc7394d812ff56"
+      }
+    ],
+    "attribution": [
+      {
+        "id": "pr-11898",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/11898",
+        "type": "upstream_report",
+        "authors": [
+          "Dong1017"
+        ],
+        "locator": "UTF-8 body, Performance evidence: the 4x Ascend 910B1 table and the paragraph after it",
+        "content_sha256": "2b2a8cc01a5e89ffadf7284d88a04f2f1fffc105ff92cca8b5834355372c92be"
+      },
+      {
+        "id": "pr-11902",
+        "url": "https://api.github.com/repos/vllm-project/vllm-omni/issues/11902",
+        "type": "upstream_report",
+        "authors": [
+          "Dong1017"
+        ],
+        "locator": "UTF-8 body, Known issue: the two later NPU sessions without this pull request",
+        "content_sha256": "3c348aba1a7ae403963700013dd426812e5992f472717a0ff2dc7394d812ff56"
+      }
+    ],
+    "id": "vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.original",
+    "entrypoint": "record.json",
+    "atom": {
+      "when": {},
+      "license": "Apache-2.0",
+      "permissions": {
+        "read": true,
+        "retain": true,
+        "redistribute": true
+      },
+      "layer": "L3",
+      "source_pointers": [
+        ""
+      ],
+      "source_span": {
+        "source_index": 0,
+        "path": "src/inferrsi/knowledge/data/skill_library/records/vllm_omni.ascend.diffusion.minimax_h3_adaln_cache_budget.json",
+        "byte_range": [
+          0,
+          9812
+        ],
+        "sha256": "3876c7b5765c73827fcba2a0606bb7395f7ae2f61d9f011457500ef6aa0424db"
+      }
+    }
+  },
+  "content": {
+    "record.json": {
+      "source_span": true
+    }
+  },
+  "parts": {
+    "identity": {
+      "layer": "L0",
+      "pointers": [
+        "/schema_version",
+        "/id",
+        "/title",
+        "/repo",
+        "/backend",
+        "/component",
+        "/scenario",
+        "/tags"
+      ],
+      "byte_range": [
+        4,
+        438
+      ],
+      "sha256": "c485131f604523a57a012125802c7dc4015968dd1846e8ba811361086ce25931"
+    },
+    "summary": {
+      "layer": "L1",
+      "pointers": [
+        "/summary"
+      ],
+      "byte_range": [
+        442,
+        959
+      ],
+      "sha256": "f26070de37d66913a25aea5f0ca307d76a175d8c311e3a498adb4126ceba89bf"
+    },
+    "claim-same-session": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/0"
+      ],
+      "byte_range": [
+        3680,
+        4787
+      ],
+      "sha256": "3ef1407a061a2a245ea476161b12c0ebca67cefe9f9f375a6fb3454d12473d64"
+    },
+    "claim-budget-coverage": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/1"
+      ],
+      "byte_range": [
+        4793,
+        5741
+      ],
+      "sha256": "e80a4143b98fe802efda293fae466629f51eb7c72991381e59f61b4e45d2fc23"
+    },
+    "claim-first-comparison": {
+      "layer": "L1",
+      "pointers": [
+        "/claims/2"
+      ],
+      "byte_range": [
+        5747,
+        6797
+      ],
+      "sha256": "53ffa16807e37b92cb16c43a1ce8737c2f53e16003ffaf37c2069afca0e3bc23"
+    },
+    "actions": {
+      "layer": "L2",
+      "pointers": [
+        "/recommendations"
+      ],
+      "byte_range": [
+        6805,
+        9335
+      ],
+      "sha256": "a431d05d179293e86d9d3cdaeb994edaf6bb51774a6d68efa5ffa9085a488d8b"
+    },
+    "validation": {
+      "layer": "L2",
+      "pointers": [
+        "/validation_plan"
+      ],
+      "byte_range": [
+        9339,
+        9809
+      ],
+      "sha256": "098a05b57bf88cdc2fafbc89e0c86980ff42fd271f933a20ef5c47423b8e268d"
+    },
+    "status": {
+      "layer": "L1",
+      "pointers": [
+        "/status",
+        "/verification"
+      ],
+      "byte_range": [
+        963,
+        1081
+      ],
+      "sha256": "c09eefd9ce7b676a8b851d8ef7ec38092a6286f1e8cdf27e82cbc1c0a9a6862f"
+    },
+    "when": {
+      "layer": "L1",
+      "pointers": [
+        "/when",
+        "/applicability",
+        "/limitations",
+        "/sources"
+      ],
+      "byte_range": [
+        1085,
+        3660
+      ],
+      "sha256": "90353c3a87ebd372653cb716a9cbffca05fe697dea2c0946b28919887f5e9233"
+    }
+  }
+}
