@@ -60,6 +60,8 @@ def _sites(files):
                         for when in call.get("unchanged_when", ()):
                             kept = dict(call, when=when)
                             entries.extend((s, kept, operand) for s in ("parent", "candidate"))
+                        for version, when in call.get("helper_when", ()):
+                            entries.append((version, dict(call, when=when), operand))
     return sites
 
 

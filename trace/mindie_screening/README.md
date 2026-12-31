@@ -264,9 +264,10 @@ second fusion credit.
   path at this shape, model role and layer. A call retained in both
   versions can already provide reuse. S1 matches the registered operator
   and its operands across spellings such as `op` and `op.default`, keeping
-  the original guard. For a retained call to an unchanged helper in the
-  same file, S1 follows one call level, binds the supplied operands and
-  combines the caller and helper guards. It expands literal tuple, list
+  the original guard. S1 follows one level of same-file helper calls
+  independently in each version, binding the supplied operands and combining
+  both guards. Inlining an existing quantizer therefore preserves its
+  original dispatch evidence. S1 expands literal tuple, list
   and keyword dictionary arguments. If a retained quantizer might receive
   the same input but the match is uncertain, only `reference` applies.
   The bound shows the exposed time of

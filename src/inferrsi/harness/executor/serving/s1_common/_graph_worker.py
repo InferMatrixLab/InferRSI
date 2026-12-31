@@ -278,7 +278,7 @@ def _same_operands(left, right):
     return equal
 
 
-def _distinct(rows, other, registration, retained_ops, owner, parameters, helpers, module):
+def _distinct(rows, other, registration, retained_ops):
     def event_key(row):
         return tuple((k, v if k == "_syntax" else repr(v)) for k, v in row.items() if k != "line")
 
@@ -299,35 +299,50 @@ def _distinct(rows, other, registration, retained_ops, owner, parameters, helper
                 kept.append(row)
         else:
             changes.append({k: v for k, v in row.items() if k != "_syntax"})
-    wanted = {operator_name(row, registration) for row in changes} & set(retained_ops)
     unchanged = defaultdict(list)
-    expanded = 0
     for call in kept:
-        guards = call.get("when", [])
-        unchanged[match_key(call)].append((call, guards))
-        if not wanted:
-            continue
-        fn, supplied = _local_call(call, owner, parameters, helpers)
-        if fn is None:
-            continue
-        visitor = _Operations(False, {})
-        visitor.bindings = ChainMap(supplied, dict.fromkeys(fn.parameters, "?"), module)
-        visitor._block(fn.body)
-        expanded += len(visitor.calls)
-        if expanded > _MAX_CALLS:
-            for item in changes:
-                item["truncated"] = True
-            break
-        for inner in visitor.calls:
-            if (name := operator_name(inner, registration)) in wanted:
-                unchanged[name].append((inner, guards + inner.get("when", [])))
+        unchanged[match_key(call)].append(call)
     for row in changes:
         key = match_key(row)
-        for call, guards in unchanged.get(key, ()):
-            match = _same_operands(row, call) if key in wanted else True
+        for call in unchanged.get(key, ()):
+            match = _same_operands(row, call) if key in retained_ops else True
             if match is not False:
+                guards = call.get("when", [])
                 row.setdefault("unchanged_when", []).append(guards if match else [*guards, "?"])
-        yield row
+    return changes
+
+
+def _helper_guards(changes, owner, sides, registration, retained_ops):
+    wanted = defaultdict(list)
+    for rows in changes.values():
+        for row in rows:
+            if (name := operator_name(row, registration)) in retained_ops:
+                wanted[name].append(row)
+    if not wanted:
+        return
+    for side, calls, params, functions, module in sides:
+        expanded = 0
+        for call in calls:
+            fn, supplied = _local_call(call, owner, params, functions)
+            if fn is None:
+                continue
+            visitor = _Operations(False, {})
+            visitor.bindings = ChainMap(supplied, dict.fromkeys(fn.parameters, "?"), module)
+            visitor._block(fn.body)
+            expanded += len(visitor.calls)
+            if expanded > _MAX_CALLS:
+                for targets in wanted.values():
+                    for row in targets:
+                        row["truncated"] = True
+                return
+            for inner in visitor.calls:
+                for row in wanted.get(operator_name(inner, registration), ()):
+                    match = _same_operands(row, inner)
+                    if match is not False:
+                        guards = call.get("when", []) + inner.get("when", [])
+                        if match is None:
+                            guards.append("?")
+                        row.setdefault("helper_when", []).append([side, guards])
 
 
 def hazard(call):
@@ -887,19 +902,14 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
     rebound = {k for k in left.keys() | right.keys() if left.get(k) != right.get(k)}
     attributes = {key.rsplit(".", 1)[-1] for key in rebound if "." in key}
     facts, truncated, remaining = [], False, 32768
-    identical, helpers = set(), {}
-    for name in old.keys() & new.keys():
-        if ast.dump(old[name]) != ast.dump(new[name]):
-            continue
-        identical.add(name)
-        if old_captures.get(name) == new_captures.get(name) and not (rebound and any(
+    for name in sorted(old.keys() | new.keys()):
+        same = name in old and name in new and ast.dump(old[name]) == ast.dump(new[name])
+        if same and old_captures.get(name) == new_captures.get(name) and not (rebound and any(
             (isinstance(n, ast.Name) and n.id in rebound)
             or (isinstance(n, ast.Attribute) and n.attr in attributes)
             for n in ast.walk(old[name])
         )):
-            helpers[name] = old[name]
-    for name in sorted((old.keys() | new.keys()) - helpers.keys()):
-        same = name in identical
+            continue
         conditional = Counter()
         pair = []
         for functions, scope, captures, sign, trace in zip(
@@ -932,14 +942,14 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
             changed_params.update(k for k in a.keys() & b.keys()
                                   if a[k] != b[k] or a[k][-1] is None)
             groups = {}
-            for key, items, other, params, functions in (
-                ("parent", before, after, a, old),
-                ("candidate", after, before, b, new),
-            ):
+            sides = (("parent", before, a, old, left), ("candidate", after, b, new, right))
+            changes = {"parent": _distinct(before, after, registration, retained_ops),
+                       "candidate": _distinct(after, before, registration, retained_ops)}
+            if retained_ops:
+                _helper_guards(changes, name, sides, registration, retained_ops)
+            for key, _, params, functions, _ in sides:
                 row[key] = []
-                changes = _distinct(items, other, registration, retained_ops, name, params,
-                                    helpers, left)
-                for item in changes:
+                for item in changes[key]:
                     callee, supplied = _local_call(item, name, params, functions)
                     if callee is not None:
                         defaults = tuple(sorted(v for k, v in callee.parameters.items()

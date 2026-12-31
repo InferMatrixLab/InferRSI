@@ -564,12 +564,12 @@ def test_quant_bounds_require_new_dispatch_at_this_shape(task, tmp_path, before,
         assert effect["status"] == "excluded"
 
 
-def _assert_quant_dispatch(task, tmp_path, source, added, evidence, operand="x"):
+def _check_quant_result(task, tmp_path, before, after, evidence):
     plan, pending, policy, _ = _operator_case(task, tmp_path)
     step = _operator_step("qkv_quant", "index_wq_quant", "qkv", "index_wq")
     policy["operator_table"] = [_mindie_ops.summarize(step, policy["table"][0])]
-    (tmp_path / "baseline/candidate/model.py").write_text(source + "x")
-    (tmp_path / "attempt/candidate/model.py").write_text(source + f"{added}({operand})")
+    (tmp_path / "baseline/candidate/model.py").write_text(before)
+    (tmp_path / "attempt/candidate/model.py").write_text(after)
     screening.predict(tmp_path, plan, pending)
     result = read(tmp_path, "s1")["s1"]
     effect, = result["operator_steps"][0]["effects"]
@@ -598,7 +598,7 @@ def test_unchanged_quant_call_still_counts_in_parent_dispatch(
               f"        a = {retained.format(op)}(x)\n    return ")
     if retained.endswith(".default"):
         source = "\n" * 5000 + source
-    _assert_quant_dispatch(task, tmp_path, source, added.format(op), evidence)
+    _check_quant_result(task, tmp_path, source + "x", source + added.format(op) + "(x)", evidence)
 
 
 @pytest.mark.parametrize(("invoke", "limit", "evidence"), [
@@ -622,7 +622,8 @@ def test_retained_local_quantizer_needs_the_same_input(task, tmp_path, invoke, l
     source = ("def keep(value):\n"
               f"    if value.shape[0] >= {limit}: return ascend_qsa_shared_dynamic_quant(value)\n"
               f"def forward(x, other, *args, **kwargs):\n    {invoke}\n    return ")
-    _assert_quant_dispatch(task, tmp_path, source, "ascend_qsa_shared_dynamic_quant", evidence)
+    _check_quant_result(task, tmp_path, source + "x",
+                        source + "ascend_qsa_shared_dynamic_quant(x)", evidence)
 
 
 @pytest.mark.parametrize("padding", [0, 5000])
@@ -641,8 +642,30 @@ def test_retained_quantizer_distinguishes_unknown_operands(
 ):
     source = ("\n" * padding + "def keep(value): return ascend_qsa_shared_dynamic_quant(value)\n"
               f"def forward(x, other, *args, **kwargs):\n    keep({retained})\n    return ")
-    _assert_quant_dispatch(task, tmp_path, source, "ascend_qsa_shared_dynamic_quant",
-                           evidence, operand=added)
+    _check_quant_result(task, tmp_path, source + "x",
+                        source + f"ascend_qsa_shared_dynamic_quant({added})", evidence)
+
+
+@pytest.mark.parametrize("padding", [0, 5000])
+@pytest.mark.parametrize(("before", "after", "evidence"), [
+    ("keep(x)", "quant(x)", "excluded"),
+    ("quant(x)", "keep(x)", "excluded"),
+    ("keep(x)", "keep(value=x) + quant(x)", "excluded"),
+    ("keep(*(x,))", "quant(x)", "excluded"),
+    ("keep(other)", "quant(x)", "bounds"),
+    ("keep(*args)", "quant(x)", "reference"),
+    ("keep(x) if x.shape[0] >= 8192 else x", "quant(x)", "bounds"),
+    ("keep(x) if enabled else x", "quant(x)", "reference"),
+    ("x", "quant(x)", "bounds"),
+])
+def test_quant_helper_inlining_compares_both_sides(
+    task, tmp_path, padding, before, after, evidence,
+):
+    source = ("\n" * padding + "def keep(value): return ascend_qsa_shared_dynamic_quant(value)\n"
+              "def forward(x, other, *args): return ")
+    op = "ascend_qsa_shared_dynamic_quant"
+    _check_quant_result(task, tmp_path, source + before.replace("quant(", op + "("),
+                        source + after.replace("quant(", op + "("), evidence)
 
 
 @pytest.mark.parametrize("expression", [
