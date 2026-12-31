@@ -2,8 +2,9 @@
 
 这是一个面向真实大模型长上下文服务的优化题包，目标是在 Ascend NPU 上直接修改
 **`vllm-ascend` 源码目录**，优化 **Qwen4-35B-A3B W4A8** 在单并发（C1）**128K 冷 Prefill**
-场景下的首 Token 延迟（TTFT），同时保持确定性 Needle 召回完整、输出自然终止，且不劣化
-Decode 阶段 TPOT（同时记录 MTP-3 下的 SSE chunk ITL 作为参考指标）。
+场景下的首 Token 延迟（TTFT），同时保持确定性 Needle 召回完整、输出自然终止。
+搜索和独立复测均要求 Decode 阶段的 TPOT 中位数相对基线的退化幅度不超过本次设定的上限。
+MTP-3 下的 SSE chunk ITL 仅作参考。
 
 题包位于 [`qwen4-35b-ttft-npu`](../../src/inferrsi/benchmark/tasks/qwen4-35b-ttft-npu/TASK.md)，
 提供 `prepare / serve / collect / assess / verify-baseline / evaluate` CLI 以及原生多轮迭代协议
