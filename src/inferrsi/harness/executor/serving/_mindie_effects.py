@@ -81,7 +81,7 @@ def _rows(group):
         return shape[-2] if group["op"].endswith(".hc_gate_mix") else shape[0]
 
 
-def _inputs(identity, group, call, operand=None, *, layer=None):
+def _inputs(identity, group, call, operand=None, *, layer):
     values = {"proj.tp_size": identity["tp"], "torch.bfloat16": "bf16",
               "self.is_mtp": group["role"] != "main", "self.layer_id": layer}
     args = [operand] if operand else call.get("args", ())
@@ -120,22 +120,26 @@ def _layer(uid, group):
     return int(uid.removesuffix("." + group["op"]).rsplit(".l", 1)[1])
 
 
-def _quant_scope(sites, groups, identity, allow_bound):
-    active, added, uncertain = [], [], []
+def _instance_paths(sites, groups, identity):
     for group in groups:
         for uid, cost in group["instances"].items():
             layer = _layer(uid, group)
             paths = [_dispatch(calls, group, identity, layer) for calls in sites.values()]
-            if all(a is b and a is not None for a, b in paths):
-                continue
-            one = dict(group, instances={uid: cost})
-            active.append(one)
-            if any(a is True for a, _ in paths) or all(b is False for _, b in paths):
-                continue
-            if all(a is False for a, _ in paths) and any(b is True for _, b in paths):
-                added.append(one)
-            else:
-                uncertain.append(one)
+            yield dict(group, instances={uid: cost}), paths
+
+
+def _quant_scope(instances, allow_bound):
+    active, added, uncertain = [], [], []
+    for one, paths in instances:
+        if all(a is b and a is not None for a, b in paths):
+            continue
+        active.append(one)
+        if any(a is True for a, _ in paths) or all(b is False for _, b in paths):
+            continue
+        if all(a is False for a, _ in paths) and any(b is True for _, b in paths):
+            added.append(one)
+        else:
+            uncertain.append(one)
     if not allow_bound:
         return active, {"reason": "unconfirmed_parent_work"}
     evidence = {}
@@ -159,13 +163,12 @@ def _scope(kind, sites, identity, groups, index, *, allow_bound):
         if not groups:
             return {"status": "unknown", "reason": "missing_projection"}
     evidence = {}
+    instances = _instance_paths(sites, groups, identity)
     if kind == "qsa_quant":
-        active, evidence = _quant_scope(sites, groups, identity, allow_bound)
+        active, evidence = _quant_scope(instances, allow_bound)
     else:
-        active = [g for g in groups if any(
-            state is not False for calls in sites.values()
-            for state in _dispatch(calls, g, identity, None)
-        )]
+        active = [one for one, paths in instances
+                  if any(state is not False for pair in paths for state in pair)]
     if not active:
         return dict(status="excluded",
                     reason="no_dispatch_change" if kind == "qsa_quant" else "step_guard",

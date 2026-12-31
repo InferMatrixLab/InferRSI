@@ -356,6 +356,22 @@ def _step_guards(source):
             if "call" in c and "step_guards" in c}
 
 
+def test_guard_truth_is_distinct_from_the_value_used_in_comparisons():
+    guards = _step_guards("""
+def forward(x):
+    if x.shape[0] or unknown: present(x)
+    if unknown or x.shape[0]: fallback(x)
+    if unknown and 0: excluded(x)
+    if (x.shape[0] or unknown) >= 2048: large(x)
+    if (unknown or x.shape[0]) >= 2048: uncertain(x)
+    if not (unknown and 0): inverted(x)
+""")
+    assert guards["present"] == guards["fallback"] == guards["inverted"] == ["possible"] * 2
+    assert guards["excluded"] == ["excluded"] * 2
+    assert guards["large"] == ["excluded", "possible"]
+    assert guards["uncertain"] == ["unknown"] * 2
+
+
 def test_guard_bindings_follow_python_scopes():
     guards = _step_guards("""
 def forward(x, rows, tp_size, proj):

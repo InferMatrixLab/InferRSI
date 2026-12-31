@@ -96,6 +96,18 @@ def test_call_arguments_track_signature_changes_without_callback_indexing():
     assert "argument_rebound" not in analysis.diff(before, renamed)["symbols"][0]["candidate"][0]
 
 
+@pytest.mark.parametrize("padding", [0, 5000])
+def test_default_changes_follow_aliases_and_stay_private(padding):
+    before = ("CHUNKS = 1\ndef forward(x, *, chunks=CHUNKS, label='private_a'):\n"
+              "    size = chunks\n    return old(x, size, label)")
+    after = before.replace("CHUNKS = 1", "CHUNKS = 2").replace("old(", "new(")
+    for target in (after, before.replace("private_a", "private_b").replace("old(", "new(")):
+        result = analysis.diff(before, target + "\n" * padding, deadline=time.monotonic() + 5)
+        row = result["symbols"][-1]
+        assert all(row[side][0]["argument_rebound"] for side in ("parent", "candidate"))
+        assert "private_" not in json.dumps(result)
+
+
 def test_returned_predicate_and_short_circuit():
     text = ("ROWS = 2048\ndef supported(x):\n    return 0 < x.shape[0] <= ROWS\n"
             "def run(x):\n    return ok or fallback(x)")

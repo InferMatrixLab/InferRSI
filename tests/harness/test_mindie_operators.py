@@ -367,6 +367,31 @@ def test_operator_projection_only_includes_collectives_for_the_affected_layers(
     assert second["effects"][0]["status"] == "excluded"
 
 
+@pytest.mark.parametrize("layer", [0, 1, 2])
+def test_projection_dispatch_filters_layers_before_joining_communication(task, tmp_path, layer):
+    plan, pending, policy, _ = _tp2(task)
+    policy.pop("window")
+    _admit(tmp_path, pending, {"attention.py": ["R3_model_graph"]})
+    (tmp_path / "attempt/candidate/attention.py").write_text(
+        f"def projection(self, x):\n    if self.layer_id == {layer}:\n"
+        "        return torch_npu.npu_mm_all_reduce_base(x)")
+    collective = _operator_step("attn_allreduce.sum")
+    collective.evaluated_origin.kernels[0].link_bytes = 512
+    for row in policy["table"]:
+        info = _mindie_ops.summarize(_operator_step("o_proj", layers=2), row)
+        info["groups"].extend(_mindie_ops.summarize(collective, row)["groups"])
+        policy["operator_table"].append(info)
+    screening.predict(tmp_path, plan, pending)
+    effect, = read(tmp_path, "s1")["s1"]["operator_steps"][0]["effects"]
+    if layer == 0:
+        assert effect["instances"] == 2 and effect["reference_link_bytes"] == 512
+    elif layer == 1:
+        assert effect["instances"] == 1 and effect["operations"] == ["o_proj"]
+        assert effect["reason"] == "missing_allreduce" and "reference_link_bytes" not in effect
+    else:
+        assert effect["status"] == "excluded" and "reference_link_bytes" not in effect
+
+
 def test_overlapping_operator_sources_price_only_unique_occurrences(task, tmp_path):
     plan, pending, policy, pair = _operator_case(task, tmp_path)
     ids = pair["occurrences"]
@@ -392,6 +417,29 @@ def test_price_follows_the_used_parameter_binding(task, tmp_path, before, after,
     screening.predict(tmp_path, plan, pending)
     row, = read(tmp_path, "s1")["s1"]["operator_steps"]
     assert bool(row.get("local_changes")) is priced
+
+
+@pytest.mark.parametrize(("before", "after", "priced"), [
+    ("x, *, chunks=1", "x, *, chunks=2", False),
+    ("x, chunks=1", "x, chunks=2", False),
+    ("x, chunks=1, /", "x, chunks=2, /", False),
+    ("x, *, chunks", "x, *, chunks=None", False),
+    ("x, chunks=True", "x, chunks=1", False),
+    ("x, *, chunks=1", "x, *, chunks=1", True),
+    ("x, chunks=1", "x, chunks=1, extra=2", True),
+    ("x, *, extra=1, chunks=1", "x, *, chunks=1, extra=2", True),
+])
+def test_prices_require_equivalent_used_defaults(task, tmp_path, before, after, priced):
+    plan, pending, _, _ = _operator_case(task, tmp_path)
+    for folder, call, args in [("baseline", "old", before), ("attempt", "new", after)]:
+        (tmp_path / folder / "candidate/model.py").write_text(
+            f"def forward({args}): return {call}(x, chunks=chunks)")
+    screening.predict(tmp_path, plan, pending)
+    row, = read(tmp_path, "s1")["s1"]["operator_steps"]
+    if priced:
+        assert row["local_changes"][0]["saved_us"] == 80
+    else:
+        assert not row["local_changes"] and row["gaps"] == ["unconfirmed_replacement"]
 
 
 @pytest.mark.parametrize(("port", "operand", "priced"), [
@@ -489,6 +537,29 @@ def test_quant_scope_distinguishes_main_draft_and_layer(task, tmp_path):
     main, draft = row["effects"]
     assert main["status"] == "excluded" and "bounds" not in main
     assert draft["instances"] == 2 and draft["bounds"][0]["upper_bound_us"] == 90
+
+
+@pytest.mark.parametrize(("guard", "bound", "reference"), [
+    ("self.layer_id < 2", 180, 0),
+    ("(self.layer_id or 0) < 2", 180, 0),
+    ("(self.layer_id and 4) < 2", 90, 0),
+    ("(self.layer_id or other) < 2", 90, 90),
+    ("(other or 1) < 2", 0, 360),
+    ("(other and 4) < 2", 0, 360),
+    ("self.layer_id and self.layer_id < 3", 180, 0),
+])
+def test_quant_dispatch_uses_short_circuit_operand_values(task, tmp_path, guard, bound, reference):
+    plan, pending, policy, _ = _operator_case(task, tmp_path)
+    (tmp_path / "attempt/candidate/model.py").write_text(
+        f"def forward(self, x):\n    if {guard}: return ascend_qsa_shared_dynamic_quant(x)")
+    step = _operator_step("qkv_quant", "index_wq_quant", "qkv", "index_wq", layers=4)
+    policy["operator_table"] = [_mindie_ops.summarize(step, policy["table"][0])]
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    effect, = result["operator_steps"][0]["effects"]
+    assert sum(v["upper_bound_us"] for v in effect.get("bounds", [])) == bound
+    assert sum(v["exposed_us"] for v in effect.get("reference", [])) == reference
+    assert result["metric_coverage"]["ttft"]["upper_bound_steps"] == int(bound > 0)
 
 
 def test_quant_bounds_require_matching_extra_input_layouts(task, tmp_path):

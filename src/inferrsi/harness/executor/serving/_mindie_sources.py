@@ -12,26 +12,41 @@ _TESTS = {
 
 
 def _condition(expr, inputs):
+    if isinstance(expr, list) and expr[0] in ("And", "Or"):
+        stop = expr[0] == "Or"
+        result = not stop
+        for term in expr[1:]:
+            state = _condition(term, inputs)
+            if state is stop:
+                return stop
+            if state is None:
+                result = None
+        return result
+    value = _operand(expr, inputs)
+    return None if value is None else bool(value)
+
+
+def _operand(expr, inputs):
     if isinstance(expr, int):
         return expr
     if isinstance(expr, str):
         return inputs.get(expr)
     op, *parts = expr
-    values = [_condition(term, inputs) for term in parts]
-    if op == "And":
-        if False in values:
-            return False
-        return None if None in values else True
-    if op == "Or":
-        if any(values):
-            return True
-        return None if None in values else False
-    if None not in values:
-        if op == "Not":
-            return not values[0]
-        if op in _TESTS:
+    if op in ("And", "Or"):
+        # Comparisons need the selected operand, even when its truth is known.
+        for term in parts[:-1]:
+            value = _operand(term, inputs)
+            if value is None or bool(value) == (op == "Or"):
+                return value
+        return _operand(parts[-1], inputs)
+    if op == "Not":
+        state = _condition(parts[0], inputs)
+        return None if state is None else not state
+    if op in _TESTS:
+        left, right = (_operand(term, inputs) for term in parts)
+        if left is not None and right is not None:
             try:
-                return _TESTS[op](*values)
+                return _TESTS[op](left, right)
             except TypeError:
                 return None
     return None

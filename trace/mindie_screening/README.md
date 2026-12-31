@@ -224,6 +224,8 @@ the row hypothesis uses uncached prompt tokens for prefill and one row per
 sequence for decode. A guard can be `excluded`, `possible` or `unknown`.
 MindIE uses tensor dimensions and parallel configuration fields, including
 their local aliases. Scalar names such as `rows` alone carry no step value.
+In comparisons, `and` and `or` preserve the selected operand. For example,
+`(self.layer_id or 0) < 2` matches layers 0 and 1.
 After a branch, a binding stays known if all continuing paths agree.
 Handlers and loop iterations may observe intermediate assignments. S1 keeps
 those names unknown until reassigned. For `match`, S1 checks supported integer
@@ -286,12 +288,13 @@ is no second fusion credit.
   duration from `"sdk"`. Use numeric prices for both implementations when
   comparing a promoted parent. Supply the reviewed mapping with each new
   case. It is never copied from a reused table. S1 compares argument
-  bindings and literal types. Each tensor guard needs evidence from
+  bindings, including defaults of parameters used in the call, and
+  literal types. Each tensor guard needs evidence from
   the corresponding physical input port. S1 counts each physical occurrence
   once and excludes conflicting prices. Set `serial` only for confirmed
   non-overlapping work. Otherwise set it to false to see separate costs.
-  Sums stay within one step, role,
-  rank and stream. Positive `saved_us` means less time and
+  Sums stay within one step, role, rank and stream.
+  Positive `saved_us` means less time and
   `relative_change` is candidate time divided by parent time minus one.
 
 `s1.metric_coverage` tracks prefill and decode evidence for TTFT and TPOT

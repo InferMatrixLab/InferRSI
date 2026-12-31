@@ -661,13 +661,19 @@ class _Operations(ast.NodeVisitor):
             self.required[name].append({site(node)})
 
 
-def _parameters(fn):
+def _parameters(fn, bindings):
     args = fn.args
-    slots = {a.arg: ("positional", i) for i, a in enumerate(args.posonlyargs + args.args)}
+    positional = args.posonlyargs + args.args
+    slots = {a.arg: ("positional", i) for i, a in enumerate(positional)}
     slots.update({a.arg: ("posonly", i) for i, a in enumerate(args.posonlyargs)})
     slots.update({a.arg: ("keyword", a.arg) for a in args.kwonlyargs})
+    # Positional defaults align to the right. A missing keyword default is not literal None.
+    defaults = [None] * (len(positional) - len(args.defaults)) + args.defaults
+    for param, default in zip(positional + args.kwonlyargs, defaults + args.kw_defaults):
+        if default is not None:
+            slots[param.arg] += (repr(_assignment(default, bindings)),)
     if args.vararg:
-        slots[args.vararg.arg] = ("args", len(args.posonlyargs + args.args))
+        slots[args.vararg.arg] = ("args", len(positional))
     if args.kwarg:
         slots[args.kwarg.arg] = ("kwargs",)
     return slots
@@ -675,7 +681,8 @@ def _parameters(fn):
 
 def _capture(owner, callback, install, module):
     # A local shadows its global even when its value cannot be resolved.
-    local = dict.fromkeys(set(_parameters(owner)) | set(_targets(*owner.body)), ("unknown",))
+    names = _parameters(owner, module).keys() | set(_targets(*owner.body))
+    local = dict.fromkeys(names, ("unknown",))
     before = True
     for stmt in owner.body:
         if stmt is install:
@@ -771,16 +778,18 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
         before, after = pair
         if not truncated:
             row = {"symbol": name[:192]}
-            moved = set()
+            changed_params = set()
             if not same and name in old and name in new and name != "<module>":
-                a, b = _parameters(old[name]), _parameters(new[name])
-                moved = {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
+                a = _parameters(old[name], left | old_captures.get(name, {}))
+                b = _parameters(new[name], right | new_captures.get(name, {}))
+                changed_params = {k for k in a.keys() | b.keys() if a.get(k) != b.get(k)}
             for key, items, other in (("parent", before, after), ("candidate", after, before)):
                 row[key] = []
                 for item in _distinct(items, other):
-                    if moved:
+                    if changed_params:
                         args = [*item.get("args", ()), *(v for _, v in item.get("kwargs", ()))]
-                        if any(isinstance(v, str) and v.split(".")[0].split("[")[0] in moved
+                        if any(isinstance(v, str)
+                               and v.split(".")[0].split("[")[0] in changed_params
                                for v in args):
                             item["argument_rebound"] = True
                     remaining -= len(json.dumps(item))
