@@ -15,12 +15,30 @@ identity. Other comparison focuses keep their existing behavior.
 | `first` | Before the first proposal in a reference epoch |
 | `off` | No search replay |
 
-The first adoption counts as a material advance. Subsequent advances trigger
-when the cumulative gain from the initial score doubles relative to the last
-capture. The stall count resets at an adoption, capture or new reference epoch.
-These decisions use each session's own selection history. They never change
-the quality gates, ranking or round budget. The common implementation lives
-in [Harness](../../src/inferrsi/harness/profiler/search.py).
+New plans freeze search policy v2. Each submitted proposal consumes its
+boundary, including a round that ends as `INCONCLUSIVE`. That outcome does
+not advance the score or count as a stall. If an interruption precedes the
+first measurement, the first measured baseline supplies the initial score
+without repeating the baseline diagnostic. A retry in the same reference
+epoch uses the original slot. A new epoch starts with its own baseline.
+
+The first adoption in an epoch triggers `advance`. Subsequent adoptions
+trigger when the cumulative gain from the epoch's initial score doubles
+relative to the last available capture. For example, if a refresh measures
+the initial source at 13 and the retained parent at 15, a first adoption at
+17 followed by a successful capture sets the gain anchor at 4. For a metric
+to maximize, 19 falls short and 21 triggers.
+
+Every third conclusive round without adoption triggers `stalled`. An adoption,
+an available capture or a new epoch resets the streak. An unavailable
+receipt consumes its boundary without resetting the streak or moving the
+anchor. It supplies no operator evidence. Repeating a request at that
+boundary returns the receipt without launching another replay.
+
+The [Harness](../../src/inferrsi/harness/profiler/search.py) applies these
+rules to each session separately. It checks each submitted or pending
+proposal against the evidence available before it. Recovery does not
+backfill missing diagnostics. Quality gates, ranking and budgets are unchanged.
 
 For standalone sessions, opt in at `session start project` or
 `session start benchmark`. A command-based project requires profiling in
@@ -51,10 +69,12 @@ receipt even if the retained source is unchanged. An explicit `--retry-of`
 within the same epoch keeps the original round number.
 
 After an inconclusive resubmission, the number of completed rounds can
-still be 1 while the next proposal is round 3. The frozen policy can call
-its diagnostic a baseline again. If refresh stopped before collection, a
-new first receipt requested at this boundary records the preceding
-observation digest to distinguish it from an earlier misplaced baseline.
+still be 1 while the next proposal is round 3. With v2, an explicit `auto`
+request there records `requested`. A missing baseline for round 2 stays
+missing. Frozen v1 plans keep their original scheduling and verification
+rules, which may label the later receipt as another baseline. If refresh
+stopped before collection, v1 records the preceding observation digest
+to distinguish a newly requested baseline from an earlier misplaced one.
 
 Older sequential sessions may report `Duplicate diagnostic slot after reference refresh`.
 The previous writer could assign the same round number to the refreshed

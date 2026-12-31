@@ -252,25 +252,29 @@ def finish(experiment, trial, *, factor=2, final=True, model="synthetic-model", 
     return campaign, trial_result
 
 
-def test_compare_keeps_interrupted_round_in_the_trace(experiment, monkeypatch):
+@pytest.fixture
+def interrupt_round(monkeypatch, capsys):
     from inferrsi.harness import executor
 
-    _, initial, capsys = experiment
-
     def interrupted(*args):
-        raise KeyboardInterrupt
+        raise KeyboardInterrupt("before dispatch")
 
     def round_submit(args):
         with monkeypatch.context() as patch:
             patch.setattr(executor, "execute_ordinary", interrupted)
-            with pytest.raises(KeyboardInterrupt):
+            with pytest.raises(KeyboardInterrupt, match="before dispatch"):
                 main(args)
         recover = ["benchmarks", "session", "recover", *args[3:5]]
         assert main(recover) == 2
         capsys.readouterr()
         return main([*recover, "--confirm-domain-empty"])
 
-    _, retained = finish(experiment, initial["trials"][0]["id"], round_submit=round_submit)
+    return round_submit
+
+
+def test_compare_keeps_interrupted_round_in_the_trace(experiment, interrupt_round):
+    trial = experiment[1]["trials"][0]["id"]
+    _, retained = finish(experiment, trial, round_submit=interrupt_round)
     row, = retained["trace"]
     assert row["assessment_status"] == "interrupted"
     assert row["quality"] == "INCONCLUSIVE"
@@ -2906,6 +2910,109 @@ def test_collector_failure_keeps_scores_but_reports_asymmetric_availability(
     report = operation(pair, "report")
     assert report["assessment"]["counts"]["eligible_pairs"] == 0
     assert "Paired diagnostic availability differs" in json.dumps(report)
+
+
+@pytest.mark.parametrize("mode, interrupt, triggers", [
+    ("auto", False, ["baseline", "advance", "advance"]),
+    ("auto", True, ["baseline", None, "advance"]),
+    ("first", True, ["baseline", None, None]),
+    ("each", True, ["baseline", None, "each"]),
+], ids=["uninterrupted", "auto", "first", "each"])
+def test_managed_profile_schedule_after_recovery(
+        experiment, fake_msprof, interrupt_round, mode, interrupt, triggers):
+    from inferrsi.harness.profiler import search
+    from inferrsi.harness.records.artifact_primitives import digest
+
+    pair = _optimizer_pair(experiment, "--python", sys.executable, "--rounds", "3",
+                           "--profiling", mode)
+    managed = pair[1]["trials"][0]["id"]
+    launches = fake_msprof.with_suffix(".log")
+
+    def submit(argv):
+        if interrupt:
+            before = launches.read_bytes()
+            assert interrupt_round(argv) == 0
+            assert launches.read_bytes() == before
+        else:
+            assert main(argv) == 0
+        for factor in (3, 4):
+            Path(argv[argv.index("--candidate") + 1]).write_text(f"FACTOR = {factor}\n")
+            assert main(argv) == 0
+        return 0
+
+    def reported():
+        report = _document(operation(pair, "report"))
+        trial, = [row for row in report["trials"] if row["id"] == managed]
+        return trial
+
+    campaign, arm = finish(pair, managed, knowledge=True, round_submit=submit)
+    assert arm["final"]["speedup"] == 4
+    assert [row.get("profiling", {}).get("trigger") for row in arm["trace"]] == triggers
+    plan, state, _ = manager.read_session_records(campaign)
+    profiles = state["search_profiles"]
+    assert launches.read_text().splitlines() == [p["capture_id"] for p in profiles]
+    policy_gap = "Diagnostic receipts differ from the frozen profiling policy"
+    gaps = {"Missing verified candidate assessments"} if interrupt else set()
+    if mode == "each":
+        gaps.add(policy_gap)
+    for trial in (arm, reported()):
+        assert set(trial["gaps"]) == gaps
+        assert trial["eligible"] is (not interrupt)
+        assert trial["metrics_comparable"] is (not interrupt)
+
+    if interrupt:
+        assert arm["trace"][0]["quality"] == "INCONCLUSIVE"
+        # Only each owes a diagnostic before R2. A replayed baseline never fills that gap.
+        first, *rest = profiles
+        key = {**first["binding"], "before_round": 2}
+        for trigger, valid in [("baseline", False), ("each", mode == "each")]:
+            item = {**first, "binding": key, "capture_id": digest(key), "trigger": trigger}
+            schedule = {**state, "search_profiles": [first, item, *rest]}
+            assert search.verified_schedule(plan, schedule) is valid
+    else:
+        # A second history must agree with the three rounds and cannot hide missing receipts.
+        ledger = campaign / "state.json"
+        ledger.write_text(json.dumps({**state, "attempts": state["rounds"]}))
+        assert reported()["eligible"]
+        for retained in (profiles[:1], []):
+            ledger.write_text(json.dumps({**state, "attempts": [], "search_profiles": retained}))
+            rejected = reported()
+            assert not rejected["eligible"] and rejected["gaps"] == [policy_gap]
+
+
+def test_missing_each_diagnostic_survives_mislabeled_packaged_round(
+        experiment, fake_msprof, interrupt_round):
+    from inferrsi.harness.profiler import search
+
+    pair = _optimizer_pair(experiment, "--python", sys.executable, "--rounds", "3",
+                           "--profiling", "each")
+    managed = pair[1]["trials"][0]["id"]
+    launches = fake_msprof.with_suffix(".log")
+
+    def submit(argv):
+        assert main(argv) == 0
+        candidate = Path(argv[argv.index("--candidate") + 1])
+        candidate.write_text("FACTOR = 3\n")
+        assert interrupt_round(argv) == 0
+        candidate.write_text("FACTOR = 4\n")
+        return main(argv)
+
+    campaign, arm = finish(pair, managed, knowledge=True, round_submit=submit)
+    plan, state, _ = manager.read_session_records(campaign)
+    expected = {"Missing verified candidate assessments",
+                "Diagnostic receipts differ from the frozen profiling policy"}
+    assert set(arm["gaps"]) == expected
+    assert [p["binding"]["before_round"] for p in state["search_profiles"]] == [1, 2]
+    before = launches.read_bytes()
+    for kind in ("final", "unknown", "round"):
+        state["rounds"][2]["kind"] = kind
+        assert not search.verified_schedule(plan, state)
+        (campaign / "state.json").write_text(json.dumps(state))
+        report = _document(operation(pair, "report"))
+        result, = [row for row in report["trials"] if row["id"] == managed]
+        assert not result["eligible"] and not result["metrics_comparable"]
+        assert set(result["gaps"]) == expected
+    assert launches.read_bytes() == before
 
 
 def test_managed_async_profile_arrives_at_settlement_and_excludes_final(experiment, fake_msprof):

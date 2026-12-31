@@ -11,6 +11,7 @@ from inferrsi.harness import manager
 from inferrsi.harness.evaluator.project import assess_project_sequential
 from inferrsi.harness.executor import _ordinary
 from inferrsi.harness.manager import _sequential_project as sequential
+from inferrsi.harness.profiler import search
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
 from tests.fixtures.diagnosis import diagnosis_evidence, diagnosis_steps
 from tests.fixtures.search_profiler import fake_msprof as fake_msprof
@@ -624,9 +625,12 @@ def test_guard_blocks_before_candidate(one_shot, cause, monkeypatch):
 
 
 @pytest.mark.parametrize("refresh", [False, True])
-def test_profile_after_unavailable_short_check(one_shot, fake_msprof, refresh):
+@pytest.mark.parametrize("limit", [2, 3])
+def test_profile_after_unavailable_short_check(one_shot, fake_msprof, monkeypatch, refresh, limit):
+    from inferrsi.harness.records.artifact_primitives import digest
+
     c = one_shot
-    c.start({"max_age_seconds": 120, "short_check": _short_check()}, rounds=3, profiling="each")
+    c.start({"max_age_seconds": 120, "short_check": _short_check()}, rounds=limit, profiling="each")
     c.run(manager.BaselineSession)
     c.diagnose()
     c.submit("B", 12)
@@ -646,11 +650,21 @@ def test_profile_after_unavailable_short_check(one_shot, fake_msprof, refresh):
             c.submit("C", 14, **retry)
         expected.append((1, 2))
         retry = {}
+    # A same-epoch retry and a refreshed resubmission both execute slot 2.
+    pending = []
+    execute = sequential.execute_project_single_side
+
+    def observe(*args):
+        pending.append(manager.read_session_records(c.root)[1])
+        return execute(*args)
+
+    monkeypatch.setattr(sequential, "execute_project_single_side", observe)
     view = c.submit("C", 14, **retry)
     assert view["completed_rounds"] == 2 and view["can_finalize"]
     assert view["latest_observation"].get("retry_of") == retry.get("retry_of")
-    expected.append((int(refresh), 3))
-    _, state, _ = manager.read_session_records(c.root)
+    if limit == 3:
+        expected.append((int(refresh), 3))
+    plan, state, _ = manager.read_session_records(c.root)
     assert [a["round_number"] for a in state["attempts"] if a["kind"] == "round"] == [1, 2, 2]
     receipts = state["search_profiles"]
     assert [(p["binding"]["reference_epoch"], p["binding"]["before_round"])
@@ -658,12 +672,122 @@ def test_profile_after_unavailable_short_check(one_shot, fake_msprof, refresh):
     assert fake_msprof.with_suffix(".log").read_text().splitlines() == [
         p["capture_id"] for p in receipts
     ]
+    (in_flight,) = pending
+    assert in_flight["pending"]["round_number"] == 2
+    assert in_flight["search_profiles"] == (receipts[:-1] if limit == 3 else receipts)
+    assert search.verified_schedule(plan, in_flight)
+    assert search.verified_schedule(plan, state)
+    for update in ({"parent": {"sha256": "0" * 64}}, {"round_number": 7}):
+        changed = {**in_flight["pending"], **update}
+        assert not search.verified_schedule(plan, {**in_flight, "pending": changed})
+    wrong = {**state["attempts"][-1], "parent": {"sha256": "0" * 64}}
+    changed = {**state, "attempts": [*state["attempts"][:-1], wrong]}
+    assert not search.verified_schedule(plan, changed)
+    if limit == 2:
+        # Neither a refresh nor an earlier-slot retry can authorize a third proposal.
+        key = {**receipts[1]["binding"], "before_round": 3}
+        extra = {**receipts[1], "binding": key, "capture_id": digest(key)}
+        changed = {**state, "search_profiles": [*receipts[:2], extra, *receipts[2:]]}
+        assert not search.verified_schedule(plan, changed)
+    if refresh:
+        assert receipts[1]["binding"]["source_sha256"] == receipts[2]["binding"]["source_sha256"]
+        # The current epoch's baseline cannot stand in for the old epoch's each.
+        missing = {**state, "search_profiles": [receipts[0], *receipts[2:]]}
+        assert not search.verified_schedule(plan, missing)
 
 
-@pytest.mark.parametrize("refresh", ["proactive", "guarded", "interrupted"])
-def test_profile_after_inconclusive_resubmission(one_shot, fake_msprof, monkeypatch, refresh):
+@pytest.mark.parametrize(("first", "second", "available", "due"), [
+    (16, 18, True, False),  # First adoption is due even below 17.
+    (17, 19, True, False),
+    (17, 21, True, True),
+    (17, 19, False, True),  # An unavailable receipt leaves the anchor at 15.
+])
+def test_profile_gain_after_refresh(
+    one_shot, fake_msprof, monkeypatch, first, second, available, due,
+):
     c = one_shot
-    c.start({"max_rounds_without_refresh": 1}, rounds=3, profiling="auto")
+    c.start(rounds=4, profiling="auto")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    assert c.submit("B", 12)["profiling"]["trigger"] == "advance"
+    c.offset.write_text("3")
+    fresh = c.run(manager.RefreshSessionReferences, drift=True, reason="New conditions")
+    assert fresh["initial_reference"]["score"] == 13
+    assert fresh["best"]["score"] == 15
+    assert fresh["profiling"]["trigger"] == "baseline"
+    assert fresh["profiling"]["binding"]["source_sha256"] == fresh["best"]["sha256"]
+    c.diagnose()
+    with monkeypatch.context() as patch:
+        if not available:
+            patch.setenv("PATH", str(c.root.parent / "no-collector"))
+        adopted = c.submit("C", first - 3)
+    assert adopted["best"]["score"] == first
+    item = adopted["profiling"]
+    assert item["trigger"] == "advance" and item["available"] is available
+    assert bool(item.get("operators")) is available
+    assert c.run(manager.ProfileSession, round=2)["profiling"] == item
+    # The doubling threshold after a successful capture at 17 is 13 + 2 * (17 - 13).
+    later = c.submit("D", second - 3)
+    assert later["best"]["score"] == second
+    assert ("profiling" in later) is due
+    if due:
+        assert later["profiling"]["trigger"] == "advance"
+    plan, state, _ = manager.read_session_records(c.root)
+    assert fake_msprof.with_suffix(".log").read_text().splitlines() == [
+        p["capture_id"] for p in state["search_profiles"] if p["available"]
+    ]
+    assert search.verified_schedule(plan, state)
+
+
+@pytest.mark.parametrize("score", [13, 14])
+def test_retry_cannot_transfer_a_requested_capture_to_a_new_parent(one_shot, fake_msprof, score):
+    c = one_shot
+    c.start(rounds=4, profiling="auto")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    c.offset.write_text("invalid")  # Repair the measurement without changing C's source.
+    failed = c.submit("C", score)["latest_observation"]
+    assert failed["assessment"]["verdict"] == "INCONCLUSIVE"
+    c.offset.write_text("0")
+    c.run(manager.ResumeSession, reason="Repaired measurement input")
+    issued = c.run(manager.ProfileSession, round=1)["profiling"]
+    assert issued["trigger"] == "requested" and issued["binding"]["before_round"] == 3
+
+    if score == 14:
+        # The adopted retry is committed, but its automatic advance collides with B's receipt.
+        with pytest.raises(ValueError, match="Diagnostic receipt changed"):
+            c.submit("C", score, retry_of=failed["attempt_id"])
+    else:
+        c.submit("C", score, retry_of=failed["attempt_id"])
+    status = c.run(manager.SessionStatus)
+    assert status["best"]["score"] == score and "profiling" not in status
+    assert status["best"]["sha256"] != issued["binding"]["source_sha256"]
+
+    # B's score 12 remains the anchor. Treating C as captured would suppress this advance.
+    next_profile = c.submit("D", score + 1)["profiling"]
+    assert next_profile["trigger"] == "advance" and next_profile["binding"]["before_round"] == 4
+    plan, state, _ = manager.read_session_records(c.root)
+    assert state["search_profiles"][2] == issued
+    # Only the 14-point retry required a fresh slot 3 capture on C.
+    assert search.verified_schedule(plan, state) is (score == 13)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("refresh", ["proactive", "guarded", "interrupted"])
+def test_profile_after_inconclusive_resubmission(
+    one_shot, fake_msprof, monkeypatch, capsys, refresh, version,
+):
+    from inferrsi.apps.cli import main
+
+    c = one_shot
+    with monkeypatch.context() as patch:
+        if version == 1:
+            # Only the legacy writer could label a post-resubmission request as baseline.
+            patch.setattr(search, "freeze", lambda mode: {
+                "search_profiling": {"version": 1, "mode": mode, "stall_rounds": 3},
+            })
+        c.start({"max_rounds_without_refresh": 1}, rounds=3, profiling="auto")
     c.run(manager.BaselineSession)
     c.diagnose()
     c.submit("B", 12)
@@ -689,25 +813,30 @@ def test_profile_after_inconclusive_resubmission(one_shot, fake_msprof, monkeypa
     assert resumed["completed_rounds"] == 1 and resumed["allocated_rounds"] == 2
 
     before_request = (c.root / "state.json").read_bytes()
-    first = c.run(manager.ProfileSession, round=1)
+    assert main(["session", "profile", "--session", str(c.root), "--round", "1"]) == 0
+    first = json.loads(capsys.readouterr().out)
     repeat = c.run(manager.ProfileSession, round=1)
     status = c.run(manager.SessionStatus)
     recovered = c.run(manager.RecoverSession)
-    _, state, _ = manager.read_session_records(c.root)
+    plan, state, _ = manager.read_session_records(c.root)
     profiles = state["search_profiles"]
     expected = [(0, 1), (0, 2)]
     if refresh != "interrupted":
         expected.append((1, 2))
     assert [(p["binding"]["reference_epoch"], p["binding"]["before_round"])
             for p in profiles] == [*expected, (1, 3)]
-    assert profiles[-1]["trigger"] == "baseline"
+    assert profiles[-1]["trigger"] == ("baseline" if version == 1 else "requested")
+    assert plan["search_profiling"]["version"] == version
     assert fake_msprof.with_suffix(".log").read_text().splitlines() == [
         p["capture_id"] for p in profiles
     ]
     for view in first, repeat, status, recovered:
         assert view["profiling"] == profiles[-1]
 
-    if refresh == "interrupted":
+    if version == 2:
+        # A slot 3 request cannot repair a missing slot 2 baseline.
+        assert search.verified_schedule(plan, state) is (refresh != "interrupted")
+    elif refresh == "interrupted":
         _check_unpublished_receipt(c, profiles[-1], before_request, fake_msprof)
         proof = "after_observation_sha256"
         assert profiles[-1][proof] == state["attempts"][-1]["observation_sha256"]
