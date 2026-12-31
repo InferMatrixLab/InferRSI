@@ -446,7 +446,8 @@ def knowledge(snapshot, record, number):
     selected = None if state == "unknown" else len(refs) if state == "selected" else 0
     return {
         "local": sum(ref["kind"] == "delivered_context" for ref in new),
-        "external": sum(ref["kind"] == "external_read" for ref in new),
+        "external": sum(ref["kind"] == "external_read" and ref["path"] in citations
+                        for ref in new),
     }, {"selected": selected, "references": len(refs), "state": state}
 
 

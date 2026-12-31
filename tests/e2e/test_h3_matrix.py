@@ -14,9 +14,11 @@ import h3_matrix as matrix
 import pytest
 from optimization_artifacts import h3_usage, packaged_attempt, packaged_metrics
 
+from inferrsi.apps.cli import main
 from inferrsi.benchmark.summary import POLICY
 from inferrsi.harness.manager import _state
 from inferrsi.harness.records.artifact_primitives import digest as object_digest
+from tests.apps.test_optimization_session import task as task  # noqa: F401
 
 
 def arguments(**changes):
@@ -684,3 +686,26 @@ def test_knowledge_rejects_an_unverified_external_citation(tmp_path):
               "knowledge_refs": [missing]}
     with pytest.raises(ValueError, match="Unverified external citation"):
         matrix.knowledge(snapshot, record, 1)
+
+
+def test_knowledge_counts_only_verified_external_reads(tmp_path, task, capsys, monkeypatch):
+    from tests.apps.test_session_external_continuation import _start
+
+    work = tmp_path / "workspace"
+    work.mkdir()
+    root, _, _, _ = _start("benchmark", (work, None, None, None), task,
+                           tmp_path, capsys, monkeypatch)
+    assert main(["find", "device memory", "--session", str(root)]) == 0
+    hit, = json.loads(capsys.readouterr().out)["external"]["items"]
+    assert main(hit["read_args"]) == 0
+    capsys.readouterr()
+    contexts = json.loads((root / "state.json").read_bytes())["contexts"]
+    assert {"external_search", "external_read"} <= {ref["kind"] for ref in contexts}
+    rounds = {ref["round"] for ref in contexts}
+    assert len(rounds) == 1
+    number = rounds.pop()
+    snapshot = SimpleNamespace(root=root, path=lambda name: root / name)
+    record = {"contexts": contexts, "knowledge_refs": [], "knowledge_selection": "abstained"}
+    assert matrix.knowledge(snapshot, record, number)[0] == {"local": 0, "external": 1}
+    record["contexts"] = [ref for ref in contexts if ref["kind"] != "external_search"]
+    assert matrix.knowledge(snapshot, record, number)[0] == {"local": 0, "external": 0}

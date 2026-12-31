@@ -204,3 +204,22 @@ def test_export_and_live_views_agree_on_the_selection_state(session, capsys, mon
     _, result, _ = project(session, export_id="selection-state")
     exported = [row["knowledge_attribution"] for row in result["rounds"]]
     assert exported == ["agent_declared", "unknown"]
+
+
+def test_dashboard_shows_three_states_without_managed_queries(session, capsys, monkeypatch):
+    from inferrsi.apps.views.dashboard import dashboard_snapshot
+
+    ref = delivered(session, capsys, monkeypatch)
+    assert main(round_arguments(session, 2)) == 0
+    capsys.readouterr()
+    diagnose(session, capsys)
+    assert main([*round_arguments(session, 3), "--knowledge-ref", ref]) == 0
+    capsys.readouterr()
+    diagnose(session, capsys)
+    assert main([*round_arguments(session, 4), "--no-knowledge-ref"]) == 0
+    capsys.readouterr()
+    data = dashboard_snapshot(session)["data"]
+    assert data["managed_retrievals"] == []
+    assert [row["knowledge_selection"] for row in data["candidates"]] == [
+        "unknown", "selected", "abstained"]
+    assert all(row["knowledge_uses"] == [] for row in data["candidates"])
