@@ -1216,6 +1216,56 @@ def test_missing_usage_stays_unknown(experiment):
     assert result["eligible"] and result["metrics"]["tokens"] is None
 
 
+@pytest.mark.parametrize("arm", [0, 1])
+@pytest.mark.parametrize("collected", [False, True])
+def test_conflicting_completed_observations_stay_unpaired(experiment, arm, collected):
+    root, initial, _ = experiment
+    trial = initial["trials"][arm]["id"]
+    if arm == 1:
+        finish(experiment, initial["trials"][0]["id"])
+    _, original = finish(experiment, trial, token_coverage=True, collect=collected)
+    receipt = root / (trial + "-receipt.json")
+    observation = json.loads(receipt.read_bytes())
+    conflict = "conflicting_knowledge_policy_observations"
+    for violation, tokens in ((True, 130), (False, 140)):
+        observation["benchmark_observation"]["knowledge_policy_violation"] = violation
+        observation["usage"]["input_tokens"] = tokens - 20
+        receipt.write_text(json.dumps(observation), encoding="utf-8")
+        operation(experiment, "record", trial, "--observation", str(receipt))
+    saved = operation(experiment, "collect", trial)["trial"]
+    if collected:
+        assert saved == original and saved["eligible"] and saved["metrics"]["tokens"] == 120
+    else:
+        assert conflict in saved["gaps"] and not saved["eligible"]
+        assert not saved["metrics_comparable"] and saved["metrics"]["tokens"] == 140
+    if arm == 0:
+        finish(experiment, initial["trials"][1]["id"])
+    report = operation(experiment, "report")
+    document = json.loads(Path(report["reports"]["json"]).read_bytes())
+    current = next(row for row in document["trials"] if row["id"] == trial)
+    assert conflict in current["gaps"] and not current["eligible"]
+    assert not current["metrics_comparable"] and current["metrics"]["tokens"] == 140
+    assert current["final"] == saved["final"]
+    review = current["attempts"][0]["reverification"]
+    assert not review["eligible"] and review["verified"] is not collected
+    assert (conflict in review["added_gaps"]) is collected
+    pair, = document["assessment"]["pairs"]
+    assert not pair["eligible"] and any(conflict in gap for gap in pair["gaps"])
+
+
+def test_supplements_require_literal_policy_booleans(experiment):
+    root, initial, _ = experiment
+    trial = initial["trials"][0]["id"]
+    finish(experiment, trial, collect=False)
+    receipt = root / (trial + "-receipt.json")
+    observation = json.loads(receipt.read_bytes())
+    for value in (1, "true", None, False):
+        observation["benchmark_observation"]["knowledge_policy_violation"] = value
+        receipt.write_text(json.dumps(observation), encoding="utf-8")
+        operation(experiment, "record", trial, "--observation", str(receipt))
+    assert operation(experiment, "collect", trial)["trial"]["eligible"]
+
+
 def test_changed_evidence_after_collection_invalidates_report(experiment):
     trial = experiment[1]["trials"][0]["id"]
     campaign, result = finish(experiment, trial)

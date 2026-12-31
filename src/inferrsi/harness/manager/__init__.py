@@ -6,6 +6,7 @@ from ._agent_sessions import (
     bind_agent_session,
     dispatch_agent_session,
     prepare_agent_session,
+    read_agent_session_evidence,
     record_agent_session,
 )
 from ._candidate_drafts import candidate_draft
@@ -74,7 +75,8 @@ __all__ = [
     "inspect_session_status", "knowledge_operation", "observe_service_records",
     "MissingManagedReferenceGuard", "read_session_records", "resolve_project_start", "run_session",
     "AGENT_TERMINAL_STATES", "agent_session_status", "bind_agent_session",
-    "dispatch_agent_session", "prepare_agent_session", "record_agent_session",
+    "dispatch_agent_session", "prepare_agent_session", "read_agent_session_evidence",
+    "record_agent_session",
     "EngineSearchPlan", "read_engine_search", "run_engine_search", "run_experiment",
     "session_runtime_identity", "close_parallel_round", "parallel_ticket_status",
     "prepare_parallel_round", "serve_parallel_ticket", "submit_parallel_ticket",

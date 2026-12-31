@@ -666,12 +666,16 @@ class _AttemptMismatch(ValueError):
 
 def _attempt_host(job, plan, trial, number, *, read_only=False):
     host = manager.agent_session_status(job, read_only=read_only)
+    _check_attempt_host(host, plan, trial, number)
+    return host
+
+
+def _check_attempt_host(host, plan, trial, number):
     if "campaign_binding" in plan:
         reference = host["request"].get("task_reference")
         if (not isinstance(reference, dict) or type(reference.get("attempt")) is not int
                 or reference != _attempt_reference(plan, trial, number)):
             raise _AttemptMismatch("Native job does not belong to this comparison attempt")
-    return host
 
 
 def _attempt_paths(trial, number):
@@ -1274,11 +1278,22 @@ def dispatch(root, trial_id, *, parallel=False):
     return manager.dispatch_agent_session(job)
 
 
-def _host_payload(job, host):
-    if host is None or host["state"] not in manager.AGENT_TERMINAL_STATES:
-        return None
-    receipt = host["last_observation"]
-    return _object(job / receipt["path"]) if receipt else None
+def _attempt_evidence(job, plan, trial, number, *, read_only=False):
+    if not job.exists():
+        return None, None, False
+    declarations = set()
+
+    def completed(payload):
+        observed = payload.get("benchmark_observation")
+        if isinstance(observed, dict):
+            flag = observed.get("knowledge_policy_violation")
+            if type(flag) is bool:
+                declarations.add(flag)
+
+    host, payload = manager.read_agent_session_evidence(
+        job, decode=decode, on_completed=completed, read_only=read_only)
+    _check_attempt_host(host, plan, trial, number)
+    return host, payload, len(declarations) == 2
 
 
 def _native_window(host, payload):
@@ -1596,7 +1611,8 @@ def _exclude_session_tokens(result, reason):
         update_metrics(result["benchmark_metrics"], {**token_usage(), "missing_reason": reason})
 
 
-def _trial_result(root, plan, trial, host, payload, *, number, workspace, host_error=None):
+def _trial_result(root, plan, trial, host, payload, *, number, workspace, host_error=None,
+                  policy_conflict=False):
     result = {"id": trial["id"], "task": trial["task"], "repeat": trial["repeat"],
               "condition": trial["condition"], "status": "blocked", "eligible": False,
               "gaps": [], "metrics": {"speedup": None, "wall_seconds": None, "tokens": None},
@@ -1640,6 +1656,8 @@ def _trial_result(root, plan, trial, host, payload, *, number, workspace, host_e
             result["gaps"].append(f"Observed {key} differs from the requested setting")
     if plan.get("focus") == "inferrsi" and observed.get("optimizer") != trial["condition"]:
         result["gaps"].append("Observed optimizer is missing or differs from the frozen arm")
+    if policy_conflict:
+        result["gaps"].append("conflicting_knowledge_policy_observations")
     if observed.get("knowledge_policy_violation") is not False:
         result["gaps"].append("Knowledge-policy observation is missing or reports a violation")
     if not campaign.is_dir():
@@ -1830,10 +1848,10 @@ def collect(root, trial_id):
         return {"trial": _retained(root, reference, trial_id, number), "already_collected": True,
                 "collection": reference, "next": _status(root, plan, state)["next_action"]}
     job = _job(root, trial, number)
-    host = _attempt_host(job, plan, trial, number) if job.exists() else None
+    host, payload, conflict = _attempt_evidence(job, plan, trial, number)
     if host is None or host["state"] not in manager.AGENT_TERMINAL_STATES:
         raise ValueError("Collect only after recording a terminal native host observation")
-    result = _trial_result(root, plan, trial, host, _host_payload(job, host),
+    result = _trial_result(root, plan, trial, host, payload, policy_conflict=conflict,
                            workspace=_workspace(root, trial, number), number=number)
     # The digest-checked record names its own attempt, so it cannot stand for another one.
     result["attempt"] = number
@@ -1963,14 +1981,14 @@ def _reverify(root, plan, trial, number, *, collected=False, archived=False):
         if collected and not job.is_dir():
             # A collected attempt had a terminal job: losing it is unverifiable, not "not run".
             raise FileNotFoundError("Collected native job is missing")
-        host = _attempt_host(job, plan, trial, number, read_only=True) if job.exists() else None
-        payload = _host_payload(job, host)
+        host, payload, conflict = _attempt_evidence(job, plan, trial, number, read_only=True)
     except (OSError, ValueError) as error:
         host = {"state": "blocked", "native_session": None}
         result = _trial_result(root, plan, trial, None, None, workspace=workspace,
                                number=number, host_error=error)
     else:
-        result = _trial_result(root, plan, trial, host, payload, workspace=workspace, number=number)
+        result = _trial_result(root, plan, trial, host, payload, workspace=workspace, number=number,
+                               policy_conflict=conflict)
     runtime_error = _runtime_error(root, plan, trial, number) if archived else None
     if runtime_error is not None:
         result["gaps"].append(f"Frozen runtime copy could not be verified ({runtime_error})")
