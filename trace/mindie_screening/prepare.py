@@ -17,7 +17,6 @@ def predict(case):
     deadline = time.monotonic() + case["budget_seconds"]
     from inferrsi.harness.executor.local_process import execute_command
     from inferrsi.harness.executor.serving import _mindie_sim
-    from inferrsi.harness.records.service_io import read
 
     with tempfile.TemporaryDirectory() as work:
         job = Path(work) / "job.json"
@@ -28,16 +27,12 @@ def predict(case):
                               environment=env, include_cleanup=True)
         if run.get("cleanup_verified") is not True:
             raise RuntimeError("Verify SDK worker cleanup before preparing a campaign")
-        if run["status"] != "completed":
-            case["unavailable"] = ("preparation_timeout" if run["status"] == "timeout"
-                                   else "simulation_unavailable")
-            return []
-        result = read(Path(run["result_path"]))
+        result = _mindie_sim.worker_result(run, offline=True)
         for name in ("cpu_seconds", "unavailable", "gaps", "resolved_launch", "operator_table",
                      "verification"):
             if name in result:
                 case[name] = result[name]
-        return result["table"]
+        return result.get("table", [])
 
 
 def hotspot(report, config, sku):
@@ -93,6 +88,10 @@ def prepare(settings, case, *, report=None, cached=None):
     operators = {}
     gaps = []
     if cached and same_json({"dp": 1, "expert_parallel": False, **cached["identity"]}, identity):
+        if "operator_table" in cached:
+            _mindie_ops.validate(cached)
+        else:
+            _mindie_ops.validate_rows(cached)
         rows = {step_key(r): r for r in _mindie_ops.completed(cached) if step_key(r) in shapes}
         gaps = [gap for gap in cached.get("gaps", []) if step_key(gap) in shapes]
         operators = {step_key(s): s for s in cached.get("operator_table", [])
@@ -115,9 +114,9 @@ def prepare(settings, case, *, report=None, cached=None):
             job["budget_seconds"] = limit
             if estimate:
                 job["steps"] = missing[:int(limit / estimate)]
-            for row in predict(job):
-                rows[step_key(row)] = row
-            rows.update((step_key(r), r) for r in job.get("verification", []))
+            job["table"] = list(predict(job))
+            _mindie_ops.validate(job, job["steps"])
+            rows.update((step_key(r), r) for r in _mindie_ops.completed(job))
             for name in ("unavailable", "gaps", "resolved_launch"):
                 if name in job:
                     prepared[name] = job[name]
@@ -130,20 +129,16 @@ def prepare(settings, case, *, report=None, cached=None):
     )
     if "operator_pairs" in case:
         prepared["operator_pairs"] = deepcopy(case["operator_pairs"])
-    _mindie_sim.merge_step_gaps(
-        prepared, gaps, rows,
-        requested=missing if times and (rows or "unavailable" in prepared) else (),
-    )
     if not rows and "deferred" not in prepared and "unavailable" not in prepared:
-        if len(prepared.get("gaps", [])) != len(shapes):
+        if not (gaps or prepared.get("gaps")):
             raise ValueError("No prepared step fits the budget. Reuse a compatible table.")
         prepared["unavailable"] = "unsupported_steps"
+    _mindie_sim.merge_step_gaps(prepared, gaps, rows, requested=missing if times else ())
     if "window" in case:
         prepared["window"] = case["window"]
     if report is not None:
         prepared["hotspot"] = hotspot(report, config, target["sku"])
-    _mindie_ops.validate_rows(prepared, case["steps"])
-    _mindie_ops.validate(prepared)
+    _mindie_ops.validate(prepared, case["steps"])
     prepared["preparation_seconds"] = time.monotonic() - started
     prepared["cpu_seconds"] = time.process_time() - cpu + job.get("cpu_seconds", 0)
     return prepared
@@ -151,7 +146,6 @@ def prepare(settings, case, *, report=None, cached=None):
 
 def main():
     from inferrsi.harness.executor.serving import _mindie_ops
-    from inferrsi.harness.records import service_io
     from inferrsi.harness.records.atomic_json import atomic_write_json
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -172,8 +166,7 @@ def main():
         parser.error("S3 needs a matching MindIE Profiler report")
     plan["short_measurement"] = args.short_measurement
     settings["mindie_screening"] = plan
-    _mindie_ops.trim_receipt(settings, plan)
-    if service_io.receipt_bytes(settings) > service_io.JSON_SIZE_LIMIT:
+    if not _mindie_ops.trim_receipt(settings, plan):
         parser.error("Prepared settings exceed the receipt size limit")
     atomic_write_json(args.output, settings)
 

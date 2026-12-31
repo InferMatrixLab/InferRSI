@@ -220,10 +220,12 @@ trees. A mismatched baseline, snapshot or reference scope prevents comparison.
 `s1.source_diff` lists per-file changes, qualified symbols, calls and guards.
 Static analysis reads source without importing the model. A unique direct
 module-level registration supplies the custom operator's `implementation`.
-`step_guards` follows `operator_steps` for up to 32 distinct steps. With DP=1
-the row hypothesis uses the SDK's active tokens when available. Legacy rows
+`step_guards` follows `operator_steps` for up to 32 distinct steps.
+`s1.step_guard_basis` labels this a `global_step_hypothesis`. With DP=1
+it uses the SDK's active tokens when available. Legacy rows
 use the prefill suffix or one row per decode sequence. A guard can be
-`excluded`, `possible` or `unknown`.
+`excluded`, `possible` or `unknown`. Check the operator's local input
+rows in `effects` for a guard after a split or gather.
 MindIE uses tensor dimensions and parallel configuration fields, including
 their local aliases. Scalar names such as `rows` alone carry no step value.
 In comparisons, `and` and `or` preserve the selected operand. For example,
@@ -248,8 +250,13 @@ only its requests and step costs. Each summary table covers at most 32
 shapes and reserves three quarters of the 4 MiB record budget for other
 data. Check `operator_summary_limit` and `missing_operator_summary` before
 interpreting partial coverage. A price pair must name a requested step.
-If the budget runs out or the worker times out, prepared steps remain
-usable and `gaps` identifies missing steps and their reasons.
+The worker saves each completed step atomically. After a timeout with
+verified cleanup, cached rows and the last complete checkpoint remain
+usable. The in-flight step has no receipt. Check `gaps` for missing steps
+and their reasons. When private history approaches 4 MiB, S1 drops whole
+operator summaries from older epochs first and keeps the timing rows
+and accounting. If those alone exceed the limit, the previous index stays
+in place.
 
 For chunked prefill, give the cumulative length and already computed prefix
 for each requested block. The examples below use a 16-token tail and a
@@ -271,15 +278,18 @@ to the workload. Each distinct shape needs only one table entry.
 * `shape` records request context, query lengths, draft roles, verification
   width, active and padded tokens, capture mode and buckets. The SDK indexes
   per-rank valid and allocated counts by DP replica. `ranks` identifies the
-  graph representatives actually returned. Charge the global span once.
+  graph representatives actually returned. In a physical occurrence
+  `r1:s0:i2:embedding`, replica 1 runs stage 0 on die 2. Physical groups
+  use the die as their rank. Charge the global span once.
   Local tensor rows can change across a gather or split.
 * Verification lengths are contexts. Omit `accepted_tokens` for unknown
   acceptance. Zero is an explicit count. `advanced_tokens` describes SDK
   progress for the supplied assumption. Actual commits and visible output
   events still need separate evidence. Only priced prefill and decode go
   into `table`. Complete verification spans live in `verification`.
-* A missing vector ABI keeps a step gap. When available, its logical graph
-  and isolated `operator_costs` samples remain in the summary. Each
+* A missing vector or affine ABI, or a failed logical binding check, leaves
+  a gap for that request. When available, its shape, logical graph and
+  isolated `operator_costs` samples remain in the summary. Each
   `isolated_us` belongs to the named logical occurrence. Unsupported prices
   remain gaps. These samples supply no step duration or service comparison.
 * On the trusted side, `_mindie_ops.unpack(entry)` expands a bounded,
@@ -368,7 +378,9 @@ second fusion credit.
   `relative_change` is candidate time divided by parent time minus one.
 
 `s1.metric_coverage` tracks prefill and decode evidence for TTFT and TPOT
-separately. Step costs alone lack request order, waiting time and output
+separately. A logical-only step contributes to both `steps` (local evidence)
+and `missing_steps` (no whole-step cost). These counts overlap.
+Step costs alone lack request order, waiting time and output
 token counts. Both service estimates stay unknown. A scheduler window has
 its own advice. Local changes and bounds cannot change admission, device
 authorization or S4 selection.

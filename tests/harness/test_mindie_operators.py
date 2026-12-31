@@ -1,6 +1,7 @@
 import json
 import sys
 import time
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -31,7 +32,7 @@ def _operator_step(*ops, layers=1, rows=4096, role="", rank=0, stream=0):
             if op in ("qkv", "index_wq"):
                 ports = [SimpleNamespace(producer_op_id=prefix + op + "_quant",
                                          port_name="payload")]
-            key = (rank, 0, 0, prefix + op)
+            key = (0, 0, rank, prefix + op)
             kernels.append(SimpleNamespace(
                 occurrence_key=key, inputs=inputs, outputs=outputs, input_ports=ports,
                 stream_id=stream, source_logical_ids=(key[-1],),
@@ -40,7 +41,7 @@ def _operator_step(*ops, layers=1, rows=4096, role="", rank=0, stream=0):
             costs.append(SimpleNamespace(occurrence_key=key, duration_us=100, exposed_us=90,
                                          link_bytes=0, compute_ops=512, hbm_total_bytes=256))
             nodes.append(SimpleNamespace(
-                stage="physical_kernel", node_id=f"r{rank}:s0:i0:{key[-1]}",
+                stage="physical_kernel", node_id=f"r0:s0:i{rank}:{key[-1]}",
                 duration_ns=70000, kernel_symbol=symbol,
             ))
     return SimpleNamespace(physical_plan=SimpleNamespace(kernels_by_rank=[(rank, kernels)]),
@@ -306,6 +307,8 @@ def test_mixed_change_keeps_operator_hotspot_and_private_window_separate(
     window, decode = task[2]["window"], task[2]["table"]
     plan, pending, policy, _ = _operator_case(task, tmp_path)
     policy.update(window=window, hotspot={"operator": "rmsnorm"})
+    approved = deepcopy(policy["table"] + decode)
+    decode[0]["isolated_samples"] = ["private"]
     policy["table"].extend(decode)
     checks = ["L0_offline_sim", "cold_load_acceptance"]
     _admit(tmp_path, pending, {"model.py": ["R1_kernel", "R3_model_graph"],
@@ -318,7 +321,7 @@ def test_mixed_change_keeps_operator_hotspot_and_private_window_separate(
     assert result["window_advice"] == "improvement" and result["advice"] == "unknown"
     assert result["operator_steps"][0]["local_changes"][0]["saved_us"] == 80
     assert result["metric_coverage"]["tpot"]["priced_steps"] == 0
-    assert batches.call_args.args[1] == [[window["requests"], policy["table"]]]
+    assert batches.call_args.args[1] == [[window["requests"], approved]]
     assert "instances" not in json.dumps(batches.call_args.args[1])
 
 
@@ -1084,7 +1087,7 @@ def test_invalid_physical_evidence_cannot_supply_prices(task, tmp_path, bad):
         _plan.validate_mindie(plan["evaluation_settings"])
 
 
-def test_parent_replay_preserves_rank_ports_resources_and_overlap(monkeypatch):
+def _timeline_step():
     step = _operator_step("qkv_quant", "index_wq_quant", "shared.down", "join")
     step.span_ns = 145
     kernels = step.physical_plan.kernels_by_rank[0][1]
@@ -1096,11 +1099,16 @@ def test_parent_replay_preserves_rank_ports_resources_and_overlap(monkeypatch):
         k.data_deps = [kernels[j].occurrence_key[-1] for j in ([], [0], [0], [1, 2])[i]]
         k.control_deps = []
         k.hccl_group = k.stream_overlap = SimpleNamespace(present=False)
-        port = SimpleNamespace(port_name="input", producer_op_id="s0.l0.norm",
+        port = SimpleNamespace(port_name="input", producer_op_id="",
                                producer_port_name="out", producer_rank=-1, storage_format="ND",
                                physical_shape=(4096, 128), logical_shape=(4096, 128), dtype="bf16",
                                scale_plane="none", scale_shape=(), scale_dtype="")
-        k.input_ports, k.output_ports = [port], []
+        k.input_ports = [port]
+        output = dict(vars(port), port_name="out", producer_port_name="",
+                      dtype="int8" if i < 2 else "bf16")
+        k.output_ports = [SimpleNamespace(**output)]
+        if i == 3:
+            port.producer_op_id = k.data_deps[-1]
         vars(c).update(start_ns=start, end_ns=end, duration_ns=end - start, exposed_ns=0,
                        duration_us=(end - start) / 1000, exposed_us=0,
                        implementation_id="quant" if i < 2 else "other", host_submit_ns=5,
@@ -1108,9 +1116,15 @@ def test_parent_replay_preserves_rank_ports_resources_and_overlap(monkeypatch):
                        hbm_write_bytes=128, host_dma_bytes=0,
                        issued_work=SimpleNamespace(present=True,
                                                    value=SimpleNamespace(total_aic_flops=0)))
+        c.hbm_total_bytes = c.hbm_read_bytes + c.hbm_write_bytes
     step.evaluated_origin.stream_sync_edges = [SimpleNamespace(
         sync_kind="Barrier", src_occurrence_key=costs[2].occurrence_key,
-        dst_occurrence_key=costs[3].occurrence_key, src_ts_ns=115, dst_ts_ns=130)]
+        dst_occurrence_key=costs[3].occurrence_key, src_ts_ns=105, dst_ts_ns=130)]
+    return step
+
+
+def test_parent_replay_preserves_rank_ports_resources_and_overlap(monkeypatch):
+    step = _timeline_step()
     row = dict(phase="prefill", prefix=0, lengths=[4096], ms=step.span_ns / 1e6)
     summary = _mindie_ops.summarize(step, row)
     entry = _mindie_ops.pack(summary)
@@ -1236,7 +1250,12 @@ def test_step_priority_and_partial_verify_reuse(task, monkeypatch):
     assert sim.operator_costs.call_count == 2
     with pytest.raises(ValueError):
         _plan.validate_mindie(dict(settings, mindie_screening=dict(reused, gaps=[])))
-    partial["shape"]["requests"][0]["advanced_tokens"] = 4
+    partial["graph"]["nodes"][main["sample"]["uid"]]["inputs"][0]["shape"][0] = 4096
+    policy["operator_table"][1] = _mindie_ops.pack(partial)
+    with pytest.raises(ValueError):
+        _plan.validate_mindie(settings)
+    policy["operator_table"][1] = reused["operator_table"][0]
+    policy["operator_table"][1]["shape"]["requests"][0]["advanced_tokens"] = 4
     with pytest.raises(ValueError):
         _plan.validate_mindie(settings)
 
@@ -1297,3 +1316,223 @@ def test_delayed_priority_steps_share_the_frozen_limit(task, tmp_path, monkeypat
     assert [s["shape"]["active_tokens"] for s in steps[:2]] == [16, 4]
     assert [s["prefix"] for s in steps[2:5]] == [0, 61440, 126976]
     assert result["metric_coverage"]["ttft"]["missing_steps"] == 2
+
+
+@pytest.mark.parametrize("replica,die", [(1, 2), (0, 1)])
+def test_tp2_dp2_keeps_both_representative_dies_and_one_span(replica, die):
+    step = _timeline_step()
+    _, kernels = deepcopy(step.physical_plan.kernels_by_rank[0])
+    costs = deepcopy(step.evaluated_origin.kernels)
+    for k, c in zip(kernels, costs):
+        k.occurrence_key = c.occurrence_key = (replica, 0, die, k.occurrence_key[-1])
+    step.physical_plan.kernels_by_rank.append((die, kernels))
+    step.evaluated_origin.kernels.extend(costs)
+    row = dict(phase="decode", lengths=[128, 96, 64], prefix=0, ms=step.span_ns / 1e6)
+    summary = _mindie_ops.summarize(step, row)
+    assert {g["rank"] for g in summary["groups"]} == {0, die}
+    nodes = summary["graph"]["nodes"]
+    prefix = f"r{replica}:s0:i{die}:s0.l0."
+    assert prefix + "shared.down" in nodes[prefix + "join"]["data"]
+    assert _mindie_ops.replay_parent(summary["graph"]) == step.span_ns
+    _mindie_ops.validate(dict(identity={"tp": 2, "dp": 2}, table=[row],
+                              operator_table=[_mindie_ops.pack(summary)]))
+
+
+@pytest.mark.parametrize("damage", [
+    "duration", "traffic", "layout", "producer", "output", "port_rank", "ranks", "sync", "buffer",
+])
+def test_graph_and_group_must_agree(task, damage):
+    plan, _, policy, _ = task
+    step = _timeline_step()
+    row = dict(phase="prefill", prefix=0, lengths=[4096], ms=step.span_ns / 1e6)
+    step.physical_plan.persistent_buffers = [
+        SimpleNamespace(rank=0, buffer_id="r0:weight", layout=SimpleNamespace(dtype="bf16"))]
+    port = step.physical_plan.kernels_by_rank[0][1][0].input_ports[0]
+    port.producer_op_id, port.producer_rank = "r0:weight", 0
+    entry = _mindie_ops.summarize(step, row)
+    policy.update(table=[row], operator_table=[_mindie_ops.pack(entry)])
+    _plan.validate_mindie(plan["evaluation_settings"])
+    group = entry["groups"][-1]
+    cost, = group["instances"].values()
+    nodes = entry["graph"]["nodes"]
+    port = nodes["r0:s0:i0:s0.l0.join"]["inputs"][0]
+    if damage == "duration":
+        cost["duration_us"] = 700
+    elif damage == "traffic":
+        cost["vector_ops"] += 1
+    elif damage == "layout":
+        group["shape"][0] = 2
+    elif damage == "producer":
+        port["producer"] = "absent"
+    elif damage == "output":
+        port["output"] = "absent"
+    elif damage == "port_rank":
+        port["producer_rank"] = 7
+    elif damage == "ranks":
+        policy["identity"]["tp"] = 2
+        entry["ranks"].append(1)
+    elif damage == "buffer":
+        nodes["r0:s0:i0:s0.l0.qkv_quant"]["inputs"][0]["producer"] = "r0:missing"
+    else:
+        entry["graph"]["sync"][0]["src_ns"] = 24
+    policy["operator_table"] = [_mindie_ops.pack(entry)]
+    with pytest.raises(ValueError):
+        _plan.validate_mindie(plan["evaluation_settings"])
+
+
+@pytest.mark.parametrize("damage", ["cycle", "producer", "shape"])
+def test_logical_graph_must_match_local_evidence(task, monkeypatch, damage):
+    plan, _, _, case = task
+    _step_sdk(monkeypatch)
+    settings = plan["evaluation_settings"]
+    case["steps"] = [dict(phase="verify", lengths=[128], proposal_tokens=3)]
+    settings["mindie_screening"] = policy = prepare.prepare(settings, case)
+    entry = _mindie_ops.unpack(policy["operator_table"][0])
+    uid, other, _ = entry["graph"]["nodes"]
+    nodes = entry["graph"]["nodes"]
+    if damage == "cycle":
+        nodes[uid]["data"] = [other]
+        nodes[other]["control"] = [uid]
+    elif damage == "producer":
+        nodes[other]["data"] = [uid]
+        nodes[other]["producers"] = [[0, "s0.l0.shared.down", "missing"]]
+    else:
+        entry["groups"][0]["shape"][0] = 4096
+    policy["operator_table"] = [_mindie_ops.pack(entry)]
+    with pytest.raises(ValueError):
+        _plan.validate_mindie(settings)
+
+
+@pytest.mark.parametrize("reason", ["affine_device_abi_unavailable:A2:Cast:aclnnCast",
+                                    "logical_obligation_bijection_mismatch:input_bindings"])
+def test_unsupported_middle_step_preserves_neighbours(task, monkeypatch, reason):
+    plan, _, _, case = task
+    sim = _step_sdk(monkeypatch)
+    predict = sim.predict
+
+    def predict_one(step):
+        if step.active_tokens == 8:
+            raise sim.ModelingError(reason)
+        return predict(step)
+
+    sim.predict = predict_one
+    case["steps"] = [dict(phase="prefill", lengths=[n]) for n in (4, 8, 16)]
+    settings = plan["evaluation_settings"]
+    settings["mindie_screening"] = policy = prepare.prepare(settings, case)
+    _plan.validate_mindie(settings)
+    assert [row["lengths"] for row in policy["table"]] == [[4], [16]]
+    gap, = policy["gaps"]
+    assert gap["reason"] == reason.split(":")[0] and "ms" not in gap
+    if reason.startswith("affine"):
+        assert gap["operator"] == "aclnnCast"
+    assert policy["operator_table"][1]["shape"]["active_tokens"] == 8
+
+
+@pytest.mark.parametrize("defer", [True, False])
+def test_logical_only_cache_keeps_budget_gap(task, tmp_path, monkeypatch, defer):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    _step_sdk(monkeypatch)
+    verify = dict(phase="verify", lengths=[131072], proposal_tokens=3, accepted_tokens=2)
+    case.update(steps=[verify], history={"cold": [120]}, reuse=20)
+    cached = prepare.prepare(settings, case)
+    prefill = dict(phase="prefill", lengths=[4096])
+    case.update(steps=[verify, prefill, prefill], estimate_seconds=999)
+    if defer:
+        case.pop("history")
+    settings["mindie_screening"] = policy = prepare.prepare(settings, case, cached=cached)
+    _plan.validate_mindie(settings)
+    assert not policy["table"] and policy["operator_table"] == cached["operator_table"]
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 120, 100,
+                              deadline=time.time() + 240)
+    _admit(tmp_path, pending, {"model.py": ["R3_model_graph"]})
+    (tmp_path / "attempt/candidate/model.py").write_text(
+        "def forward(x): return _overlap_replicated_mlp(x) if x.shape[0] == 2 else x")
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    assert result["metric_coverage"]["ttft"]["missing_steps"] == 1
+    assert result["metric_coverage"]["tpot"]["missing_steps"] == 1
+    abi, budget = result["unmodeled_steps"]
+    assert abi == cached["gaps"][0] and budget["phase"] == "prefill"
+    assert "budget" in budget["reason"] and "ms" not in budget
+    assert result["operator_steps"][0]["effects"][0]["rows"] == [2]
+    assert result["step_guard_basis"] == "global_step_hypothesis"
+
+
+@pytest.mark.parametrize("damage", ["timing", "gap", "overlap", "deferred"])
+def test_duplicate_evidence_rejected_before_reuse(task, damage):
+    plan, _, policy, case = task
+    first = policy["table"][0]
+    gap = dict(case["steps"][1], reason="preparation_budget")
+    if damage == "timing":
+        policy["table"].insert(0, dict(first, ms=1))
+    elif damage == "deferred":
+        policy["deferred"] = dict(python=sys.executable, steps=[first], estimate_seconds=0)
+    elif damage == "gap":
+        policy.update(table=[first], gaps=[gap, dict(gap, reason="simulation_unavailable")])
+    else:
+        policy.update(gaps=[gap])
+    with pytest.raises(ValueError):
+        _plan.validate_mindie(plan["evaluation_settings"])
+    with pytest.raises(ValueError):
+        prepare.prepare(plan["evaluation_settings"], case, cached=policy)
+
+
+def test_history_bounds_all_epochs_and_preserves_last_readable_index(task, tmp_path, monkeypatch):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    case.pop("history")
+    settings["mindie_screening"] = prepare.prepare(settings, case)
+    row = dict(case["steps"][0], ms=5, prefix=0)
+    entry = _mindie_ops.summarize(_operator_step("o_proj", layers=5), row)
+    monkeypatch.setattr(screening, "_prepare_missing", lambda *_: dict(
+        table=[row], operator_table=[deepcopy(entry)], cpu_seconds=1))
+    monkeypatch.setattr(service_io, "JSON_SIZE_LIMIT", 14000)
+    path = tmp_path / ".private/mindie/history.json"
+    for epoch in range(8):
+        base = dict(pending["parent"], reference_epoch=epoch, attempt_id=f"b{epoch}")
+        screening.record_full_run(tmp_path, plan, base, "cold", 120, 100)
+        groups = service_io.read(path)["groups"]
+        assert len(groups) == epoch + 1
+        for i, group in enumerate(groups):
+            assert group["scope"]["reference_epoch"] == i and group["attempts"] == [f"b{i}"]
+            assert group["cold"] == [120] and group["cpu_seconds"] >= 1
+            assert group["prepared"]["table"] == [row]
+    assert groups[0]["prepared"]["operator_gap"] == "operator_summary_limit"
+    assert groups[-1]["prepared"]["operator_table"] == [entry]
+    before = path.read_bytes()
+    too_large = dict(base, attempt_id="overflow", reference_epoch=8, stage_id="x" * 14000)
+    with pytest.raises(ValueError, match="history"):
+        screening.record_full_run(tmp_path, plan, too_large, "cold", 120, 100)
+    assert path.read_bytes() == before
+
+
+def test_verified_timeout_uses_last_checkpoint(tmp_path, monkeypatch):
+    from inferrsi.harness.executor import local_process
+
+    path = tmp_path / "result.json"
+    first = [dict(phase="decode", prefix=0, lengths=[16], ms=2)]
+    durable_write_json(path, dict(table=first, cpu_seconds=1))
+    timed_out = dict(status="timeout", cleanup_verified=True, result_path=str(path))
+    job = dict(identity={}, steps=first, budget_seconds=2)
+    monkeypatch.setattr(local_process, "execute_command", lambda *args, **kwargs: timed_out)
+    assert prepare.predict(job) == first
+    assert job["cpu_seconds"] == 1 and job["unavailable"] == "preparation_timeout"
+    timed_out["cleanup_verified"] = False
+    with pytest.raises(RuntimeError, match="cleanup"):
+        prepare.predict(job)
+
+
+def test_duplicate_deferred_timings_leave_a_gap_and_keep_cached_rows(task, tmp_path, monkeypatch):
+    plan, pending, policy, case = task
+    first, second = policy["table"]
+    settings = plan["evaluation_settings"]
+    case.pop("history")
+    cached = dict(policy, table=[first])
+    settings["mindie_screening"] = prepare.prepare(settings, case, cached=cached)
+    monkeypatch.setattr(screening, "_prepare_missing", lambda *_: dict(
+        table=[second, dict(second, ms=1)]))
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 120, 100)
+    prepared = screening._series(tmp_path, plan, pending)[2]["prepared"]
+    assert prepared["gaps"] == [dict(case["steps"][1], prefix=0, reason="preparation_error")]
+    assert "table" not in prepared and settings["mindie_screening"]["table"] == [first]

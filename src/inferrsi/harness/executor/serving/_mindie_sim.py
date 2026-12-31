@@ -16,7 +16,7 @@ from inferrsi.harness.executor.serving.hardware import (
     launch_parallelism,
     strict_parallel_flag,
 )
-from inferrsi.harness.records.service_io import same_json
+from inferrsi.harness.records.service_io import read, same_json
 
 _FLOATS = {"bf16", "fp16", "fp32"}
 _A8_WEIGHTS = {
@@ -338,14 +338,17 @@ def merge_step_gaps(result, previous, cached_rows, *, requested=()):
         result["gaps"] = list(gaps.values())
     if cached_rows and result.get("unavailable") == "unsupported_steps":
         del result["unavailable"]
-    if requested:
+    if requested and result.get("unavailable") != "preparation_cleanup_unverified":
         covered = {step_key(r) for r in (*_mindie_ops.completed(result), *result.get("gaps", []))}
         reason = result.get("unavailable", "preparation_budget")
+        if reason == "unsupported_steps":
+            reason = "preparation_budget"
         for step in requested:
-            if step_key(step) not in covered:
+            key = step_key(step)
+            if key not in covered:
                 result.setdefault("gaps", []).append(dict(
-                    _mindie_ops.request_fields(step),
-                    reason="preparation_budget" if reason == "unsupported_steps" else reason))
+                    _mindie_ops.request_fields(step), reason=reason))
+                covered.add(key)
 
 
 def _summary(sim, identity, resolved, step, row):
@@ -375,7 +378,37 @@ def _summary(sim, identity, resolved, step, row):
         return dict(summary, groups=[], reason="unsupported_plan")
 
 
+def _resolve_step(sim, scenario, row):
+    lengths = tuple(row["lengths"])
+    prefix = row.get("prefix", 0)
+    if row["phase"] == "prefill":
+        request = sim.PrefillRequest(bs=len(lengths), prompt_len=max(lengths),
+                                     prompt_lens=lengths, prefix_len=prefix)
+    elif row["phase"] == "decode":
+        request = sim.DecodeRequest(bs=len(lengths), ctx=max(lengths),
+                                    context_lens=lengths, kv_hit_tokens=prefix)
+    else:
+        tokens = {k: row[k] for k in ("proposal_tokens", "accepted_tokens") if k in row}
+        request = sim.VerifyRequest(bs=len(lengths), ctx=max(lengths),
+                                    context_lens=lengths, **tokens)
+    resolved = sim.resolve_step(scenario, request)
+    dp = scenario.parallel.dp
+    if dp > 1:
+        if len(resolved.request_views) != len(lengths):
+            raise ValueError("MindIE changed the global batch size")
+        request = replace(request, request_views=resolved.request_views)
+        resolved = sim.resolve_step(scenario, request)
+        expected = tuple((rank, request.request_views[rank::dp]) for rank in range(dp))
+        if resolved.requests_by_replica != expected:
+            raise ValueError("MindIE changed the global batch placement")
+    return resolved
+
+
 def predict(case):
+    return (row for row in _predict_steps(case) if "ms" in row)
+
+
+def _predict_steps(case):
     identity = case["identity"]
     if version("mindie-agent") != identity["version"]:
         raise ValueError("MindIE SDK changed")
@@ -407,36 +440,22 @@ def predict(case):
         if longest and started + longest >= case.get("deadline", float("inf")):
             break
         row = _mindie_ops.request_fields(shape)
-        lengths = tuple(shape["lengths"])
-        prefix = shape.get("prefix", 0)
-        if shape["phase"] == "prefill":
-            request = sim.PrefillRequest(bs=len(lengths), prompt_len=max(lengths),
-                                         prompt_lens=lengths, prefix_len=prefix)
-        elif shape["phase"] == "decode":
-            request = sim.DecodeRequest(bs=len(lengths), ctx=max(lengths),
-                                        context_lens=lengths, kv_hit_tokens=prefix)
-        else:
-            tokens = {k: row[k] for k in ("proposal_tokens", "accepted_tokens") if k in row}
-            request = sim.VerifyRequest(bs=len(lengths), ctx=max(lengths),
-                                        context_lens=lengths, **tokens)
-        resolved = sim.resolve_step(scenario, request)
-        dp = scenario.parallel.dp
-        if dp > 1:
-            if len(resolved.request_views) != len(lengths):
-                raise ValueError("MindIE changed the global batch size")
-            request = replace(request, request_views=resolved.request_views)
-            resolved = sim.resolve_step(scenario, request)
-            expected = tuple((rank, request.request_views[rank::dp]) for rank in range(dp))
-            if resolved.requests_by_replica != expected:
-                raise ValueError("MindIE changed the global batch placement")
+        resolved = None
         try:
+            resolved = _resolve_step(sim, scenario, row)
             step = sim.predict(resolved)
-        except sim.ModelingError as error:
-            reason, _, op = str(error).partition(":")
-            if (identity.get("schema") != SCHEMA or reason != "vector_native_abi_unavailable"):
+        except ValueError as error:
+            reason, _, detail = str(error).partition(":")
+            if (identity.get("schema") != SCHEMA or reason not in _mindie_ops.STEP_ERRORS
+                    or not isinstance(error, sim.ModelingError)):
                 raise
             step = None
-            row.update(reason=reason, operator=op.partition(":")[0])
+            row["reason"] = reason
+            if reason.endswith("_abi_unavailable"):
+                symbol = (detail.partition(":")[0] if reason.startswith("vector")
+                          else detail.rpartition(":")[2])
+                if re.fullmatch(r"[a-zA-Z_][.a-zA-Z_0-9]{0,127}", symbol):
+                    row["operator"] = symbol
             case.setdefault("gaps", []).append(row)
         else:
             row.update(bottleneck=step.dominant_bottleneck, calibration=step.calibration.status)
@@ -445,27 +464,45 @@ def predict(case):
                 case.setdefault("verification", []).append(row)
             else:
                 row["ms"] = step.span_ms
-        if "operator_table" in case and len(case["operator_table"]) < _mindie_ops.STEP_LIMIT:
+        if (resolved is not None and "operator_table" in case
+                and len(case["operator_table"]) < _mindie_ops.STEP_LIMIT):
             summary = _summary(sim, identity, resolved, step, row)
             used = _mindie_ops.retain(case["operator_table"], summary, used)
         longest = max(longest, time.monotonic() - started)
-        if "ms" in row:
-            yield row
+        yield row
+
+
+def worker_result(run, *, offline=False):
+    """Only read completed rows after the caller verified process cleanup."""
+    if run["status"] == "completed":
+        return read(Path(run["result_path"]))
+    if run["status"] != "timeout":
+        reason = "simulation_unavailable" if offline else "simulation_" + run["status"]
+        return {"unavailable": reason}
+    path = run.get("result_path")
+    result = read(Path(path)) if path and Path(path).is_file() else {}
+    result["unavailable"] = "preparation_timeout" if offline else "simulation_timeout"
+    return result
 
 
 if __name__ == "__main__":
+    from inferrsi.harness.records.atomic_json import atomic_write_json
+
     started = time.process_time()
     job, output = map(Path, sys.argv[1:])
     case = json.loads(job.read_bytes())
-    rows = list(predict(case))
-    result = {"table": rows, "cpu_seconds": time.process_time() - started}
-    for key in ("operator_table", "verification"):
-        if key in case:
-            result[key] = case[key]
-    if "resolved_launch" in case:
-        result["resolved_launch"] = case["resolved_launch"]
-    if "gaps" in case:
-        result["gaps"] = case["gaps"]
-        if not _mindie_ops.completed(result):
+    rows = []
+    for row in _predict_steps(case):
+        if "ms" in row:
+            rows.append(row)
+        result = {"table": rows, "cpu_seconds": time.process_time() - started}
+        for key in ("operator_table", "verification", "resolved_launch", "gaps"):
+            if key in case:
+                result[key] = case[key]
+        if "gaps" in result and not _mindie_ops.completed(result):
             result["unavailable"] = "unsupported_steps"
-    output.write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
+        if not _mindie_ops.trim_receipt(result, result):
+            if not output.exists():
+                atomic_write_json(output, {"table": [], "unavailable": "preparation_receipt_limit"})
+            break
+        atomic_write_json(output, result, indent=None)

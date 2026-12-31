@@ -92,6 +92,7 @@ def describe(pair, policy, result, deadline):
     if pair.scan:
         paths = sources.scan(pair.parent, pair.candidate, deadline)
         pair.binding["path_source"] = "scan"
+    result["step_guard_basis"] = "global_step_hypothesis"
     steps = analysis_rows(policy)
     inputs = [_inputs(policy["identity"], s) for s in steps[:STEP_LIMIT]]
     touched = False

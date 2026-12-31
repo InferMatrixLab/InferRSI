@@ -2,6 +2,7 @@ import base64
 import json
 import re
 import zlib
+from graphlib import TopologicalSorter
 
 from ...records import service_io as io
 
@@ -16,8 +17,15 @@ ROLES = {
 }
 _OPERATIONS = set.union(*ROLES.values())
 _LAYER = re.compile(r"((?:draft\w*|mtp)\.)?s\d+\.l\d+\.(.+)")
+_RESOURCES = ("compute_ops", "vector_ops", "hbm_read_bytes", "hbm_write_bytes",
+              "link_bytes", "host_dma_bytes")
 _MAX_BYTES = io.JSON_SIZE_LIMIT // 4
 STEP_LIMIT = 32
+STEP_ERRORS = {
+    "vector_native_abi_unavailable", "affine_device_abi_unavailable",
+    "logical_obligation_bijection_mismatch", "unmodeled_operator_mechanism",
+    "speculative_tokens_exceed_companion_limit", "request_prompt_exceeds_max_model_len",
+}
 
 
 def step_key(row):
@@ -100,8 +108,8 @@ def resolved_shape(step):
 
 
 def _uid(key):
-    rank, stage, index, name = key
-    return f"r{rank}:s{stage}:i{index}:{name}"
+    replica, stage, die, name = key
+    return f"r{replica}:s{stage}:i{die}:{name}"
 
 
 def _port(port):
@@ -115,6 +123,7 @@ def _port(port):
 def _physical(kernel, receipt):
     key = kernel.occurrence_key
     node = dict(stream=kernel.stream_id, capture=kernel.capture_mode,
+                symbol=kernel.abi_binding.aclnn_symbol,
                 kernel=receipt.implementation_id or receipt.aclnn_symbol,
                 origins=list(kernel.source_logical_ids),
                 inputs=[_port(p) for p in kernel.input_ports],
@@ -131,8 +140,7 @@ def _physical(kernel, receipt):
                                aic=list(overlap.aic_core_partition),
                                aiv=list(overlap.aiv_core_partition))
     for field in ("start_ns", "end_ns", "duration_ns", "host_submit_ns", "descriptor_issue_ns",
-                  "exposed_ns", "compute_ops", "vector_ops", "hbm_read_bytes", "hbm_write_bytes",
-                  "link_bytes", "host_dma_bytes"):
+                  "exposed_ns", *_RESOURCES):
         node[field] = getattr(receipt, field)
     if receipt.issued_work.present:
         node["cube_flops"] = receipt.issued_work.value.total_aic_flops
@@ -149,7 +157,10 @@ def _timeline(step, ranks, receipts):
         sync.append(dict(kind=edge.sync_kind, src=_uid(edge.src_occurrence_key),
                          dst=_uid(edge.dst_occurrence_key), src_ns=edge.src_ts_ns,
                          dst_ns=edge.dst_ts_ns))
-    graph = dict(nodes=nodes, sync=sync)
+    buffers = {}
+    for buffer in getattr(step.physical_plan, "persistent_buffers", ()):
+        buffers.setdefault(str(buffer.rank), {})[buffer.buffer_id] = buffer.layout.dtype
+    graph = dict(nodes=nodes, sync=sync, buffers=buffers)
     replay_parent(graph, record_waits=True)
     return graph
 
@@ -162,11 +173,12 @@ def replay_parent(graph, *, record_waits=False):
         src, dst = edge["src"], edge["dst"]
         if (type(edge["src_ns"]) is not int or type(edge["dst_ns"]) is not int
                 or not 0 <= edge["src_ns"] <= edge["dst_ns"] <= nodes[dst]["start_ns"]
-                or edge["src_ns"] > nodes[src]["end_ns"]):
+                or src == dst
+                or not nodes[src]["start_ns"] <= edge["src_ns"] <= nodes[src]["end_ns"]):
             raise ValueError("Invalid MindIE synchronization")
         arrivals[dst] = max(arrivals.get(dst, 0), edge["dst_ns"])
     for uid, node in sorted(nodes.items(), key=lambda item: item[1]["start_ns"]):
-        stream = uid.partition(":")[0], node["stream"]
+        stream = uid.split(":", 3)[2], node["stream"]
         ready = max(streams.get(stream, 0), arrivals.get(uid, 0),
                     *(ends[d] for d in node["data"] + node["control"]))
         if record_waits:
@@ -181,9 +193,7 @@ def replay_parent(graph, *, record_waits=False):
 
 def _cost(receipt, node):
     if receipt is not None:
-        data = {k: v for k in ("duration_us", "exposed_us", "compute_ops", "hbm_total_bytes",
-                               "link_bytes", "hbm_read_bytes", "hbm_write_bytes", "vector_ops",
-                               "host_dma_bytes")
+        data = {k: v for k in ("duration_us", "exposed_us", "hbm_total_bytes", *_RESOURCES)
                 if io.finite_number(v := getattr(receipt, k, None)) and v >= 0}
         if "duration_us" in data:
             return dict(data, source="evaluated_origin")
@@ -214,9 +224,9 @@ def summarize(step, row):
                      if k.occurrence_key[-1].endswith((".qkv", ".index_wq"))}
         for kernel in kernels:
             key = kernel.occurrence_key
-            device, _, _, name = key
+            _, _, die, name = key
             match = _LAYER.fullmatch(name)
-            if not match or match[2] not in _OPERATIONS or key in seen or rank != device:
+            if not match or match[2] not in _OPERATIONS or key in seen or rank != die:
                 continue
             seen.add(key)
             role, op = (match[1] or "main.").rstrip("."), match[2]
@@ -352,13 +362,18 @@ def retain_steps(summaries):
     return table
 
 
-def trim_receipt(record, policy):
-    """Drop whole steps in reverse priority order when other receipt data needs room."""
-    if policy.get("operator_table") and io.receipt_bytes(record) > io.JSON_SIZE_LIMIT:
+def trim_receipt(record, *policies):
+    """Drop whole steps in reverse priority order and report whether the record fits."""
+    for policy in policies:
+        if not policy.get("operator_table"):
+            continue
+        if io.receipt_bytes(record) <= io.JSON_SIZE_LIMIT:
+            return True
         policy["operator_gap"] = "operator_summary_limit"
         excess = io.receipt_bytes(record) - io.JSON_SIZE_LIMIT
         while excess > 0 and policy["operator_table"]:
             excess -= io.receipt_bytes(policy["operator_table"].pop())
+    return io.receipt_bytes(record) <= io.JSON_SIZE_LIMIT
 
 
 def _valid_layout(layout):
@@ -405,8 +420,8 @@ def validate_shape(summary, identity):
     valid = shape["per_rank_valid_tokens"]
     allocated = shape["per_rank_allocated_tokens"]
     buckets = shape["per_rank_capture_buckets"]
-    if (not io.same_json(valid, [sum(rows[i::dp]) for i in range(dp)])
-            or len(allocated) != dp or len(buckets) != dp
+    if (len(valid) != dp or len(allocated) != dp or len(buckets) != dp
+            or not io.same_json(valid, [sum(rows[i::dp]) for i in range(dp)])
             or any(type(n) is not int or n < 0 for n in (
                 *allocated, *buckets, shape["active_tokens"], shape["padded_tokens"],
                 shape["capture_bucket"]))
@@ -415,45 +430,135 @@ def validate_shape(summary, identity):
         raise ValueError("Invalid MindIE rank rows")
 
 
-def _validate_graph(summary, world_size):
+def _validate_ports(graph, uid, node, rank, logical):
+    prefix = uid.rsplit(":", 1)[0] + ":"
+    if logical:
+        used = set()
+        for index, producer, output in node["producers"]:
+            if (type(index) is not int or not 0 <= index < len(node["inputs"])
+                    or index in used or node["inputs"][index]["name"] != output):
+                raise ValueError("Invalid MindIE logical input binding")
+            used.add(index)
+            _check_output(graph, node, prefix + producer, output, node["inputs"][index])
+        return
+    for port in node["inputs"] + node["outputs"]:
+        if type(port["producer_rank"]) is not int or port["producer_rank"] not in (-1, rank):
+            raise ValueError("Invalid MindIE producer rank")
+    for port in node["inputs"]:
+        producer = port["producer"]
+        if producer == "" and port["producer_rank"] == -1:  # Implicit ABI operand
+            continue
+        if prefix + producer in graph["nodes"]:
+            _check_output(graph, node, prefix + producer, port["output"], port)
+        elif "buffers" in graph:
+            if graph["buffers"].get(str(rank), {}).get(producer) != port["dtype"]:
+                raise ValueError("Invalid MindIE buffer")
+        elif not producer.startswith(f"r{rank}:"):  # Older receipts omit the buffer catalog.
+            raise ValueError("Missing MindIE producer")
+
+
+def _check_output(graph, node, producer, output, port):
+    # A view can change the shape. The SDK binds by output name and dtype.
+    if producer not in node["data"] or not output:
+        raise ValueError("Missing MindIE producer dependency")
+    matches = [p["dtype"] for p in graph["nodes"][producer]["outputs"] if p["name"] == output]
+    if matches != [port["dtype"]]:
+        raise ValueError("Invalid MindIE producer port")
+
+
+def _location(rank, tp, logical):
+    if logical:
+        return f"r{rank}", "logical"
+    return f"r{rank // tp}", f"i{rank}"
+
+
+def _validate_graph(summary, identity):
     graph = summary["graph"]
     logical = summary.get("logical", False)
     nodes = graph["nodes"]
     ranks = summary["ranks"]
+    tp = 1 if logical else identity["tp"]
+    world_size = tp * identity.get("dp", 1)
     if (not nodes or not isinstance(ranks, list) or len(ranks) != len(set(ranks))
             or any(type(r) is not int or not 0 <= r < world_size for r in ranks)):
         raise ValueError("Invalid MindIE graph ranks")
-    rank_ids = {f"r{r}" for r in ranks}
+    ids = {_location(r, tp, logical): r for r in ranks}
+    represented = set()
     for uid, node in nodes.items():
-        rank, stage, index, name = uid.split(":", 3)
-        if (rank not in rank_ids or not re.fullmatch(r"s\d+", stage)
-                or not name or not re.fullmatch("logical" if logical else r"i\d+", index)
+        replica, stage, die, name = uid.split(":", 3)
+        rank = ids.get((replica, die))
+        deps = node["data"] + node["control"]
+        if (rank is None or not re.fullmatch(r"s\d+", stage) or not name
                 or type(node["stream"]) is not (str if logical else int)
                 or not all(_valid_layout(p) for p in node["inputs"] + node["outputs"])
-                or not all(d in nodes for d in node["data"] + node["control"])):
+                or not all(d in nodes and d.startswith(f"{replica}:{stage}:{die}:") for d in deps)):
             raise ValueError("Invalid MindIE graph node")
+        represented.add(rank)
+        _validate_ports(graph, uid, node, rank, logical)
         if logical:
             if any(k in node for k in ("duration_us", "duration_ns", "ms")):
                 raise ValueError("Unexpected logical duration")
             continue
         times = ("start_ns", "duration_ns", "end_ns", "exposed_ns", "host_submit_ns",
                  "descriptor_issue_ns", "wait_ns")
-        resources = ("compute_ops", "vector_ops", "hbm_read_bytes", "hbm_write_bytes",
-                     "link_bytes", "host_dma_bytes")
-        if "cube_flops" in node:
-            resources += ("cube_flops",)
+        resources = (*_RESOURCES, "cube_flops") if "cube_flops" in node else _RESOURCES
         if (any(type(node[k]) is not int or node[k] < 0 for k in times)
                 or any(not io.finite_number(node[k]) or node[k] < 0 for k in resources)):
             raise ValueError("Invalid MindIE graph resources")
-    if not logical and replay_parent(graph) != summary["span_ns"]:
+    if represented != set(ranks):
+        raise ValueError("Unrepresented MindIE graph rank")
+    if logical:
+        TopologicalSorter({uid: n["data"] + n["control"] for uid, n in nodes.items()}).prepare()
+    elif replay_parent(graph) != summary["span_ns"]:
         raise ValueError("MindIE parent span mismatch")
+
+
+def _matches_node(group, uid, cost, graph, logical):
+    node = graph["nodes"][uid]
+    inputs = [group, *group.get("other_inputs", [])] if group["shape"] or group["dtype"] else []
+    if (node["stream"] != group["stream"] or len(inputs) != len(node["inputs"])
+            or any(g["shape"] != p["shape"] or g["dtype"] != p["dtype"]
+                   for g, p in zip(inputs, node["inputs"]))):
+        return False
+    if logical:
+        return True
+    if (cost["source"] != "evaluated_origin"
+            or node.get("symbol", group["kernel"]) != group["kernel"]):
+        return False
+    # SDK endpoints are rounded independently to nanoseconds.
+    for field in ("duration", "exposed"):
+        if abs(cost[field + "_us"] * 1000 - node[field + "_ns"]) > 1:
+            return False
+    if any(cost[field] != node[field] for field in _RESOURCES):
+        return False
+    if cost["hbm_total_bytes"] != node["hbm_read_bytes"] + node["hbm_write_bytes"]:
+        return False
+    name = uid.split(":", 3)[-1]
+    prefix = name.removesuffix(group["op"])
+    if group["origins"] != [o.removeprefix(prefix) for o in node["origins"]]:
+        return False
+    if group["op"] in ROLES["qsa_quant"]:
+        if not node["inputs"]:
+            return False
+        port = node["inputs"][0]
+        producer = port["producer"]
+        if group.get("producer") != ([producer.removeprefix(prefix), port["name"]]
+                                     if producer.startswith(prefix) else None):
+            return False
+        if group["outputs"] != [p["dtype"] for p in node["outputs"]]:
+            return False
+        consumer = graph["nodes"].get(uid.removesuffix("_quant"))
+        if consumer or "consumer_ports" in group:
+            return bool(consumer) and group["consumer_ports"] == [
+                p["name"] for p in consumer["inputs"] if p["producer"] == name]
+    return True
 
 
 def validate_rows(policy, requested=None):
     if not all(isinstance(policy.get(k, []), list) for k in ("table", "verification", "gaps")):
         raise ValueError("Invalid MindIE step records")
-    if any({"logical", "graph", "groups", "evidence", "shape"} & r.keys()
-           for r in completed(policy)):
+    timings = completed(policy)
+    if any({"logical", "graph", "groups", "evidence", "shape"} & r.keys() for r in timings):
         raise ValueError("Unexpected operator evidence in MindIE timing row")
     for row in policy.get("table", []):
         if (row["phase"] not in ("prefill", "decode") or not io.positive_number(row["ms"])
@@ -465,13 +570,22 @@ def validate_rows(policy, requested=None):
         if (request_fields(row)["phase"] != "verify" or "ms" in row
                 or type(row["span_ns"]) is not int or row["span_ns"] <= 0):
             raise ValueError("Invalid MindIE verification span")
-    if requested is not None:
-        keys = {step_key(r) for r in requested}
-        if any(step_key(r) not in keys for r in [*completed(policy), *policy.get("gaps", [])]):
-            raise ValueError("Unrequested MindIE step")
+    gaps = policy.get("gaps", [])
+    keys = {step_key(row) for row in timings}
+    deferred = policy.get("deferred", {}).get("steps", [])
+    if len(keys) != len(timings) or any(step_key(step) in keys for step in deferred):
+        raise ValueError("Duplicate MindIE timing")
+    for gap in gaps:
+        key = step_key(request_fields(gap))
+        if key in keys or "ms" in gap or "span_ns" in gap or not gap.get("reason"):
+            raise ValueError("Conflicting MindIE step gap")
+        keys.add(key)
+    if requested is not None and not keys.issubset(step_key(r) for r in requested):
+        raise ValueError("Unrequested MindIE step")
 
 
-def validate(policy):
+def validate(policy, requested=None):
+    validate_rows(policy, requested)
     if "operator_table" not in policy and "operator_pairs" not in policy:
         return
     operators = policy.get("operator_table")
@@ -480,8 +594,6 @@ def validate(policy):
         raise ValueError("Invalid MindIE operator evidence")
     steps = {step_key(row): row for row in completed(policy)}
     gaps = {step_key(request_fields(row)): row for row in policy.get("gaps", [])}
-    if steps.keys() & gaps.keys() or any("ms" in g for g in gaps.values()):
-        raise ValueError("Conflicting MindIE step gap")
     identity = policy["identity"]
     world_size = identity["tp"] * identity.get("dp", 1)
     seen = set()
@@ -490,14 +602,17 @@ def validate(policy):
         key = step_key(request_fields(summary))
         logical = summary.get("logical", False)
         if (type(logical) is not bool or key in seen or not isinstance(summary["groups"], list)
-                or "ms" in summary or key not in (gaps if logical else steps)
-                or logical and ("span_ns" in summary
-                                or gaps[key]["reason"] != "vector_native_abi_unavailable")):
+                or "ms" in summary or key not in (gaps if logical else steps)):
             raise ValueError("Unbound or duplicate MindIE operator step")
+        if logical:
+            reason = gaps[key]["reason"]
+            if ("span_ns" in summary or reason not in STEP_ERRORS or summary.get("reason") not in
+                    (reason, "unsupported_plan", "operator_summary_limit")):
+                raise ValueError("Invalid MindIE logical step gap")
         if "shape" in summary:
             validate_shape(summary, identity)
         if "graph" in summary:
-            _validate_graph(summary, identity.get("dp", 1) if logical else world_size)
+            _validate_graph(summary, identity)
         elif logical and summary["groups"]:
             raise ValueError("Missing MindIE logical graph")
         if "span_ns" in summary:
@@ -529,17 +644,21 @@ def validate(policy):
                 if (not isinstance(values, list) or field == "producer" and len(values) != 2
                         or not all(isinstance(v, str) and v for v in values)):
                     raise ValueError("Invalid MindIE operator port")
+            locations = {_location(group["rank"], identity["tp"], logical)}
+            if "graph" not in summary and "span_ns" not in summary:
+                # Legacy groups used the leading component as the rank.
+                locations.add((f"r{group['rank']}", "i0"))
             for uid, cost in group["instances"].items():
-                rank, stage, index, name = uid.split(":", 3)
+                replica, stage, die, name = uid.split(":", 3)
                 match = _LAYER.fullmatch(name)
-                if (uid in ids or rank != f"r{group['rank']}" or not re.fullmatch(r"s\d+", stage)
-                        or not re.fullmatch("logical" if logical else r"i\d+", index) or not match
+                if (uid in ids or (replica, die) not in locations
+                        or not re.fullmatch(r"s\d+", stage) or not match
                         or (match[1] or "main.").rstrip(".") != group["role"]
                         or match[2] != group["op"] or group["op"] not in _OPERATIONS
-                        or "graph" in summary and (
-                            summary["graph"]["nodes"][uid]["stream"] != group["stream"])
                         or (cost != {"source": "logical_graph"} if logical
-                            else not _valid_cost(cost))):
+                            else not _valid_cost(cost))
+                        or "graph" in summary and not _matches_node(
+                            group, uid, cost, summary["graph"], logical)):
                     raise ValueError("Invalid MindIE operator occurrence")
                 ids.add(uid)
 

@@ -226,7 +226,6 @@ def validate_mindie(settings):
                 or not (_mindie_ops.completed(policy) or policy.get("deferred")
                         or policy.get("unavailable"))):
             raise ValueError("Invalid MindIE deployment or cost table")
-        _mindie_ops.validate_rows(policy)
         if deferred := policy.get("deferred"):
             if (not Path(deferred["python"]).is_absolute() or not deferred["steps"]
                     or not service_io.finite_number(deferred["estimate_seconds"])

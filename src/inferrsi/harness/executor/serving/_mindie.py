@@ -95,9 +95,7 @@ def _prepare_missing(root, pending, policy, seconds, deadline):
                           include_cleanup=True, record_launch=lambda _: launch)
     if run.get("cleanup_verified") is not True:
         return {"unavailable": "preparation_cleanup_unverified"}
-    if run["status"] != "completed":
-        return {"unavailable": "simulation_" + run["status"]}
-    return io.read(trial / "result.json")
+    return _mindie_sim.worker_result(run)
 
 
 def is_baseline(plan, pending):
@@ -154,14 +152,12 @@ def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None
                     except (KeyError, TypeError, AttributeError, ValueError):
                         del prepared["operator_table"]
                         prepared["operator_gap"] = "invalid_operator_summary"
-                partial = (_mindie_ops.completed(policy) or _mindie_ops.completed(prepared)
-                           or prepared.get("operator_table") or policy.get("operator_pairs"))
-                _mindie_sim.merge_step_gaps(
-                    prepared, policy.get("gaps"), _mindie_ops.completed(policy),
-                    requested=policy["deferred"]["steps"] if partial else (),
-                )
             except (OSError, ValueError, KeyError, TypeError):
                 prepared = {"unavailable": "preparation_error"}
+            _mindie_sim.merge_step_gaps(
+                prepared, policy.get("gaps"), _mindie_ops.completed(policy),
+                requested=policy["deferred"]["steps"],
+            )
             group["preparation_seconds"] += time.monotonic() - start
             group["cpu_seconds"] += prepared.get("cpu_seconds", 0)
             group["prepared"] = prepared
@@ -169,7 +165,9 @@ def record_full_run(root, plan, pending, mode, seconds, steady, *, deadline=None
     insort(group[mode], seconds)
     insort(group["steady"], steady)
     history = {"groups": groups}
-    _mindie_ops.trim_receipt(history, group.get("prepared", {}))
+    # Retire old graphs first. Keep every epoch's accounting and timing rows.
+    if not _mindie_ops.trim_receipt(history, *(g.get("prepared", {}) for g in groups)):
+        raise ValueError("MindIE history exceeds the receipt size limit")
     durable_write_json(path, history)
 
 
@@ -239,6 +237,8 @@ def _prediction(root, plan, pending, policy, buckets, deadline, admission=None):
         if comparison is None or not scheduler or not policy.get("window"):
             return result
     if scheduler and (window := policy.get("window")):
+        fields = ("phase", "lengths", "prefix", "ms", "bottleneck", "calibration")
+        table = [{k: row[k] for k in fields if k in row} for row in table]
         parent = pending["parent"]
         candidate = (comparison.candidate if comparison else
                      io.safe_path(io.safe_path(root, pending["path"]), plan["candidate_name"]))
@@ -330,6 +330,9 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False, task_checks=Non
                           gaps=prepared.get("gaps", policy.get("gaps", [])),
                           preparation_seconds=group.get("preparation_seconds",
                                                         policy["preparation_seconds"]))
+            if prepared:
+                _mindie_ops.validate_rows({k: policy.get(k, []) for k in (
+                    "table", "verification", "gaps")})
             budget = _budget(group, policy, mode)
             available = min(budget, pending["evaluation_deadline"] - time.time())
             deadline = start + available - min(0.05, available * 0.1)
@@ -340,7 +343,8 @@ def begin(root, plan, pending, buckets, *, box=False, hot=False, task_checks=Non
             else:
                 result = _prediction(root, plan, pending, policy, buckets, deadline, admission)
                 if time.monotonic() >= deadline:
-                    keep = ("comparison", "source_diff", "gaps", "buckets", "failure_side")
+                    keep = ("comparison", "source_diff", "step_guard_basis", "gaps",
+                            "buckets", "failure_side")
                     result = {k: result[k] for k in keep if k in result}
                     result.update(status="inconclusive", reason="deadline", advice="unknown")
     except (KeyError, ValueError, TypeError, OSError, ArithmeticError, IndexError, AttributeError):
