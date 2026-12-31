@@ -7,7 +7,9 @@ description: Use InferRSI to look up inference mechanisms, facts and sources, or
 
 ## Look up knowledge
 
-Call `inferrsi_find` directly with the engine and feature or symptom. Use
+For a managed campaign, use the [session CLI](#run-managed-rounds) instead
+of standalone tools. Outside a campaign, call `inferrsi_find` with the
+engine and feature or symptom. Use
 `query` alone for Skills and Cases. Scoped Records require `purpose`; pass
 `conditions` as an object, not just words in the query.
 
@@ -108,10 +110,43 @@ the same record and options.
 ## Run managed rounds
 
 Edit the working candidate, submit each hypothesis with `session round`, read
-feedback and keep failed rounds. When the frozen condition permits knowledge,
-run `find "<question>" --session <dir>` and use the selected hit's scoped Read.
+feedback and keep failed rounds. Only when knowledge is permitted, use
+`find "<question>" --session <dir>` for ordinary projects and benchmarks,
+then follow the selected hit's `read_args`. For a service, follow the
+[service rules](#service-sessions) below.
 For AB/BA and benchmark rounds pass a used read's `reference.path` to
 `--knowledge-ref`.
+
+### Service sessions
+
+Check the frozen plan. With `knowledge_allowed: false` or `knowledge-off`,
+skip retrieval and lookup suggestions. Otherwise keep `--session`.
+Check the current status (inside
+`receipt` if wrapped). For a per-attempt service
+(`evaluation_mode=service_reuse`), use these rules throughout the campaign.
+They override other search instructions in Tasks, Skills and
+`recommended_find_args`. Preserve stall evidence. Service Find cannot return
+historical Cases. If a Case is needed, report that limit and use
+current evidence.
+
+Use `native_preflight.status` only if already verified for the same launcher
+and active knowledge source. If unsure, report the gap and skip retrieval.
+Do not probe, infer the library from session mode or errors, or switch tools.
+
+- `guide_ready` (sealed). For a permitted Record question, pass known facts
+  as a JSON object. For a change use
+  `find "<question>" --session <dir> --kinds record --purpose action --conditions <known.json> --no-external --json`.
+  For an explanation use
+  `find "<question>" --session <dir> --kinds record --purpose mechanism --conditions <known.json> --no-external --json`.
+- `source_guide_ready` (unsealed). Omit `--purpose`. Use
+  `find "<question>" --session <dir> --kinds skill --no-external --json`
+  or `--kinds record` if the catalog provides Records.
+
+Check the returned kind. Run the selected hit's exact `read_args` through the
+same launcher. Verify delivery and applicability. An empty result says
+nothing about past Cases.
+
+### Record use and finish the campaign
 
 With a per-attempt service instance, InferRSI retains prepared contexts
 automatically. Citations are optional. To cite a local Read, pass its
@@ -181,7 +216,7 @@ independent of any upstream code PR.
 
 ## Gather evidence for a Task
 
-For Task evidence outside a managed round, run `find "<question>" --json`
+Outside a managed campaign, when retrieval is allowed, run `find "<question>" --json`
 through the CLI and open the selected hit with its returned `read_args`.
 Add `--kinds case` for past observations. Browse sealed libraries
 with `knowledge find` and source builds with `knowledge find --records`.
@@ -194,7 +229,8 @@ by the user. Custom library or checkout metadata may require PyYAML.
 ## Coordinate a comparison
 
 Use `plan --help` and `run --help`. Reuse approved scripts, revisions, workload,
-criteria and budget. For missing gates in a sealed library, find
+criteria and budget. Only use the following standalone lookups outside a
+campaign with retrieval enabled. For missing gates in a sealed library, find
 `checkout:performance-ceiling-analysis` in `knowledge find`. Run
 `read <ref> --revision <revision> --layer L2`, then reuse the pin with `--layer L3 --resource
 playbooks/measurement/performance-ceiling-analysis/references/acceptance-criteria.md`.
