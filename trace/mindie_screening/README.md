@@ -264,10 +264,13 @@ second fusion credit.
   path at this shape, model role and layer. A call retained in both
   versions can already provide reuse. S1 matches the registered operator
   and its operands across spellings such as `op` and `op.default`, keeping
-  the original guard. S1 follows one level of same-file helper calls
-  independently in each version, binding the supplied operands and combining
-  both guards. Inlining an existing quantizer therefore preserves its
-  original dispatch evidence. S1 expands literal tuple, list
+  the original guard. Starting at `forward` and module calls, S1 follows
+  local helpers in each version, including unchanged callers. Each `via`
+  row binds the actual inputs and combines the guards along one call path.
+  The helper definition contributes no independent invocation. An uncalled
+  definition, a recursive edge or an imported helper that could forward the
+  same inputs supplies at most reference evidence. S1 never imports model
+  code. S1 expands literal tuple, list
   and keyword dictionary arguments. If a retained quantizer might receive
   the same input but the match is uncertain, only `reference` applies.
   The bound shows the exposed time of

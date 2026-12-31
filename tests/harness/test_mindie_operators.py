@@ -668,6 +668,73 @@ def test_quant_helper_inlining_compares_both_sides(
                         source + after.replace("quant(", op + "("), evidence)
 
 
+@pytest.mark.parametrize("padding", [0, 5000])
+@pytest.mark.parametrize(("parent", "guard", "evidence"), [
+    ("direct", "x.shape[0] >= 8192", "excluded"),
+    ("direct", "x.shape[0] >= 1024", "excluded"),
+    ("identity", "x.shape[0] >= 8192", "excluded"),
+    ("identity", "enabled", "reference"),
+    ("identity", "x.shape[0] >= 1024", "bounds"),
+    ("absent", "x.shape[0] >= 1024", "bounds"),
+    ("absent", "enabled", "reference"),
+])
+def test_changed_quant_helper_follows_its_caller(task, tmp_path, padding, parent, guard, evidence):
+    op = "ascend_qsa_shared_dynamic_quant"
+    caller = f"def forward(x): return keep(x) if {guard} else x"
+    before = {"direct": caller.replace("keep", op),
+              "identity": "def keep(value): return value\n" + caller,
+              "absent": "def forward(x): return x"}[parent]
+    after = "\n" * padding + f"def keep(value): return {op}(value)\n" + caller
+    _check_quant_result(task, tmp_path, before, after, evidence)
+
+
+@pytest.mark.parametrize(("helper", "invoke", "evidence"), [
+    ("def keep(v): return inner(v)", "keep(x)", "excluded"),
+    ("def keep(v): return inner(v)", "keep(other)", "bounds"),
+    ("def keep(v): return inner(v) if v.shape[0] >= 8192 else v", "keep(x)", "bounds"),
+    ("def keep(v): return inner(v) if enabled else v", "keep(x)", "reference"),
+    ("from helpers import keep", "keep(x)", "reference"),
+    ("import helpers as h", "h.keep(x)", "reference"),
+    ("from helpers import keep", "keep(other)", "bounds"),
+    ("from helpers import keep", "keep(value=other)", "bounds"),
+    ("from helpers import keep", "keep(other, enabled)", "bounds"),
+    ("from helpers import keep", "keep()", "bounds"),
+    ("from helpers import keep", "keep(value=x)", "reference"),
+    ("from helpers import keep", "keep(x) if x.shape[0] < 1024 else x", "bounds"),
+    ("from helpers import run\ndef keep(v): return run(v)", "keep(x)", "reference"),
+    ("def keep(v):\n    from helpers import run\n    return run(v)", "keep(x)", "reference"),
+    ("def keep(v): return keep(v)", "keep(x)", "reference"),
+])
+def test_quant_inlining_follows_helper_chains(task, tmp_path, helper, invoke, evidence):
+    op = "ascend_qsa_shared_dynamic_quant"
+    source = (f"def inner(value): return {op}(value)\n{helper}\n"
+              "def forward(x, other): return ")
+    _check_quant_result(task, tmp_path, source + invoke, source + f"{op}(x)", evidence)
+
+
+@pytest.mark.parametrize(("invoke", "evidence"), [
+    ("x", "reference"),
+    ("self.keep(x, x.shape[0] > 8192)", "excluded"),
+    ("self.keep(x, x.shape[0] < 8192)", "bounds"),
+    ("self.keep(x, enabled)", "reference"),
+    ("self.keep(x, enabled) + self.keep(x, True)", "bounds"),
+    ("self.keep(x, False) + self.keep(x, enabled)", "reference"),
+])
+def test_quant_helper_binds_each_call_path(task, tmp_path, invoke, evidence):
+    source = ("class Layer:\n"
+              "    def inner(self, value, active): return {} if active else value\n"
+              "    def keep(self, v, gate): return self.inner(active=gate, value=v)\n"
+              f"    def forward(self, x): return {invoke}")
+    _check_quant_result(task, tmp_path, source.format("value"),
+                        source.format("ascend_qsa_shared_dynamic_quant(value)"), evidence)
+
+
+def test_only_caller_guard_changes_for_an_unchanged_quantizer(task, tmp_path):
+    source = ("def keep(value): return ascend_qsa_shared_dynamic_quant(value)\n"
+              "def forward(x): return keep(x) if x.shape[0] > {} else x")
+    _check_quant_result(task, tmp_path, source.format(8192), source.format(1024), "bounds")
+
+
 @pytest.mark.parametrize("expression", [
     "debug.ascend_qsa_shared_dynamic_quant(x)",
     "torch_npu.npu_mm_all_reduce_base(x, w)",

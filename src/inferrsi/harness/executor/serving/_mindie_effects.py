@@ -54,14 +54,19 @@ def _sites(files):
                     kind, operand = _site(*key, call)
                     if not kind:
                         continue
+                    if kind == "qsa_quant":
+                        if call.get("definition") or call.get("operand_match") is False:
+                            continue
+                        if call.get("operand_match", True) is None:
+                            call = dict(call, when=[*call.get("when", ()), "?"])
                     entries = sites[kind][key]
                     entries.append((side, call, operand))
                     if kind == "qsa_quant":
                         for when in call.get("unchanged_when", ()):
                             kept = dict(call, when=when)
                             entries.extend((s, kept, operand) for s in ("parent", "candidate"))
-                        for version, when in call.get("helper_when", ()):
-                            entries.append((version, dict(call, when=when), operand))
+                        for when in call.get("external_when", ()):
+                            entries.append(("parent", dict(call, when=[*when, "?"]), operand))
     return sites
 
 

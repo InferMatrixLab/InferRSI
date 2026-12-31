@@ -280,7 +280,7 @@ def _same_operands(left, right):
 
 def _distinct(rows, other, registration, retained_ops):
     def event_key(row):
-        return tuple((k, v if k == "_syntax" else repr(v)) for k, v in row.items() if k != "line")
+        return tuple((k, repr(v)) for k, v in row.items() if k != "line")
 
     def match_key(row):
         name = operator_name(row, registration)
@@ -312,37 +312,67 @@ def _distinct(rows, other, registration, retained_ops):
     return changes
 
 
-def _helper_guards(changes, owner, sides, registration, retained_ops):
-    wanted = defaultdict(list)
-    for rows in changes.values():
-        for row in rows:
-            if (name := operator_name(row, registration)) in retained_ops:
-                wanted[name].append(row)
-    if not wanted:
-        return
-    for side, calls, params, functions, module in sides:
-        expanded = 0
-        for call in calls:
-            fn, supplied = _local_call(call, owner, params, functions)
-            if fn is None:
+def _expand_calls(owner, calls, functions, module, registration, retained_ops, reached):
+    external = []
+    if owner not in functions:
+        return external, False
+    root = functions[owner]
+    pending = [(root, calls, [], {root})]
+    count = 0
+    while pending:
+        fn, rows, guards, stack = pending.pop()
+        for call in rows:
+            path = guards + call.get("when", [])
+            if operator_name(call, registration) in retained_ops:
+                if fn is not root:
+                    calls.append(dict(call, via=fn.qualified[:192], when=path))
                 continue
+            target, supplied = _local_call(call, fn.qualified, fn.parameters, functions)
+            if target is None or target in stack:
+                key = call.get("call", "").partition(".")[0]
+                if target is not None or (key in fn.imports and key not in fn.parameters):
+                    external.append(dict(call, when=path))
+                continue
+            reached.add(target)
             visitor = _Operations(False, {})
-            visitor.bindings = ChainMap(supplied, dict.fromkeys(fn.parameters, "?"), module)
-            visitor._block(fn.body)
-            expanded += len(visitor.calls)
-            if expanded > _MAX_CALLS:
-                for targets in wanted.values():
-                    for row in targets:
-                        row["truncated"] = True
-                return
-            for inner in visitor.calls:
-                for row in wanted.get(operator_name(inner, registration), ()):
-                    match = _same_operands(row, inner)
-                    if match is not False:
-                        guards = call.get("when", []) + inner.get("when", [])
-                        if match is None:
-                            guards.append("?")
-                        row.setdefault("helper_when", []).append([side, guards])
+            visitor.bindings = ChainMap(supplied, dict.fromkeys(target.parameters, "?"), module)
+            visitor._block(target.body)
+            count += len(visitor.calls)
+            if count > _MAX_CALLS:
+                return external, True
+            pending.append((target, visitor.calls, path, stack | {target}))
+    return external, False
+
+
+def _arguments(call):
+    return [*call.get("args", ()), *(v for _, v in call.get("kwargs", ()))]
+
+
+def _may_forward(call, target):
+    if call.get("truncated") or "**" in dict(call.get("kwargs", ())):
+        return True
+    supplied, inputs = _arguments(call), _arguments(target)
+    if not supplied or len(supplied) < len(inputs) or _same_operands(target, call) is False:
+        return False
+    return "?" in supplied or all(v in supplied for v in inputs
+                                  if isinstance(v, str) and "?" not in v)
+
+
+def _match_dispatch(changes, external, registration, retained_ops):
+    targets = defaultdict(list)
+    for row in changes["candidate"]:
+        name = operator_name(row, registration)
+        if name not in retained_ops:
+            continue
+        targets[name].append(row)
+        if guards := [c["when"] for c in external if _may_forward(c, row)]:
+            row["external_when"] = guards
+    for row in changes["parent"]:
+        matches = targets.get(operator_name(row, registration))
+        if matches and ("via" in row or any("via" in c for c in matches)):
+            states = [_same_operands(row, c) for c in matches]
+            if True not in states:
+                row["operand_match"] = None if None in states else False
 
 
 def hazard(call):
@@ -875,7 +905,7 @@ def _callbacks(functions, module, callbacks, constants):
     return captures
 
 
-def _index(source, entrypoint, registration, callbacks):
+def _index(source, entrypoint, registration, callbacks, retained_ops):
     tree = ast.parse(source)
     constants = {}
     functions = _functions(tree, entrypoint, constants)
@@ -886,25 +916,43 @@ def _index(source, entrypoint, registration, callbacks):
     captures = _callbacks(functions, bindings, callbacks, constants) if callbacks else {}
     if entrypoint is None:
         functions["<module>"] = ast.Module(body=module, type_ignores=[])
+        functions["<module>"].parameters = {}
+    if retained_ops:
+        namespaces = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                namespaces.add((node.module or "").partition(".")[0])
+            elif isinstance(node, ast.Import):
+                namespaces.update(a.name.partition(".")[0] for a in node.names)
+        for name, fn in functions.items():
+            fn.qualified = name
+            fn.imports = namespaces
     return functions, bindings, captures
 
 
 def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop, traces=None,
                 registration=None, callbacks=(), retained_ops=()):
+    if not any(op in parent_source or op in candidate_source for op in retained_ops):
+        retained_ops = ()
     try:
         label = "parent"
-        old, left, old_captures = _index(parent_source, entrypoint, registration, callbacks)
+        options = entrypoint, registration, callbacks, retained_ops
+        old, left, old_captures = _index(parent_source, *options)
         label = "candidate"
-        new, right, new_captures = _index(candidate_source, entrypoint, registration, callbacks)
+        new, right, new_captures = _index(candidate_source, *options)
     except (SyntaxError, ValueError, RecursionError):
         return {"error": label + "_syntax_error"}
     delta, risks, targets = Counter(), set(), set()
     rebound = {k for k in left.keys() | right.keys() if left.get(k) != right.get(k)}
     attributes = {key.rsplit(".", 1)[-1] for key in rebound if "." in key}
     facts, truncated, remaining = [], False, 32768
+    reached, definitions = set(), []
     for name in sorted(old.keys() | new.keys()):
+        root = bool(retained_ops) and (entrypoint is not None or
+                                       name.rsplit(".", 1)[-1] in ("forward", "<module>"))
         same = name in old and name in new and ast.dump(old[name]) == ast.dump(new[name])
-        if same and old_captures.get(name) == new_captures.get(name) and not (rebound and any(
+        skip = not root and same and old_captures.get(name) == new_captures.get(name)
+        if skip and not (rebound and any(
             (isinstance(n, ast.Name) and n.id in rebound)
             or (isinstance(n, ast.Attribute) and n.attr in attributes)
             for n in ast.walk(old[name])
@@ -942,14 +990,24 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
             changed_params.update(k for k in a.keys() & b.keys()
                                   if a[k] != b[k] or a[k][-1] is None)
             groups = {}
-            sides = (("parent", before, a, old, left), ("candidate", after, b, new, right))
+            if root:
+                external, partial = _expand_calls(name, before, old, left, registration,
+                                                  retained_ops, reached)
+                _, missing = _expand_calls(name, after, new, right, registration,
+                                           retained_ops, reached)
             changes = {"parent": _distinct(before, after, registration, retained_ops),
                        "candidate": _distinct(after, before, registration, retained_ops)}
-            if retained_ops:
-                _helper_guards(changes, name, sides, registration, retained_ops)
-            for key, _, params, functions, _ in sides:
+            if root:
+                _match_dispatch(changes, external, registration, retained_ops)
+            for key, params, functions in (("parent", a, old), ("candidate", b, new)):
                 row[key] = []
                 for item in changes[key]:
+                    if operator_name(item, registration) in retained_ops:
+                        if not root:
+                            item["definition"] = True
+                            definitions.append((functions[name], item))
+                        elif partial or missing:
+                            item["truncated"] = True
                     callee, supplied = _local_call(item, name, params, functions)
                     if callee is not None:
                         defaults = tuple(sorted(v for k, v in callee.parameters.items()
@@ -959,10 +1017,9 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
                         else:
                             item["default_group"] = groups.setdefault(defaults, len(groups))
                     if changed_params:
-                        args = [*item.get("args", ()), *(v for _, v in item.get("kwargs", ()))]
                         if any(isinstance(v, str)
                                and v.split(".")[0].split("[")[0] in changed_params
-                               for v in args):
+                               for v in _arguments(item)):
                             item["argument_rebound"] = True
                     remaining -= len(json.dumps(item))
                     if remaining < 0 or len(row[key]) >= 64:
@@ -972,6 +1029,10 @@ def changed_ops(parent_source, candidate_source, entrypoint, contiguous_is_noop,
             if row["parent"] or row["candidate"] or not same:
                 facts.append(row)
             truncated |= len(facts) >= 64 or max(len(before), len(after)) > _MAX_CALLS
+    for fn, item in definitions:
+        if fn not in reached:
+            del item["definition"]
+            item.setdefault("when", []).append("?")
     target = next(iter(targets)) if len(targets) == 1 else None
     return {
         "delta": {op: n for op, n in delta.items() if n},
