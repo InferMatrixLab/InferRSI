@@ -3,7 +3,6 @@
 import re
 
 from ...records import service_io as io
-from .s1_common import sources
 
 # Match the operation within a layer, never an arbitrary substring of a kernel name.
 ROLES = {
@@ -95,7 +94,7 @@ def retain(table, summary, used):
     """Only serialize the new row. Singleton lists include the enclosing indentation."""
     if len(table) >= STEP_LIMIT:
         return used
-    while used + (size := sources.receipt_bytes([summary])) > _MAX_BYTES:
+    while used + (size := io.receipt_bytes([summary])) > _MAX_BYTES:
         groups = summary["groups"]
         if not groups:
             return used

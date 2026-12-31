@@ -1,19 +1,13 @@
-import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 
 from ....records import service_io as io
+from ....records.service_io import receipt_bytes
 from ...artifact_sandbox import read_regular
 
 MAX_BYTES = 2 << 20
-
-
-def receipt_bytes(record):
-    """Count the bytes durable_write_json publishes, including text-mode newlines."""
-    payload = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-    return len(payload.replace("\n", os.linesep).encode())
 
 
 def trim_symbols(record, files):

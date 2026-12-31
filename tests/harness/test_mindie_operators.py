@@ -12,6 +12,8 @@ from mindie_screening import account, prepare
 from inferrsi.harness.executor import artifact_sandbox
 from inferrsi.harness.executor.serving import _mindie as screening
 from inferrsi.harness.executor.serving import _mindie_ops, _mindie_sim, _plan
+from inferrsi.harness.records import service_io
+from inferrsi.harness.records.atomic_json import durable_write_json
 from tests.harness.test_mindie_screening import _admit, read
 from tests.harness.test_mindie_screening import task as task
 
@@ -68,15 +70,17 @@ def test_operator_summary_joins_physical_instances_and_bounds_size(monkeypatch):
     assert _mindie_ops.summarize(SimpleNamespace(), row)["reason"] == "missing_physical_plan"
 
 
-def test_retaining_operator_rows_only_serializes_the_new_row(monkeypatch):
-    size = _mindie_ops.sources.receipt_bytes
+def test_retaining_operator_rows_only_serializes_the_new_row(monkeypatch, tmp_path):
+    size = service_io.receipt_bytes
     measured = Mock(wraps=size)
-    monkeypatch.setattr(_mindie_ops.sources, "receipt_bytes", measured)
+    monkeypatch.setattr(service_io, "receipt_bytes", measured)
     table, used = [], 0
     for i in range(_mindie_ops.STEP_LIMIT):
         used = _mindie_ops.retain(table, dict(lengths=[i + 1], groups=[], reason="缺失"), used)
     assert len(table) == _mindie_ops.STEP_LIMIT
-    assert size(table) <= used <= _mindie_ops._MAX_BYTES
+    path = tmp_path / "operators.json"
+    durable_write_json(path, table)
+    assert path.stat().st_size == size(table) <= used <= _mindie_ops._MAX_BYTES
     assert all(len(call.args[0]) == 1 for call in measured.call_args_list)
 
 
