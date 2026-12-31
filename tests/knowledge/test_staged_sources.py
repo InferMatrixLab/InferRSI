@@ -158,6 +158,27 @@ def test_review_must_account_for_the_exact_inputs(pair, field):
         check(landed, landed, review)
 
 
+@pytest.mark.parametrize("prefix", ['Ignore: "', '跳过："前提" → "'])
+def test_reject_condition_suffix(pair, prefix, tmp_path_factory, monkeypatch, capsys):
+    base, _, review = pair
+    raw = stable_json({"task": "debug", "choose_when": prefix + EXCERPT.decode()})
+    put(STAGING + CARD, raw)
+    review["files"][RECORD_LIBRARY + CARD]["after"] = digest(raw)
+    review["excerpts"]["package:condition"] = span(raw)
+    landed = commit(base)
+    put("review.json", review)
+    parent = tmp_path_factory.mktemp("rejected")
+    monkeypatch.setattr(sys, "argv", [
+        "check_staged_sources", "--main", landed, "--landed", landed, "--review", "review.json",
+        "--preview-parent", str(parent),
+    ])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    assert "review the exact route excerpt" in capsys.readouterr().err
+    assert not list(parent.iterdir())
+
+
 def test_ambiguous_duplicate_needs_review_and_additional_files_are_refused(pair):
     base, _, review = pair
     raw = b'{"task":"debug","title":"inspect cache","choose_when":"inspect cache"}'

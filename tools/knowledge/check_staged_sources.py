@@ -59,10 +59,14 @@ def _pair(main: Tree, landed: Tree) -> tuple[str, str]:
 
 
 def _condition(raw: bytes, start: int, end: int) -> bool:
-    """An identical phrase in the title is not the routing condition."""
+    """Match the full string, including when its contents contain escaped quotes."""
     member = member_spans(raw).get("/choose_when")
-    return (member is not None and member.start < start and member.end == end + 1
-            and raw[start - 1:start] == raw[end:end + 1] == b'"')
+    if member is None:
+        return False
+    # The member starts at the key. The validated key "choose_when" contains no colon.
+    value = raw[member.start:member.end].partition(b":")[2].lstrip()
+    return (value[:1] == value[-1:] == b'"'
+            and (start, end) == (member.end - len(value) + 1, member.end - 1))
 
 
 def _check_pins(
