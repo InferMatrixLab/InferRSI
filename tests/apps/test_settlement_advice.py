@@ -155,8 +155,9 @@ def test_synchronous_feedback_respects_the_host_and_quality_gate(
         assert not update["selected"] and update["advice"]["condition"] == "correctness"
 
 
+@pytest.mark.parametrize("recorded", [True, False])
 def test_wait_can_exhaust_the_search_window_while_verifying_the_runtime(
-    task, tmp_path, monkeypatch, capsys,
+    task, tmp_path, monkeypatch, capsys, recorded,
 ):
     from inferrsi.harness import manager
 
@@ -177,10 +178,23 @@ def test_wait_can_exhaust_the_search_window_while_verifying_the_runtime(
         return value
 
     monkeypatch.setattr(manager, "session_runtime_identity", verify)
-    receipt, update = _run(capsys, args)
+    if not recorded:
+        monkeypatch.setattr(agent_trace, "observe_guidance", lambda *a, **kw: False)
+    assert main(args) == 0
+    view = json.loads(capsys.readouterr().out)
+    receipt, hint = view.get("receipt", view), view.get("agent_guidance", {})
     assert time.time() == cutoff and receipt["remaining_search_seconds"] > 0
-    assert receipt["verdict"] == "PASS" and update["attempt_id"] == submitted["attempt_id"]
-    assert not update["search_available"] and update["advice"] is None
+    assert receipt["verdict"] == "PASS"
+    assert receipt["next_action"] == "edit_candidate_and_submit_round"
+    assert {"round", "before_wait", "knowledge"}.isdisjoint(hint)
+    final = ["consider_independent_final"] if receipt.get("can_finalize") else []
+    assert hint.get("suggestions", []) == final
+    if recorded:
+        update = hint["optimization"]
+        assert update["attempt_id"] == submitted["attempt_id"]
+        assert not update["search_available"] and update["advice"] is None
+    else:
+        assert "optimization" not in hint
     repeated, duplicate = _run(capsys, args)
     assert repeated["observation"] == receipt["observation"] and duplicate is None
 

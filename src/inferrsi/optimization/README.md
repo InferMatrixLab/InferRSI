@@ -143,7 +143,10 @@ This presentation option never changes the plan.
 - Without search budget or a permitted next step the assessment keeps the
   result and returns `advice: null`. After runtime verification, the CLI
   rechecks the search deadline with the Final reserve and any service
-  profiling credit. The original receipt remains the upper limit.
+  profiling credit. The original receipt remains the upper limit. If the
+  window closed during verification, ordinary guidance also drops the next
+  round and its preparation hints, even when the journal rejects the offer.
+  The receipt still describes the original decision time.
 
 Use the reported units. Project comparisons report relative percentages against
 the parent and initial references where available. Service feedback uses the

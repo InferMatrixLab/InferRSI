@@ -242,12 +242,13 @@ def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
             "focus": asdict(focus) if focus else None, **asdict(assessment)}
 
 
-def offer(root, plan, action, receipt, expected=None, hint=None):
+def offer(root, plan, action, receipt, expected=None, hint_for=None):
     """When recording is enabled, reserve the first offer without an extra state write."""
     try:
         review = current_settlement(root, plan, action, receipt, expected, offering=True)
         if not review:
             return None
+        hint = hint_for(review["search_available"]) if hint_for else None
         payload = {**(hint or {}), "schema_version": 1, "optimization": review,
                    "attempt_id": review["attempt_id"]}
         payload.setdefault("sources", ["plan", "receipt", "state.json"])

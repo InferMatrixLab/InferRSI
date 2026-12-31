@@ -220,8 +220,18 @@ def present(args, receipt: dict) -> dict:
                 try:
                     from .settlement import offer
 
-                    update = offer(root, plan, args.session_action, receipt,
-                                   getattr(args, "attempt", None), hint)
+                    expected = getattr(args, "attempt", None)
+
+                    def settled_hint(available):
+                        nonlocal hint
+                        if not available and search_available(receipt):
+                            # Verification outlasted the search window. Refresh the
+                            # ordinary hint as well, including the journal fallback.
+                            closed = {**receipt, "remaining_search_seconds": 0}
+                            hint = guidance(root, args.session_action, closed, plan, expected)
+                        return hint
+
+                    update = offer(root, plan, args.session_action, receipt, expected, settled_hint)
                 except Exception:
                     # A missing optional module must preserve existing progress guidance.
                     update = None
