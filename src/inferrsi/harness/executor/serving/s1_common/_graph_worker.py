@@ -4,7 +4,7 @@ import ast
 import json
 import operator
 import sys
-from collections import ChainMap, Counter, defaultdict
+from collections import ChainMap, Counter, defaultdict, namedtuple
 from enum import IntFlag
 
 
@@ -29,6 +29,9 @@ _OPS = {
     "clone", "contiguous", "copy_", "add", "mul", "rms_norm", "fused_add_rms_norm",
     "silu", "silu_and_mul", "gelu", "relu", "layer_norm", "softmax", "rotary_embedding",
 }
+
+
+_MAX_TERMS = 16
 
 
 def _value(node, bindings, depth=0):
@@ -61,7 +64,7 @@ def _value(node, bindings, depth=0):
         parts = [child(node.left), *map(child, node.comparators)]
         tests = [[type(op).__name__, a, b] for op, a, b in zip(node.ops, parts, parts[1:])]
         return tests[0] if len(tests) == 1 else ["And", *tests]
-    if isinstance(node, ast.BoolOp) and len(node.values) <= 16:
+    if isinstance(node, ast.BoolOp) and len(node.values) <= _MAX_TERMS:
         return [type(node.op).__name__, *(child(arg) for arg in node.values)]
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         return ["Not", child(node.operand)]
@@ -79,9 +82,42 @@ def _assignment(node, bindings):
     return value
 
 
-def _targets(target):
-    return (n.id for n in ast.walk(target)
-            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
+def _targets(*nodes):
+    """Names a statement can rebind in the enclosing scope."""
+    for node in nodes:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            yield node.id
+        elif isinstance(node, ast.alias):
+            yield node.asname or node.name.split(".")[0]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            yield node.name
+            yield from _targets(*node.decorator_list)
+            if isinstance(node, ast.ClassDef):
+                yield from _targets(*node.bases, *node.keywords)
+            else:
+                yield from _targets(node.args)
+        elif isinstance(node, ast.Lambda):
+            yield from _targets(node.args)
+        elif isinstance(node, ast.comprehension):
+            yield from _targets(node.iter, *node.ifs)
+        elif isinstance(node, ast.If) and isinstance(node.test, ast.Constant):
+            yield from _targets(*(node.body if node.test.value else node.orelse))
+        else:
+            if isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+                yield node.name
+            elif isinstance(node, ast.MatchMapping) and node.rest:
+                yield node.rest
+            yield from _targets(*ast.iter_child_nodes(node))
+
+
+def _pattern(subject, pattern, bindings):
+    if isinstance(pattern, ast.MatchValue):
+        return ["Eq", subject, _value(pattern.value, bindings)]
+    if isinstance(pattern, ast.MatchOr) and len(pattern.patterns) <= _MAX_TERMS:
+        return ["Or", *(_pattern(subject, p, bindings) for p in pattern.patterns)]
+    if isinstance(pattern, ast.MatchAs):
+        return _pattern(subject, pattern.pattern, bindings) if pattern.pattern else True
+    return "?"
 
 
 def _assignments(node, bindings):
@@ -144,20 +180,20 @@ def _bindings(body, registration):
     return bindings
 
 
+_Guard = namedtuple("_Guard", "node side scope when")
+
+
 def _event(node, path, bindings, **fields):
     record = dict(line=node.lineno, **fields)
-    nodes = [(node, bindings), *((test, scope) for test, _, scope in path)]
+    nodes = [(node, bindings), *((g.node, g.scope) for g in path)]
     record["_syntax"] = (
         tuple(ast.dump(expr) for expr, _ in nodes),
-        tuple(side for _, side, _ in path),
+        tuple(g.side for g in path),
         tuple((n.id, scope[n.id]) for expr, scope in nodes for n in ast.walk(expr)
               if isinstance(n, ast.Name) and n.id in scope),
     )
     if path:
-        guards = []
-        for guard, branch, scope in path[:6]:
-            test = _value(guard, scope)
-            guards.append(["Not", test] if branch else test)
+        guards = [g.when for g in path[:6]]
         if len(path) > 6:
             guards.append("?")
         record["when"] = guards
@@ -318,38 +354,45 @@ class _Operations(ast.NodeVisitor):
             return (flow & ~_Flow.NEXT) | rest
         return _Flow.NEXT
 
-    def _branches(self, guard, *bodies):
+    def _branches(self, guard, yes, no):
+        entry = self.bindings
+        test = _value(guard, entry)
+        inverse = ["Not", test] if isinstance(guard, ast.expr) else "?"
+        return self._alternatives([
+            (_Guard(guard, 0, entry, test), {}, yes),
+            (_Guard(guard, 1, entry, inverse), {}, no),
+        ])
+
+    def _alternatives(self, choices):
         """Merge mutually exclusive sites before counting guaranteed and observed calls."""
         outer, path, entry = self.required, self.path, self.bindings
         branches, flow = [], _Flow(0)
         continuing = []
-        for i, body in enumerate(bodies):
+        for guard, local, body in choices:
             self.required = defaultdict(list)
-            self.path = path + ((guard, i, entry),)
-            local = {}
+            self.path = path + (guard,)
             self.bindings = ChainMap(local, entry)
             branch = self._block(body)
             if branch != _Flow.EXIT:
                 continuing.append(local)
             flow |= branch
-            branches.append(self.required)
+            # Freeze only paths with sites, before the next case extends its prefix.
+            key = tuple((ast.dump(g.node), g.side) for g in self.path) if self.required else ()
+            branches.append((key, self.required))
         self.required, self.path, self.bindings = outer, path, entry
         for name in set().union(*continuing):
             values = tuple(local.get(name, entry.get(name)) for local in continuing)
             entry[name] = values[0] if all(v == values[0] for v in values) else values
-        for name in set().union(*branches):
-            groups = [branch[name] for branch in branches]
+        for name in set().union(*(branch for _, branch in branches)):
+            groups = [branch[name] for _, branch in branches]
             # The nth event is mandatory if every alternative has an nth event.
             common = [set.union(*sites) for sites in zip(*groups)]
             self.required[name].extend(common)
-            for i, group in enumerate(groups):
+            for (key, _), group in zip(branches, groups):
                 for sites in group[len(common) :]:
                     if sites.intersection(self.trace):
                         self.ops[name] += 1
                     else:
-                        # Positions identify sites locally. Only guards survive source edits.
-                        guards = path + ((guard, i, entry),)
-                        key = tuple((ast.dump(test), side) for test, side, _ in guards)
                         self.conditional[name, key] += 1
         return flow
 
@@ -443,29 +486,49 @@ class _Operations(ast.NodeVisitor):
     def visit_For(self, node):
         guard = node.test if isinstance(node, ast.While) else node.iter
         self.visit(guard)
+        carried = dict.fromkeys(_targets(*node.body), ("loop",))
+        when = _value(guard, self.bindings) if isinstance(node, ast.While) else "?"
         if not isinstance(node, ast.While):
-            self.bindings.update(dict.fromkeys(_targets(node.target), ("loop",)))
+            carried.update(dict.fromkeys(_targets(node.target), ("loop",)))
         if isinstance(node, ast.While) and isinstance(guard, ast.Constant):
             if not guard.value:
                 return self._block(node.orelse)
+            self.bindings.update(carried)
             flow = self._block(node.body)
             return (flow & _Flow.EXIT) | (_Flow.NEXT if flow & _Flow.BREAK else _Flow.EXIT)
-        flow = self._branches(guard, node.body, [])
+        flow = self._alternatives([
+            (_Guard(guard, 0, self.bindings, when), carried, node.body),
+            (_Guard(guard, 1, self.bindings, "?"), {}, []),
+        ])
         # Only function exits cross a loop boundary. A break also skips its else suite.
         if flow & (_Flow.BREAK | _Flow.EXIT):
-            return (flow & _Flow.EXIT) | self._branches(guard, [], node.orelse)
+            return (flow & _Flow.EXIT) | self._branches(node, [], node.orelse)
         return self._block(node.orelse)
 
     visit_AsyncFor = visit_While = visit_For
 
     def visit_Try(self, node):
         body = node.body + node.orelse
-        flow = (
-            self._branches(node, body, *([h] for h in node.handlers))
-            if node.handlers
-            else self._block(body)
-        )
+        # An exception can interrupt the suite before its last assignment.
+        interrupted = dict.fromkeys(_targets(*node.body), ("try",))
+        if node.handlers:
+            choices = [(_Guard(node, 0, self.bindings, "?"), {}, body)]
+            for i, handler in enumerate(node.handlers, 1):
+                choices.append((_Guard(node, i, self.bindings, "?"), interrupted.copy(), [handler]))
+                if not isinstance(node, ast.Try):  # except* handlers can run in sequence.
+                    interrupted.update(dict.fromkeys(_targets(handler), ("try",)))
+            flow = self._alternatives(choices)
+        else:
+            flow = self._block(body)
+        if not node.finalbody:
+            return flow
+        interrupted.update(dict.fromkeys(_targets(*node.handlers, *node.orelse), ("try",)))
+        # Finally also runs on exits that never reach the next statement.
+        entry = self.bindings
+        self.bindings = ChainMap({}, interrupted, entry)
         final = self._block(node.finalbody)
+        entry.update(self.bindings.maps[0])
+        self.bindings = entry
         return (final & ~_Flow.NEXT) | flow if final & _Flow.NEXT else final
 
     visit_TryStar = visit_Try
@@ -477,16 +540,39 @@ class _Operations(ast.NodeVisitor):
 
     def visit_Match(self, node):
         self.visit(node.subject)
-        return self._branches(node.subject, *([case] for case in node.cases), [])
+        return self._alternatives(self._cases(node))
+
+    def _cases(self, node):
+        entry = self.bindings
+        subject = _value(node.subject, entry)
+        prior, captured = [], {}
+        syntax = ast.Match(node.subject, [])
+        for i, case in enumerate(node.cases):
+            pattern = case.pattern
+            test = _pattern(subject, pattern, ChainMap(captured, entry))
+            missed = ["Not", ["Or", *prior]] if len(prior) <= _MAX_TERMS else "?"
+            when = ["And", missed, test] if prior else test
+            syntax.cases.append(ast.match_case(pattern, None, []))
+            local = captured.copy()
+            local.update(dict.fromkeys(_targets(pattern), ("pattern",)))
+            if isinstance(pattern, ast.MatchAs) and pattern.name:
+                local[pattern.name] = _assignment(node.subject, entry)
+            yield _Guard(syntax, i, entry, when), local, [case]
+            if case.guard:
+                # Reuse the guard evaluated before the body, with its captures in scope.
+                test = ["And", test, self.path[-1].when]
+                syntax.cases[-1].guard = case.guard
+                captured.update(dict.fromkeys(_targets(pattern, case.guard), ("pattern",)))
+            elif test is True:
+                return
+            prior.append(test)
+        yield _Guard(node, len(node.cases), entry, "?"), captured, []
 
     def visit_match_case(self, node):
-        for pattern in ast.walk(node.pattern):
-            if isinstance(pattern, (ast.MatchAs, ast.MatchStar)) and pattern.name:
-                self.bindings[pattern.name] = ("pattern",)
-            elif isinstance(pattern, ast.MatchMapping) and pattern.rest:
-                self.bindings[pattern.rest] = ("pattern",)
         if node.guard:
             self.visit(node.guard)
+            test = _value(node.guard, self.bindings)
+            self.path += (_Guard(node.guard, 0, self.bindings.copy(), test),)
         return self._block(node.body)
 
     def visit_ListComp(self, node):

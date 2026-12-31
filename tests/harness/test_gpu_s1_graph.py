@@ -56,6 +56,7 @@ def test_guarded_sync_is_never_priced_as_an_unconditional_step(op):
         "return [v.cpu() for v in x]",
         "if flag:\n    if x:\n        x.cpu()",
         "try:\n    return x\nexcept Exception:\n    x.cpu()",
+        "match flag:\n    case 0: return x\n    case 1: x.cpu()",
         "with torch.no_grad():\n    if flag:\n        return x\n    return x.cpu()",
         "with torch.no_grad():\n    if flag:\n        return x\nreturn x.cpu()",
         "for y in x:\n    if flag:\n        return x\nreturn x.cpu()",

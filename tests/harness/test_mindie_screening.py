@@ -351,7 +351,8 @@ def _step_guards(source):
     inputs = [_mindie_sources._inputs({"tp": 2}, dict(phase="prefill", lengths=[n]))
               for n in (1536, 3072)]
     _mindie_sources._annotate(facts["symbols"], inputs)
-    return {c["call"]: c["step_guards"] for c in facts["symbols"][0]["candidate"]}
+    return {c["call"]: c["step_guards"] for c in facts["symbols"][0]["candidate"]
+            if "call" in c and "step_guards" in c}
 
 
 def test_guard_bindings_follow_python_scopes():
@@ -391,6 +392,139 @@ def forward(x):
 """)
     assert guards["first"] == ["excluded", "possible"]
     assert guards["second"] == ["possible", "excluded"]
+
+
+def test_exception_can_observe_an_intermediate_binding():
+    guards = _step_guards("""
+def forward(x):
+    rows = stable = x.shape[0]
+    try:
+        rows = padded_rows(x)
+        fused(x, rows)
+        rows = stable
+    except RuntimeError:
+        if rows >= 2048: fast(x)
+        if stable >= 2048: unchanged(x)
+        rows = stable
+    else:
+        stable = 4096
+    if rows >= 2048: restored(x)
+""")
+    assert guards["fast"] == ["unknown", "unknown"]
+    assert guards["unchanged"] == ["excluded", "unknown"]
+    assert guards["restored"] == ["excluded", "possible"]
+
+
+def test_exception_tracks_nested_writes_but_not_inner_locals():
+    guards = _step_guards("""
+def forward(x, flag):
+    rows = stable = x.shape[0]
+    try:
+        def helper():
+            stable = 4096
+        [stable for stable in values]
+        if False: stable = 4096
+        if flag:
+            rows, _ = 4096, 0
+            raise RuntimeError
+    except RuntimeError:
+        if rows >= 2048: fast(x)
+        if stable >= 2048: unchanged(x)
+""")
+    assert guards["fast"] == ["unknown", "unknown"]
+    assert guards["unchanged"] == ["excluded", "unknown"]
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="except* requires Python 3.11")
+def test_exception_group_handlers_can_run_in_sequence():
+    guards = _step_guards("""
+def forward(x):
+    rows = x.shape[0]
+    try:
+        run(x)
+    except* ValueError:
+        rows = 4096
+    except* RuntimeError:
+        if rows >= 2048: fast(x)
+""")
+    assert guards["fast"] == ["unknown", "unknown"]
+
+
+def test_finally_sees_exiting_paths_without_losing_normal_continuation():
+    guards = _step_guards("""
+def forward(x, flag):
+    rows = x.shape[0]
+    try:
+        if flag:
+            rows = 4096
+            return x
+    finally:
+        if rows >= 2048: cleanup(x)
+    if rows >= 2048: after(x)
+""")
+    assert guards["cleanup"] == ["unknown", "unknown"]
+    assert guards["after"] == ["excluded", "unknown"]
+
+
+def test_loop_body_can_see_values_from_an_earlier_iteration():
+    guards = _step_guards("""
+def forward(x):
+    rows = stable = x.shape[0]
+    for _ in range(2):
+        if rows >= 2048: fast(x)
+        if stable >= 2048: unchanged(x)
+        rows = 4096
+""")
+    assert guards["fast"] == ["unknown", "unknown"]
+    assert guards["unchanged"] == ["excluded", "unknown"]
+
+
+def test_match_uses_ordered_patterns_instead_of_subject_truth():
+    guards = _step_guards("""
+def forward(x, proj):
+    match x.shape[0]:
+        case 512: small(x)
+        case 1536: fast(x)
+        case 1536 | 3072 if proj.tp_size == 4: other_tp(x)
+        case 1536 | 3072: large(x)
+        case _: fallback(x)
+    match 0:
+        case 0: zero(x)
+""")
+    assert guards["small"] == guards["other_tp"] == guards["fallback"] == ["excluded"] * 2
+    assert guards["fast"] == ["possible", "excluded"]
+    assert guards["large"] == ["excluded", "possible"]
+    assert guards["zero"] == ["possible", "possible"]
+
+
+def test_failed_match_guard_can_leave_captures_bound():
+    guards = _step_guards("""
+def forward(x, item):
+    rows = x.shape[0]
+    match item:
+        case [rows] if check(rows): matched(x)
+        case _:
+            if rows >= 2048: fallback(x)
+""")
+    for name in ("check", "matched", "fallback"):
+        assert guards[name] == ["unknown", "unknown"]
+
+
+def test_match_guard_runs_after_pattern_and_before_body():
+    guards = _step_guards("""
+def forward(x, proj):
+    match x.shape[0]:
+        case 1536 if probe(x) and proj.tp_size == 4: gated(x)
+        case rows if rows >= 2048: large(x)
+        case _: small(x)
+    match x.shape[0]:
+        case _ if (rows := 1) and rows >= 2048: unreachable(x)
+        case _: fallback(x)
+""" + "\n" * 4096)
+    assert guards["probe"] == guards["small"] == ["possible", "excluded"]
+    assert guards["large"] == ["excluded", "possible"]
+    assert guards["gated"] == guards["unreachable"] == ["excluded", "excluded"]
+    assert guards["fallback"] == ["possible", "possible"]
 
 
 @pytest.mark.parametrize("mode, expected", [

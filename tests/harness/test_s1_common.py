@@ -54,6 +54,21 @@ def test_returned_predicate_and_short_circuit():
     ]
 
 
+def test_later_match_edits_do_not_change_earlier_calls_or_expose_literals():
+    source = """
+def forward(x):
+    match x:
+        case 0: x.cpu()
+        case 'first': opaque(x)
+        case _: fallback(x)
+"""
+    change = analysis.diff(source, source.replace("first", "second"))
+    assert not change["delta"] and not change["risks"]
+    for side in ("parent", "candidate"):
+        assert [c["call"] for c in change["symbols"][0][side]] == ["opaque", "fallback"]
+    assert all(value not in json.dumps(change) for value in ("first", "second"))
+
+
 def test_keyword_names_are_values_in_private_receipts(tmp_path):
     result = analysis.diff("", "f(digest=x, tag='hidden', **options)")
     path = tmp_path / "s1.json"
