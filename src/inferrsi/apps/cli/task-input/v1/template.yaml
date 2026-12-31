@@ -11,7 +11,7 @@ optimization:
   candidate_repository: null  # candidate checkout; default is repository (--candidate-repo)
   model: null                 # model identity or path recorded in the experiment (--model)
   model_revision: null        # quoted model revision (--model-revision)
-  framework: null             # vllm | vllm_omni | afd_plugin | vllm_rlt | strata | sglang | sglang_omni (--repo-type)
+  framework: null             # vllm | vllm_omni | vllm_gr | afd_plugin | vllm_rlt | strata | sglang | sglang_omni (--repo-type)
   workload: null              # fixed workload identity (--workload-id)
   scenario: null              # scenario label; default external_benchmark (--scenario)
   mode: null                  # config | code | semantic; default config (--mode)

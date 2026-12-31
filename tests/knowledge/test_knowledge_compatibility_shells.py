@@ -96,20 +96,36 @@ def test_data_leaf_holds_the_recorded_fragment_and_locked_hash():
     assert LEAF["file"] == "src/inferrsi/resources/repository_packs.py"
     data = (REPO / LEAF["file"]).read_bytes()
     assert data == (ROOT / "resources" / "repository_packs.py").read_bytes()
-    assert hashlib.sha256(data).hexdigest() == LEAF["file_sha256"]
-    # The body in the file today, and the P0b provenance text it came from.
-    current = LEAF["current_fragment"]
-    assert current["source"] + "\n" in data.decode("utf-8")
-    assert hashlib.sha256((current["source"] + "\n").encode("utf-8")).hexdigest() == (
-        current["fragment_sha256"]
-    )
+    previous = LEAF["current_fragment"]
+    previous_bytes = (previous["source"] + "\n").encode("utf-8")
+    assert hashlib.sha256(previous_bytes).hexdigest() == previous["fragment_sha256"]
     revision = LEAF["resource_path_revision"]
     original = LEAF["original_fragment"]["source"]
     k02 = original.replace(revision["old_line"], revision["new_line"])
     relocation = LEAF["descriptor_relocation"]
-    assert k02.replace(relocation["old_line"], relocation["new_line"]) == current["source"]
+    assert k02.replace(relocation["old_line"], relocation["new_line"]) == previous["source"]
     assert revision["new_file_sha256"] == relocation["old_file_sha256"]
     assert relocation["new_file_sha256"] == LEAF["file_sha256"]
+
+    extension = LEAF["registry_extension"]
+    assert extension["issue"] == "#1975"
+    assert extension["old_file_sha256"] == relocation["new_file_sha256"]
+    current = extension["current_fragment"]
+    current_bytes = (current["source"] + "\n").encode("utf-8")
+    assert data.endswith(current_bytes)
+    assert hashlib.sha256(current_bytes).hexdigest() == current["fragment_sha256"]
+    assert hashlib.sha256(data).hexdigest() == extension["new_file_sha256"]
+    assert hashlib.sha256(data.removesuffix(current_bytes) + previous_bytes).hexdigest() == (
+        extension["old_file_sha256"]
+    )
+
+    old_registry, old_loader = previous["source"].split("\n\n\n", 1)
+    new_registry, new_loader = current["source"].split("\n\n\n", 1)
+    assert new_loader == old_loader
+    old_types = ast.literal_eval(old_registry.removeprefix("REPO_TYPES = "))
+    new_types = ast.literal_eval(new_registry.removeprefix("REPO_TYPES = "))
+    assert len(old_types) == 7 and "vllm_gr" not in old_types
+    assert new_types == (*old_types[:2], "vllm_gr", *old_types[2:])
 
 
 def test_c2_relock_moves_the_leaf_without_changing_a_byte():
@@ -168,7 +184,7 @@ def test_relocated_leaf_shape_matches_the_relocked_manifest_exactly():
     assert "three listed stdlib imports" in LEAF["top_level_shape"]
     # Resolve the neutral physical path from the root package.
     anchor = 'files("inferrsi").joinpath("resources", "repo_packs", f"{repo_type}.json")'
-    assert anchor in LEAF["current_fragment"]["source"]
+    assert anchor in LEAF["registry_extension"]["current_fragment"]["source"]
     # The parent initializer is a docstring and nothing else.
     initializer = REPO / LEAF["module_path_revision"]["parent_initializer"]
     assert initializer == ROOT / "resources" / "__init__.py"

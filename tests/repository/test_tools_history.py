@@ -1,6 +1,7 @@
 """Retain exact historical files and narrowly scoped protocol references."""
 
 import hashlib
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+LEGACY_MANIFEST = "docs/legacy-knowledge-manifest.json"
 
 
 def stale_pattern():
@@ -43,6 +45,23 @@ def stale_lines():
 
 
 def assert_frozen(path, blob, expected):
+    if path == LEGACY_MANIFEST:
+        contents = subprocess.check_output(["git", "cat-file", "blob", blob], cwd=ROOT)
+        text = contents.decode("utf-8")
+        marker = ',\n    "registry_extension": '
+        assert text.count(marker) == 1, path
+        before, after = text.split(marker, 1)
+        extension, end = json.JSONDecoder().raw_decode(after)
+        suffix = after[end:]
+        assert suffix.startswith("\n  },\n"), path
+        assert extension == json.loads(text)["technical_leaf"]["registry_extension"], path
+        assert extension["issue"] == "#1975", path
+        assert hashlib.sha256(after[:end].encode("utf-8")).hexdigest() == (
+            "a7c80f199687905c3ab6bf130d75bfc1ff539054e95ec09668d3855d40352011"
+        ), "approved #1975 registry extension changed"
+        blob = subprocess.check_output(
+            ["git", "hash-object", "--stdin"], input=(before + suffix).encode("utf-8"), cwd=ROOT,
+        ).decode("ascii").strip()
     assert blob == expected, f"historical Git blob changed: {path}"
 
 
@@ -86,8 +105,7 @@ FRAGMENTS = {
 # Frozen manifests, review receipts, evidence and compatibility fixtures.
 # Git object IDs keep these checks independent of checkout line endings.
 FROZEN = {
-    "docs/legacy-knowledge-manifest.json":
-        "d4a8434301aec65483280663d517b99c2d549b03",
+    LEGACY_MANIFEST: "d4a8434301aec65483280663d517b99c2d549b03",
     "docs/reviews/issue91-vllm-rlt-intake.md":
         "38519c6e5865ee83c5fa870f4fa3b21dfaaa16df",
     "docs/reviews/pr437-s01-reproduction/README.md":
