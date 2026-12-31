@@ -64,6 +64,11 @@ and checks local bytes against Git even when the index hides edits. Nested `sub-
 require a parent skill or dispatcher and remain resources. Staging alone does not
 install a skill or grant access to it.
 
+For a [staged Record and route](../docs/guides/knowledge/knowledge-contribution-workflow.md#check-staged-record-and-route-sources),
+use `PYTHONPATH=src python -m tools.knowledge.check_staged_sources --help`.
+The check reads local Git objects and a review file. Only `--preview-parent`
+creates files, in a new directory outside the working tree. No grant changes.
+
 With `PYTHONPATH=src`, run `python -m tools.knowledge.check_knowledge_lifecycle --help` for the
 [offline lifecycle checks](../docs/guides/knowledge/knowledge-contribution-workflow.md#check-a-snapshot-or-a-proposed-change).
 Use full Git revisions and a UTC review time. The command reads committed inputs
@@ -75,6 +80,7 @@ seven days. Incomplete comparisons fail and require investigation. Findings do n
 |---|---|---|---|
 | [knowledge/build_skill_index.py](knowledge/build_skill_index.py) | file | Compile catalog and search inputs or check freshness | `build_skill_index.py` |
 | [knowledge/build_skill_coverage.py](knowledge/build_skill_coverage.py) | file | Generate coverage views from skill data | `build_skill_coverage.py` |
+| [knowledge/check_staged_sources.py](knowledge/check_staged_sources.py) | module | Verify landed Record and route bytes and optionally create an isolated preview | — |
 | [knowledge/check_knowledge_lifecycle.py](knowledge/check_knowledge_lifecycle.py) | module | Audit deadlines, changes, capacity and retirement | — |
 | [knowledge/lifecycle_inputs.py](knowledge/lifecycle_inputs.py) | support | Read immutable lifecycle inputs and inventory | — |
 | [knowledge/lifecycle_records.py](knowledge/lifecycle_records.py) | support | Assess authored and pinned Record items | — |
