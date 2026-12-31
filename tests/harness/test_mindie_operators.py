@@ -73,7 +73,7 @@ def test_retaining_operator_rows_only_serializes_the_new_row(monkeypatch, tmp_pa
     measured = Mock(wraps=size)
     monkeypatch.setattr(service_io, "receipt_bytes", measured)
     table, used = [], 0
-    for i in range(_mindie_ops.STEP_LIMIT):
+    for i in range(_mindie_ops.STEP_LIMIT + 1):
         used = _mindie_ops.retain(table, dict(lengths=[i + 1], groups=[], reason="缺失"), used)
     assert len(table) == _mindie_ops.STEP_LIMIT
     path = tmp_path / "operators.json"
@@ -1082,3 +1082,218 @@ def test_invalid_physical_evidence_cannot_supply_prices(task, tmp_path, bad):
             group[bad] = True
     with pytest.raises(ValueError):
         _plan.validate_mindie(plan["evaluation_settings"])
+
+
+def test_parent_replay_preserves_rank_ports_resources_and_overlap(monkeypatch):
+    step = _operator_step("qkv_quant", "index_wq_quant", "shared.down", "join")
+    step.span_ns = 145
+    kernels = step.physical_plan.kernels_by_rank[0][1]
+    costs = step.evaluated_origin.kernels
+    intervals = zip(kernels, costs, [5, 25, 25, 130], [25, 125, 115, 145])
+    for i, (k, c, start, end) in enumerate(intervals):
+        k.stream_id = int(i == 2)
+        k.capture_mode = "eager"
+        k.data_deps = [kernels[j].occurrence_key[-1] for j in ([], [0], [0], [1, 2])[i]]
+        k.control_deps = []
+        k.hccl_group = k.stream_overlap = SimpleNamespace(present=False)
+        port = SimpleNamespace(port_name="input", producer_op_id="s0.l0.norm",
+                               producer_port_name="out", producer_rank=-1, storage_format="ND",
+                               physical_shape=(4096, 128), logical_shape=(4096, 128), dtype="bf16",
+                               scale_plane="none", scale_shape=(), scale_dtype="")
+        k.input_ports, k.output_ports = [port], []
+        vars(c).update(start_ns=start, end_ns=end, duration_ns=end - start, exposed_ns=0,
+                       duration_us=(end - start) / 1000, exposed_us=0,
+                       implementation_id="quant" if i < 2 else "other", host_submit_ns=5,
+                       descriptor_issue_ns=0, vector_ops=512, hbm_read_bytes=256 if i == 0 else 0,
+                       hbm_write_bytes=128, host_dma_bytes=0,
+                       issued_work=SimpleNamespace(present=True,
+                                                   value=SimpleNamespace(total_aic_flops=0)))
+    step.evaluated_origin.stream_sync_edges = [SimpleNamespace(
+        sync_kind="Barrier", src_occurrence_key=costs[2].occurrence_key,
+        dst_occurrence_key=costs[3].occurrence_key, src_ts_ns=115, dst_ts_ns=130)]
+    row = dict(phase="prefill", prefix=0, lengths=[4096], ms=step.span_ns / 1e6)
+    summary = _mindie_ops.summarize(step, row)
+    entry = _mindie_ops.pack(summary)
+    policy = dict(identity={"tp": 2}, table=[row], operator_table=[entry])
+    _mindie_ops.validate(policy)
+    decoded = _mindie_ops.unpack(entry)
+    assert decoded["ranks"] == [0]
+    graph = decoded["graph"]
+    assert _mindie_ops.replay_parent(graph) == step.span_ns
+    first, second, shared, join = graph["nodes"].values()
+    assert [first["hbm_read_bytes"], second["hbm_read_bytes"]] == [256, 0]
+    assert second["vector_ops"] == 512 and second["cube_flops"] == 0
+    assert second["inputs"][0]["output"] == "out"
+    assert shared["stream"] == 1 and join["wait_ns"] == 0
+    assert graph["sync"][0]["src"] in join["data"]
+    shared["duration_ns"] += 1
+    with pytest.raises(ValueError, match="timing"):
+        _mindie_ops.replay_parent(graph)
+    with pytest.raises(ValueError):
+        _mindie_ops.validate(dict(policy, operator_table=[dict(entry, evidence="broken")]))
+    monkeypatch.setattr(_mindie_ops, "_MAX_BYTES", service_io.receipt_bytes([entry]) - 1)
+    retained = []
+    _mindie_ops.retain(retained, entry, 0)
+    assert retained == [dict(_mindie_ops.request_fields(row), groups=[], ranks=[0],
+                             span_ns=145, reason="operator_summary_limit")]
+    record = dict(history="x" * (service_io.JSON_SIZE_LIMIT - 2 * service_io.receipt_bytes(entry)),
+                  prepared=dict(operator_table=[entry, dict(entry)]))
+    _mindie_ops.trim_receipt(record, record["prepared"])
+    assert service_io.receipt_bytes(record) <= service_io.JSON_SIZE_LIMIT
+    assert record["prepared"] == dict(operator_table=[entry], operator_gap="operator_summary_limit")
+
+
+def _step_sdk(monkeypatch):
+    sim = SimpleNamespace(ModelingError=ValueError, PrefillRequest=SimpleNamespace,
+                          VerifyRequest=SimpleNamespace)
+    monkeypatch.setitem(sys.modules, "mindie_agent", SimpleNamespace(sim=sim))
+    monkeypatch.setattr(_mindie_sim, "version", lambda _: "fixture")
+    monkeypatch.setattr(_mindie_sim, "resolve", lambda *_: SimpleNamespace(
+        parallel=SimpleNamespace(dp=1)))
+
+    def resolve(_, req):
+        proposals = getattr(req, "proposal_tokens", 0)
+        accepted = getattr(req, "accepted_tokens", None)
+        prefix = getattr(req, "prefix_len", 0)
+        rows = proposals + 1 if proposals else req.prompt_len - prefix
+        phase = "verify" if proposals else "prefill"
+        view = SimpleNamespace(context=req.ctx if proposals else prefix, q_len=rows,
+                               semantic_phase=phase, execution_mode=phase, samples=True,
+                               prefix_tokens=prefix, draft_prepare=True,
+                               draft_verify=bool(proposals), draft_proposal_tokens=proposals,
+                               draft_accepted_tokens=accepted, draft_acceptance_resolved=(
+                                   accepted is not None), draft_advanced_tokens=(accepted or 0) + 1)
+        return SimpleNamespace(active_tokens=rows, padded_tokens=max(rows, 8),
+                               capture_mode="full_decode_only", capture_bucket=8,
+                               verify_width=proposals + 1, per_rank_valid_tokens=(rows,),
+                               per_rank_allocated_tokens=(rows,), per_rank_capture_buckets=(8,),
+                               request_views=(view,))
+
+    def predict(step):
+        if step.verify_width > 1 and step.request_views[0].draft_accepted_tokens != 0:
+            raise ValueError("vector_native_abi_unavailable:aclnnArgMax:rejected_unprobed")
+        result = _operator_step("shared.down", rows=step.active_tokens // 2)
+        result.span_ms = 2
+        result.span_ns = 2_000_000
+        result.calibration = SimpleNamespace(status="uncalibrated")
+        result.dominant_bottleneck = "compute"
+        return result
+
+    class Tensor:
+        name, dtype, shape = "x", "bf16", (2, 128)
+
+    def node(name):
+        return SimpleNamespace(op_id=name, stage=0, stream="shared", semantic_kind="gemm",
+                               quant_role="linear", role="verify", logical_inputs=(Tensor,),
+                               logical_outputs=(Tensor,), input_producers=(), data_deps=(),
+                               control_deps=())
+
+    ops = [node("s0.l0.shared.down"), node("s0.l1.shared.down"), node("draft0.s0.l0.rope")]
+    graph = SimpleNamespace(deployment=SimpleNamespace(as_case=lambda: "case"),
+                            nodes_by_rank=[(0, ops)])
+    monkeypatch.setitem(sys.modules, "mindie_agent.sim.frontend",
+                        SimpleNamespace(build_logical_graph=lambda _: graph))
+    sim.resolve_step = resolve
+    sim.predict = predict
+    sim.operator_costs = Mock(side_effect=[
+        {"operator_sum_ms": 0.005}, ValueError("unmodeled_operator_mechanism:rope"),
+    ])
+    monkeypatch.setattr(prepare, "predict", _mindie_sim.predict)
+    return sim
+
+
+def test_step_priority_and_partial_verify_reuse(task, monkeypatch):
+    plan, _, _, case = task
+    settings = plan["evaluation_settings"]
+    sim = _step_sdk(monkeypatch)
+    blocks = [dict(phase="prefill", lengths=[n + 4096], prefix=n)
+              for n in range(0, 131072, 4096)]
+    tail = dict(phase="prefill", lengths=[131088], prefix=131072)
+    verify = dict(phase="verify", lengths=[131072], proposal_tokens=3, accepted_tokens=2)
+    case.update(steps=[*blocks, tail, verify, verify], estimate_seconds=19)
+    settings["mindie_screening"] = policy = prepare.prepare(settings, case)
+    _plan.validate_mindie(settings)
+    assert [s["prefix"] for s in policy["table"]] == [131072, 0, 61440, 126976]
+    assert [s["shape"]["active_tokens"] for s in policy["operator_table"]] == [
+        16, 4, 4096, 4096, 4096]
+    assert sum(g["reason"] == "preparation_budget" for g in policy["gaps"]) == 29
+    assert sim.operator_costs.call_count == 2
+    partial = _mindie_ops.unpack(policy["operator_table"][1])
+    assert not ({"ms", "span_ns"} & partial.keys())
+    assert partial["shape"]["padded_tokens"] == 8
+    assert partial["shape"]["per_rank_valid_tokens"] == [4]
+    view, = partial["shape"]["requests"]
+    assert (view["proposal_tokens"], view["accepted_tokens"], view["advanced_tokens"]) == (3, 2, 3)
+    main, draft = partial["groups"]
+    assert main["sample"]["isolated_us"] == 5 and len(main["instances"]) == 2
+    assert draft["role"] == "draft0" and draft["gap"] == "unmodeled_operator_mechanism"
+    case["steps"] = [tail, verify, dict(verify, accepted_tokens=0)]
+    reused = prepare.prepare(settings, case, cached=policy)
+    assert reused["operator_table"][0] == policy["operator_table"][1]
+    assert len(reused["table"]) == 1
+    success, = reused["verification"]
+    assert success["span_ns"] == 2_000_000 and "ms" not in success
+    assert sim.operator_costs.call_count == 2
+    with pytest.raises(ValueError):
+        _plan.validate_mindie(dict(settings, mindie_screening=dict(reused, gaps=[])))
+    partial["shape"]["requests"][0]["advanced_tokens"] = 4
+    with pytest.raises(ValueError):
+        _plan.validate_mindie(settings)
+
+
+def test_delayed_verify_only_reaches_step_guards_without_scheduler(task, tmp_path, monkeypatch):
+    plan, pending, _, case = task
+    settings = plan["evaluation_settings"]
+    _step_sdk(monkeypatch)
+    case.pop("history")
+    case["steps"] = [dict(phase="verify", proposal_tokens=3, lengths=[131072])]
+    settings["mindie_screening"] = deferred = prepare.prepare(settings, case)
+    _plan.validate_mindie(settings)
+    job = dict(identity=deferred["identity"], steps=case["steps"], operator_table=[])
+    assert not list(_mindie_sim.predict(job))
+    monkeypatch.setattr(screening, "_prepare_missing", lambda *_: dict(job, table=[]))
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 100, 10)
+    _admit(tmp_path, pending, {"model.py": ["R3_model_graph"]})
+    (tmp_path / "attempt/candidate/model.py").write_text(
+        "def forward(x):\n    if x.shape[0] == 4: _overlap_replicated_mlp(x)")
+    monkeypatch.setattr(_mindie_sim, "predict", lambda *_: pytest.fail("SDK during round"))
+    monkeypatch.setattr(artifact_sandbox, "replay", lambda *_: pytest.fail("empty table"))
+    screening.predict(tmp_path, plan, pending)
+    receipt = read(tmp_path, "s1")["s1"]
+    assert receipt["reason"] == "no_schedulable_step" and receipt["advice"] == "unknown"
+    assert receipt["unmodeled_steps"][0]["operator"] == "aclnnArgMax"
+    row, = receipt["operator_steps"]
+    assert row["shape"]["requests"][0]["advanced_tokens"] is None
+    assert row["effects"][0]["rows"] == [2]
+    assert row["isolated_samples"][0]["isolated_us"] == 5 and "local_changes" not in row
+    assert receipt["source_diff"][0]["symbols"][0]["candidate"][0]["step_guards"] == ["possible"]
+    assert receipt["metric_coverage"]["tpot"]["priced_steps"] == 0
+
+
+def test_delayed_priority_steps_share_the_frozen_limit(task, tmp_path, monkeypatch):
+    plan, pending, cached, case = task
+    settings = plan["evaluation_settings"]
+    _step_sdk(monkeypatch)
+    blocks = [dict(phase="prefill", lengths=[n + 4096], prefix=n)
+              for n in range(0, 131072, 4096)]
+    cached["table"] = [dict(s, ms=10) for s in blocks]
+    cached["operator_table"] = [dict(s, groups=[]) for s in blocks]
+    tail = dict(phase="prefill", lengths=[131088], prefix=131072)
+    verify = dict(phase="verify", proposal_tokens=3, lengths=[131072])
+    case.update(history={}, steps=[*blocks, tail, verify])
+    deferred = prepare.prepare(settings, case, cached=cached)
+    settings["mindie_screening"] = deferred
+    _plan.validate_mindie(settings)
+    job = dict(identity=cached["identity"], steps=deferred["deferred"]["steps"], operator_table=[])
+    job["table"] = list(_mindie_sim.predict(job))
+    monkeypatch.setattr(screening, "_prepare_missing", lambda *_: job)
+    screening.record_full_run(tmp_path, plan, pending["parent"], "cold", 100, 10)
+    _admit(tmp_path, pending, {"model.py": ["R3_model_graph"]})
+    (tmp_path / "attempt/candidate/model.py").write_text("def forward(x): return shared_mlp(x)")
+    screening.predict(tmp_path, plan, pending)
+    result = read(tmp_path, "s1")["s1"]
+    steps = result["operator_steps"]
+    assert len(steps) == _mindie_ops.STEP_LIMIT and "step_limit" in result["gaps"]
+    assert [s["shape"]["active_tokens"] for s in steps[:2]] == [16, 4]
+    assert [s["prefix"] for s in steps[2:5]] == [0, 61440, 126976]
+    assert result["metric_coverage"]["ttft"]["missing_steps"] == 2

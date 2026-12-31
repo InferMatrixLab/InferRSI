@@ -3,7 +3,7 @@ from time import monotonic
 
 from ...records import service_io as io
 from . import _mindie_sources
-from ._mindie_ops import ROLES, STEP_LIMIT, step_key
+from ._mindie_ops import ROLES, STEP_LIMIT, analysis_rows, request_fields, step_key, unpack
 from .s1_common._call_sites import operator_name
 
 _CALLS = {
@@ -317,24 +317,26 @@ def describe(policy, result, parent, deadline):
     files = result["source_diff"]
     sites = _sites(files)
     symbols = {(f["file"], s["symbol"]): s for f in files for s in f.get("symbols", [])}
-    table = {step_key(s): s for s in policy["operator_table"]}
     identity = policy["identity"]
     baseline = parent["kind"] == "baseline"
     steps = []
     complete = "partial_source" not in result["gaps"]
-    for index, row in enumerate(policy["table"][:STEP_LIMIT]):
+    available = analysis_rows(policy)
+    for index, row in enumerate(available[:STEP_LIMIT]):
         if monotonic() >= deadline:
             raise TimeoutError
         key = step_key(row)
-        summary = table.get(key, {"groups": [], "reason": policy.get("operator_gap")
-                                  or "missing_operator_summary"})
-        groups = summary["groups"]
-        data = dict(step=index, phase=row["phase"], lengths=row["lengths"],
-                    prefix=row.get("prefix", 0), effects=[])
-        if "calibration" in row:
-            data["calibration"] = row["calibration"]
-        if "reason" in summary:
-            data["reason"] = summary["reason"]
+        summary = unpack(row)
+        groups = summary.get("groups", [])
+        data = dict(request_fields(row), step=index, effects=[])
+        for field in ("shape", "shape_gap", "span_ns", "ranks", "logical", "calibration", "reason"):
+            if field in summary:
+                data[field] = summary[field]
+        if "groups" not in summary:
+            data["reason"] = policy.get("operator_gap") or "missing_operator_summary"
+        if summary.get("logical"):
+            data["isolated_samples"] = [g["sample"] for g in groups if "sample" in g]
+            data["price_gaps"] = sorted({g["gap"] for g in groups if "gap" in g})
         for kind, matches in sites.items():
             by_role = defaultdict(list)
             for group in groups:
@@ -342,10 +344,10 @@ def describe(policy, result, parent, deadline):
                     by_role[group["role"]].append(group)
             for role, selected in (by_role or {"main": []}).items():
                 effect = _scope(kind, matches, identity, selected, index, deadline,
-                                allow_bound=baseline and complete)
+                                allow_bound=baseline and complete and not summary.get("logical"))
                 data["effects"].append(dict(effect, change=kind, role=role))
         pairs = [p for p in policy.get("operator_pairs", []) if step_key(p) == key]
-        if pairs and complete:
+        if pairs and complete and not summary.get("logical"):
             data["local_changes"], data["gaps"] = _prices(
                 pairs, symbols, groups, identity, baseline, deadline
             )
@@ -354,9 +356,10 @@ def describe(policy, result, parent, deadline):
         steps.append(data)
     metrics = {}
     for metric, phase in (("ttft", "prefill"), ("tpot", "decode")):
-        rows = [s for s in steps if s["phase"] == phase]
-        missing = sum(s["phase"] == phase for s in policy.get("gaps", []))
-        missing += sum(s["phase"] == phase for s in policy["table"][STEP_LIMIT:])
+        phases = {"decode", "verify"} if phase == "decode" else {"prefill"}
+        rows = [s for s in steps if s["phase"] in phases]
+        missing = len({step_key(s) for s in [*policy.get("gaps", []), *available[STEP_LIMIT:]]
+                       if s["phase"] in phases})
         metrics[metric] = dict(steps=len(rows), missing_steps=missing,
                                scoped_steps=sum(any(e["status"] == "scope" for e in s["effects"])
                                                 for s in rows),

@@ -17,10 +17,11 @@ def predict(case):
     deadline = time.monotonic() + case["budget_seconds"]
     from inferrsi.harness.executor.local_process import execute_command
     from inferrsi.harness.executor.serving import _mindie_sim
+    from inferrsi.harness.records.service_io import read
 
     with tempfile.TemporaryDirectory() as work:
         job = Path(work) / "job.json"
-        job.write_text(json.dumps(case), encoding="utf-8")
+        job.write_text(json.dumps(dict(case, deadline=deadline)), encoding="utf-8")
         command = (sys.executable, "-I", "-B", _mindie_sim.__file__, str(job), "{result}")
         env = dict(os.environ, CUDA_VISIBLE_DEVICES="", ASCEND_RT_VISIBLE_DEVICES="")
         run = execute_command(command, Path(work), Path(work) / "simulation", deadline,
@@ -31,8 +32,9 @@ def predict(case):
             case["unavailable"] = ("preparation_timeout" if run["status"] == "timeout"
                                    else "simulation_unavailable")
             return []
-        result = json.loads(Path(run["result_path"]).read_bytes())
-        for name in ("cpu_seconds", "unavailable", "gaps", "resolved_launch", "operator_table"):
+        result = read(Path(run["result_path"]))
+        for name in ("cpu_seconds", "unavailable", "gaps", "resolved_launch", "operator_table",
+                     "verification"):
             if name in result:
                 case[name] = result[name]
         return result["table"]
@@ -85,22 +87,23 @@ def prepare(settings, case, *, report=None, cached=None):
                     launch=_mindie_sim.launch_inputs(conditions, settings.get("box_adapter")),
                     protocol_id=settings["protocol_id"],
                     version=version("mindie-agent"), inferrsi_version=version("inferrsi"))
-    shapes = {step_key(shape): shape for shape in case["steps"]}
+    shapes = _mindie_ops.representatives(case["steps"])
     _mindie_ops.validate_pairs(case.get("operator_pairs", []), shapes)
     rows = {}
     operators = {}
     gaps = []
     if cached and same_json({"dp": 1, "expert_parallel": False, **cached["identity"]}, identity):
-        rows = {step_key(row): row for row in cached["table"] if step_key(row) in shapes}
-        operators = {step_key(s): s for s in cached.get("operator_table", [])
-                     if step_key(s) in rows}
+        rows = {step_key(r): r for r in _mindie_ops.completed(cached) if step_key(r) in shapes}
         gaps = [gap for gap in cached.get("gaps", []) if step_key(gap) in shapes]
+        operators = {step_key(s): s for s in cached.get("operator_table", [])
+                     if step_key(s) in shapes and (step_key(s) in rows or s.get("logical"))}
     history = case.get("history", {})
     times = [median(values) for values in history.values() if values]
-    missing = [s for key, s in shapes.items() if key not in rows]
+    missing = [s for key, s in shapes.items() if key not in rows
+               and not operators.get(key, {}).get("logical")]
     estimate = case.get("estimate_seconds", 0)
     prepared = dict(identity=identity, reuse=case["reuse"], history=history, noise=case["noise"])
-    if rows and "resolved_launch" in cached:
+    if (rows or operators) and "resolved_launch" in cached:
         prepared["resolved_launch"] = cached["resolved_launch"]
     job = dict(identity=identity, steps=missing, operator_table=[])
     if missing and not times:
@@ -114,23 +117,24 @@ def prepare(settings, case, *, report=None, cached=None):
                 job["steps"] = missing[:int(limit / estimate)]
             for row in predict(job):
                 rows[step_key(row)] = row
+            rows.update((step_key(r), r) for r in job.get("verification", []))
             for name in ("unavailable", "gaps", "resolved_launch"):
                 if name in job:
                     prepared[name] = job[name]
-    prepared["table"] = [rows[k] for k in shapes if k in rows]
+    prepared["table"] = [rows[k] for k in shapes if k in rows and k[0] != "verify"]
+    if verified := [rows[k] for k in shapes if k in rows and k[0] == "verify"]:
+        prepared["verification"] = verified
     operators.update((step_key(s), s) for s in job["operator_table"])
-    prepared["operator_table"] = []
-    used = 0
-    for key in shapes:
-        if key in operators and key in rows:
-            used = _mindie_ops.retain(prepared["operator_table"], operators[key], used)
+    prepared["operator_table"] = _mindie_ops.retain_steps(
+        operators[k] for k in shapes if k in operators
+    )
     if "operator_pairs" in case:
         prepared["operator_pairs"] = deepcopy(case["operator_pairs"])
     _mindie_sim.merge_step_gaps(
         prepared, gaps, rows,
         requested=missing if times and (rows or "unavailable" in prepared) else (),
     )
-    if not prepared["table"] and "deferred" not in prepared and "unavailable" not in prepared:
+    if not rows and "deferred" not in prepared and "unavailable" not in prepared:
         if len(prepared.get("gaps", [])) != len(shapes):
             raise ValueError("No prepared step fits the budget. Reuse a compatible table.")
         prepared["unavailable"] = "unsupported_steps"
@@ -138,6 +142,7 @@ def prepare(settings, case, *, report=None, cached=None):
         prepared["window"] = case["window"]
     if report is not None:
         prepared["hotspot"] = hotspot(report, config, target["sku"])
+    _mindie_ops.validate_rows(prepared, case["steps"])
     _mindie_ops.validate(prepared)
     prepared["preparation_seconds"] = time.monotonic() - started
     prepared["cpu_seconds"] = time.process_time() - cpu + job.get("cpu_seconds", 0)
@@ -145,6 +150,10 @@ def prepare(settings, case, *, report=None, cached=None):
 
 
 def main():
+    from inferrsi.harness.executor.serving import _mindie_ops
+    from inferrsi.harness.records import service_io
+    from inferrsi.harness.records.atomic_json import atomic_write_json
+
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("evaluation", "case", "output"):
         parser.add_argument(name, type=Path)
@@ -163,7 +172,10 @@ def main():
         parser.error("S3 needs a matching MindIE Profiler report")
     plan["short_measurement"] = args.short_measurement
     settings["mindie_screening"] = plan
-    args.output.write_text(json.dumps(settings, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    _mindie_ops.trim_receipt(settings, plan)
+    if service_io.receipt_bytes(settings) > service_io.JSON_SIZE_LIMIT:
+        parser.error("Prepared settings exceed the receipt size limit")
+    atomic_write_json(args.output, settings)
 
 
 if __name__ == "__main__":

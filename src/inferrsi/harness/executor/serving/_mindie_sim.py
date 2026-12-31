@@ -333,19 +333,46 @@ def resolve(sim, identity):
 def merge_step_gaps(result, previous, cached_rows, *, requested=()):
     if previous:
         gaps = {step_key(g): g for g in (*previous, *result.get("gaps", []))}
-        for row in result.get("table", []):
+        for row in _mindie_ops.completed(result):
             gaps.pop(step_key(row), None)
         result["gaps"] = list(gaps.values())
     if cached_rows and result.get("unavailable") == "unsupported_steps":
         del result["unavailable"]
     if requested:
-        covered = {step_key(r) for r in (*result.get("table", []), *result.get("gaps", []))}
+        covered = {step_key(r) for r in (*_mindie_ops.completed(result), *result.get("gaps", []))}
         reason = result.get("unavailable", "preparation_budget")
         for step in requested:
             if step_key(step) not in covered:
                 result.setdefault("gaps", []).append(dict(
-                    phase=step["phase"], lengths=step["lengths"], prefix=step.get("prefix", 0),
+                    _mindie_ops.request_fields(step),
                     reason="preparation_budget" if reason == "unsupported_steps" else reason))
+
+
+def _summary(sim, identity, resolved, step, row):
+    summary = _mindie_ops.request_fields(row)
+    if step is None:
+        summary.update(logical=True, reason=row["reason"])
+    try:
+        summary["shape"] = _mindie_ops.resolved_shape(resolved)
+        _mindie_ops.validate_shape(summary, identity)
+    except (AttributeError, TypeError, ValueError):
+        summary.pop("shape", None)
+        summary["shape_gap"] = "missing_resolved_shape"
+    try:
+        if step is None:
+            from mindie_agent.sim.frontend import build_logical_graph
+
+            result = _mindie_ops.logical_summary(sim, build_logical_graph(resolved), summary)
+            binding = {"gaps": [row]}
+        else:
+            result = dict(summary, **_mindie_ops.summarize(step, row))
+            binding = {"verification" if row["phase"] == "verify" else "table": [row]}
+        if "graph" in result:
+            result = _mindie_ops.pack(result)
+        _mindie_ops.validate(dict(binding, identity=identity, operator_table=[result]))
+        return result
+    except (AttributeError, TypeError, ValueError, LookupError, OverflowError, ImportError):
+        return dict(summary, groups=[], reason="unsupported_plan")
 
 
 def predict(case):
@@ -374,7 +401,12 @@ def predict(case):
             if (value := getattr(getattr(spec, group), key, sim.UNSET)) is not sim.UNSET
         }
     used = 0
-    for shape in case["steps"]:
+    longest = 0
+    for shape in {step_key(r): r for r in case["steps"]}.values():
+        started = time.monotonic()
+        if longest and started + longest >= case.get("deadline", float("inf")):
+            break
+        row = _mindie_ops.request_fields(shape)
         lengths = tuple(shape["lengths"])
         prefix = shape.get("prefix", 0)
         if shape["phase"] == "prefill":
@@ -384,7 +416,9 @@ def predict(case):
             request = sim.DecodeRequest(bs=len(lengths), ctx=max(lengths),
                                         context_lens=lengths, kv_hit_tokens=prefix)
         else:
-            raise ValueError("Expected prefill or decode")
+            tokens = {k: row[k] for k in ("proposal_tokens", "accepted_tokens") if k in row}
+            request = sim.VerifyRequest(bs=len(lengths), ctx=max(lengths),
+                                        context_lens=lengths, **tokens)
         resolved = sim.resolve_step(scenario, request)
         dp = scenario.parallel.dp
         if dp > 1:
@@ -401,24 +435,22 @@ def predict(case):
             reason, _, op = str(error).partition(":")
             if (identity.get("schema") != SCHEMA or reason != "vector_native_abi_unavailable"):
                 raise
-            case.setdefault("gaps", []).append({
-                "phase": shape["phase"], "lengths": list(lengths), "prefix": prefix,
-                "reason": reason, "operator": op.partition(":")[0],
-            })
-            continue
-        row = {"phase": shape["phase"], "lengths": list(lengths), "prefix": prefix,
-               "ms": step.span_ms, "bottleneck": step.dominant_bottleneck,
-               "calibration": step.calibration.status}
+            step = None
+            row.update(reason=reason, operator=op.partition(":")[0])
+            case.setdefault("gaps", []).append(row)
+        else:
+            row.update(bottleneck=step.dominant_bottleneck, calibration=step.calibration.status)
+            if row["phase"] == "verify":
+                row["span_ns"] = step.span_ns
+                case.setdefault("verification", []).append(row)
+            else:
+                row["ms"] = step.span_ms
         if "operator_table" in case and len(case["operator_table"]) < _mindie_ops.STEP_LIMIT:
-            try:
-                summary = _mindie_ops.summarize(step, row)
-                _mindie_ops.validate(dict(identity=identity, table=[row], operator_table=[summary]))
-                used = _mindie_ops.retain(case["operator_table"], summary, used)
-            except (AttributeError, TypeError, ValueError, IndexError, KeyError, OverflowError):
-                summary = dict(phase=row["phase"], lengths=row["lengths"], prefix=prefix,
-                               groups=[], reason="unsupported_plan")
-                used = _mindie_ops.retain(case["operator_table"], summary, used)
-        yield row
+            summary = _summary(sim, identity, resolved, step, row)
+            used = _mindie_ops.retain(case["operator_table"], summary, used)
+        longest = max(longest, time.monotonic() - started)
+        if "ms" in row:
+            yield row
 
 
 if __name__ == "__main__":
@@ -427,12 +459,13 @@ if __name__ == "__main__":
     case = json.loads(job.read_bytes())
     rows = list(predict(case))
     result = {"table": rows, "cpu_seconds": time.process_time() - started}
-    if "operator_table" in case:
-        result["operator_table"] = case["operator_table"]
+    for key in ("operator_table", "verification"):
+        if key in case:
+            result[key] = case[key]
     if "resolved_launch" in case:
         result["resolved_launch"] = case["resolved_launch"]
     if "gaps" in case:
         result["gaps"] = case["gaps"]
-        if not rows:
+        if not _mindie_ops.completed(result):
             result["unavailable"] = "unsupported_steps"
     output.write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
