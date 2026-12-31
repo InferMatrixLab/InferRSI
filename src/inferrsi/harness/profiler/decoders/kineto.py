@@ -346,7 +346,11 @@ def _scope_tree(scopes, invalid_scopes):
     return rows, not invalid_scopes
 
 
-def _operator_totals(operators, invalid_operators):
+def _operator_totals(operators, invalid_operators, *, visit_device=None):
+    """Optionally stream exclusive device contributions to an all-or-nothing consumer.
+
+    A visitor must discard the entire result when any lane is incomplete.
+    """
     totals, calls = {}, {}
     totals_get = totals.get
     calls_get = calls.get
@@ -358,7 +362,7 @@ def _operator_totals(operators, invalid_operators):
         pending = []
         valid = True
         n = len(spans)
-        if kind_lanes[kind] == 1:
+        if kind_lanes[kind] == 1 and visit_device is None:
             lane_totals = {}
             lane_calls = {}
             lt_get = lane_totals.get
@@ -415,6 +419,9 @@ def _operator_totals(operators, invalid_operators):
         else:
             lane_ops = []
             lane_ops_append = lane_ops.append
+            if visit_device is not None:
+                # Reuse the same nesting rules without grouping or rounding in each member.
+                lane_ops_append = visit_device if kind == "device" else lambda row: None
             for i, (start, _, end, name, shape) in enumerate(spans):
                 if stack:
                     while stack and stack[-1][1] <= start:

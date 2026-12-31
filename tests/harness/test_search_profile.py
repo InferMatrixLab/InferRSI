@@ -43,15 +43,99 @@ def test_profile_uses_existing_vendor_decoder_and_sanitizes_feedback(tmp_path):
     ]
     (tmp_path / "msprof_device.json").write_text(json.dumps(trace))
     receipt = search_evidence.summarize(tmp_path, "msprof")
-    assert receipt["decoder"] == "msprof-tar-v1"
-    assert receipt["operators"][0] == {"name": "MatMul", "calls": 1, "total_us": 5}
+    assert receipt["decoder"] == "msprof-search-v2" and receipt["omitted_operator_names"] == 0
+    assert receipt["operators"] == [
+        {"name": "MatMul", "calls": 1, "total_us": 5},
+        {"name": "HCCL_Reduce", "calls": 1, "total_us": 3},
+    ]
     (tmp_path / "msprof_device.json").unlink()
     path = tmp_path / "op_summary.csv"
     path.write_text("Op Name,Task Duration(us)\n/private/input,9\n")
-    assert search_evidence.summarize(tmp_path, "msprof")["operators"][0]["name"] == "other"
+    csv = search_evidence.summarize(tmp_path, "msprof")
+    assert csv["decoder"] == "msprof-op-summary-csv-v1" and "omitted_operator_names" not in csv
+    assert csv["operators"][0]["name"] == "other"
     path.write_text("Op Name,Task Duration(us)\nOp,nan\n")
     with pytest.raises(ValueError, match="timing"):
         search_evidence.summarize(tmp_path, "msprof")
+
+
+def test_msprof_self_time_is_local_to_each_member(tmp_path):
+    outer = {"ph": "X", "cat": "kernel", "name": "Outer", "pid": 1, "tid": 2, "ts": 0, "dur": 100}
+    inner = dict(outer, name="Inner", ts=30, dur=20)
+    first = tmp_path / "msprof_a.json"
+    first.write_text(json.dumps([outer, inner]))
+    assert search_evidence.summarize(tmp_path, "msprof")["operators"] == [
+        {"name": "Outer", "calls": 1, "total_us": 80},
+        {"name": "Inner", "calls": 1, "total_us": 20},
+    ]
+    first.write_text(json.dumps([outer]))
+    (tmp_path / "msprof_b.json").write_text(json.dumps([inner]))
+    (tmp_path / "msprof_c.json").write_text(json.dumps([outer]))
+    assert search_evidence.summarize(tmp_path, "msprof")["operators"] == [
+        {"name": "Outer", "calls": 2, "total_us": 200},
+        {"name": "Inner", "calls": 1, "total_us": 20},
+    ]
+
+
+def test_msprof_rounds_fractional_contributions_once_across_lanes_and_files(tmp_path):
+    event = {"ph": "X", "cat": "kernel", "name": "A", "pid": 1, "ts": 0}
+    events = [dict(event, tid=i, dur=d) for i, d in enumerate((1.0, 2**-53, 2**-53))]
+    for parts in ([events], [[e] for e in events], [[e] for e in reversed(events)]):
+        for i, part in enumerate(parts):
+            (tmp_path / f"msprof_{i}.json").write_text(json.dumps(part))
+        assert search_evidence.summarize(tmp_path, "msprof")["operators"] == [
+            {"name": "A", "calls": 3, "total_us": 1.0 + 2**-52},
+        ]
+
+
+def test_msprof_rejects_excessive_json_nesting_as_unavailable(tmp_path):
+    (tmp_path / "msprof_bad.json").write_text("[" * 20_000 + "]" * 20_000)
+    with pytest.raises(ValueError):
+        search_evidence.summarize(tmp_path, "msprof")
+
+
+def test_msprof_limits_distinct_sanitized_names_across_members(tmp_path, monkeypatch):
+    monkeypatch.setattr(search_evidence, "_MAX_NAMES", 2)
+    event = {"ph": "X", "cat": "kernel", "name": "A", "pid": 1, "tid": 2, "ts": 0, "dur": 1}
+    (tmp_path / "msprof_a.json").write_text(json.dumps([event, dict(event, name="a/b", ts=1)]))
+    second = tmp_path / "msprof_b.json"
+    second.write_text(json.dumps([dict(event, name="other"), dict(event, name="b c", ts=1)]))
+    assert search_evidence.summarize(tmp_path, "msprof")["operators"] == [
+        {"name": "other", "calls": 3, "total_us": 3},
+        {"name": "A", "calls": 1, "total_us": 1},
+    ]
+    second.write_text(json.dumps([dict(event, name="B")]))
+    with pytest.raises(ValueError, match="Too many"):
+        search_evidence.summarize(tmp_path, "msprof")
+
+
+def test_search_capture_reader_preserves_legacy_and_checks_new_receipts(tmp_path):
+    path = tmp_path / "capture.json"
+    legacy = {"available": True, "backend": "msprof", "decoder": "msprof-tar-v1",
+              "raw_sha256": "a" * 64, "operators": [
+                  {"name": "Zed", "calls": 1, "total_us": 1},
+                  {"name": "Alpha", "calls": 1, "total_us": 1},
+              ]}
+    original = json.dumps(legacy).encode()
+    path.write_bytes(original)
+    assert search_evidence.read_capture(path) == legacy and path.read_bytes() == original
+    rows = [{"name": f"Op{i:02}", "calls": 1, "total_us": 1} for i in range(16)]
+    current = dict(legacy, decoder="msprof-search-v2", operators=rows)
+    full = dict(current, omitted_operator_names=65_536 - 16)
+    path.write_text(json.dumps(full))
+    assert search_evidence.read_capture(path) == full
+    for bad in (
+        current, dict(legacy, omitted_operator_names=0),
+        *(dict(current, omitted_operator_names=x) for x in (True, 1.0, -1, 65_521, None, "1")),
+        dict(full, operators=rows[:15]), dict(full, operators=rows[::-1]),
+        dict(full, operators=rows[:1] * 16), dict(full, extra="untrusted"),
+        dict(full, operators=[dict(rows[0], calls=True), *rows[1:]]),
+        dict(full, operators=[dict(rows[0], name="a/b"), *rows[1:]]),
+    ):
+        path.write_text(json.dumps(bad))
+        assert search_evidence.read_capture(path) == {
+            "available": False, "reason": "invalid_diagnostic_output",
+        }
 
 
 @pytest.mark.parametrize("unknown", ["nested", "box-intent", "box-release"])
@@ -98,6 +182,7 @@ def test_cuda_export_uses_nsys_decoder(tmp_path):
             INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES(1000,5500,123,2,0,1);
         """)
     item = search_evidence.summarize(tmp_path, "nsys")
+    assert item["decoder"] == "nsys-sqlite-v2" and "omitted_operator_names" not in item
     assert item["operators"] == [{"name": "gemm", "calls": 1, "total_us": 4.5}]
 
 
