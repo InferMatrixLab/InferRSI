@@ -50,7 +50,7 @@ def install(layer):
         if x.shape[0] < 2048:
             return prepare_shard(x)
     layer._prepare_local_dp_input = local
-""" + "# padding" * 512
+""" + "\n" * 5000
     target = source.replace("2048", "4096")
     kwargs = dict(callbacks=("_prepare_local_dp_input",), deadline=time.monotonic() + 5)
     assert [s["symbol"] for s in analysis.diff(source, target)["symbols"]] == ["install"]
@@ -72,7 +72,7 @@ def install(layer):
         if hidden_states.shape[0] < LIMIT:
             return prepare_shard(hidden_states)
     layer._prepare_local_dp_input = prepare
-""" + "#" * padding + "\n"
+""" + "\n" * padding
     options = dict(callbacks=("_prepare_local_dp_input",), deadline=time.monotonic() + 5)
     update = body.replace("512", "2048")
     rows = analysis.diff(body, update, **options)["symbols"]

@@ -1,5 +1,3 @@
-"""Map parent-relative call sites to frozen MindIE occurrences, without importing a model."""
-
 from collections import defaultdict
 from time import monotonic
 
@@ -61,7 +59,6 @@ def _sites(files):
                     entries = sites[kind][key]
                     entries.append((side, call, operand))
                     if kind == "qsa_quant":
-                        # A retained call can already cover this input on both paths.
                         for when in call.get("unchanged_when", ()):
                             kept = dict(call, when=when)
                             entries.extend((s, kept, operand) for s in ("parent", "candidate"))
@@ -204,7 +201,6 @@ def _scope(kind, sites, identity, groups, index, *, allow_bound):
 
 
 def _quant_costs(groups, field):
-    """Only the second quantization of the same input could disappear."""
     inputs = {}
     for group in groups:
         if group["op"] != "qkv_quant":
@@ -231,7 +227,6 @@ def _quant_costs(groups, field):
 
 
 def _replacement(pair, symbols):
-    """A reviewed one-for-one substitution must apply to both sides of this very site."""
     symbol = symbols.get((pair["file"], pair["symbol"]))
     if not symbol:
         return

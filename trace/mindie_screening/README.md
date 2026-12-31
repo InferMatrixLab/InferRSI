@@ -252,15 +252,17 @@ usable and `gaps` identifies missing steps and their reasons.
 For each changed source path, `s1.operator_steps` maps calls and guards to
 physical rows, rank, stream and main or draft layers. It covers attention
 projection and AllReduce, local shared experts, QSA quantization reuse,
-QSA normalization and MRoPE, and TextGR NZ dispatch. A projection joins
-collectives only in its own layers. The shared expert's installed prepare
-callback uses captured constants to identify a short-input fallback.
-Unresolved bindings remain unknown. For an already fused kernel, there
-is no second fusion credit.
+QSA normalization and MRoPE, and TextGR NZ dispatch. S1 checks each
+physical layer before joining a projection to its collectives. The shared
+expert's installed prepare callback uses captured constants to identify
+a short-input fallback. An unresolved local binding cannot inherit the
+value of a global with the same name. An already fused kernel gets no
+second fusion credit.
 
 * `effects` records possible or excluded paths and outstanding assumptions.
   For matching QKV and index quantizers, `bounds` requires a new reuse
-  path at this shape, model role and layer. It shows the exposed time of
+  path at this shape, model role and layer. A call retained in both
+  versions can already provide reuse. The bound shows the exposed time of
   the second quantization per rank and stream. This assumes the same
   quantization parameters, compatible consumers and full removal on the
   candidate path. It applies only to the covered baseline work. When

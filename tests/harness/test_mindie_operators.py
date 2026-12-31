@@ -1,5 +1,3 @@
-"""MindIE preparation, physical operator coverage and local pricing."""
-
 import json
 import sys
 import time

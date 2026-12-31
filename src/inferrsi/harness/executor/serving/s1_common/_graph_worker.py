@@ -667,7 +667,6 @@ def _parameters(fn, bindings):
     slots = {a.arg: ("positional", i) for i, a in enumerate(positional)}
     slots.update({a.arg: ("posonly", i) for i, a in enumerate(args.posonlyargs)})
     slots.update({a.arg: ("keyword", a.arg) for a in args.kwonlyargs})
-    # Positional defaults align to the right. A missing keyword default is not literal None.
     defaults = [None] * (len(positional) - len(args.defaults)) + args.defaults
     for param, default in zip(positional + args.kwonlyargs, defaults + args.kw_defaults):
         if default is not None:
@@ -680,7 +679,6 @@ def _parameters(fn, bindings):
 
 
 def _capture(owner, callback, install, module):
-    # A local shadows its global even when its value cannot be resolved.
     names = _parameters(owner, module).keys() | set(_targets(*owner.body))
     local = dict.fromkeys(names, ("unknown",))
     before = True

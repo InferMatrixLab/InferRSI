@@ -33,7 +33,6 @@ def _operand(expr, inputs):
         return inputs.get(expr)
     op, *parts = expr
     if op in ("And", "Or"):
-        # Comparisons need the selected operand, even when its truth is known.
         for term in parts[:-1]:
             value = _operand(term, inputs)
             if value is None or bool(value) == (op == "Or"):

@@ -1,10 +1,7 @@
-"""Compact per-step MindIE evidence. Only the preparation worker sees SDK objects."""
-
 import re
 
 from ...records import service_io as io
 
-# Match the operation within a layer, never an arbitrary substring of a kernel name.
 ROLES = {
     "attention_projection": {"o_proj", "gdn_o", "attn_allreduce", "attn_allreduce.max",
                              "attn_allreduce.sum", "sp_post_attn_reduce_scatter"},
@@ -41,7 +38,6 @@ def _layout(tensor):
 
 
 def summarize(step, row):
-    """Group equal layouts, keeping each physical occurrence and its own charge."""
     result = {k: row[k] for k in ("phase", "lengths", "prefix")}
     groups = {}
     ranks = getattr(getattr(step, "physical_plan", None), "kernels_by_rank", ())
@@ -91,7 +87,6 @@ def summarize(step, row):
 
 
 def retain(table, summary, used):
-    """Only serialize the new row. Singleton lists include the enclosing indentation."""
     if len(table) >= STEP_LIMIT:
         return used
     while used + (size := io.receipt_bytes([summary])) > _MAX_BYTES:
@@ -120,7 +115,6 @@ def _valid_cost(cost):
 
 
 def validate(policy):
-    """Validate optional operator evidence independently of the six-field cost rows."""
     if "operator_table" not in policy and "operator_pairs" not in policy:
         return
     if not isinstance(policy.get("operator_table"), list):

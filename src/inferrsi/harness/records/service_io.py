@@ -109,7 +109,6 @@ def screening_workload_id(plan: dict) -> str:
 
 
 def receipt_bytes(record):
-    """Count the bytes durable_write_json publishes, including text-mode newlines."""
     payload = json.dumps(record, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
     return len(payload.replace("\n", os.linesep).encode())
 
