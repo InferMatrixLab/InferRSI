@@ -180,7 +180,8 @@ def _search_time_left(plan, state, receipt):
 
 
 def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
-                       expected: str | None = None, *, offering: bool = False) -> dict | None:
+                       expected: str | None = None, *, offering: bool = False,
+                       hint_for=None) -> dict | None:
     if (plan.get("schema_version") not in {2, 4, service_io.ATTEMPT_PLAN_SCHEMA}
             or plan.get("task_source") not in {"benchmark", "project"}
             or plan.get("condition") == "plain" or receipt.get("state") != "active"
@@ -196,6 +197,18 @@ def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
     attempt = _current(root, action, expected, receipt, state)
     if not attempt:
         return None
+    review = None
+    try:
+        review = _assess_attempt(root, plan, receipt, state, attempt, offering)
+        return review
+    finally:
+        # A runtime mismatch, failed scan or changed snapshot can consume the
+        # search window even though no settlement will be offered.
+        if review is None and hint_for and not _search_time_left(plan, state, receipt):
+            hint_for(False)
+
+
+def _assess_attempt(root, plan, receipt, state, attempt, offering):
     if plan["task_source"] == "benchmark" and receipt.get("authoritative") is True:
         # Wait can read a retained benchmark without checking the installed runtime.
         # The verdict remains visible. Only a matching runtime may offer a next step.
@@ -245,7 +258,8 @@ def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
 def offer(root, plan, action, receipt, expected=None, hint_for=None):
     """When recording is enabled, reserve the first offer without an extra state write."""
     try:
-        review = current_settlement(root, plan, action, receipt, expected, offering=True)
+        review = current_settlement(root, plan, action, receipt, expected,
+                                    offering=True, hint_for=hint_for)
         if not review:
             return None
         hint = hint_for(review["search_available"]) if hint_for else None

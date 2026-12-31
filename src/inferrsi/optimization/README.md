@@ -144,9 +144,11 @@ This presentation option never changes the plan.
   result and returns `advice: null`. After runtime verification, the CLI
   rechecks the search deadline with the Final reserve and any service
   profiling credit. The original receipt remains the upper limit. If the
-  window closed during verification, ordinary guidance also drops the next
-  round and its preparation hints, even when the journal rejects the offer.
-  The receipt still describes the original decision time.
+  window closed while checking a current attempt, ordinary guidance drops
+  the next round and its preparation hints. This also applies when runtime
+  verification fails, the snapshot changes or the journal rejects the offer.
+  No failed check reserves an assessment. The receipt still describes the
+  original decision time.
 
 Use the reported units. Project comparisons report relative percentages against
 the parent and initial references where available. Service feedback uses the

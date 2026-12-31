@@ -199,6 +199,51 @@ def test_wait_can_exhaust_the_search_window_while_verifying_the_runtime(
     assert repeated["observation"] == receipt["observation"] and duplicate is None
 
 
+@pytest.mark.parametrize("rejection", ["different_runtime", "unreadable_runtime", "changed_state"])
+def test_wait_drops_expired_round_hints_even_if_verification_fails(
+    task, tmp_path, monkeypatch, capsys, rejection,
+):
+    from inferrsi.apps.cli import evaluation_window
+    from inferrsi.harness import manager
+
+    root = tmp_path / "session"
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    _start(capsys, task, root, asynchronous=True)
+    submitted, _ = _run(capsys, round_arguments(root, 2)[1:])
+    args = ["session", "wait", "--session", str(root), "--until", "settled"]
+    plan = json.loads((root / "plan.json").read_bytes())
+    state = json.loads((root / "state.json").read_bytes())
+    cutoff = state["deadline"] - plan["final_reserve_seconds"]
+    identity = manager.session_runtime_identity
+
+    with monkeypatch.context() as delayed:
+        def verify():
+            runtime = identity()
+            delayed.setattr(time, "time", lambda: cutoff)
+            if rejection == "unreadable_runtime":
+                raise OSError("unavailable")
+            if rejection == "changed_state":
+                delayed.setattr(evaluation_window, "snapshot", lambda *args: None)
+                return runtime
+            return {}
+
+        delayed.setattr(manager, "session_runtime_identity", verify)
+        assert main(args) == 0
+        view = json.loads(capsys.readouterr().out)
+        receipt, hint = view.get("receipt", view), view.get("agent_guidance", {})
+        assert time.time() == cutoff and receipt["remaining_search_seconds"] > 0
+        assert receipt["verdict"] == "PASS"
+        assert receipt["next_action"] == "edit_candidate_and_submit_round"
+        assert {"optimization", "round", "before_wait", "knowledge"}.isdisjoint(hint)
+        final = ["consider_independent_final"] if receipt.get("can_finalize") else []
+        assert hint.get("suggestions", []) == final
+    # The failed check did not reserve an offer. Restore the clock and matching runtime.
+    again, update = _run(capsys, args)
+    assert again["observation"] == receipt["observation"]
+    assert update["attempt_id"] == submitted["attempt_id"] and update["search_available"]
+
+
 def test_wait_rechecks_the_snapshot_after_verifying_the_runtime(
     task, tmp_path, monkeypatch, capsys,
 ):
