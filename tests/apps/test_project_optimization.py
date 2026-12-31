@@ -1292,6 +1292,120 @@ def test_sequential_search_profiles_established_reference_and_honors_requests(
     assert requested["binding"]["source_sha256"] == receipt["binding"]["source_sha256"]
 
 
+@pytest.mark.parametrize("mode,limit,metric,route", [
+    ("auto", 2, 14, "refresh"),
+    ("each", 2, 14, "refresh"),
+    ("auto", 3, 14, "refresh"),
+    ("each", 3, 11, "refresh"),
+    ("auto", 3, 11, "refresh"),
+    ("first", 3, 14, "refresh"),
+    ("off", 3, 14, "refresh"),
+    ("auto", 3, 14, "missing"),
+    ("each", 3, 14, "proactive"),
+    ("each", 3, None, "end"),
+])
+def test_sequential_profiles_follow_the_next_proposal(
+        project, capsys, fake_msprof, monkeypatch, mode, limit, metric, route):
+    from inferrsi.apps.delivery import read_bundle
+    from inferrsi.harness.records.artifact_primitives import digest
+
+    root = project[-1]
+    guard = root.with_name("guard.json")
+    guard.write_text(json.dumps({"max_rounds_without_refresh": 1}))
+    args = start_arguments(project, comparison=None,
+                           extra=["--reference-guard", str(guard), "--profiling", mode])
+    args[args.index("--rounds") + 1] = str(limit)
+    if route == "missing":
+        monkeypatch.setenv("PATH", str(project[1]))
+    assert main(approved_start(args, overrides={"protocol.profiling": "yes"})) == 0
+    capsys.readouterr()
+    plan = json.loads((root / "plan.json").read_bytes())
+    assert plan["search_profiling"]["version"] == 1
+
+    def session(action, *args):
+        assert main(["session", action, "--session", str(root), *args]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    def refused(action, *args):
+        with pytest.raises(SystemExit) as error:
+            session(action, *args)
+        assert error.value.code == 2
+        return capsys.readouterr().err
+
+    baseline = session("baseline")
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    code, first = submit(project, capsys, 12)
+    assert code == 0
+    prior = first["best"]["sha256"]
+    expected = []
+    if mode != "off":
+        expected.append((0, 1, "baseline", baseline["best"]["sha256"]))
+    trigger = {"auto": "advance", "each": "each"}.get(mode)
+    if trigger:
+        expected.append((0, 2, trigger, prior))
+
+    if route != "proactive":
+        code, blocked = submit(project, capsys, 14)
+        assert code == 2 and blocked["reference_block_reason"] == "reference_rounds_exceeded"
+        refused("profile", "--round", "1")
+    reason = "reference_rounds_exceeded" if route == "end" else None
+    if route != "end":
+        refreshed = session("refresh-references", "--drift", "--reason", "Renew references")
+        assert refreshed["completed_rounds"] == 1
+        assert refreshed["allocated_rounds"] == (1 if route == "proactive" else 2)
+        assert refreshed["requires_current_conditions_acceptance"]
+        if mode != "off":
+            expected.append((1, 2, "baseline", prior))
+            assert refreshed["profiling"]["binding"]["before_round"] == 2
+        if mode == "auto":
+            for n in ("0", "2"):
+                assert "settled rounds" in refused("profile", "--round", n)
+            for _ in range(2):
+                assert session("profile", "--round", "1")["profiling"] == refreshed["profiling"]
+        assert main(diagnosis_args(root, "session")) == 0
+        capsys.readouterr()
+        code, second = submit(project, capsys, metric)
+        assert code == 0 and second["completed_rounds"] == 2
+        assert second["latest_observation"]["round_number"] == 2
+        assert second["best"]["score"] == max(12, metric)
+        if metric == 11:
+            reason = "missing_current_conditions_acceptance"
+        due = limit == 3 and (mode == "each" or (mode == "auto" and metric == 14))
+        if due:
+            expected.append((1, 3, trigger, second["best"]["sha256"]))
+        for view in (second, session("status"), session("recover")):
+            assert view["final_block_reason"] == reason
+            assert ("profiling" in view) == due
+            if due:
+                assert view["profiling"]["binding"]["before_round"] == 3
+        if limit == 2:
+            assert "eligible" in refused("profile", "--round", "2")
+
+    if reason:
+        assert reason in refused("final", "--reason", "Check acceptance")
+    result = session("final", "--reason", "Stop the search", *(["--end-search"] if reason else []))
+    assert result["delivery"]["status"] == "published"
+    bundle = read_bundle(root / "delivery" / result["delivery"]["export_id"])
+    assert bundle["acceptance"]["delivery_accepted"] is (reason is None)
+    assert bundle["execution"].get("terminal_inconclusive") == reason
+    assert (bundle["final"] is None) == bool(reason)
+
+    _, state, _ = read_session_records(root)
+    profiles = state.get("search_profiles", [])
+    assert len(profiles) == len(expected)
+    for item, (epoch, slot, trigger, source) in zip(profiles, expected):
+        assert item["binding"] == {
+            "schema_version": 1, "plan_digest": digest(plan), "source_sha256": source,
+            "reference_epoch": epoch, "before_round": slot,
+        }
+        assert item["trigger"] == trigger and item["capture_id"] == digest(item["binding"])
+        assert item["available"] is (route != "missing")
+    log = fake_msprof.with_suffix(".log")
+    launches = log.read_text().splitlines() if log.exists() else []
+    assert launches == ([] if route == "missing" else [item["capture_id"] for item in profiles])
+
+
 def test_sequential_dashboard_binds_round_usage_to_export(project, capsys, monkeypatch):
     from inferrsi.harness import manager
 

@@ -21,7 +21,6 @@ from ..executor._ordinary import (
     inspect_short_reference_check,
     receipt_mismatches,
 )
-from ..profiler import search as profiling
 from ..records import agent_trace, knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
@@ -96,8 +95,6 @@ def load(root, *, read_only=False, records=None):
     plan, state = _state._control(root) if records is None else records
     if state.get("integrity_error"):
         raise ValueError(state["integrity_error"])
-    if "search_profiling" in plan:
-        _search_profile.check(root, plan, state, read_only=read_only)
     identity = cache(candidates.identity)
     _state._validate_frozen(root, plan, identity)
     diagnoses = _state._diagnosis_index(state)
@@ -149,6 +146,9 @@ def load(root, *, read_only=False, records=None):
         _state._recovery_snapshot(root, gate)
     for reference in state.get("recovery_confirmations", ()):
         attempt_recovery.retained(root, reference, reference["attempt"])
+    # Diagnose a legacy duplicate only against verified attempts and selections.
+    if "search_profiling" in plan:
+        _search_profile.check(root, plan, state, read_only=read_only)
     return plan, state
 
 
@@ -276,6 +276,7 @@ def _status(root, plan, state):
 
     now = time.time()
     reason = _final_reason(plan, state, now)
+    before_round = next_round_number(state)
     remaining = max(0, state["deadline"] - now)
     search = max(0, remaining - plan["final_reserve_seconds"])
     gate = state.get("cleanup_unconfirmed")
@@ -314,7 +315,7 @@ def _status(root, plan, state):
         "working_candidate": plan["working_candidate"], "diagnosis": diagnosis,
         **({"retrieval_guidance": guidance} if guidance is not None else {}),
         "no_candidate_selected": bool(state["best"] and state["best"]["kind"] == "baseline"),
-        **profiling.feedback(state),
+        **_search_profile.feedback(state, before_round=before_round),
         "latest_observation": static_round.latest(state, "attempts"),
         "summary": str(root / "summary.json") if state["attempts"]
         or state.get("unrun_attempts") or state.get("terminal_inconclusive") else None,
@@ -341,7 +342,7 @@ def _status(root, plan, state):
         action = "deadline_exhausted_incomplete_session"
     elif state["state"] == "needs_baseline":
         action = "campaign_baseline"
-    elif not search or next_round_number(state) > plan["round_limit"]:
+    elif not search or before_round > plan["round_limit"]:
         action = ("independently_retest_selected_candidate_with_final" if reason is None
                   else "search_budget_exhausted_incomplete_session")
     elif diagnosis is None:

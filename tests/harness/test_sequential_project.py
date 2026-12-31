@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,7 @@ from inferrsi.harness.executor import _ordinary
 from inferrsi.harness.manager import _sequential_project as sequential
 from inferrsi.knowledge.ranking_policy import managed_ranking_policy
 from tests.fixtures.diagnosis import diagnosis_evidence, diagnosis_steps
+from tests.fixtures.search_profiler import fake_msprof as fake_msprof
 from tests.fixtures.target_review import calibrated_request
 
 
@@ -619,6 +621,210 @@ def test_guard_blocks_before_candidate(one_shot, cause, monkeypatch):
         assert closed["stop_reason"] == "Stopped after drift"
         assert not closed["final_attempts"]
         assert c.events("measure") == ["A", "B"]
+
+
+@pytest.mark.parametrize("refresh", [False, True])
+def test_profile_after_unavailable_short_check(one_shot, fake_msprof, refresh):
+    c = one_shot
+    c.start({"max_age_seconds": 120, "short_check": _short_check()}, rounds=3, profiling="each")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    probe = c.guard_metric.read_bytes()
+    c.guard_metric.write_text("{}")
+    blocked = c.submit("C", 14)
+    assert blocked["reference_block_reason"] == "reference_check_unavailable"
+    retry = {"retry_of": blocked["latest_observation"]["attempt_id"]}
+    with pytest.raises(ValueError, match="eligible"):
+        c.run(manager.ProfileSession, round=1)
+    c.guard_metric.write_bytes(probe)
+    expected = [(0, 1), (0, 2)]
+    if refresh:
+        c.run(manager.RefreshSessionReferences, drift=True, reason="Replace the reference")
+        c.diagnose()
+        with pytest.raises(ValueError, match="latest inconclusive"):
+            c.submit("C", 14, **retry)
+        expected.append((1, 2))
+        retry = {}
+    view = c.submit("C", 14, **retry)
+    assert view["completed_rounds"] == 2 and view["can_finalize"]
+    assert view["latest_observation"].get("retry_of") == retry.get("retry_of")
+    expected.append((int(refresh), 3))
+    _, state, _ = manager.read_session_records(c.root)
+    assert [a["round_number"] for a in state["attempts"] if a["kind"] == "round"] == [1, 2, 2]
+    receipts = state["search_profiles"]
+    assert [(p["binding"]["reference_epoch"], p["binding"]["before_round"])
+            for p in receipts] == expected
+    assert fake_msprof.with_suffix(".log").read_text().splitlines() == [
+        p["capture_id"] for p in receipts
+    ]
+
+
+@pytest.mark.parametrize("refresh", ["proactive", "guarded", "interrupted"])
+def test_profile_after_inconclusive_resubmission(one_shot, fake_msprof, monkeypatch, refresh):
+    c = one_shot
+    c.start({"max_rounds_without_refresh": 1}, rounds=3, profiling="auto")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    if refresh != "proactive":
+        assert c.submit("C", 14)["reference_block_reason"] == "reference_rounds_exceeded"
+    if refresh == "interrupted":
+        def interrupt(*args, **kwargs):
+            raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sequential._search_profile, "capture", interrupt)
+            with pytest.raises(KeyboardInterrupt):
+                c.run(manager.RefreshSessionReferences, drift=True, reason="Replace the reference")
+        fresh = c.run(manager.RecoverSession)
+        assert fresh["reference_epoch"] == 1 and "profiling" not in fresh
+    else:
+        fresh = c.run(manager.RefreshSessionReferences, drift=True, reason="Replace the reference")
+        assert fresh["profiling"]["binding"]["before_round"] == 2
+    c.diagnose()
+    failed = c.submit("C", None)
+    assert failed["latest_observation"]["assessment"]["verdict"] == "INCONCLUSIVE"
+    resumed = c.run(manager.ResumeSession, reason="Missing metric was investigated")
+    assert resumed["completed_rounds"] == 1 and resumed["allocated_rounds"] == 2
+
+    before_request = (c.root / "state.json").read_bytes()
+    first = c.run(manager.ProfileSession, round=1)
+    repeat = c.run(manager.ProfileSession, round=1)
+    status = c.run(manager.SessionStatus)
+    recovered = c.run(manager.RecoverSession)
+    _, state, _ = manager.read_session_records(c.root)
+    profiles = state["search_profiles"]
+    expected = [(0, 1), (0, 2)]
+    if refresh != "interrupted":
+        expected.append((1, 2))
+    assert [(p["binding"]["reference_epoch"], p["binding"]["before_round"])
+            for p in profiles] == [*expected, (1, 3)]
+    assert profiles[-1]["trigger"] == "baseline"
+    assert fake_msprof.with_suffix(".log").read_text().splitlines() == [
+        p["capture_id"] for p in profiles
+    ]
+    for view in first, repeat, status, recovered:
+        assert view["profiling"] == profiles[-1]
+
+    if refresh == "interrupted":
+        _check_unpublished_receipt(c, profiles[-1], before_request)
+        proof = "after_observation_sha256"
+        assert profiles[-1][proof] == state["attempts"][-1]["observation_sha256"]
+        for invalid in (None, state["attempts"][-2]["observation_sha256"], "0" * 64):
+            profiles[-1][proof] = invalid
+            _write_profile(c.root, profiles[-1])
+            (c.root / "state.json").write_text(json.dumps(state))
+            with pytest.raises(ValueError, match="Diagnostic receipt changed"):
+                c.run(manager.SessionStatus)
+        # Without a witness, an old R2 diagnostic mislabelled R3 is indistinguishable.
+        del profiles[-1][proof]
+        _write_profile(c.root, profiles[-1])
+        (c.root / "state.json").write_text(json.dumps(state))
+        assert "profiling" not in c.run(manager.SessionStatus)
+
+
+def _check_unpublished_receipt(c, item, before_request):
+    # Simulate interruption after receipt commit but before state publication.
+    state_file = c.root / "state.json"
+    receipt = c.root / "search-profiles" / item["capture_id"] / "receipt.json"
+    original = receipt.read_bytes()
+    state_file.write_bytes(before_request)
+    for changed in ({"capture_id": "0" * 64}, {"formal_evidence": True},
+                    {"after_observation_sha256": "0" * 64}):
+        receipt.write_text(json.dumps({**item, **changed}))
+        with pytest.raises(ValueError, match="Diagnostic receipt changed"):
+            c.run(manager.ProfileSession, round=1)
+        assert state_file.read_bytes() == before_request
+    receipt.write_bytes(original)
+    assert c.run(manager.ProfileSession, round=1)["profiling"] == item
+
+
+def _write_profile(root, item):
+    from inferrsi.harness.records.artifact_primitives import digest
+
+    item["capture_id"] = digest(item["binding"])
+    path = root / "search-profiles" / item["capture_id"] / "receipt.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(item))
+    return path
+
+
+def test_mislabelled_baseline_does_not_become_current_feedback(one_shot, monkeypatch):
+    c = one_shot
+    monkeypatch.setenv("PATH", str(c.root.parent))
+    c.start({"max_rounds_without_refresh": 1}, rounds=3, profiling="auto")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    assert c.submit("C", 11)["state"] == "blocked"
+    c.run(manager.RefreshSessionReferences, drift=True, reason="Exhausted reference")
+    c.diagnose()
+    c.submit("C", 11)
+    _, state, _ = manager.read_session_records(c.root)
+    baseline = state["search_profiles"][-1]
+    assert baseline["trigger"] == "baseline" and baseline["binding"]["before_round"] == 2
+    baseline["binding"]["before_round"] = 3
+    receipt = _write_profile(c.root, baseline)
+    path = c.root / "state.json"
+    path.write_text(json.dumps(state))
+    original = path.read_bytes(), receipt.read_bytes()
+    status = c.run(manager.SessionStatus)
+    assert status["completed_rounds"] == 2 and "profiling" not in status
+    assert (path.read_bytes(), receipt.read_bytes()) == original
+    for epoch in (True, -1, 2, None):
+        baseline["binding"]["reference_epoch"] = epoch
+        _write_profile(c.root, baseline)
+        path.write_text(json.dumps(state))
+        with pytest.raises(ValueError, match="Diagnostic receipt changed"):
+            c.run(manager.SessionStatus)
+
+
+def test_duplicate_diagnostic_after_refresh_preserves_original_evidence(one_shot, monkeypatch):
+    c = one_shot
+    monkeypatch.setenv("PATH", str(c.root.parent))
+    c.start({"max_rounds_without_refresh": 1}, rounds=3, profiling="auto")
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("B", 12)
+    assert c.submit("C", 14)["state"] == "blocked"
+    c.run(manager.RefreshSessionReferences, drift=True, reason="Exhausted reference")
+    c.diagnose()
+    c.submit("C", 14)
+    _, state, _ = manager.read_session_records(c.root)
+    profiles = state["search_profiles"]
+    path = c.root / "state.json"
+    for invalid in (profiles + [profiles[-1]], [*profiles[:2], *reversed(profiles[2:])]):
+        path.write_text(json.dumps({**state, "search_profiles": invalid}))
+        with pytest.raises(ValueError, match="Diagnostic receipt changed"):
+            c.run(manager.SessionStatus)
+
+    # Reproduce the old writer in this disposable session. Both files match their bindings.
+    correct = deepcopy(profiles[-2])
+    baseline = profiles[-2]
+    baseline["binding"]["before_round"] = 3
+    receipt = _write_profile(c.root, baseline)
+    interleaved = [profiles[i] for i in (0, 2, 1, 3)]
+    extra = [*profiles[:2], correct, *profiles[2:]]
+    for invalid in (interleaved, extra):
+        path.write_text(json.dumps({**state, "search_profiles": invalid}))
+        with pytest.raises(ValueError, match="Diagnostic receipt changed"):
+            c.run(manager.SessionStatus)
+    path.write_text(json.dumps(state))
+    original = path.read_bytes(), receipt.read_bytes()
+    for request in (manager.SessionStatus, manager.RecoverSession, manager.FinalizeSession):
+        with pytest.raises(ValueError, match="Duplicate diagnostic slot after reference refresh"):
+            c.run(request)
+        assert (path.read_bytes(), receipt.read_bytes()) == original
+    observation = c.root / state["best"]["observation"]
+    original = observation.read_bytes()
+    observation.write_text("{}")
+    with pytest.raises(ValueError, match="Retained evidence changed"):
+        c.run(manager.SessionStatus)
+    observation.write_bytes(original)
+    receipt.write_text("{}")
+    with pytest.raises(ValueError, match="Diagnostic receipt changed"):
+        c.run(manager.SessionStatus)
 
 
 @pytest.mark.parametrize("distinct", [False, True])

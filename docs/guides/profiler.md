@@ -42,6 +42,29 @@ offline verifier. Search wall time includes replay and export. The profiler
 respects the evaluation timeout and reserves the independent Final window.
 Allow enough budget for one full cold workload per requested capture.
 
+In a sequential project, use `completed_rounds` from `session status` for N.
+If round 2 stopped at the reference guard after round 1 completed, refreshing
+the references opens a new epoch with round 2 still available. Its baseline
+receipt has `before_round: 2`, and `--round 1` requests that receipt in
+`auto` mode. After the round settles, a diagnostic for round 3 has its own
+receipt even if the retained source is unchanged. An explicit `--retry-of`
+within the same epoch keeps the original round number.
+
+After an inconclusive resubmission, the number of completed rounds can
+still be 1 while the next proposal is round 3. The frozen policy can call
+its diagnostic a baseline again. If refresh stopped before collection, a
+new first receipt requested at this boundary records the preceding
+observation digest to distinguish it from an earlier misplaced baseline.
+
+Older sequential sessions may report `Duplicate diagnostic slot after reference refresh`.
+The previous writer could assign the same round number to the refreshed
+baseline and the diagnostic after adopting the resubmitted candidate.
+The session cannot resume with that sequence. A rejected resubmission can
+instead leave a single baseline marked for round 3. Status omits that stale
+feedback and retains the original receipt. Earlier sessions still require
+their frozen runtime for recovery and Final. Preserve the evidence and start
+a new session if the slot is inconsistent.
+
 Install `msprof` in the Ascend evaluation environment. For CUDA-only visible
 devices, install `nsys`. The shared vendor decoders read Ascend timelines
 and Nsight Systems SQLite exports. Ascend operator-summary CSV is also
