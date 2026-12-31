@@ -1269,16 +1269,50 @@ def test_sequential_project_dashboard_receipts_and_delivery(project, capsys, end
     assert any(gap["code"] == "ASSESSMENT_UNAVAILABLE" for gap in malformed["gaps"])
 
 
-def test_sequential_export_reconciles_committed_search_history(project, capsys):
-    from inferrsi.apps.delivery import read_bundle
-
-    repo, _, _, root = project
+def start_sequential_export(project, capsys):
+    root = project[3]
     guard = root.with_name("guard.json")
     guard.write_text(json.dumps({"max_rounds_without_refresh": 3}), encoding="utf-8")
     args = start_arguments(project, comparison=None, extra=["--reference-guard", str(guard)])
     assert main(approved_start(args)) == 0
     assert main(["session", "baseline", "--session", str(root)]) == 0
     assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    return root
+
+
+def test_sequential_final_preserves_execution_on_export_conflict(project, capsys, monkeypatch):
+    from inferrsi.apps import delivery
+
+    root = start_sequential_export(project, capsys)
+    assert submit(project, capsys, 12)[0] == 0
+    after_final = delivery.after_final
+
+    def conflict_after_commit(args, result):
+        path = root / "state.json"
+        state = json.loads(path.read_bytes())
+        assert state["final"]["assessment"]["verdict"] == "PASS"
+        state["attempts"][-1]["attempt_id"] = state["rounds"][0]["attempt_ids"][0]
+        path.write_text(json.dumps(state), encoding="utf-8")
+        return after_final(args, result)
+
+    monkeypatch.setattr(delivery, "after_final", conflict_after_commit)
+    assert main(["session", "final", "--session", str(root), "--reason", "Done"]) == 0
+    response = json.loads(capsys.readouterr().out)
+    assert response["state"] == "completed"
+    receipt = response["delivery"]
+    assert receipt["status"] == "error" and receipt["execution_preserved"] is True
+    assert receipt["error"] == (
+        "Sequential search history mismatch at round 1. No output was published."
+    )
+    assert not Path(receipt["output"]).exists()
+
+
+def test_sequential_export_reconciles_committed_search_history(project, capsys):
+    from inferrsi.apps.delivery import read_bundle
+
+    root = start_sequential_export(project, capsys)
+    repo = project[0]
     usage = root.with_name("usage.json")
     for number, metric in enumerate((12, 11), 1):
         (repo / "config.json").write_text(json.dumps({"metric": metric}), encoding="utf-8")
