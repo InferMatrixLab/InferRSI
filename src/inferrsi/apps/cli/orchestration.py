@@ -195,6 +195,37 @@ def present_work_end(root: Path, event: dict, receipt: dict) -> dict:
         return receipt
 
 
+def _round_or_wait(root, action, receipt, plan, expected, hint):
+    from .settlement import SearchWindow, offer, retired
+
+    window = SearchWindow()
+
+    def current_hint(available):
+        if available or not search_available(receipt):
+            return hint
+        closed = {**receipt, "remaining_search_seconds": 0}
+        return guidance(root, action, closed, plan, expected)
+
+    update = offer(root, plan, action, receipt, expected, current_hint, window=window)
+    if window.changed():
+        return retired(update) if update else None
+    if update:
+        # The last snapshot may itself have crossed the cutoff.
+        return retired(update, current_hint) if window.expired() else update
+    # Either the reservation or the ordinary guidance write can wait for a lock.
+    available = not window.expired()
+    ordinary = current_hint(available)
+    if ordinary:
+        agent_trace.observe_guidance(root, action, ordinary,
+                                     expires_at=window.cutoff if available else None,
+                                     is_current=window.is_current)
+        if window.changed():
+            return None
+        if available and window.expired():
+            return current_hint(False)
+    return ordinary
+
+
 def present(args, receipt: dict) -> dict:
     """Opt-in only at the CLI boundary, after normal validation and final handling."""
     try:
@@ -216,6 +247,15 @@ def present(args, receipt: dict) -> dict:
         hint = guidance(root, args.session_action, receipt, plan, getattr(args, "attempt", None))
         if getattr(args, "command", None) == "session":
             hint = with_baseline(args.session_action, receipt, plan, hint)
+            if args.session_action in {"round", "wait"}:
+                try:
+                    update = _round_or_wait(root, args.session_action, receipt, plan,
+                                            getattr(args, "attempt", None), hint)
+                except Exception:
+                    # A missing optional module must preserve existing progress guidance.
+                    pass
+                else:
+                    return {"receipt": receipt, "agent_guidance": update} if update else receipt
     except Exception:
         return receipt
     if not hint:

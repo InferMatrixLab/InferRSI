@@ -6,10 +6,12 @@ from .advice import (
     Candidate,
     MethodEvidence,
     Observation,
+    Settlement,
     advise,
     verify_method,
 )
 
 __all__ = [
-    "Advice", "Assessment", "Candidate", "MethodEvidence", "Observation", "advise", "verify_method",
+    "Advice", "Assessment", "Candidate", "MethodEvidence", "Observation", "Settlement",
+    "advise", "verify_method",
 ]

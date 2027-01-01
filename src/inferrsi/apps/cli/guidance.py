@@ -47,14 +47,22 @@ def _profiles(root: Path, latest: dict) -> tuple[str, tuple[str, ...]] | None:
     return "summarize_profile", ("profile-evidence/receipt+raw",)
 
 
-def search_available(receipt: dict) -> bool:
-    """Only a live, budgeted search can offer components or a pre-wait decision."""
+def search_available(receipt: dict, *, settled_service: bool = False) -> bool:
+    """Count a retry under refreshed conditions only for verified service feedback."""
+    action = receipt.get("next_action")
+    retry = (settled_service and receipt.get("requires_current_conditions_acceptance") is True
+             and action == "submit_current_conditions_candidate")
+    allocated = receipt.get("allocated_rounds")
+    if settled_service and isinstance(allocated, int):
+        budget_available = allocated < receipt.get("round_limit", 0)
+    else:
+        budget_available = receipt.get("completed_rounds", 0) < receipt.get("round_limit", 0)
     return (receipt.get("state") == "active"
-            and receipt.get("next_action") in {
+            and (retry or action in {
                 "record_bottleneck_diagnosis", "edit_candidate_and_submit_round",
-            }
+            })
             and receipt.get("remaining_search_seconds", 0) > 0
-            and receipt.get("completed_rounds", 0) < receipt.get("round_limit", 0))
+            and budget_available)
 
 
 def _eligible(receipt: dict, plan: dict) -> bool:
@@ -140,6 +148,11 @@ def present(session: Path, receipt: dict, *, action: str = "status") -> dict:
         if not raw:
             return receipt
         plan = json.loads(raw)
+        if action == "round":
+            from .settlement import offer
+
+            hint = offer(root, plan, action, receipt)
+            return {**receipt, "agent_guidance": hint} if hint else receipt
         if action == "diagnose":
             from .pre_edit import diagnosis_hint
 

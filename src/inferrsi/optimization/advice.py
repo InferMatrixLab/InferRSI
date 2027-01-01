@@ -95,11 +95,23 @@ class MethodEvidence:
 
 
 @dataclass(frozen=True)
+class Settlement:
+    """One completed attempt, independent of whether its candidate was retained."""
+
+    selected: bool
+    quality_passed: bool | None
+    measured: bool
+    fresh_profile: bool
+    precheck_failed: bool = False
+
+
+@dataclass(frozen=True)
 class Observation:
     candidates: tuple[Candidate, ...]
     remaining_seconds: float
     required_saving_seconds: float | None = None
     knowledge: MethodEvidence | None = None
+    settlement: Settlement | None = None
 
 
 @dataclass(frozen=True)
@@ -204,12 +216,44 @@ def _next(direction: Direction) -> Advice:
                   direction.validation_seconds, direction.site)
 
 
+def _review(result: Settlement, remaining: float) -> Assessment:
+    if result.quality_passed is False:
+        reason, condition = "quality_failed", "correctness"
+        action = "Isolate the first output divergence against the retained implementation."
+        falsifier = "Discard the change if the same quality check still fails."
+    elif result.precheck_failed:
+        reason, condition = "evidence_gap", "pre_check"
+        action = "Resolve the reported pre-check failure before requesting a measurement."
+        falsifier = "Do not infer performance or quality from a candidate that never ran."
+    elif not result.measured:
+        reason, condition = "evidence_gap", "measurement"
+        action = "Check why the attempt has no comparable objective measurement."
+        falsifier = "Do not attribute a gain without a completed comparison in the same window."
+    elif not result.selected:
+        reason, condition = "incumbent_retained", "offsets"
+        action = ("Compare this attempt with the retained result. Check overlap and added work "
+                  "before retrying the same change.")
+        falsifier = "Switch direction if the local saving cannot move the objective."
+    elif result.fresh_profile:
+        reason, condition = "advanced", "residual"
+        action = "Check whether the leading aggregate still limits the retained implementation."
+        falsifier = "Change direction if the work is outside the critical path or already shared."
+    else:
+        reason, condition = "advanced", "current_path"
+        action = "Check the critical path of the new incumbent before extending the change."
+        falsifier = "Drop the old hypothesis if the limiting dependency moved."
+    check = Advice("check", None, condition, action, falsifier, None) if remaining else None
+    return Assessment(reason, advice=check)
+
+
 def advise(observation: Observation) -> Assessment:
     """Prefer demonstrated critical-path work, then the cheapest complete experiment."""
     remaining = observation.remaining_seconds
     _seconds(remaining)
     if observation.required_saving_seconds is not None:
         _seconds(observation.required_saving_seconds)
+    if observation.settlement:
+        return _review(observation.settlement, remaining)
     if not remaining:
         return Assessment("budget_exhausted")
     if not observation.candidates:

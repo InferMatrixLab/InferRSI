@@ -165,11 +165,12 @@ def settings_for(root, plan, row):
     return {**plan, "evaluation_settings": settings, "selection": {"ranking": settings["ranking"]}}
 
 
-def active_plan(root, plan, state):
+def active_service_stage(plan, state):
+    """Resolve the committed descriptor from a snapshot without reading protocol files."""
     if "stage_id" not in state:
         if plan.get("stage_transitions"):
             raise ValueError("Missing staged campaign control")
-        return plan
+        return None
     rows = state["stage_transitions"]
     count = len(plan["stage_transitions"])
     if rows[:count] != plan["stage_transitions"]:
@@ -200,7 +201,12 @@ def active_plan(root, plan, state):
         or state["protocol_id"] != row["settings"]["protocol_id"]
     ):
         raise ValueError("Active stage does not match the frozen plan")
-    return settings_for(root, plan, {**row, "stage_protocol": state["stage_protocol"]})
+    return {**row, "stage_protocol": state["stage_protocol"]}
+
+
+def active_plan(root, plan, state):
+    row = active_service_stage(plan, state)
+    return settings_for(root, plan, row) if row is not None else plan
 
 
 def next_stage(state):

@@ -118,3 +118,50 @@ authorizes a new operation or records adoption.
 
 Run `pytest tests/optimization tests/apps/test_pre_edit_advice.py` to exercise
 one-condition counterexamples, cost boundaries and both delivery audits.
+
+## After settlement
+
+On the current committed round, Apps passes the actual selection, quality
+result, measurement availability, profile freshness and remaining budget to
+`advise`. The assessment is optional. The session still owns every decision.
+The autonomous host receives it on an eligible traced result.
+A guidance-only host can request it on a synchronous round with
+[`INFERRSI_AGENT_SETTLEMENT_ADVICE=1`](../../../docs/guides/plugins/runtime-protocol.md#optimization-components).
+This presentation option never changes the plan.
+
+- Check correctness first if quality failed. Missing quality stays unknown.
+- If a multistage pre-check rejected the attempt before execution, address
+  its feedback first. The recorded rejection cannot establish a speedup.
+- If the scored value is missing, check the measurement. A performance gate
+  can reject a candidate before its quality is measured.
+- If the incumbent stays, compare the attempt with the retained value and
+  check whether added work or overlap offset the local saving. A passing
+  candidate can still lose this comparison.
+- After an advance, check the new limiting dependency. A current search
+  profile needs the complete current binding. An older aggregate cannot
+  establish the residual bottleneck.
+- Without search budget or a permitted next step the assessment keeps the
+  result and returns `advice: null`. For a matched current attempt, the
+  receipt caps the remaining time. The CLI checks the search cutoff after
+  verification, under the journal writer lock before append and again before
+  presentation. Each check includes the Final reserve and service profiling
+  credit. The original receipt and verdict stay intact.
+- If a receipt had search budget but the window closes before append, the
+  journal reserves no settlement key. A fresh wait that already reports
+  exhausted budget can still offer one no-action assessment. If a concurrent
+  profile then credits time, the same attempt and reference can offer one
+  action. Its original key blocks both kinds of later offers. The separate
+  no-action key only blocks a repeat of that assessment. Both decisions use
+  the same locked journal read. Old keys remain binding.
+- If a timely action loses its window after admission, the assessment stays
+  visible with `action_withdrawn: true`, `advice: null` and no search step.
+  This consumes the action key even after a previous no-action assessment.
+  A valid independent Final can remain when only the clock expired. If the
+  campaign changed, remove all old actions. The journal records the proposal
+  at admission. It cannot confirm display by the host.
+
+Use the reported units. Project comparisons report relative percentages against
+the parent and initial references where available. Service feedback uses the
+active stage's primary ranking objective and its change basis. Consult the
+original assessment for every other metric and for the verdict. No estimate
+becomes a measured saving. Final remains independent.

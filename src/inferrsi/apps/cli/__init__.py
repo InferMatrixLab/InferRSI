@@ -563,7 +563,9 @@ def _session_command(args) -> int:
 
             view = present(args, view)
         elif (args.command == "session"
-              and args.session_action in {"start", "baseline", "diagnose", "status"}
+              and (args.session_action in {"start", "baseline", "diagnose", "status"}
+                   or (args.session_action == "round"
+                       and os.getenv("INFERRSI_AGENT_SETTLEMENT_ADVICE") == "1"))
               and getattr(args, "round_receipt", None) is None):
             from .plugin import components_enabled
 
