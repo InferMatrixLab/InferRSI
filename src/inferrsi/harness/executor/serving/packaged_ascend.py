@@ -1172,6 +1172,8 @@ def measure_pd_box_baseline(
                     launch_session_id=session_id,
                     procs=procs,
                 )
+                staged_identity = scratch_root / "staged-identity.json"
+                staged_trial = scratch_root / "staged-trial"
                 definition = {"id": "measure-baseline"}
                 try:
                     identity.update(
@@ -1198,14 +1200,14 @@ def measure_pd_box_baseline(
                         proxy_concurrency_model=pd_proxy["concurrency_model"],
                         proxy_workers=None,
                     )
-                    launcher["_write_json_atomic_new"](output_identity, identity)
+                    launcher["_write_json_atomic_new"](staged_identity, identity)
                     collected = benchmark["collect"](
                         prepared,
-                        output_trial,
+                        staged_trial,
                         endpoint=proxy_url + "/v1/chat/completions",
                         model=model,
                         timeout=collect_timeout_seconds,
-                        service_identity=output_identity,
+                        service_identity=staged_identity,
                         tokenizer_path=tokenizer_path or model_path,
                     )
                     if collected.get("status") != "collected":
@@ -1220,6 +1222,16 @@ def measure_pd_box_baseline(
                     raise
                 else:
                     service.finish_stage(scope, {"status": "completed"}, deadline, definition)
+                    audit = definition.get("box_request_audit") or {}
+                    if (
+                        audit.get("verified") is not True
+                        or audit.get("requests_required") != requests
+                        or audit.get("completed_requests_delta") != requests
+                        or audit.get("metrics_delta") not in (None, requests)
+                    ):
+                        raise BoxSearchError(
+                            "1P1D Box baseline request audit did not match collected requests"
+                        )
                 finally:
                     server.shutdown()
                     server.server_close()
@@ -1236,7 +1248,26 @@ def measure_pd_box_baseline(
                     getattr(service, "cleanup_error", None)
                     or "1P1D Box baseline cleanup was not verified"
                 )
-    return benchmark["verify_baseline"](prepared, output_trial, output_identity)
+        verified = benchmark["verify_baseline"](prepared, staged_trial, staged_identity)
+        if output_trial.exists() or output_identity.exists():
+            raise ValueError("Box baseline output trial and identity paths already exist")
+        output_trial.parent.mkdir(parents=True, exist_ok=True)
+        output_identity.parent.mkdir(parents=True, exist_ok=True)
+        tmp_trial = output_trial.parent / f".{output_trial.name}.{uuid4().hex}.tmp"
+        tmp_ident = output_identity.parent / f".{output_identity.name}.{uuid4().hex}.tmp"
+        try:
+            shutil.copytree(staged_trial, tmp_trial)
+            shutil.copyfile(staged_identity, tmp_ident)
+            os.replace(tmp_trial, output_trial)
+            os.replace(tmp_ident, output_identity)
+        except BaseException:
+            shutil.rmtree(tmp_trial, ignore_errors=True)
+            tmp_ident.unlink(missing_ok=True)
+            if output_trial.exists():
+                shutil.rmtree(output_trial, ignore_errors=True)
+            output_identity.unlink(missing_ok=True)
+            raise
+    return verified
 
 
 def _cli_main(argv: list[str] | None = None) -> int:

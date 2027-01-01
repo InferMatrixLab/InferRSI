@@ -928,7 +928,9 @@ def test_cold_and_diagnostic_device_lease_rejects_mismatched_explicit_role_devic
     assert final_proof["lease_devices"] == ["npu-4", "npu-5", "npu-6", "npu-7"]
 
 
-@pytest.mark.parametrize("scenario", ["success", "startup_failed", "cleanup_unconfirmed"])
+@pytest.mark.parametrize(
+    "scenario", ["success", "startup_failed", "audit_mismatch", "cleanup_unconfirmed"]
+)
 def test_measure_pd_box_baseline_cli_lifecycle_and_lease_cleanup(
     pd_target, tmp_path, monkeypatch, capsys, scenario
 ):
@@ -1063,6 +1065,13 @@ def test_measure_pd_box_baseline_cli_lifecycle_and_lease_cleanup(
 
         def finish_stage(self, scope, outcome, deadline, definition):
             assert scope == ("scope",) and outcome["status"] == "completed"
+            completed_count = 3 if scenario == "audit_mismatch" else 4
+            definition["box_request_audit"] = {
+                "verified": completed_count == 4,
+                "requests_required": 4,
+                "completed_requests_delta": completed_count,
+                "metrics_delta": None,
+            }
 
         def close(self):
             events["closed"] += 1
@@ -1092,6 +1101,7 @@ def test_measure_pd_box_baseline_cli_lifecycle_and_lease_cleanup(
         assert payload["proxy_mode"] == "box_pd_proxy"
         assert payload["service_lifetime"] == "box"
         assert payload["proxy_workers"] is None
+        assert out_trial.is_dir() and out_ident.is_file()
         assert events["closed"] == 1
         assert events["close_external_called"] is True
         for dev in ("npu-4", "npu-5", "npu-6", "npu-7"):
@@ -1099,12 +1109,22 @@ def test_measure_pd_box_baseline_cli_lifecycle_and_lease_cleanup(
     elif scenario == "startup_failed":
         with pytest.raises(native.BoxSearchError, match="simulated boot failure"):
             native._cli_main(argv)
+        assert not out_trial.exists() and not out_ident.exists()
         assert events["closed"] == 1
+        for dev in ("npu-4", "npu-5", "npu-6", "npu-7"):
+            assert not lease._marker(dev).exists()
+    elif scenario == "audit_mismatch":
+        with pytest.raises(native.BoxSearchError, match="request audit"):
+            native._cli_main(argv)
+        assert not out_trial.exists() and not out_ident.exists()
+        assert events["closed"] == 1
+        assert events["close_external_called"] is True
         for dev in ("npu-4", "npu-5", "npu-6", "npu-7"):
             assert not lease._marker(dev).exists()
     else:
         with pytest.raises(native.BoxSearchError, match="simulated domain_empty failure"):
             native._cli_main(argv)
+        assert not out_trial.exists() and not out_ident.exists()
         assert events["closed"] == 1
         assert events["close_external_called"] is True
         for dev in ("npu-4", "npu-5", "npu-6", "npu-7"):
