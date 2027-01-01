@@ -1,17 +1,23 @@
 """Native WorkSwarm packaging, with common runtime journeys in test_codex_plugin."""
 
 import ast
+import asyncio
 import io
 import json
+import os
 import runpy
 import shutil
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import jsonschema
 import pytest
 
+from inferrsi.knowledge.atomic.conditions import CONDITION_FIELDS
+from inferrsi.knowledge.atomic.read_contract import DECISION_PURPOSES, DecisionQuery
 from tools.plugins.build_workswarm_plugin import PROJECT, build_plugin
 from tools.plugins.plugin_bundle import FEEDBACK_SCRIPTS, _io_path
 from tools.release.check_release import check_plugin
@@ -47,9 +53,240 @@ def test_native_validator_can_see_each_tool_in_its_own_class(file, name):
 
 @pytest.fixture
 def adapter(monkeypatch):
-    monkeypatch.setitem(sys.modules, "openjiuwen.core.foundation.tool",
-                        SimpleNamespace(Tool=object, ToolCard=None, ToolExposure=None))
+    class Tool:
+        def __init__(self, card):
+            self.card = card
+
+    api = SimpleNamespace(Tool=Tool, ToolCard=SimpleNamespace,
+                          ToolExposure=SimpleNamespace(DIRECT="direct"))
+    monkeypatch.setitem(sys.modules, "openjiuwen.core.foundation.tool", api)
     return runpy.run_path(str(PROJECT / "plugins/workswarm/inferrsi/tools/knowledge_tool.py"))
+
+
+@pytest.fixture(params=["0", "1"], ids=["default", "standalone_local"])
+def find_tool(adapter, request, monkeypatch):
+    monkeypatch.setenv("INFERRSI_WORKSWARM_OPERATION_MODES", request.param)
+    return adapter["InferRSIFindTool"]()
+
+
+def test_find_card_describes_the_reader_contract(adapter):
+    schema = adapter["InferRSIFindTool"]().card.input_params
+    jsonschema.Draft202012Validator.check_schema(schema)
+    fields = schema["properties"]
+    assert fields["purpose"]["enum"] == list(DECISION_PURPOSES)
+    assert set(fields["conditions"]["properties"]) == set(CONDITION_FIELDS)
+    validate = jsonschema.Draft202012Validator(schema).validate
+    validate({"query": "cache"})
+    for purpose in DECISION_PURPOSES:
+        validate({"query": "cache", "purpose": purpose})
+        for value in (None, "unknown", "known"):
+            facts = dict.fromkeys(CONDITION_FIELDS, value)
+            decision = DecisionQuery.from_request(facts, purpose)
+            validate({"query": "cache", "purpose": decision.purpose, "conditions": decision.target})
+    for facts in ({"device": "ascend"}, {"backend": " "}, {"engine_version": 3}):
+        with pytest.raises(ValueError):
+            DecisionQuery.from_request(facts, "mechanism")
+        with pytest.raises(jsonschema.ValidationError):
+            validate({"query": "cache", "purpose": "mechanism", "conditions": facts})
+
+
+@pytest.mark.parametrize("inputs,field", [
+    (None, "query"),
+    ({}, "query"),
+    ({"query": "  "}, "query"),
+    ({"query": "x\0y"}, "query"),
+    ({"query": "\udfff"}, "query"),
+    ({"query": "x" * 1001}, "query"),
+    ({"query": "x", "limit": 100}, "limit"),
+    ({"query": "x", "path/private.json": 1}, "<invalid key>"),
+    ({"query": "x", "conditions": {}}, "purpose"),
+    ({"query": "x", "purpose": None}, "purpose"),
+    ({"query": "x", "purpose": "lookup"}, "purpose"),
+    ({"query": "x", "purpose": "action", "conditions": None}, "conditions"),
+    ({"query": "x", "purpose": "action", "conditions": []}, "conditions"),
+    ({"query": "x", "purpose": "action", "conditions": "private.json"}, "conditions"),
+])
+def test_find_reports_bad_arguments_without_dispatch(
+    find_tool, adapter, monkeypatch, inputs, field,
+):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Invalid Find reached the filesystem or launcher")
+
+    namespace = adapter["_find"].__globals__
+    monkeypatch.setitem(namespace, "TemporaryDirectory", unexpected)
+    monkeypatch.setitem(namespace, "_run", unexpected)
+    response = asyncio.run(find_tool.invoke(inputs))
+    assert response["code"] == "invalid_find_arguments"
+    assert field in response["error"] and "private.json" not in response["error"]
+    assert "matches" not in response and "no_match" not in response
+    if field == "conditions":
+        message = response["error"]
+        assert ("file path" in message) == isinstance(inputs["conditions"], str)
+        if inputs["conditions"] is None:
+            assert "omit" in message.lower() and "null" in message
+            assert response["example"]["conditions"] == {"backend": None}
+    jsonschema.validate(response["example"], find_tool.card.input_params)
+    if not inputs or not {"purpose", "conditions"}.intersection(inputs):
+        assert set(response["example"]) == {"query"}
+
+
+@pytest.mark.parametrize("facts,field", [
+    ({"device": "ascend"}, "device"),
+    ({"backend": " \t\n"}, "backend"),
+    ({"backend": "ascend", "engine_version": 3}, "engine_version"),
+    ({"phase": False}, "phase"),
+    ({"quality": []}, "quality"),
+    ({"workload": {"task": "private"}}, "workload"),
+    ({"model": "\ud800"}, "model"),
+    ({1: "private"}, "conditions"),
+])
+def test_find_renders_a_retryable_example_without_using_the_callers_facts(
+    find_tool, adapter, monkeypatch, facts, field,
+):
+    namespace = adapter["_find"].__globals__
+    inputs = {"query": "private query", "purpose": "mechanism", "conditions": facts}
+
+    async def rendered_error():
+        result, = [item async for item in find_tool.stream(inputs)]
+        return find_tool.render_for_llm(result)
+
+    with monkeypatch.context() as guard:
+        guard.setitem(namespace, "TemporaryDirectory", lambda: pytest.fail("wrote conditions"))
+        guard.setitem(namespace, "_run", lambda args: pytest.fail("launched Find"))
+        rendered = asyncio.run(rendered_error())
+    error = json.loads(rendered)
+    assert error["code"] == "invalid_find_arguments"
+    assert field in error["error"] and "private" not in rendered
+    assert "file path" not in error["error"] and "usage:" not in rendered
+    if "device" in facts:
+        assert all(key in error["error"] for key in CONDITION_FIELDS)
+
+    calls = []
+
+    def launch(args):
+        calls.append(args)
+        path = Path(args[args.index("--conditions") + 1])
+        purpose = args[args.index("--purpose") + 1]
+        decision = DecisionQuery.from_request(json.loads(path.read_bytes()), purpose)
+        assert decision.target == error["example"]["conditions"]
+        assert decision.purpose == error["example"]["purpose"]
+        return {"items": []}
+
+    monkeypatch.setitem(namespace, "_run", launch)
+    retry = asyncio.run(find_tool.invoke(error["example"]))
+    assert retry == {"matches": [], "no_match": True}
+    assert len(calls) == 1 and calls[0][-1] == error["example"]["query"]
+
+
+@pytest.mark.parametrize("purpose", DECISION_PURPOSES)
+def test_find_keeps_every_declared_fact_and_unknown_value(
+    find_tool, adapter, monkeypatch, purpose,
+):
+    facts = dict.fromkeys(CONDITION_FIELDS, None)
+    facts.update(backend="unknown", engine_version=" v0.34.0rc1 ", workload="多轮对话")
+    query = "--backend=cpu"
+    request = {"query": query, "purpose": purpose, "conditions": facts.copy()}
+    paths = []
+
+    def launch(argv):
+        path = Path(argv[argv.index("--conditions") + 1])
+        paths.append(path)
+        assert json.loads(path.read_bytes()) == facts
+        prefix = (["plugin", "invoke", "standalone_local"]
+                  if os.environ["INFERRSI_WORKSWARM_OPERATION_MODES"] == "1" else [])
+        assert argv == [
+            *prefix,
+            "find", "--no-external", "--limit", "3", "--json",
+            "--purpose", purpose, "--conditions", str(path), "--", query,
+        ]
+        return {"items": [], "knowledge_generation": "sealed"}
+
+    monkeypatch.setitem(adapter["_find"].__globals__, "_run", launch)
+    result = asyncio.run(find_tool.invoke(request))
+    assert result == {"matches": [], "no_match": True, "knowledge_generation": "sealed"}
+    assert request["conditions"] == facts
+    assert len(paths) == 1 and not paths[0].exists()
+
+
+def test_find_enforces_the_serialized_byte_limit_before_writing(
+    find_tool, adapter, monkeypatch,
+):
+    limit = adapter["TARGET_LIMIT"]
+    facts = {"workload": "混合" * 1000}
+    used = len(json.dumps(facts, ensure_ascii=False).encode())
+    facts["workload"] += "x" * (limit - used)
+    request = {"query": "cache", "purpose": "effect", "conditions": facts}
+    paths = []
+
+    def launch(args):
+        path = Path(args[args.index("--conditions") + 1])
+        paths.append(path)
+        assert len(path.read_bytes()) == limit
+        assert json.loads(path.read_bytes()) == facts
+        return {"items": []}
+
+    namespace = adapter["_find"].__globals__
+    monkeypatch.setitem(namespace, "_run", launch)
+    assert asyncio.run(find_tool.invoke(request))["no_match"] is True
+    assert len(paths) == 1 and not paths[0].exists()
+
+    facts["workload"] += "x"
+    monkeypatch.setitem(namespace, "TemporaryDirectory", lambda: pytest.fail("wrote conditions"))
+    error = asyncio.run(find_tool.invoke(request))
+    assert error["code"] == "invalid_find_arguments"
+    assert str(limit) in error["error"] and "bytes" in error["error"]
+    assert len(paths) == 1
+
+
+@pytest.mark.parametrize("failure,expected", [
+    (ValueError("Record decisions require an installed generation"), "installed generation"),
+    (subprocess.TimeoutExpired("find", 180), "timed out"),
+    (OSError("failure"), "Could not start"),
+    (json.JSONDecodeError("failure", "", 0), "Incompatible"),
+])
+def test_find_keeps_runtime_failures_distinct_and_cleans_up_the_request(
+    find_tool, adapter, monkeypatch, failure, expected,
+):
+    paths = []
+
+    def launch(args):
+        path = Path(args[args.index("--conditions") + 1])
+        paths.append(path)
+        assert json.loads(path.read_bytes()) == {}
+        raise failure
+
+    monkeypatch.setitem(adapter["_find"].__globals__, "_run", launch)
+    error = asyncio.run(find_tool.invoke({"query": "cache", "purpose": "procedure"}))
+    assert set(error) == {"error"} and expected in error["error"]
+    assert len(paths) == 1 and not paths[0].exists()
+
+
+def test_bundled_find_rejects_bad_facts_then_opens_a_discovery_hit(
+    adapter, tmp_path, monkeypatch,
+):
+    package = build_plugin(tmp_path / "workswarm")
+    plugin = _io_path(Path(package["plugin"]))
+    module = runpy.run_path(str(plugin / "tools/knowledge_tool.py"))
+    find = module["InferRSIFindTool"]()
+    read = module["InferRSIReadTool"]()
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("LOCALAPPDATA", str(cache))
+    monkeypatch.delenv("INFERRSI_WORKSWARM_OPERATION_MODES", raising=False)
+    query = "performance-ceiling-analysis"
+    error = asyncio.run(find.invoke({
+        "query": query, "purpose": "mechanism", "conditions": {"device": "ascend"},
+    }))
+    assert "conditions.device" in error["error"]
+    assert not cache.exists()
+    unavailable = asyncio.run(find.invoke(error["example"]))
+    assert set(unavailable) == {"error"}
+    assert "require an installed generation" in unavailable["error"]
+    assert cache.is_dir()
+    found = asyncio.run(find.invoke({"query": query}))
+    match = next(item for item in found["matches"] if item["id"] == query)
+    assert not found["no_match"]
+    delivered = asyncio.run(read.invoke(match["read"]))
+    assert delivered["id"] == query and delivered["content"]
 
 
 @pytest.mark.parametrize("resource", ["SKILL.md", "--session", "-a=b/../SKILL.md", "--resource=x"])
