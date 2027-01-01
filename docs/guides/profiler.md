@@ -169,15 +169,24 @@ verifies 1P1D `/metrics` anti-bypass deltas and session continuity, and writes
 `candidate/profile.json` with no scored `result.json`.
 
 Offline export runs `msprof --export=on --type=all` on the isolated per-worker
-CANN captures. The collector brackets the cohort with paired `time.time_ns()`
-and `time.perf_counter_ns()` samples (rejecting wall-clock step drift above 10 ms
-or `offset_range_ns > 20 ms`) to align SSE monotonic timestamps to the CANN
-epoch timeline. The `torch-npu-decode-op-summary-v1` decoder validates each
-Decode rank's device ID, reconciles full-window compute and logical HCCL
-communication counts and durations, and intersects device intervals with the
-Decode span `[decode_start_ns, decode_end_ns)` in integer nanoseconds. Detailed
-per-device aggregates stay in `decode-operators.json`, and search feedback
-reports the top 16 operators across Decode devices with `coverage:
+CANN captures. Offline verification replays both `before` and `after` session
+attestations (session ID, PIDs, ports, timestamps, distinct challenges, and
+digests), recomputes the 1P1D Prefill/Decode `/metrics` counter summary against
+the collected requests, and checks CANN device IDs against the verified Decode
+allocation (rank-local IDs, allocated `ASCEND_RT_VISIBLE_DEVICES`, or verified
+physical IDs under `ASCEND_VISIBLE_DEVICES`), withholding rankings on unrelated
+devices. The profile child also retains `pd-cleanup-inflight.json` on exit `86`
+or unconfirmed cleanup so the parent preserves `search-profiles/inflight.json`
+and blocks reuse of the allocation. The collector brackets the cohort with
+paired `time.time_ns()` and `time.perf_counter_ns()` samples (rejecting
+wall-clock step drift above 10 ms or `offset_range_ns > 20 ms`) to align SSE
+monotonic timestamps to the CANN epoch timeline. The
+`torch-npu-decode-op-summary-v1` decoder validates each Decode rank's device
+ID, reconciles full-window compute and logical HCCL communication counts and
+durations, and intersects device intervals with the Decode span
+`[decode_start_ns, decode_end_ns)` in integer nanoseconds. Detailed per-device
+aggregates stay in `decode-operators.json`, and search feedback reports the top
+16 operators across Decode devices with `coverage:
 decode_span_first_to_last_token`.
 
 A missing collector, unusable export or verified failed replay yields an
