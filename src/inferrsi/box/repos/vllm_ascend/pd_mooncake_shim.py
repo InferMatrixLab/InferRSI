@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import importlib.abc
+import inspect
 import json
 import os
 import stat
@@ -320,6 +321,16 @@ class PullReceipts:
         return status["clean"]
 
 
+def _invoke_class_hook(
+    raw_attr: Any, cls: type, instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    if isinstance(raw_attr, staticmethod):
+        return raw_attr.__func__(*args, **kwargs)
+    if isinstance(raw_attr, classmethod):
+        return raw_attr.__func__(cls, *args, **kwargs)
+    return raw_attr(instance, *args, **kwargs)
+
+
 def patch_heartbeat_module(module: Any) -> bool:
     if _has_native_connector_quiescence(module):
         return False
@@ -327,6 +338,14 @@ def patch_heartbeat_module(module: Any) -> bool:
     if cls is None or getattr(cls, _SHIM_TAG, False):
         return False
     orig_init = cls.__init__
+    try:
+        raw_connect = inspect.getattr_static(cls, "_connect_peer")
+    except AttributeError:
+        raw_connect = None
+    try:
+        raw_close = inspect.getattr_static(cls, "_close_peer")
+    except AttributeError:
+        raw_close = None
     orig_connect = getattr(cls, "_connect_peer", None)
     orig_close = getattr(cls, "_close_peer", None)
 
@@ -334,23 +353,32 @@ def patch_heartbeat_module(module: Any) -> bool:
         orig_init(self, *args, **kwargs)
         if not hasattr(self, "sending"):
             self.sending = False
+        if not hasattr(self, "_open_peers"):
+            self._open_peers = 0
 
     cls.__init__ = patched_init
-    if callable(orig_connect) and callable(orig_close):
+    if (
+        callable(orig_connect)
+        and callable(orig_close)
+        and raw_connect is not None
+        and raw_close is not None
+    ):
 
         def patched_connect(self, *args, **kwargs):
-            peer = orig_connect(self, *args, **kwargs)
+            peer = _invoke_class_hook(raw_connect, type(self), self, args, kwargs)
             if peer is not None:
                 with self.state_lock:
+                    self._open_peers = getattr(self, "_open_peers", 0) + 1
                     self.sending = True
             return peer
 
         def patched_close(self, *args, **kwargs):
             try:
-                return orig_close(self, *args, **kwargs)
+                return _invoke_class_hook(raw_close, type(self), self, args, kwargs)
             finally:
                 with self.state_lock:
-                    self.sending = bool(self.requests)
+                    self._open_peers = max(0, getattr(self, "_open_peers", 0) - 1)
+                    self.sending = self._open_peers > 0 or bool(self.requests)
 
         cls._connect_peer = patched_connect
         cls._close_peer = patched_close
@@ -392,8 +420,14 @@ def patch_pull_scheduler_module(module: Any) -> bool:
         if callable(orig_log_expire):
 
             def log_lease_finish(self, *args, **kwargs):
-                with self.state_lock:
-                    self.lease_expired = True
+                expired_by = (
+                    kwargs["expired_by"]
+                    if "expired_by" in kwargs
+                    else (args[1] if len(args) >= 2 else None)
+                )
+                if expired_by is not None:
+                    with self.state_lock:
+                        self.lease_expired = True
                 return orig_log_expire(self, *args, **kwargs)
 
             send_cls._log_lease_finish = log_lease_finish

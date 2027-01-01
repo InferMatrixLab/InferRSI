@@ -25,6 +25,7 @@ from uuid import uuid4
 
 from inferrsi.box.protocol import BoxError
 from inferrsi.box.repos.vllm_ascend import (
+    DEFAULT_HBM_TOLERANCE_MB,
     discover_ascend_container_devices,
     parse_visible_device_env,
 )
@@ -472,6 +473,7 @@ def pd_graph_profile(
 
     pd_plan = {
         "kv_lease_duration": prefill["kv_lease_duration"],
+        "idle_hbm_tolerance_mb": int(DEFAULT_HBM_TOLERANCE_MB),
         "prefill": {
             "devices": p_devs,
             "kv_port": p_kv_port,

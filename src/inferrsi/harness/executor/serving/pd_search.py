@@ -281,7 +281,7 @@ def validate_pd(spec):
     )
     if (
         not isinstance(plan, dict)
-        or set(plan) - {"idle_hbm_mb"} != {P, D, "kv_lease_duration"}
+        or set(plan) - {"idle_hbm_mb", "idle_hbm_tolerance_mb"} != {P, D, "kv_lease_duration"}
         or type(plan["kv_lease_duration"]) is not int
         or plan["kv_lease_duration"] < 6
         or native["backend"] != "vllm_ascend"
@@ -339,14 +339,26 @@ def validate_pd(spec):
     )
     _validate_pd_rebuild(spec, decode_graph=decode_graph, error_cls=ValueError)
     devices = [device for _, _, row in instances for device in row["devices"]]
-    if "idle_hbm_mb" in plan:
+    _validate_pd_hbm_policy(plan, devices)
+
+
+def _validate_pd_hbm_policy(plan, devices, *, error_cls=ValueError):
+    has_caps = "idle_hbm_mb" in plan
+    has_tolerance = "idle_hbm_tolerance_mb" in plan
+    if has_caps and has_tolerance:
+        raise error_cls("PD accepts either idle_hbm_mb or idle_hbm_tolerance_mb, not both")
+    if has_caps:
         limits = plan["idle_hbm_mb"]
         if (
             not isinstance(limits, dict)
             or set(limits) != {str(i) for i in devices}
             or any(type(v) is not int or v <= 0 for v in limits.values())
         ):
-            raise ValueError("PD needs an idle HBM ceiling for each assigned physical device")
+            raise error_cls("PD needs an idle HBM ceiling for each assigned physical device")
+    if has_tolerance:
+        tolerance = plan["idle_hbm_tolerance_mb"]
+        if type(tolerance) is not int or tolerance < 0:
+            raise error_cls("PD idle_hbm_tolerance_mb must be a non-negative integer")
 
 
 def _port_free(port):
@@ -359,18 +371,29 @@ def _port_free(port):
         return True
 
 
-def _baseline(plan, devices):
+def _baseline(plan, devices, *, error_cls=ValueError):
+    _validate_pd_hbm_policy(plan, devices, error_cls=error_cls)
     limits = plan.get("idle_hbm_mb")
-    before = probe_ascend_hbm_mb(devices, require_idle=limits is not None)
+    require_idle = limits is not None or "idle_hbm_tolerance_mb" in plan
+    before = probe_ascend_hbm_mb(devices, require_idle=require_idle)
     if before and limits and any(before[key] > limit for key, limit in limits.items()):
         return None
     return before
 
 
 def verify_resources(plan, baseline, deadline):
-    limits = plan.get("idle_hbm_mb", baseline)
-    require_idle = "idle_hbm_mb" in plan
     devices = tuple(int(i) for i in baseline)
+    _validate_pd_hbm_policy(plan, devices)
+    if "idle_hbm_mb" in plan:
+        limits = plan["idle_hbm_mb"]
+        require_idle = True
+    elif "idle_hbm_tolerance_mb" in plan:
+        tolerance = plan["idle_hbm_tolerance_mb"]
+        limits = {k: baseline[k] + tolerance for k in baseline}
+        require_idle = True
+    else:
+        limits = baseline
+        require_idle = False
     instances = normalize_pd_plan(plan)
     last = None
     while True:
@@ -446,7 +469,7 @@ class ManagedPDSearch(NativeVllmBoxSearch):
         logical = dict(zip(visible, raw_visible)) if len(raw_visible) == len(visible) else {}
         if len(logical) != len(devices):
             raise BoxError("restart_required", "PD needs explicit runtime-visible devices")
-        baseline = _baseline(plan, devices)
+        baseline = _baseline(plan, devices, error_cls=lambda msg: BoxError("restart_required", msg))
         if not baseline or not all(_port_free(row["kv_port"]) for _, _, row in instances):
             raise BoxError("restart_required", "PD resource baseline is unavailable")
         role_tp = {

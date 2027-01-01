@@ -85,6 +85,57 @@ def test_idle_envelope_requires_positive_process_and_memory_evidence(monkeypatch
     assert failed_res["decode"]["idle_verified"] is False
 
 
+def test_idle_hbm_tolerance_enforces_positive_idle_and_bounded_jitter(monkeypatch):
+    from inferrsi.box.repos.vllm_ascend import zygote_campaign
+    from inferrsi.harness.executor.serving import pd_search
+
+    plan = {
+        "prefill": {"devices": [1], "kv_port": 4567},
+        "decode": {"devices": [2], "kv_port": 4568},
+        "idle_hbm_tolerance_mb": 16,
+    }
+    monkeypatch.setattr(pd_search, "_port_free", lambda port: True)
+    info = SimpleNamespace(returncode=0)
+    monkeypatch.setattr(zygote_campaign.subprocess, "run", lambda *a, **kw: info)
+    table = "| 1 NPU | OK |\n| 0 | 2900 / 32768 |\n| 2 NPU | OK |\n| 0 | 2899 / 32768 |\n"
+    idle = "| No running processes found in NPU 1 |\n| No running processes found in NPU 2 |"
+
+    info.stdout = table
+    assert pd_search._baseline(plan, (1, 2)) is None
+
+    info.stdout = table + idle
+    baseline = pd_search._baseline(plan, (1, 2))
+    assert baseline == {"1": 2900.0, "2": 2899.0}
+
+    info.stdout = table.replace("2900 /", "2907 /").replace("2899 /", "2905 /") + idle
+    jitter_ok = verify_resources(plan, baseline, 0)
+    assert jitter_ok["prefill"]["hbm_released"] and jitter_ok["decode"]["hbm_released"]
+    assert jitter_ok["prefill"]["require_idle"] and jitter_ok["decode"]["require_idle"]
+    assert jitter_ok["prefill"]["idle_verified"] is True
+    assert jitter_ok["decode"]["idle_verified"] is True
+    assert jitter_ok["prefill"]["limit_hbm_mb"] == {"1": 2916.0}
+    assert jitter_ok["decode"]["limit_hbm_mb"] == {"2": 2915.0}
+
+    info.stdout = table.replace("2899 /", "2916 /") + idle
+    over_tol = verify_resources(plan, baseline, 0)
+    assert over_tol["prefill"]["hbm_released"]
+    assert not over_tol["decode"]["hbm_released"]
+    assert over_tol["decode"]["idle_verified"] is True
+
+    info.stdout = table + "| No running processes found in NPU 1 |\n"
+    busy_decode = verify_resources(plan, baseline, 0)
+    assert not busy_decode["prefill"]["hbm_released"]
+    assert not busy_decode["decode"]["hbm_released"]
+    assert busy_decode["decode"]["idle_verified"] is False
+
+    bad_both = {**plan, "idle_hbm_mb": {"1": 3000, "2": 3000}}
+    with pytest.raises(ValueError, match="not both"):
+        verify_resources(bad_both, baseline, 0)
+    for bad_tol in (-1, True, 1.5, "16", None):
+        with pytest.raises(ValueError, match="idle_hbm_tolerance_mb"):
+            verify_resources({**plan, "idle_hbm_tolerance_mb": bad_tol}, baseline, 0)
+
+
 def test_only_eager_local_worker_profiles_with_exclusive_devices_can_enroll():
     spec = SimpleNamespace(
         native_serve={
@@ -125,6 +176,18 @@ def test_only_eager_local_worker_profiles_with_exclusive_devices_can_enroll():
         plan["idle_hbm_mb"] = caps
         with pytest.raises(ValueError, match="idle HBM"):
             validate_pd(spec)
+    plan["idle_hbm_mb"] = dict.fromkeys("0123", 5)
+    validate_pd(spec)
+    plan["idle_hbm_tolerance_mb"] = 16
+    with pytest.raises(ValueError, match="not both"):
+        validate_pd(spec)
+    del plan["idle_hbm_mb"]
+    validate_pd(spec)
+    for bad_tol in (-1, True, 1.5, None):
+        plan["idle_hbm_tolerance_mb"] = bad_tol
+        with pytest.raises(ValueError, match="idle_hbm_tolerance_mb"):
+            validate_pd(spec)
+    del plan["idle_hbm_tolerance_mb"]
     plan["idle_hbm_mb"] = dict.fromkeys("0123", 5)
     validate_pd(spec)
     for field, value in (

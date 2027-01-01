@@ -321,3 +321,141 @@ def test_native_connector_prevents_patching_other_modules_in_both_import_orders(
         sys.meta_path[:] = [
             h for h in sys.meta_path if not isinstance(h, shim._MooncakeImportHook)
         ]
+
+
+def test_patch_heartbeat_handles_staticmethod_classmethod_and_multi_peer_tracking():
+    closed_calls: list[tuple[object, object]] = []
+
+    class StaticHeartbeat:
+        def __init__(self, interval: float = 5.0):
+            self.interval = interval
+            self.requests: dict[str, tuple[str, int, str]] = {}
+            self.state_lock = threading.Lock()
+
+        @staticmethod
+        def _connect_peer(context, endpoint, poller):
+            if endpoint[1] == 0:
+                return None
+            return (context, endpoint, poller)
+
+        @staticmethod
+        def _close_peer(peer, poller):
+            closed_calls.append((peer, poller))
+
+    mod_static = types.ModuleType("fake_hb_static")
+    mod_static.MooncakeHeartbeatThread = StaticHeartbeat
+    assert shim.patch_heartbeat_module(mod_static) is True
+
+    hb = StaticHeartbeat()
+    assert hb.sending is False
+    assert hb._connect_peer("ctx", ("127.0.0.1", 0), "poller") is None
+    assert hb.sending is False
+
+    peer1 = hb._connect_peer("ctx", ("127.0.0.1", 1001), "poller")
+    peer2 = hb._connect_peer("ctx", ("127.0.0.1", 1002), "poller")
+    assert peer1 == ("ctx", ("127.0.0.1", 1001), "poller")
+    assert peer2 == ("ctx", ("127.0.0.1", 1002), "poller")
+    assert hb.sending is True
+
+    hb._close_peer(peer1, "poller")
+    assert hb.sending is True
+    hb._close_peer(peer2, "poller")
+    assert hb.sending is False
+    assert closed_calls == [(peer1, "poller"), (peer2, "poller")]
+
+    class ClassMethodHeartbeat:
+        def __init__(self):
+            self.requests = {}
+            self.state_lock = threading.Lock()
+
+        @classmethod
+        def _connect_peer(cls, context, endpoint, poller):
+            return (cls.__name__, context, endpoint, poller)
+
+        @classmethod
+        def _close_peer(cls, peer, poller):
+            return (cls.__name__, peer, poller)
+
+    mod_cls = types.ModuleType("fake_hb_cls")
+    mod_cls.MooncakeHeartbeatThread = ClassMethodHeartbeat
+    assert shim.patch_heartbeat_module(mod_cls) is True
+    hb_cls = ClassMethodHeartbeat()
+    peer_c = hb_cls._connect_peer("ctx", ("127.0.0.1", 1003), "poller")
+    assert peer_c == ("ClassMethodHeartbeat", "ctx", ("127.0.0.1", 1003), "poller")
+    assert hb_cls.sending is True
+    assert hb_cls._close_peer(peer_c, "poller") == ("ClassMethodHeartbeat", peer_c, "poller")
+    assert hb_cls.sending is False
+
+    class InstanceMethodHeartbeat:
+        def __init__(self):
+            self.requests = {}
+            self.state_lock = threading.Lock()
+
+        def _connect_peer(self, context, endpoint, poller):
+            return (self, context, endpoint, poller)
+
+        def _close_peer(self, peer, poller):
+            return (self, peer, poller)
+
+    mod_inst = types.ModuleType("fake_hb_inst")
+    mod_inst.MooncakeHeartbeatThread = InstanceMethodHeartbeat
+    assert shim.patch_heartbeat_module(mod_inst) is True
+    hb_inst = InstanceMethodHeartbeat()
+    peer_i = hb_inst._connect_peer("ctx", ("127.0.0.1", 1004), "poller")
+    assert peer_i == (hb_inst, "ctx", ("127.0.0.1", 1004), "poller")
+    assert hb_inst.sending is True
+    hb_inst._close_peer(peer_i, "poller")
+    assert hb_inst.sending is False
+
+
+def test_patch_pull_scheduler_log_lease_finish_distinguishes_normal_done_from_expiry():
+    logged: list[tuple[str, float | None]] = []
+
+    class FakeSendingThread:
+        def __init__(self):
+            self.state_lock = threading.Lock()
+
+        def _retrieve_expired_requests_locked(self):
+            return []
+
+        def _log_lease_finish(self, request_id: str, expired_by: float | None = None) -> None:
+            logged.append((request_id, expired_by))
+
+    class FakeScheduler:
+        def __init__(self, vllm_config):
+            self.kv_transfer_config = SimpleNamespace(get_from_extra_config=lambda _k, d=None: d)
+
+        def update_state_after_alloc(self, request, blocks, num_external_tokens):
+            pass
+
+        def request_finished(self, request, block_ids):
+            return False, None
+
+        def update_connector_output(self, connector_output):
+            pass
+
+    mod = types.ModuleType("fake_pull_sched")
+    mod.MooncakePullConnectorScheduler = FakeScheduler
+    mod.MooncakeSchedulerSendingThread = FakeSendingThread
+    assert shim.patch_pull_scheduler_module(mod) is True
+
+    sender = FakeSendingThread()
+    assert sender.lease_expired is False
+    sender._log_lease_finish("req-normal-1")
+    sender._log_lease_finish("req-normal-2", None)
+    sender._log_lease_finish("req-normal-3", expired_by=None)
+    assert sender.lease_expired is False
+
+    sender._log_lease_finish("req-expired-zero", 0.0)
+    assert sender.lease_expired is True
+
+    sender2 = FakeSendingThread()
+    sender2._log_lease_finish("req-expired-kw", expired_by=1.25)
+    assert sender2.lease_expired is True
+    assert logged == [
+        ("req-normal-1", None),
+        ("req-normal-2", None),
+        ("req-normal-3", None),
+        ("req-expired-zero", 0.0),
+        ("req-expired-kw", 1.25),
+    ]
