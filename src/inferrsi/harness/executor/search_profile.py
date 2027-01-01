@@ -60,6 +60,9 @@ def _require_cleanup(directory, execution, plan, expected):
     intent = directory / "box-inflight.json"
     if intent.exists() or intent.is_symlink():
         raise ValueError("Unconfirmed diagnostic Box retirement or release")
+    pd_cleanup = directory / "pd-cleanup-inflight.json"
+    if pd_cleanup.exists() or pd_cleanup.is_symlink():
+        raise ValueError("Unconfirmed 1P1D diagnostic cleanup")
     marker = directory / "box-execution.json"
     if _profile_child.resident_ttft(plan):
         from .serving.packaged import verify_transactions

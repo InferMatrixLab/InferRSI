@@ -136,7 +136,8 @@ inferrsi session start benchmark qwen4-35b-pd-decode-npu \
 同时禁止构建输出目录、符号链接、子模块及预编译二进制产物）。
 每轮 `session round` 与 `session final` 会在隔离临时克隆（`git clone --shared`）中打补丁、暂存 `vllm_ascend/`
 下被 gitignore 的预编译产物并记录 `staged_artifacts_sha256`；纯 Python/Triton 改动零重编译直通，
-触及 `csrc/`、`CMakeLists.txt` 或 `cmake/` 的改动则在不含旧 `.so` 的干净临时克隆内以 `GIT_CONFIG_GLOBAL=/dev/null` 与
+触及 `csrc/`、`CMakeLists.txt` 或 `cmake/` 的改动则在不含旧 `.so` 的干净临时克隆内校验并暂存已冻结的
+`csrc/third_party/` 清单（含缺失态，绑定 `third_party_sha256` 至成功与退出码 `3` 证据），以 `GIT_CONFIG_GLOBAL=/dev/null` 与
 `COMPILE_CUSTOM_KERNELS=1` 执行 `python setup.py build_ext --inplace` 重编译（正常与超时路径均采用
 256 KiB 流式头尾限量留存并带截断标记写入脱敏 `build.log`，清理临时构建目录并核验本轮实际产出原生扩展、
 在回执中留存逐文件 `built_artifacts` 清单与可离线重算的 `built_artifacts_sha256` 且 Git 树不变；`evaluate` 退出码约定为

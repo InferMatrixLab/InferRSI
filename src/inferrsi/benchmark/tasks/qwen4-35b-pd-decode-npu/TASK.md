@@ -307,7 +307,9 @@ clone, and binding the verified `--repo` digest as `staged_artifacts_sha256` in
 `checkout-receipt.json`). Pure Python/Triton edits under `vllm_ascend/` skip compilation.
 When a patch edits native AscendC C++ or CMake sources (`csrc/`, `CMakeLists.txt`, `cmake/`),
 `evaluate` starts from a clean temporary checkout with no pre-staged `.so` artifacts (staging
-only optional `csrc/third_party/` from `--repo`), runs an isolated
+only optional `csrc/third_party/` from `--repo`, whose file manifest — including absence — is
+frozen at session start as `third_party_sha256` and verified before compilation and on both
+scored and exit-3 replay), runs an isolated
 `COMPILE_CUSTOM_KERNELS=1 python setup.py build_ext --inplace` inside the temporary clone
 (streaming output through a bounded 256 KiB head+tail capture with truncation marker into
 sanitized `build.log` on both normal and timeout paths, bounded by `--build-timeout-seconds`),

@@ -3474,9 +3474,25 @@ if "INFRA_DISK_FULL" in src:
     raise SystemExit(1)
 if "MISSING_TOOLCHAIN" in src:
     raise FileNotFoundError(2, "No such file or directory", "bisheng")
+if "CMAKE_MISSING_CXX" in src:
+    print(
+        "CMake Error at CMakeLists.txt:2 (project):\\n"
+        "  The CMAKE_CXX_COMPILER:\\n"
+        "    /nonexistent/g++\\n"
+        "  is not a full path to an existing compiler tool.\\n"
+        "  No CMAKE_CXX_COMPILER could be found.",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
 if "OPAQUE_BUILD_ERROR" in src:
     print("unexpected setup.py internal failure without compiler location", file=sys.stderr)
     raise SystemExit(1)
+if "VERSION_INFO_ONLY" in src:
+    info = root / "vllm_ascend/cann_ops_custom/version.info"
+    info.parent.mkdir(parents=True, exist_ok=True)
+    info.write_text("version=1.0\\n", encoding="utf-8")
+    print("wrote version.info only without compiled kernels")
+    raise SystemExit(0)
 if "NOOP_EXIT_ZERO" in src:
     print("no-op build exited 0 without producing extensions")
     raise SystemExit(0)
@@ -3618,12 +3634,17 @@ class Handler(BaseHTTPRequestHandler):
             profile_events.append("stop")
             if trace_dir:
                 root = Path(trace_dir)
-                ranks = int(os.environ.get("INFERRSI_TEST_DECODE_TRACE_RANKS", "2"))
-                for rank in range(ranks):
-                    dev_dir = root / f"worker{rank}_ascend_pt/PROF_{rank}/device_{rank}"
+                custom_devs = os.environ.get("INFERRSI_TEST_DECODE_TRACE_DEVICES", "").strip()
+                if custom_devs:
+                    devs = [int(tok.strip()) for tok in custom_devs.split(",") if tok.strip()]
+                else:
+                    ranks = int(os.environ.get("INFERRSI_TEST_DECODE_TRACE_RANKS", "2"))
+                    devs = list(range(ranks))
+                for idx, dev_id in enumerate(devs):
+                    dev_dir = root / f"worker{idx}_ascend_pt/PROF_{dev_id}/device_{dev_id}"
                     dev_dir.mkdir(parents=True, exist_ok=True)
-                    (dev_dir / f"info.json.{rank}").write_text(
-                        json.dumps({"pid": os.getpid() + rank + 1, "devices": rank}),
+                    (dev_dir / f"info.json.{dev_id}").write_text(
+                        json.dumps({"pid": os.getpid() + idx + 1, "devices": dev_id}),
                         encoding="utf-8",
                     )
             self.send_response(200)
@@ -3792,22 +3813,38 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
         mod["evaluate_measurement"](ok_out, ok_cand, settings)
     _write_json(ok_out / "checkout-receipt.json", receipt)
 
-    # No-op build_ext exiting 0 must NOT reuse pre-staged .so from --repo.
-    noop_patch = _make_patch_from_repo(
-        fx["repo"], fx["commit"],
-        {"csrc/kernels/decode_fast.cpp": "// NOOP_EXIT_ZERO\n"},
+    # No-op build_ext and metadata-only cann_ops_custom/version.info must both fail closed.
+    for empty_case, empty_marker in (
+        ("noop", "NOOP_EXIT_ZERO"),
+        ("version-info-only", "VERSION_INFO_ONLY"),
+    ):
+        noop_patch = _make_patch_from_repo(
+            fx["repo"], fx["commit"],
+            {"csrc/kernels/decode_fast.cpp": f"// {empty_marker}\n"},
+        )
+        noop_attempt = tmp_path / f"cpp-{empty_case}"
+        noop_attempt.mkdir()
+        noop_cand = noop_attempt / "candidate.py"
+        noop_cand.write_text(repr(noop_patch), encoding="utf-8")
+        noop_proc = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"),
+             *mod["arguments"](noop_cand, noop_attempt / "measurement", settings)],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert noop_proc.returncode == 1, (empty_case, noop_proc.stdout, noop_proc.stderr)
+        assert "produced no compiled extensions" in noop_proc.stderr
+    # Offline replay also rejects a manifest containing only version.info.
+    meta_only = {"vllm_ascend/cann_ops_custom/version.info": "a" * 64}
+    meta_sha = mod["sha_bytes"](
+        json.dumps(meta_only, sort_keys=True, separators=(",", ":")).encode("utf-8")
     )
-    noop_attempt = tmp_path / "cpp-noop"
-    noop_attempt.mkdir()
-    noop_cand = noop_attempt / "candidate.py"
-    noop_cand.write_text(repr(noop_patch), encoding="utf-8")
-    noop_proc = subprocess.run(
-        [sys.executable, str(fx["task_dir"] / "benchmark.py"),
-         *mod["arguments"](noop_cand, noop_attempt / "measurement", settings)],
-        capture_output=True, text=True, timeout=60,
+    _write_json(
+        ok_out / "checkout-receipt.json",
+        {**receipt, "built_artifacts": meta_only, "built_artifacts_sha256": meta_sha},
     )
-    assert noop_proc.returncode == 1
-    assert "produced no compiled extensions" in noop_proc.stderr
+    with pytest.raises(ValueError, match="no compiled extension artifacts"):
+        mod["evaluate_measurement"](ok_out, ok_cand, settings)
+    _write_json(ok_out / "checkout-receipt.json", receipt)
 
     # Byte-identical fresh rebuild (same .so content as pre-staged) still succeeds.
     same_patch = _make_patch_from_repo(
@@ -3856,6 +3893,34 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
     assert fail_assessed["reason"] == "native_build_failed"
     assert "expected ';'" in fail_assessed["diagnostic"]
     assert str(tmp_path) not in fail_assessed["diagnostic"]
+
+    # Mutating frozen csrc/third_party headers after validate_arguments must fail live and replay.
+    catlass = fx["repo"] / "csrc/third_party/catlass/include/catlass.h"
+    orig_catlass = catlass.read_text(encoding="utf-8")
+    catlass.write_text("#pragma once\n#define DRIFTED 1\n", encoding="utf-8")
+    try:
+        drift_attempt = tmp_path / "cpp-third-party-drift"
+        drift_attempt.mkdir()
+        drift_cand = drift_attempt / "candidate.py"
+        drift_cand.write_text(repr(cpp_patch), encoding="utf-8")
+        drift_proc = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"),
+             *mod["arguments"](drift_cand, drift_attempt / "measurement", settings)],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert drift_proc.returncode == 1
+        assert "third_party_sha256" in drift_proc.stderr
+        with pytest.raises(ValueError, match="csrc/third_party native headers"):
+            mod["evaluate_measurement"](ok_out, ok_cand, settings)
+        with pytest.raises(ValueError, match="csrc/third_party native headers"):
+            mod["assess"](
+                fail_attempt, settings, {"status": "failed", "returncode": 3}
+            )
+    finally:
+        catlass.write_text(orig_catlass, encoding="utf-8")
+    assert receipt["third_party_sha256"] == settings["third_party_sha256"]
+    fail_res_doc = json.loads((fail_out / "result.json").read_bytes())
+    assert fail_res_doc["third_party_sha256"] == settings["third_party_sha256"]
 
     # Streaming bounded build.log caps >2MB failure output & timeout output with truncation marker.
     huge_patch = _make_patch_from_repo(
@@ -3909,6 +3974,7 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
     for case_name, marker in (
         ("disk-full", "INFRA_DISK_FULL"),
         ("missing-compiler", "MISSING_TOOLCHAIN"),
+        ("cmake-missing-cxx", "CMAKE_MISSING_CXX"),
         ("opaque-crash", "OPAQUE_BUILD_ERROR"),
     ):
         infra_patch = _make_patch_from_repo(
@@ -3942,6 +4008,7 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
                 "diagnostic": mod["_extract_build_diagnostic"](forged_log),
                 "build_returncode": 1,
                 "build_log_sha256": _sha256(infra_out / "build.log"),
+                "third_party_sha256": settings["third_party_sha256"],
                 "patch_sha256": _sha256(infra_out / "engine.patch"),
                 "commit": fx["commit"],
                 "tree": receipt["tree"],
@@ -4027,7 +4094,7 @@ def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
         "candidate_name": "candidate.py",
         "python": sys.executable,
         "baseline_sha256": best_sha,
-        "round_limit": 2,
+        "round_limit": 3,
         "evaluation_prefix": [],
         "evaluation_timeout_seconds": 60,
         "final_reserve_seconds": 10,
@@ -4109,17 +4176,58 @@ def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
             cap_dir / "measurement", cap_dir / "candidate.py", settings, diagnostic=True
         )
     prof_path.write_text(json.dumps(prof_orig), encoding="utf-8")
+    # Removing any single required session_continuity attestation field must be rejected.
+    for field in ("challenge", "launch_pids", "attestation_sha256"):
+        mutated_before = dict(prof_orig["session_continuity"]["before"])
+        mutated_before.pop(field)
+        prof_path.write_text(
+            json.dumps({
+                **prof_orig,
+                "session_continuity": {
+                    **prof_orig["session_continuity"],
+                    "before": mutated_before,
+                },
+            }),
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="Session attestation"):
+            protocol["evaluate_measurement"](
+                cap_dir / "measurement", cap_dir / "candidate.py", settings, diagnostic=True
+            )
+    prof_path.write_text(json.dumps(prof_orig), encoding="utf-8")
+
+    # Same-count unrelated Decode device IDs (40,41 under ASCEND_VISIBLE_DEVICES=4,5,6,7)
+    # must withhold operator rankings instead of publishing available=True.
+    monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "4,5,6,7")
+    monkeypatch.setenv("INFERRSI_TEST_DECODE_TRACE_DEVICES", "40,41")
+    state_wrong_dev = {
+        **state,
+        "rounds": [{"kind": "round", "selection": {"outcome": "adopted", "score": 1.15,
+                    "best_score_before": 1.0}, "assessment": {"verdict": "PASS"},
+                    "best_after": {"sha256": best_sha}}],
+        "search_profiles": [],
+    }
+    profile_manager.capture(session, plan, state_wrong_dev, before_round=2)
+    wrong_dev_receipt = state_wrong_dev["search_profiles"][0]
+    assert wrong_dev_receipt["available"] is False
+    assert wrong_dev_receipt["reason"] == "incomplete_device_coverage"
+    monkeypatch.delenv("INFERRSI_TEST_DECODE_TRACE_DEVICES", raising=False)
 
     # Missing second Decode rank withholds operator ranking cleanly.
     monkeypatch.setenv("INFERRSI_TEST_DECODE_TRACE_RANKS", "1")
     state_miss = {
         **state,
-        "rounds": [{"kind": "round", "selection": {"outcome": "adopted", "score": 1.2,
-                    "best_score_before": 1.0}, "assessment": {"verdict": "PASS"},
-                    "best_after": {"sha256": best_sha}}],
+        "rounds": [
+            {"kind": "round", "selection": {"outcome": "adopted", "score": 1.15,
+             "best_score_before": 1.0}, "assessment": {"verdict": "PASS"},
+             "best_after": {"sha256": best_sha}},
+            {"kind": "round", "selection": {"outcome": "adopted", "score": 1.2,
+             "best_score_before": 1.15}, "assessment": {"verdict": "PASS"},
+             "best_after": {"sha256": best_sha}},
+        ],
         "search_profiles": [],
     }
-    profile_manager.capture(session, plan, state_miss, before_round=2)
+    profile_manager.capture(session, plan, state_miss, before_round=3)
     miss_receipt = state_miss["search_profiles"][0]
     assert miss_receipt["available"] is False
     assert miss_receipt["reason"] == "incomplete_device_coverage"

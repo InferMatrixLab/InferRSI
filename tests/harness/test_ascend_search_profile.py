@@ -364,3 +364,83 @@ def test_pd_decode_two_request_window_clipping_and_clock_misalignment(tmp_path):
     )
     assert miss_capture == {"available": False, "reason": "incomplete_device_coverage"}
     assert miss_details is None
+
+
+def test_pd_decode_device_allocation_matching_and_manager_exit_86_blocks_reuse(
+    tmp_path, monkeypatch
+):
+    import stat
+    import sys
+    import time
+
+    from inferrsi.harness.manager import _search_profile as profile_manager
+    from inferrsi.harness.profiler import search as search_policy
+    from inferrsi.harness.records.artifact_primitives import digest, sha256
+
+    # Device attribution accepts rank-local, allocated RT, or verified physical IDs only.
+    env_vis = {"ASCEND_VISIBLE_DEVICES": "4,5,6,7"}
+    assert ascend._matches_pd_decode_devices({0, 1}, [2, 3], env_vis)
+    assert ascend._matches_pd_decode_devices({2, 3}, [2, 3], env_vis)
+    assert ascend._matches_pd_decode_devices({6, 7}, [2, 3], env_vis)
+    assert not ascend._matches_pd_decode_devices({40, 41}, [2, 3], env_vis)
+    assert not ascend._matches_pd_decode_devices({4, 5}, [2, 3], env_vis)
+
+    # Manager-level regression: exit 86 across the real profile child preserves inflight.json
+    # and blocks subsequent allocation reuse via check().
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    msprof = bin_dir / "msprof"
+    msprof.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    msprof.chmod(msprof.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{ascend.os.environ.get('PATH', '')}")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+    session = tmp_path / "session-exit86"
+    frozen = session / "frozen"
+    prepared = tmp_path / "prepared"
+    frozen.mkdir(parents=True)
+    prepared.mkdir(parents=True)
+    (frozen / "benchmark.py").write_text("def main(args):\n    return 86\n", encoding="utf-8")
+    (frozen / "optimization.py").write_text(
+        "def arguments(candidate, output, settings, **kw):\n"
+        "    return ['evaluate', '--candidate', str(candidate), '--output-dir', str(output)]\n",
+        encoding="utf-8",
+    )
+    best_rel = "baseline.py"
+    (session / best_rel).write_text("''\n", encoding="utf-8")
+    best_sha = sha256(session / best_rel)
+    frozen_files = {p.name: sha256(p) for p in frozen.iterdir() if p.is_file()}
+    plan = {
+        "schema_version": 2,
+        "task_source": "benchmark",
+        "candidate_name": "candidate.py",
+        "python": sys.executable,
+        "baseline_sha256": best_sha,
+        "round_limit": 2,
+        "evaluation_prefix": [],
+        "evaluation_timeout_seconds": 30,
+        "final_reserve_seconds": 5,
+        "evaluation_settings": {
+            "prepared": str(prepared),
+            "prepared_files": {},
+            "decode_profile": "pd-decode-span-v1",
+            "decode_device_count": 2,
+        },
+        "frozen_files": frozen_files,
+        **search_policy.freeze("auto"),
+    }
+    (session / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    state = {
+        "plan_digest": digest(plan),
+        "state": "active",
+        "deadline": time.time() + 120,
+        "best": {"path": best_rel, "sha256": best_sha},
+        "rounds": [],
+    }
+    (session / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Unconfirmed 1P1D diagnostic cleanup"):
+        profile_manager.capture(session, plan, state)
+    assert (session / "search-profiles/inflight.json").is_file()
+    with pytest.raises(ValueError, match="Diagnostic cleanup unconfirmed"):
+        profile_manager.check(session, plan, state)

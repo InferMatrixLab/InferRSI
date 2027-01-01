@@ -81,6 +81,11 @@ _BUILD_INFRA_ERROR_RE = re.compile(
     r"PermissionError|FileNotFoundError|ModuleNotFoundError|ImportError|"
     r"Could not determine chip type automatically|ascendc_kernel_cmake does not exist|"
     r"Failed to locate torch path|Retrieve torch version.*failed|"
+    r"No CMAKE_[A-Z0-9_]*COMPILER could be found|"
+    r"The CMAKE_[A-Z0-9_]*COMPILER:|is not a full path to an existing compiler tool|"
+    r"is not able to compile a simple test program|Tell CMake where to find the compiler|"
+    r"CMAKE_MAKE_PROGRAM is not set|"
+    r"Could not find (?:CMAKE_|Ninja|Make|Python|Torch|CANN|Ascend)|"
     r"fatal: unable to access|Could not resolve host|"
     r"No such file or directory:\s*['\"][^'\"]+['\"]|"
     r":\s*(?:cmake|ninja|make|g\+\+|gcc|clang\+\+|clang|bisheng|ccec|ld):"
@@ -88,10 +93,13 @@ _BUILD_INFRA_ERROR_RE = re.compile(
     r"MemoryError|OutOfMemoryError|Cannot allocate memory|std::bad_alloc|\bKilled\b",
     re.IGNORECASE,
 )
-_BUILD_CANDIDATE_ERROR_RE = re.compile(
+_BUILD_CPP_OR_LINK_ERROR_RE = re.compile(
     r"(?:^|[\s'\"])(?:<vllm-ascend>/)?csrc/[^\s:]+:\d+(?::\d+)?:\s*(?:fatal\s+)?error:|"
-    r"CMake Error at (?:<vllm-ascend>/)?(?:CMakeLists\.txt|cmake/[^\s:]+|csrc/[^\s:]+):\d+|"
     r"(?:undefined reference to|multiple definition of|ld(?:\.[a-z0-9_+-]+)?:\s*error:)",
+    re.MULTILINE,
+)
+_BUILD_CMAKE_ERROR_RE = re.compile(
+    r"CMake Error at (?:<vllm-ascend>/)?(CMakeLists\.txt|cmake/[^\s:]+|csrc/[^\s:]+):\d+",
     re.MULTILINE,
 )
 _MAX_BUILD_LOG_BYTES = 256 * 1024
@@ -4393,31 +4401,42 @@ def _append_git_excludes(engine: Path, rels: tuple[str, ...]) -> None:
     )
 
 
-def _stage_optional_third_party(repo: Path, engine: Path) -> None:
+def _stage_optional_third_party(
+    repo: Path, engine: Path, *, expected_sha256: str | None = None
+) -> str:
     src_root = Path(repo).resolve() / "csrc" / "third_party"
-    if not (src_root.exists() or src_root.is_symlink()):
-        return
-    if src_root.is_symlink() or not src_root.is_dir():
-        raise ValueError("csrc/third_party in --repo must be a regular directory")
-    resolved_src = src_root.resolve()
-    dst_root = engine / "csrc" / "third_party"
-    for current, dirs, files in os.walk(resolved_src, followlinks=False):
-        dirs.sort()
-        cur_path = Path(current)
-        for dname in dirs:
-            dpath = cur_path / dname
-            if dpath.is_symlink():
-                raise ValueError(
-                    f"Directory symlink not permitted in csrc/third_party: "
-                    f"{dpath.relative_to(resolved_src).as_posix()}"
+    manifest: dict[str, str] = {}
+    if src_root.exists() or src_root.is_symlink():
+        if src_root.is_symlink() or not src_root.is_dir():
+            raise ValueError("csrc/third_party in --repo must be a regular directory")
+        resolved_src = src_root.resolve()
+        dst_root = engine / "csrc" / "third_party"
+        for current, dirs, files in os.walk(resolved_src, followlinks=False):
+            dirs.sort()
+            cur_path = Path(current)
+            for dname in dirs:
+                dpath = cur_path / dname
+                if dpath.is_symlink():
+                    raise ValueError(
+                        f"Directory symlink not permitted in csrc/third_party: "
+                        f"{dpath.relative_to(resolved_src).as_posix()}"
+                    )
+            for fname in sorted(files):
+                fpath = cur_path / fname
+                rel = fpath.relative_to(resolved_src).as_posix()
+                real_file = _resolve_in_scope_build_file(
+                    fpath, resolved_src, f"csrc/third_party/{rel}"
                 )
-        for fname in sorted(files):
-            fpath = cur_path / fname
-            rel = fpath.relative_to(resolved_src).as_posix()
-            real_file = _resolve_in_scope_build_file(fpath, resolved_src, f"csrc/third_party/{rel}")
-            target = dst_root / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(real_file, target)
+                target = dst_root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(real_file, target)
+                manifest[f"csrc/third_party/{rel}"] = _sha_file(target)
+    digest = sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise RuntimeError(
+            "Staged csrc/third_party native headers drifted from frozen third_party_sha256"
+        )
+    return digest
 
 
 def _rmtree_writable(path: Path) -> None:
@@ -4439,18 +4458,35 @@ def _rmtree_writable(path: Path) -> None:
 
 
 def _is_native_artifact_rel(rel: str) -> bool:
-    return rel.endswith(".so") or "/cann_ops_custom/" in f"/{rel}"
+    return rel.endswith(".so") or (
+        "/cann_ops_custom/" in f"/{rel}" and rel.endswith((".o", ".om"))
+    )
 
 
 def _is_build_infrastructure_error(log_text: str) -> bool:
     return bool(_BUILD_INFRA_ERROR_RE.search(log_text))
 
 
-def _is_attributable_native_build_failure(log_text: str) -> bool:
-    return bool(
-        not _BUILD_INFRA_ERROR_RE.search(log_text)
-        and _BUILD_CANDIDATE_ERROR_RE.search(log_text)
+def _is_attributable_native_build_failure(
+    log_text: str, *, changed_files: tuple[str, ...] = ()
+) -> bool:
+    if _BUILD_INFRA_ERROR_RE.search(log_text):
+        return False
+    if _BUILD_CPP_OR_LINK_ERROR_RE.search(log_text):
+        return True
+    cmake_edited = any(
+        rel == "CMakeLists.txt" or rel.startswith("cmake/") for rel in changed_files
     )
+    csrc_edited = any(rel.startswith("csrc/") for rel in changed_files)
+    for match in _BUILD_CMAKE_ERROR_RE.finditer(log_text):
+        rel = match.group(1)
+        if rel.startswith("csrc/") and (csrc_edited or not changed_files):
+            return True
+        if (rel == "CMakeLists.txt" or rel.startswith("cmake/")) and (
+            cmake_edited or not changed_files
+        ):
+            return True
+    return False
 
 
 class _BoundedLogCapture:
@@ -4638,7 +4674,9 @@ def _build_native_extensions(
     scratch: Path,
     build_log_path: Path,
     timeout_seconds: float,
-) -> tuple[int, str | None, dict[str, str] | None, str | None]:
+    expected_third_party_sha256: str | None = None,
+    changed_files: tuple[str, ...] = (),
+) -> tuple[int, str | None, dict[str, str] | None, str | None, str]:
     setup_py = engine / "setup.py"
     if setup_py.is_symlink() or not setup_py.is_file():
         raise RuntimeError("Native AscendC C++ rebuild requires a regular setup.py in --repo")
@@ -4646,7 +4684,9 @@ def _build_native_extensions(
         raise RuntimeError(
             "Clean native build checkout unexpectedly contains pre-existing build artifacts"
         )
-    _stage_optional_third_party(repo, engine)
+    third_party_sha = _stage_optional_third_party(
+        repo, engine, expected_sha256=expected_third_party_sha256
+    )
     gitconfig = scratch / "build-gitconfig"
     gitconfig.write_text("", encoding="utf-8")
     build_env = {
@@ -4728,12 +4768,12 @@ def _build_native_extensions(
             raise RuntimeError(
                 f"Native AscendC C++ build terminated abnormally (rc={rc}); see {build_log_path}"
             )
-        if not _is_attributable_native_build_failure(sanitized):
+        if not _is_attributable_native_build_failure(sanitized, changed_files=changed_files):
             raise RuntimeError(
                 f"Native AscendC C++ build failed due to infrastructure or unattributed "
                 f"toolchain error (rc={rc}); see {build_log_path}"
             )
-        return rc, None, None, _extract_build_diagnostic(sanitized)
+        return rc, None, None, _extract_build_diagnostic(sanitized), third_party_sha
 
     built_sha, built_manifest = _materialize_built_artifacts(engine)
     if not built_manifest or not any(
@@ -4743,7 +4783,7 @@ def _build_native_extensions(
             "Native AscendC C++ build succeeded but produced no compiled extensions "
             "under vllm_ascend/"
         )
-    return 0, built_sha, built_manifest, None
+    return 0, built_sha, built_manifest, None, third_party_sha
 
 
 def _copy_regular_tree(src: Path, dst: Path) -> None:
@@ -5108,6 +5148,7 @@ def evaluate(
     ready_timeout_seconds: float = 1800.0,
     collect_timeout_seconds: float = 600.0,
     build_timeout_seconds: float = 1800.0,
+    expected_third_party_sha256: str | None = None,
     diagnostic_profile: bool = False,
     profile_trace_dir: Path | None = None,
 ) -> tuple[int, dict]:
@@ -5116,6 +5157,10 @@ def evaluate(
         raise ValueError("--diagnostic-profile and --profile-trace-dir must be provided together")
     if not positive(build_timeout_seconds):
         raise ValueError("build_timeout_seconds must be positive and finite")
+    if expected_third_party_sha256 is not None and not _HEX64_RE.fullmatch(
+        expected_third_party_sha256
+    ):
+        raise ValueError("expected_third_party_sha256 must be a 64-hex SHA-256 digest")
     prepared = Path(prepared).resolve(strict=True)
     repo = Path(repo).resolve(strict=True)
     model_path = Path(model_path).resolve(strict=True)
@@ -5169,22 +5214,27 @@ def evaluate(
 
         built_artifacts_sha: str | None = None
         built_artifacts_manifest: dict[str, str] | None = None
+        third_party_sha: str | None = None
         build_log_path = output / "build.log"
         if needs_native_rebuild:
             staged_artifacts_sha = _hash_gitignored_build_artifacts(repo)
-            build_rc, rebuilt_sha, rebuilt_manifest, build_diag = _build_native_extensions(
+            build_rc, rebuilt_sha, rebuilt_manifest, build_diag, tp_sha = _build_native_extensions(
                 repo,
                 engine,
                 scratch=scratch_path,
                 build_log_path=build_log_path,
                 timeout_seconds=build_timeout_seconds,
+                expected_third_party_sha256=expected_third_party_sha256,
+                changed_files=changed_files,
             )
+            third_party_sha = tp_sha
             if build_rc != 0:
                 payload = {
                     **_candidate_failure_payload(candidate, "native_build_failed"),
                     "diagnostic": build_diag,
                     "build_returncode": build_rc,
                     "build_log_sha256": _sha_file(build_log_path),
+                    "third_party_sha256": third_party_sha,
                     "patch_sha256": sha(patch),
                     "commit": commit,
                     "tree": tree,
@@ -5421,11 +5471,16 @@ def evaluate(
             "launcher_exit_code": launcher_rc,
         }
         if needs_native_rebuild:
-            assert built_artifacts_sha is not None and built_artifacts_manifest is not None
+            assert (
+                built_artifacts_sha is not None
+                and built_artifacts_manifest is not None
+                and third_party_sha is not None
+            )
             receipt["native_rebuild"] = True
             receipt["built_artifacts"] = built_artifacts_manifest
             receipt["built_artifacts_sha256"] = built_artifacts_sha
             receipt["build_log_sha256"] = _sha_file(build_log_path)
+            receipt["third_party_sha256"] = third_party_sha
         if diagnostic_profile:
             receipt["diagnostic"] = True
         write(output / "checkout-receipt.json", receipt)
@@ -5600,6 +5655,7 @@ def main(argv=None) -> int:
     eval_cmd.add_argument("--ready-timeout-seconds", type=float, default=1800.0)
     eval_cmd.add_argument("--collect-timeout-seconds", type=float, default=600.0)
     eval_cmd.add_argument("--build-timeout-seconds", type=float, default=1800.0)
+    eval_cmd.add_argument("--expected-third-party-sha256", default=None)
     eval_cmd.add_argument("--diagnostic-profile", action="store_true")
     eval_cmd.add_argument("--profile-trace-dir", type=Path, default=None)
 
@@ -5738,6 +5794,7 @@ def main(argv=None) -> int:
                 ready_timeout_seconds=args.ready_timeout_seconds,
                 collect_timeout_seconds=args.collect_timeout_seconds,
                 build_timeout_seconds=args.build_timeout_seconds,
+                expected_third_party_sha256=args.expected_third_party_sha256,
                 diagnostic_profile=args.diagnostic_profile,
                 profile_trace_dir=args.profile_trace_dir,
             )

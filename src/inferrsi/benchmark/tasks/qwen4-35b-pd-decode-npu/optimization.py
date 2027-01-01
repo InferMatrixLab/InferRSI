@@ -40,11 +40,18 @@ STATIC_FAILURE_REASONS = frozenset(
 )
 _GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_SESSION_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _BUILD_INFRA_ERROR_RE = re.compile(
     r"No space left on device|Cannot find CMake executable|Permission denied|"
     r"PermissionError|FileNotFoundError|ModuleNotFoundError|ImportError|"
     r"Could not determine chip type automatically|ascendc_kernel_cmake does not exist|"
     r"Failed to locate torch path|Retrieve torch version.*failed|"
+    r"No CMAKE_[A-Z0-9_]*COMPILER could be found|"
+    r"The CMAKE_[A-Z0-9_]*COMPILER:|is not a full path to an existing compiler tool|"
+    r"is not able to compile a simple test program|Tell CMake where to find the compiler|"
+    r"CMAKE_MAKE_PROGRAM is not set|"
+    r"Could not find (?:CMAKE_|Ninja|Make|Python|Torch|CANN|Ascend)|"
     r"fatal: unable to access|Could not resolve host|"
     r"No such file or directory:\s*['\"][^'\"]+['\"]|"
     r":\s*(?:cmake|ninja|make|g\+\+|gcc|clang\+\+|clang|bisheng|ccec|ld):"
@@ -52,10 +59,13 @@ _BUILD_INFRA_ERROR_RE = re.compile(
     r"MemoryError|OutOfMemoryError|Cannot allocate memory|std::bad_alloc|\bKilled\b",
     re.IGNORECASE,
 )
-_BUILD_CANDIDATE_ERROR_RE = re.compile(
+_BUILD_CPP_OR_LINK_ERROR_RE = re.compile(
     r"(?:^|[\s'\"])(?:<vllm-ascend>/)?csrc/[^\s:]+:\d+(?::\d+)?:\s*(?:fatal\s+)?error:|"
-    r"CMake Error at (?:<vllm-ascend>/)?(?:CMakeLists\.txt|cmake/[^\s:]+|csrc/[^\s:]+):\d+|"
     r"(?:undefined reference to|multiple definition of|ld(?:\.[a-z0-9_+-]+)?:\s*error:)",
+    re.MULTILINE,
+)
+_BUILD_CMAKE_ERROR_RE = re.compile(
+    r"CMake Error at (?:<vllm-ascend>/)?(CMakeLists\.txt|cmake/[^\s:]+|csrc/[^\s:]+):\d+",
     re.MULTILINE,
 )
 _MAX_BUILD_LOG_BYTES = 256 * 1024
@@ -165,18 +175,35 @@ def _has_disallowed_path(rel: str) -> bool:
 
 
 def _is_native_artifact_rel(rel: str) -> bool:
-    return rel.endswith(".so") or "/cann_ops_custom/" in f"/{rel}"
+    return rel.endswith(".so") or (
+        "/cann_ops_custom/" in f"/{rel}" and rel.endswith((".o", ".om"))
+    )
 
 
 def _is_build_infrastructure_error(log_text: str) -> bool:
     return bool(_BUILD_INFRA_ERROR_RE.search(log_text))
 
 
-def _is_attributable_native_build_failure(log_text: str) -> bool:
-    return bool(
-        not _BUILD_INFRA_ERROR_RE.search(log_text)
-        and _BUILD_CANDIDATE_ERROR_RE.search(log_text)
+def _is_attributable_native_build_failure(
+    log_text: str, *, changed_files: tuple[str, ...] = ()
+) -> bool:
+    if _BUILD_INFRA_ERROR_RE.search(log_text):
+        return False
+    if _BUILD_CPP_OR_LINK_ERROR_RE.search(log_text):
+        return True
+    cmake_edited = any(
+        rel == "CMakeLists.txt" or rel.startswith("cmake/") for rel in changed_files
     )
+    csrc_edited = any(rel.startswith("csrc/") for rel in changed_files)
+    for match in _BUILD_CMAKE_ERROR_RE.finditer(log_text):
+        rel = match.group(1)
+        if rel.startswith("csrc/") and (csrc_edited or not changed_files):
+            return True
+        if (rel == "CMakeLists.txt" or rel.startswith("cmake/")) and (
+            cmake_edited or not changed_files
+        ):
+            return True
+    return False
 
 
 def _validate_built_artifacts_manifest(manifest: object, expected_digest: object) -> None:
@@ -473,6 +500,144 @@ def _resolve_in_scope_build_file(entry: Path, scope_root: Path, rel: str) -> Pat
     return entry
 
 
+def _session_attestation_digest(
+    launch_session_id: str,
+    prefill_pid: int,
+    decode_pid: int,
+    proxy_pid: int,
+    proxy_port: int,
+    prefill_port: int,
+    decode_port: int,
+    challenge: str,
+) -> str:
+    return sha_bytes(
+        (
+            f"{launch_session_id}:{prefill_pid}:{decode_pid}:{proxy_pid}:"
+            f"{proxy_port}:{prefill_port}:{decode_port}:{challenge}"
+        ).encode("utf-8")
+    )
+
+
+def _validate_session_attestation(
+    record: object,
+    *,
+    expected_session_id: str | None = None,
+    expected_pids: dict[str, int] | None = None,
+    expected_ports: dict[str, int] | None = None,
+    not_before_utc: str | None = None,
+) -> dict:
+    if not isinstance(record, dict):
+        raise ValueError("Missing live 1P1D launch session attestation record")
+    if record.get("all_alive") is not True:
+        raise ValueError("Launch session attestation reports not all 1P1D processes are alive")
+    session_id = record.get("launch_session_id")
+    if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
+        raise ValueError("Session attestation missing valid launch_session_id")
+    pids = record.get("launch_pids")
+    if not isinstance(pids, dict):
+        raise ValueError("Session attestation missing launch_pids")
+    validated_pids: dict[str, int] = {}
+    for role in ("prefill", "decode", "proxy"):
+        pid = pids.get(role)
+        if type(pid) is not int or pid <= 0:
+            raise ValueError(f"Session attestation missing positive {role} pid")
+        validated_pids[role] = pid
+    ports: dict[str, int] = {}
+    for key in ("proxy_port", "prefill_port", "decode_port"):
+        port = record.get(key)
+        if type(port) is not int or not 1 <= port <= 65535:
+            raise ValueError(f"Session attestation missing valid {key}")
+        ports[key] = port
+    challenge = record.get("challenge")
+    if (
+        not isinstance(challenge, str)
+        or not 8 <= len(challenge) <= 128
+        or any(ch.isspace() for ch in challenge)
+    ):
+        raise ValueError("Session attestation missing valid challenge")
+    observed_utc = record.get("observed_utc")
+    if not isinstance(observed_utc, str) or not _UTC_RE.fullmatch(observed_utc):
+        raise ValueError("Session attestation missing valid observed_utc")
+    expected_digest = _session_attestation_digest(
+        session_id,
+        validated_pids["prefill"],
+        validated_pids["decode"],
+        validated_pids["proxy"],
+        ports["proxy_port"],
+        ports["prefill_port"],
+        ports["decode_port"],
+        challenge,
+    )
+    if record.get("attestation_sha256") != expected_digest:
+        raise ValueError("Session attestation digest mismatch")
+    if expected_session_id is not None and session_id != expected_session_id:
+        raise ValueError("Session attestation launch_session_id does not match service identity")
+    if expected_pids is not None and validated_pids != expected_pids:
+        raise ValueError("Session attestation launch_pids do not match service identity")
+    if expected_ports is not None and ports != expected_ports:
+        raise ValueError("Session attestation ports do not match service identity")
+    if not_before_utc is not None and observed_utc < not_before_utc:
+        raise ValueError("Session attestation predates launch readiness or prior probe")
+    return {
+        "launch_session_id": session_id,
+        "launch_pids": validated_pids,
+        "proxy_port": ports["proxy_port"],
+        "prefill_port": ports["prefill_port"],
+        "decode_port": ports["decode_port"],
+        "challenge": challenge,
+        "observed_utc": observed_utc,
+        "attestation_sha256": expected_digest,
+    }
+
+
+def _parse_decode_rt_devices(cand_ident: dict) -> list[int]:
+    env_ov = cand_ident.get("decode_env_overrides")
+    raw = env_ov.get("ASCEND_RT_VISIBLE_DEVICES") if isinstance(env_ov, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("Candidate identity missing decode ASCEND_RT_VISIBLE_DEVICES")
+    ids: list[int] = []
+    for token in raw.split(","):
+        tok = token.strip()
+        if not tok.isdigit():
+            raise ValueError(f"Invalid decode ASCEND_RT_VISIBLE_DEVICES entry: {tok!r}")
+        ids.append(int(tok))
+    expected_count = cand_ident.get("decode_devices")
+    if (
+        type(expected_count) is not int
+        or len(ids) != expected_count
+        or len(set(ids)) != len(ids)
+    ):
+        raise ValueError("Decode ASCEND_RT_VISIBLE_DEVICES disagrees with decode_devices count")
+    return ids
+
+
+def _hash_third_party_manifest(repo: Path) -> str:
+    src_root = Path(repo).resolve() / "csrc" / "third_party"
+    manifest: dict[str, str] = {}
+    if src_root.exists() or src_root.is_symlink():
+        if src_root.is_symlink() or not src_root.is_dir():
+            raise ValueError("csrc/third_party in --repo must be a regular directory")
+        resolved_src = src_root.resolve()
+        for current, dirs, files in os.walk(resolved_src, followlinks=False):
+            dirs.sort()
+            cur_path = Path(current)
+            for dname in dirs:
+                dpath = cur_path / dname
+                if dpath.is_symlink():
+                    raise ValueError(
+                        f"Directory symlink not permitted in csrc/third_party: "
+                        f"{dpath.relative_to(resolved_src).as_posix()}"
+                    )
+            for fname in sorted(files):
+                fpath = cur_path / fname
+                rel = fpath.relative_to(resolved_src).as_posix()
+                real_file = _resolve_in_scope_build_file(
+                    fpath, resolved_src, f"csrc/third_party/{rel}"
+                )
+                manifest[f"csrc/third_party/{rel}"] = sha_file(real_file)
+    return sha_bytes(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+
+
 def _hash_gitignored_build_artifacts(repo: Path) -> str:
     repo = Path(repo).resolve()
     scope_root = (repo / "vllm_ascend").resolve()
@@ -704,6 +869,7 @@ def validate_arguments(arguments: list[str]) -> dict:
         raise ValueError("--max-model-len must match the verified baseline identity")
 
     staged_artifacts_sha = _hash_gitignored_build_artifacts(repo)
+    third_party_sha = _hash_third_party_manifest(repo)
     reference_files = {
         "baseline-identity.json": sha_file(ref_identity),
         **_collect_tree_hashes(ref_trial, prefix="baseline/"),
@@ -760,6 +926,7 @@ def validate_arguments(arguments: list[str]) -> dict:
         "prepared_files": prepared_files,
         "reference_files": reference_files,
         "staged_artifacts_sha256": staged_artifacts_sha,
+        "third_party_sha256": third_party_sha,
     }
 
 
@@ -803,6 +970,8 @@ def arguments(candidate: Path, output: Path, settings: dict) -> list[str]:
     ]
     if settings.get("build_timeout_seconds") is not None:
         argv.extend(["--build-timeout-seconds", str(settings["build_timeout_seconds"])])
+    if settings.get("third_party_sha256"):
+        argv.extend(["--expected-third-party-sha256", str(settings["third_party_sha256"])])
     for flag, key in (
         ("--nic-name", "nic_name"),
         ("--comm-res-path", "comm_res_path"),
@@ -990,15 +1159,47 @@ def _verify_diagnostic_profile(
     if cand_ident.get("proxy_script_sha256") != base_ident.get("proxy_script_sha256"):
         raise ValueError("Diagnostic PD proxy script hash differs from baseline")
     continuity = doc.get("session_continuity")
+    if not isinstance(continuity, dict):
+        raise ValueError("Diagnostic profile lacks session_continuity evidence")
+    expected_session_id = cand_ident.get("launch_session_id")
+    expected_pids = cand_ident.get("launch_pids")
+    expected_ready_utc = cand_ident.get("ready_at_utc")
+    expected_ports = {
+        "proxy_port": cand_ident.get("proxy_port"),
+        "prefill_port": cand_ident.get("prefill_port"),
+        "decode_port": cand_ident.get("decode_port"),
+    }
     if (
-        not isinstance(continuity, dict)
-        or not isinstance(continuity.get("before"), dict)
-        or not isinstance(continuity.get("after"), dict)
-        or continuity["before"].get("launch_session_id") != cand_ident.get("launch_session_id")
-        or continuity["after"].get("launch_session_id") != cand_ident.get("launch_session_id")
-        or continuity["before"].get("challenge") == continuity["after"].get("challenge")
+        not isinstance(expected_session_id, str)
+        or not _SESSION_ID_RE.fullmatch(expected_session_id)
+        or not isinstance(expected_pids, dict)
+        or not isinstance(expected_ready_utc, str)
+        or not _UTC_RE.fullmatch(expected_ready_utc)
+        or any(type(v) is not int or not 1 <= v <= 65535 for v in expected_ports.values())
     ):
-        raise ValueError("Diagnostic profile lacks valid before/after session continuity")
+        raise ValueError("Candidate identity missing valid live session attestation fields")
+    validated_cand_pids: dict[str, int] = {}
+    for role in ("prefill", "decode", "proxy"):
+        pid = expected_pids.get(role)
+        if type(pid) is not int or pid <= 0:
+            raise ValueError(f"Candidate identity missing positive {role} pid")
+        validated_cand_pids[role] = pid
+    before_att = _validate_session_attestation(
+        continuity.get("before"),
+        expected_session_id=expected_session_id,
+        expected_pids=validated_cand_pids,
+        expected_ports=expected_ports,
+        not_before_utc=expected_ready_utc,
+    )
+    after_att = _validate_session_attestation(
+        continuity.get("after"),
+        expected_session_id=expected_session_id,
+        expected_pids=validated_cand_pids,
+        expected_ports=expected_ports,
+        not_before_utc=before_att["observed_utc"],
+    )
+    if after_att["challenge"] == before_att["challenge"]:
+        raise ValueError("Diagnostic session_continuity before/after challenges must be distinct")
     if (
         _normalize_serve_args_for_parity(cand_ident["prefill_serve_args"])
         != _normalize_serve_args_for_parity(base_ident["prefill_serve_args"])
@@ -1067,9 +1268,11 @@ def _verify_diagnostic_profile(
             )
         ):
             raise ValueError(f"Decode diagnostic pd_summary mismatch on {key}")
+    decode_rt_devices = _parse_decode_rt_devices(cand_ident)
     return {
         "status": "profiled",
         "decode_devices": int(cand_ident["decode_devices"]),
+        "decode_rt_devices": decode_rt_devices,
         "window": window,
     }
 
@@ -1113,6 +1316,9 @@ def evaluate_measurement(
     expected_staged = _hash_gitignored_build_artifacts(Path(settings["repo"]))
     if expected_staged != settings["staged_artifacts_sha256"]:
         raise ValueError("Staged prebuilt vllm_ascend artifacts in --repo changed after freeze")
+    expected_third_party = _hash_third_party_manifest(Path(settings["repo"]))
+    if expected_third_party != settings["third_party_sha256"]:
+        raise ValueError("csrc/third_party native headers in --repo changed after freeze")
 
     cand_ident_sha = sha_file(cand_ident_path)
     if (
@@ -1131,6 +1337,7 @@ def evaluate_measurement(
     if expected_native:
         if (
             receipt.get("native_rebuild") is not True
+            or receipt.get("third_party_sha256") != expected_third_party
             or not build_log_path.is_file()
             or build_log_path.is_symlink()
             or build_log_path.stat().st_size > _MAX_BUILD_LOG_BYTES + 4096
@@ -1146,6 +1353,7 @@ def evaluate_measurement(
             or "built_artifacts" in receipt
             or "built_artifacts_sha256" in receipt
             or "build_log_sha256" in receipt
+            or "third_party_sha256" in receipt
             or build_log_path.exists()
             or build_log_path.is_symlink()
         ):
@@ -1267,13 +1475,16 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
         )
         if not any(_is_native_build_path(rel) for rel in changed_files):
             raise ValueError("Native build failure requires an edited native source path")
+        expected_third_party = _hash_third_party_manifest(Path(settings["repo"]))
+        if expected_third_party != settings["third_party_sha256"]:
+            raise ValueError("csrc/third_party native headers in --repo changed after freeze")
         rc = recorded.get("build_returncode")
         if type(rc) is not int or not 1 <= rc <= 125:
             raise ValueError("Invalid native build return code")
         if build_log.stat().st_size > _MAX_BUILD_LOG_BYTES + 4096:
             raise ValueError("Native build log exceeds bounded size limit")
         log_text = build_log.read_text(encoding="utf-8", errors="replace")
-        if not _is_attributable_native_build_failure(log_text):
+        if not _is_attributable_native_build_failure(log_text, changed_files=changed_files):
             raise ValueError(
                 "Build error is not attributable to candidate native source "
                 "and cannot be classified as candidate failure"
@@ -1283,6 +1494,7 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
             "diagnostic": _extract_build_diagnostic(log_text),
             "build_returncode": rc,
             "build_log_sha256": sha_file(build_log),
+            "third_party_sha256": expected_third_party,
             "patch_sha256": sha_bytes(patch),
             "commit": commit,
             "tree": expected_tree,
