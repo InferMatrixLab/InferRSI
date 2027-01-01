@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack, contextmanager
+from copy import copy, deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
@@ -63,6 +64,18 @@ pytestmark = pytest.mark.skipif(
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 _STAGE_TIMEOUT_SECONDS = 15.0
+
+
+def test_wait_receipt_copies_drop_same_command_runtime_handoff():
+    from inferrsi.harness.manager._async_round import _WaitReceipt
+
+    receipt = _WaitReceipt({"authoritative": True, "verdict": "PASS"})
+    receipt._wait_runtime_identity = {"runtime": "frozen"}
+    shallow = copy(receipt)
+    deep = deepcopy(receipt)
+    assert shallow == deep == dict(receipt)
+    assert not hasattr(shallow, "_wait_runtime_identity")
+    assert not hasattr(deep, "_wait_runtime_identity")
 
 _BARRIER_SNIPPET = """
 _orig_client = client

@@ -177,6 +177,8 @@ class WaitSession(_Session):
     until: Literal["measured", "settled"] = "settled"
     attempt: str | None = None
     timeout: float | None = None
+    # Only the CLI presentation path may reuse the same-command runtime check.
+    for_guidance: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)

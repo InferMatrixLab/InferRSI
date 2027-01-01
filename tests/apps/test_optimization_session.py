@@ -3827,6 +3827,78 @@ def test_packaged_async_seals_snapshot_and_waits_for_one_round(tmp_path, task, c
     assert trace["experiments"][0]["scope"] == "process"
 
 
+def test_packaged_async_wait_mismatch_keeps_receipt_read_only(tmp_path, task, capsys, monkeypatch):
+    """A settled wait must not advertise actions for a changed reader runtime."""
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    root = tmp_path / "session"
+    execution = {"box": "off", "async_overlap": True, "adapter": "python_worker"}
+    (task / "task.json").write_text(json.dumps({"round_execution": execution}))
+    entry = task / "benchmark.py"
+    entry.write_text(
+        "import time\nfrom pathlib import Path\nPath('entered').touch()\n"
+        "while not Path('continue').exists():\n    time.sleep(0.02)\n" + entry.read_text(),
+        encoding="utf-8",
+    )
+
+    def read_receipt():
+        view = json.loads(capsys.readouterr().out)
+        return view.get("receipt", view), view.get("agent_guidance", {})
+
+    assert main([
+        "session", "start", "benchmark", task.name, "--session", str(root),
+        "--rounds", "2", "--max-minutes", "5", "--evaluation-timeout-seconds", "15",
+        "--condition", "synthetic-current-agent", "--evaluation-args", "",
+    ]) == 0
+    read_receipt()
+    diagnose(root, capsys)
+    (root / "work/candidate.py").write_text("FACTOR = 2\n", encoding="utf-8")
+    assert main(round_arguments(root, 2)) == 0
+    submitted, _ = read_receipt()
+    wait = ["session", "wait", "--session", str(root), "--attempt",
+            submitted["attempt_id"], "--until", "settled"]
+    assert main(wait + ["--timeout", "0"]) == 124
+    timed_out, _ = read_receipt()
+    assert timed_out["timed_out"]
+    deadline = time.monotonic() + 8
+    while not (root / "entered").is_file() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert (root / "entered").is_file()
+    (root / "continue").touch()
+    original_identity = manager.session_runtime_identity
+    scans = []
+
+    def count_identity():
+        scans.append(1)
+        return original_identity()
+
+    monkeypatch.setattr(manager, "session_runtime_identity", count_identity)
+    assert main(wait) == 0
+    settled, _ = read_receipt()
+    assert settled["authoritative"] and settled["reached"] == "settled"
+    observation = settled["observation"]
+    assert len(scans) == 1
+
+    assert main(wait) == 0
+    repeated, _ = read_receipt()
+    assert repeated["observation"] == observation
+    assert len(scans) == 2
+
+    monkeypatch.delenv("INFERRSI_AGENT_TRACE")
+    assert main(wait) == 0
+    raw, _ = read_receipt()
+    assert "_wait_runtime_identity" not in raw
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    monkeypatch.setattr(manager, "session_runtime_identity", lambda: {"changed": "runtime"})
+    assert main(wait) == 0
+    mismatched, hint = read_receipt()
+    assert mismatched["authoritative"] and mismatched["observation"] == observation
+    assert mismatched["read_only"] is True
+    assert mismatched["can_finalize"] is False
+    assert mismatched["next_action"] == "restore_frozen_runtime"
+    assert hint["suggestions"] == ["restore_frozen_runtime"]
+
+
 @pytest.mark.skipif(os.name != "posix", reason="Private resident Unix socket")
 @pytest.mark.parametrize("route", ["sync", "async", "recover"])
 def test_packaged_box_uses_its_frozen_launcher_and_verifier(tmp_path, task, capsys, monkeypatch,

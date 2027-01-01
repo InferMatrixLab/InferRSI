@@ -585,9 +585,10 @@ def run_session(
     if benchmark_async and request.action == "wait":
         from ._async_round import wait_service_round
 
-        return wait_service_round(
+        result = wait_service_round(
             root, attempt_id=request.attempt, until=request.until, timeout=request.timeout,
         )
+        return result if request.for_guidance else dict(result)
     if (
         isinstance(request, ScreenServiceCandidates)
         or request.action in ("baseline", "refresh-references", "resume", "profile", "wait")
