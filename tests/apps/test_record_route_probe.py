@@ -23,7 +23,6 @@ def _candidate_checkout(tmp_path):
     shutil.copytree(
         project / "src" / "inferrsi",
         checkout / "src" / "inferrsi",
-        copy_function=os.link,
     )
     for relative in (
         Path("records") / f"{RECORD}.json",
