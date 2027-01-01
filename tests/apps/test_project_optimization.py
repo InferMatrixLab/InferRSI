@@ -1269,16 +1269,83 @@ def test_sequential_project_dashboard_receipts_and_delivery(project, capsys, end
     assert any(gap["code"] == "ASSESSMENT_UNAVAILABLE" for gap in malformed["gaps"])
 
 
-def start_sequential_export(project, capsys):
+def start_sequential_export(project, capsys, *, extra=()):
     root = project[3]
     guard = root.with_name("guard.json")
     guard.write_text(json.dumps({"max_rounds_without_refresh": 3}), encoding="utf-8")
-    args = start_arguments(project, comparison=None, extra=["--reference-guard", str(guard)])
+    args = start_arguments(
+        project, comparison=None, extra=["--reference-guard", str(guard), *extra],
+    )
     assert main(approved_start(args)) == 0
     assert main(["session", "baseline", "--session", str(root)]) == 0
     assert main(diagnosis_args(root, "session")) == 0
     capsys.readouterr()
     return root
+
+
+def test_sequential_external_read_requires_a_current_find(project, capsys, monkeypatch, tmp_path):
+    from inferrsi.apps.integrations.cannbot import project as channel
+
+    # Exercise the project grant and its checkout binding without an installed reader.
+    repo = project[0]
+    (repo / ".git").mkdir()
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(channel, "_grant_path", lambda root: tmp_path / "grant.json")
+    upstream = tmp_path / "upstream"
+    (upstream / ".git").mkdir(parents=True)
+    (upstream / "knowledge").mkdir()
+    script = upstream / channel._SCRIPT
+    script.parent.mkdir(parents=True)
+    script.touch()
+    card = {"locator": "ops/triton/rms_norm", "card_sha256": "b" * 64}
+    revision = "a" * 40
+    pages = []
+
+    def worker(grant, action, arguments, **kwargs):
+        if action == "discover":
+            return {"revision": revision, "cards": 1}
+        if action == "search":
+            return {"revision": revision, "items": [card]}
+        assert action == "read"
+        page = arguments["page"]
+        pages.append(page)
+        assert arguments["expected_revision"] == revision
+        assert arguments["expected_sha256"] == card["card_sha256"]
+        return {**card, "revision": revision, "state": "ok", "page": page,
+                "pages": 2, "text": f"Page {page}"}
+
+    monkeypatch.setattr(channel, "_run", worker)
+    channel.enable(upstream=upstream, python=Path(sys.executable), platforms=["a2"])
+    root = start_sequential_export(project, capsys, extra=(
+        "--external-source", "cannbot-knowledge", "--cannbot-platform", "a2",
+    ))
+
+    def run(args):
+        assert main(args) == 0
+        return json.loads(capsys.readouterr().out)
+
+    def open_hit():
+        result = run(["find", "Triton RMSNorm", "--session", str(root), "--json"])
+        hit, = result["external"]["items"]
+        opened = run(hit["read_args"])
+        assert opened["context"]["text"] == "Page 1"
+        assert opened["receipt"]["search_ref"] == result["external"]["reference"]["path"]
+        return hit["read_args"], opened["next_read_args"]
+
+    previous = open_hit()
+    run(["session", "refresh-references", "--session", str(root),
+         "--drift", "--reason", "Recheck the baseline"])
+    run(diagnosis_args(root, "session"))
+    before = (root / "state.json").read_bytes()
+    for args in previous:
+        with pytest.raises(SystemExit) as error:
+            main(args)
+        assert error.value.code == 2 and "current diagnosis" in capsys.readouterr().err
+        assert pages == [1] and (root / "state.json").read_bytes() == before
+
+    _, continuation = open_hit()
+    assert run(continuation)["context"]["text"] == "Page 2"
+    assert pages == [1, 1, 2]
 
 
 def test_sequential_final_preserves_execution_on_export_conflict(project, capsys, monkeypatch):
