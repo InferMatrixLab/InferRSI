@@ -47,28 +47,43 @@ def _profiles(root: Path, latest: dict) -> tuple[str, tuple[str, ...]] | None:
     return "summarize_profile", ("profile-evidence/receipt+raw",)
 
 
-def search_available(receipt: dict) -> bool:
-    """Only a live, budgeted search can offer components or a pre-wait decision."""
+def search_available(receipt: dict, *, settled_service: bool = False) -> bool:
+    """Count a retry under refreshed conditions only for verified service feedback."""
+    action = receipt.get("next_action")
+    retry = (settled_service and receipt.get("requires_current_conditions_acceptance") is True
+             and action == "submit_current_conditions_candidate")
+    allocated = receipt.get("allocated_rounds")
+    if settled_service and isinstance(allocated, int):
+        budget_available = allocated < receipt.get("round_limit", 0)
+    else:
+        budget_available = receipt.get("completed_rounds", 0) < receipt.get("round_limit", 0)
     return (receipt.get("state") == "active"
-            and receipt.get("next_action") in {
+            and (retry or action in {
                 "record_bottleneck_diagnosis", "edit_candidate_and_submit_round",
-            }
+            })
             and receipt.get("remaining_search_seconds", 0) > 0
-            and receipt.get("completed_rounds", 0) < receipt.get("round_limit", 0))
+            and budget_available)
+
+
+def _eligible(receipt: dict, plan: dict) -> bool:
+    return (plan.get("task_source") in {"benchmark", "project"}
+            and receipt.get("pending") is None and not receipt.get("read_only")
+            and not receipt.get("cleanup_unconfirmed") and not receipt.get("blocked_action")
+            and "progress" not in receipt)
+
+
+def _view() -> dict:
+    return {"schema_version": 1, "skill_reference": SKILL_REFERENCE,
+            "device_availability": "unknown", "sources": ["plan", "receipt"],
+            "suggestions": []}
 
 
 def guidance(root: Path, receipt: dict, plan: dict) -> dict | None:
     """Offer optional evidence checks only for known, unambiguous session states."""
-    if plan.get("task_source") not in {"benchmark", "project"}:
+    if not _eligible(receipt, plan):
         return None
-    if (receipt.get("pending") is not None or receipt.get("read_only")
-            or receipt.get("cleanup_unconfirmed") or receipt.get("blocked_action")
-            or "progress" in receipt):
-        return None
-    hints = []
-    view = {"schema_version": 1, "skill_reference": SKILL_REFERENCE,
-            "device_availability": "unknown", "sources": ["plan", "receipt"],
-            "suggestions": hints}
+    view = _view()
+    hints = view["suggestions"]
     if receipt.get("state") == "needs_baseline":
         hints.append("establish_baseline")
         return view
@@ -108,12 +123,46 @@ def guidance(root: Path, receipt: dict, plan: dict) -> dict | None:
     return view if hints else None
 
 
-def present(session: Path, receipt: dict) -> dict:
-    """Keep the normal status response when an optional hint cannot be computed."""
+def with_baseline(action: str, receipt: dict, plan: dict, hint: dict | None) -> dict | None:
+    """An unavailable diagnostic must preserve any existing orchestration guidance."""
+    if action not in {"start", "baseline"}:
+        return hint
+    try:
+        if not _eligible(receipt, plan) or not search_available(receipt):
+            return hint
+        from .performance import baseline_diagnostics
+
+        report = baseline_diagnostics(receipt, plan)
+    except Exception:
+        return hint
+    if not report:
+        return hint
+    return {**(hint or _view()), "performance_diagnostics": report}
+
+
+def present(session: Path, receipt: dict, *, action: str = "status") -> dict:
+    """Keep the normal command response when an optional hint cannot be computed."""
     try:
         root = session.resolve()
         raw, _ = bounded_record_bytes(root, "plan.json", 8 << 20)
-        hint = guidance(root, receipt, json.loads(raw)) if raw else None
+        if not raw:
+            return receipt
+        plan = json.loads(raw)
+        if action == "round":
+            from .settlement import offer
+
+            hint = offer(root, plan, action, receipt)
+            return {**receipt, "agent_guidance": hint} if hint else receipt
+        if action == "diagnose":
+            from .pre_edit import diagnosis_hint
+
+            hint = diagnosis_hint(root, plan, receipt)
+            return {**receipt, "agent_guidance": hint} if hint else receipt
+        if action != "status":
+            # Component-only callers already consume start/baseline keys at the top level.
+            hint = with_baseline(action, receipt, plan, None)
+            return {**receipt, "agent_guidance": hint} if hint else receipt
+        hint = guidance(root, receipt, plan)
     except Exception:
         return receipt
     return {"receipt": receipt, "agent_guidance": hint} if hint else receipt

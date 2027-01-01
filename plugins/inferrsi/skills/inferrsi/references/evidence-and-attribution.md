@@ -69,8 +69,10 @@ supports those flags. A search hit alone does not establish use. Keep the
 trace private and obtain approval before sharing even the counts in
 `trace/feedback.json`.
 
-Use `find "<question>" --session <dir>` when the frozen knowledge condition
-allows retrieval. Find records the returned hits. Follow the selected hit's
+When the frozen knowledge condition allows retrieval, follow the
+[service rules](../SKILL.md#service-sessions) for per-attempt services.
+Use `find "<question>" --session <dir>` for ordinary projects and benchmarks.
+Find records the returned hits. Follow the selected hit's
 scoped `read` command to receive the material and its delivery receipt. Use a
 pinned `read --resource` for a particular attachment. If the result includes
 `next_read_args`, run those arguments to continue the same resource, revision

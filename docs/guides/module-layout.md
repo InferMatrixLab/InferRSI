@@ -1,8 +1,8 @@
 # Target module layout
 
-Four peer modules own the runtime. Knowledge owns retrieval, Harness owns
-execution and retention, Benchmark owns assessment, and Apps composes these
-through CLI and Python entry points. [Architecture](../architecture.md) describes
+Five core modules own the runtime. Knowledge owns retrieval, Harness owns
+execution and retention, Benchmark owns assessment and Optimization interprets
+evidence. Apps composes them through CLI and Python entry points. [Architecture](../architecture.md) describes
 the dependencies. This page defines placement, import rules and compatibility.
 The [retired path inventory](#retired-root-modules) records the old package
 root and the [Apps migration inventory](../apps-module-migrations.json) records
@@ -21,6 +21,7 @@ Small internal packages can share their parent README.
 - [Benchmark](../../src/inferrsi/benchmark/README.md) covers task discovery and independent assessment.
 - [Harness](../../src/inferrsi/harness/README.md) covers execution, retention and recovery.
 - [Knowledge](../../src/inferrsi/knowledge/README.md) covers package data, lookup and reads.
+- [Optimization](../../src/inferrsi/optimization/README.md) covers performance diagnostics.
 
 Keep a local design decision in the module README when a short explanation is
 enough. A module with a longer lifecycle, rationale or failure model can link to
@@ -65,6 +66,18 @@ on handoff. Adapters import without probing devices or launching services. The
 Anthropic request guard stays beside its agent because the edit adapter copies it
 into runs by file path.
 
+### Optimization
+
+Apps converts validated session facts to typed inputs owned by
+`inferrsi.optimization`. Only Apps may assemble Optimization with the cores.
+Keep diagnostics in `optimization/performance/`. Under the
+[dependency decision](https://github.com/InferMatrixLab/InferRSI/issues/2085#issuecomment-8251637381),
+Optimization may use public Harness APIs. Its closure excludes Apps, Knowledge,
+Benchmark, retired root leaves and undeclared dynamic imports. Harness, Knowledge,
+Benchmark and the isolated Apps host layer cannot reach Optimization.
+Keep diagnostic types in Optimization and their reasons in guidance. The [placement decision](https://github.com/InferMatrixLab/InferRSI/issues/2085#issuecomment-8250553530)
+preserves the original session and error contracts.
+
 ### Core and technical packages
 
 Import `ImageProtocol`, `post_json`, `launch_server` and `stop_server` from
@@ -82,9 +95,12 @@ the recorded version returns that version's original bytes. Catch `PublicError`
 from `inferrsi.harness.api` for both store and execution operations. For ordinary
 optimization sessions, status and recovery still require the frozen runtime.
 
-The four target modules are peers: `knowledge`, `harness`, `benchmark`, and
-`apps`. Knowledge, Harness, and Benchmark do not import one another. Apps is
-the only assembler. `src/inferrsi/contracts/__init__.py` re-exports only
+Knowledge, Harness and Benchmark remain independent peers. Apps is the only
+assembler. The import gate also checks [Optimization](#optimization) as a
+fifth core. Every module in a checked import closure must resolve to a single
+source file. A module and a same-named package obscure the dependency graph.
+
+`src/inferrsi/contracts/__init__.py` re-exports only
 `RunSpec`, defined once in `contracts/runspec.py`. The technical-only package
 also owns `json_v1.py`, `claim.py` and `evidence.py`; it contains no shared
 business DTOs and performs no core or host initialization.
@@ -142,8 +158,9 @@ turn it into a campaign `PASS`.
 ## Import gate
 
 `tests/repository/test_target_module_import_gate.py` fails on a new import of
-`inferrsi.knowledge`, `inferrsi.benchmark`, or `inferrsi.apps` from anywhere
-except application assembly, and on Knowledge or Benchmark importing Harness.
+`inferrsi.knowledge`, `inferrsi.benchmark`, `inferrsi.optimization` or `inferrsi.apps`
+from outside the package and application assembly. It also rejects Knowledge or
+Benchmark importing Harness.
 Application assembly is the `inferrsi.apps` package, identified by its first path
 segment. No root file is application assembly: A1 (#408) moved `cli.py` and
 `arguments.py` into `apps/cli/`, A2 (#408) moved `benchmark_operations.py` into

@@ -4,6 +4,11 @@ These procedures apply only when retrieval is enabled. Under frozen
 `knowledge-off` or `knowledge_allowed: false`, use the target checkout and
 current run evidence and leave external lookup out of the handoff.
 
+In a managed campaign, keep `--session` before the first round and between
+rounds. Follow the [service rules](../SKILL.md#service-sessions) in a service.
+Use only the selected hit's session-bound Read and its continuation. The
+standalone commands in this section apply only outside a campaign.
+
 Use `knowledge find` to browse installed tasks and references. Use
 `knowledge find --records` to list package records in a source build.
 These are the current spellings of the two browse operations in the entry Skill.
@@ -37,7 +42,8 @@ directly for anything about present-day code.
 
 `find` ranks words, not meanings. A query sharing no vocabulary with its target
 will not reach it, so when a plausible query returns nothing useful, try the
-terms the corpus itself would use, then grep the library directly. Do not report
+terms the corpus itself would use. Only inspect a library directly outside
+a campaign when allowed. Do not report
 that nothing is recorded on the strength of one query. Each result states how
 far its evidence reaches: `scope` and `bounds` name the cohort an observation
 belongs to, and their absence means not assessed, never "holds anywhere".
@@ -76,18 +82,32 @@ Find and Read steps. Pass the root with `--target-checkout` and read
 `source_guide_ready` (unsealed library). For the latter, retain the guide's
 `guide_revision` separately from the target's `checkout_commit`. Never switch
 libraries to bypass a failed generation check.
-Use the standalone steps for a scoped session where retrieval is allowed and
-for a read-only performance handoff. For the latter, use the recorded target
-release even if the matching checkout is unavailable locally.
 
-1. Through the installed launcher, run
+For a read-only performance handoff, use the recorded release even without
+a matching local checkout. In a service first apply the
+[service rules](../SKILL.md#service-sessions). Only a verified source catalog
+can supply a Skill there. Use its session-bound Skill Find for
+`kernel-writing-guide` with the target, version, SoC and operator. If the
+guide or resource is unavailable, report the gap and keep that edit pending.
+Skip the ordinary Find below and never switch to standalone retrieval.
+
+1. Outside a service, through the installed launcher run
    `find "kernel-writing-guide <CANN or vLLM-Ascend, version, SoC, operator>" --backend ascend --no-external --json`
    after `read --task task-performance` returns. Add `--session <dir>` for
    an active managed session. Select the `kernel-writing-guide` hit for the
-   target and run its returned `read_args`.
-2. Open the target guide with the same ref, revision and source selection
-   using `read <ref> --revision <revision> --layer L3 --resource <key>`.
-   Use the bundled resource key for the target:
+   target.
+2. Run the selected guide's exact `read_args`. For the resource in a
+   campaign, repeat those arguments with `--resource <key>` appended.
+   Keep `--session`, `--search-ref`, the revision and all source flags.
+   In a source catalog, use the relative link in the delivered text,
+   `references/cann-custom-operator-development.md` or
+   `references/vllm-ascend-custom-operator-development.md`. Omit `--layer`.
+   For an ordinary managed Find with a sealed `knowledge_generation`, use
+   the full key below. Check the delivery status and resource body even
+   after exit 0. A `resource_unavailable` response supplies no guide.
+   Outside a campaign a sealed resource opens with
+   `read <ref> --revision <revision> --layer L3 --resource <key>`.
+   The full keys are
    - CANN: `playbooks/optimization/kernel-writing-guide/references/cann-custom-operator-development.md`
    - vLLM-Ascend: `playbooks/optimization/kernel-writing-guide/references/vllm-ascend-custom-operator-development.md`
 3. Read the target implementation and verification material, and record its
@@ -125,7 +145,10 @@ tool call without pipes, redirections or compound `&&` shell operators.
 
 ## Four-factor query formulation
 
-Combine explicit structured flags with 3–5 discriminative terms:
+For a managed service, apply the [service rules](../SKILL.md#service-sessions)
+first. Neither a Case filter nor a mixed Case and Record filter establishes
+access to historical Cases. For ordinary campaigns and standalone questions,
+combine explicit structured flags with 3–5 discriminative terms.
 
 1. **Phase → `--kinds` and channel:** use `--kinds skill` for methodology,
    `--kinds case,record` for prior wins/rejections, and an authorized external
@@ -142,11 +165,15 @@ Combine explicit structured flags with 3–5 discriminative terms:
 
 ## Managed vs. standalone routing and external verification
 
-Managed session search (`find "<query>" --session <dir>`) binds the session's
+For a service, keep the current session and its verified source. Follow the
+[service rules](../SKILL.md#service-sessions) even when a stall suggests
+`--kinds case`. An empty service catalog result says nothing about past cases.
+
+Ordinary session search (`find "<query>" --session <dir>`) binds the session's
 frozen external grant and rejects standalone-only flags (`--decision-cards`,
 `--input`, `--external-source`, `--platform`, `--searchspace-coordinate`,
 `--show-searchspace-coordinates`, `--external-limit`, and non-default
-`--external-timeout`). Use standalone `find` (without `--session`) when you
+`--external-timeout`). Only outside a campaign, use standalone `find` when you
 need `--decision-cards` or explicit `--external-source mindie-agent`.
 
 Every external hit is **`not locally verified`** and stays separated from local

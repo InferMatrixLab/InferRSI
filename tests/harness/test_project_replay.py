@@ -359,6 +359,124 @@ def test_ordinary_project_replay_explanation_inconclusive_and_mechanism_tamper(
     assert _snapshot(c.root) == after_tamper
 
 
+def _bind_sequential_gate_rule(root, *, rule=...):
+    # Keep the plan digest and manifest consistent so this exercises the rule, not the digest.
+    plan, state, campaign = [
+        json.loads((root / f"{name}.json").read_bytes()) for name in ("plan", "state", "campaign")
+    ]
+    if rule is ...:
+        plan["comparison"].pop("gate_rule", None)
+    else:
+        plan["comparison"]["gate_rule"] = rule
+    campaign["comparison"] = plan["comparison"]
+    state["plan_digest"] = campaign["plan_digest"] = digest(plan)
+    for name, doc in (("plan", plan), ("state", state), ("campaign", campaign)):
+        atomic_write_json(root / f"{name}.json", doc)
+
+
+@pytest.mark.parametrize("direction, initial, candidate, unit, minimum, expected", [
+    ("minimize", 10, 9.9, "s", 1, "PASS"),
+    ("minimize", 9.7, 9.603, "s", 1, "PASS"),
+    ("minimize", 9700, 9603, "ms", 1, "PASS"),
+    ("maximize", 10, 10.1, "items/second", 1, "PASS"),
+    ("minimize", 128.3, 127.017, "s", 1, "PASS"),
+    ("minimize", 128.3, 127.01700000000001, "s", 1, "FAIL"),
+    ("minimize", 10, 10, "s", 0, "FAIL"),
+])
+def test_sequential_threshold_round_and_replay(
+    sequential_project, direction, initial, candidate, unit, minimum, expected,
+):
+    c = sequential_project
+    c.set_source("baseline", initial, correct=True)
+    c.start(direction=direction, metric_unit=unit, min_improvement_pct=minimum)
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    attempt = c.submit("boundary", candidate)["latest_observation"]
+    assessment = attempt["assessment"]
+    assert assessment["verdict"] == expected
+    assert attempt["selected"] == (expected == "PASS")
+    plan, state, _ = manager.read_session_records(c.root)
+    assert plan["schema_version"] == 4 and plan["comparison"]["gate_rule"] == "exact_decimal"
+    assert state["best"]["score"] == (candidate if expected == "PASS" else initial)
+    # Only the gate changes. The existing floating-point evidence stays reproducible.
+    change = (candidate - initial) / initial * (-100 if direction == "minimize" else 100)
+    assert assessment["performance"]["parent_change"] == assessment["improvement_pct"] == change
+    assert assessment["performance"]["initial_change"] == change
+    assert assessment["speedup"] == (initial / candidate if direction == "minimize"
+                                     else candidate / initial)
+    proof = replay_project_attempt_evidence(c.root, attempt["path"])
+    assert (proof["status"], proof["verdict"]) == ("verified", expected)
+
+
+@pytest.mark.parametrize("direction, initial, measured, verdict", [
+    ("minimize", 9.5, 9.595, "PASS"),
+    ("minimize", 9.5, 9.595000000000002, "FAIL"),
+    ("maximize", 9.5, 9.405, "PASS"),
+    ("maximize", 64.1, 63.458999999999996, "FAIL"),
+])
+def test_sequential_threshold_final_without_parent(
+    sequential_project, direction, initial, measured, verdict,
+):
+    c = sequential_project
+    c.set_source("baseline", initial, correct=True)
+    c.start(direction=direction, cumulative_regression_limit=1)
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    c.submit("bad-quality", initial, correct=False)
+    c.offset.write_text(str(measured - initial))
+    final = c.run(manager.FinalizeSession, reason="No candidate selected")["final"]
+    assert final["parent"] is None
+    assert final["assessment"]["score"] == measured
+    assert final["assessment"]["verdict"] == verdict
+    if verdict == "FAIL":
+        assert final["assessment"]["reason"] == "cumulative_regression_limit_exceeded"
+    proof = replay_project_attempt_evidence(c.root, final["path"])
+    assert (proof["status"], proof["verdict"]) == ("verified", verdict)
+
+
+@pytest.mark.parametrize("initial, candidate, verdict", [
+    (10, 9.9, "FAIL"),
+    (128.3, 127.01700000000001, "PASS"),
+])
+def test_sequential_threshold_legacy_never_retries_other_rule(
+    sequential_project, initial, candidate, verdict,
+):
+    c = sequential_project
+    c.set_source("baseline", initial, correct=True)
+    c.start(direction="minimize", metric_unit="s", min_improvement_pct=1)
+    _bind_sequential_gate_rule(c.root)
+    c.run(manager.BaselineSession)
+    c.diagnose()
+    attempt = c.submit("legacy", candidate)["latest_observation"]
+    assert attempt["assessment"]["verdict"] == verdict
+    proof = replay_project_attempt_evidence(c.root, attempt["path"])
+    assert (proof["status"], proof["verdict"]) == ("verified", verdict)
+    _bind_sequential_gate_rule(c.root, rule="exact_decimal")
+    before = _snapshot(c.root)
+    assert replay_project_attempt_evidence(c.root, attempt["path"])["status"] == "refused"
+    assert _snapshot(c.root) == before
+
+
+@pytest.mark.parametrize("rule", [None, "", False, 1, [], {}, "future_v2"])
+def test_sequential_threshold_rejects_unknown_rule_even_on_baseline(sequential_project, rule):
+    from inferrsi.harness.evaluator.screening_replay import replay_screening_attempt_evidence
+
+    c = sequential_project
+    c.start()
+    baseline = c.run(manager.BaselineSession)["latest_observation"]
+    _bind_sequential_gate_rule(c.root, rule=rule)
+    before = _snapshot(c.root)
+    with pytest.raises(ValueError, match="gate rule"):
+        manager.read_session_records(c.root)
+    for replay in (replay_project_attempt_evidence, replay_screening_attempt_evidence):
+        refused = replay(c.root, baseline["path"])
+        assert refused["status"] == "refused" and "gate rule" in refused["reason"]
+    output = c.base / "bad-rule"
+    assert delivery.export_bundle(c.root, output)["status"] == "error"
+    assert not output.exists()
+    assert _snapshot(c.root) == before
+
+
 def test_sequential_project_replay_parity_across_baseline_round_refresh_and_final(
     sequential_project: SimpleNamespace,
 ):

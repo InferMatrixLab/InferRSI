@@ -28,9 +28,10 @@ For authoring, see [preview a local Knowledge contribution](knowledge/knowledge-
 ## Intent map
 
 For autonomous orchestration set both `INFERRSI_AGENT_GUIDANCE=1` and
-`INFERRSI_AGENT_TRACE=1` on each invocation for that task. With guidance
-alone the [component view](plugins/runtime-protocol.md#optimization-components)
-retains its original status-only hints and never enables automatic recording.
+`INFERRSI_AGENT_TRACE=1` on each invocation for that task. Guidance alone
+enables the [component view](plugins/runtime-protocol.md#optimization-components),
+read-only status hints and optional diagnostics when establishing a managed
+baseline. Automatic recording requires both settings.
 
 Use
 [`trace decision`, `trace span-start`, `trace span-end` and `trace artifact`](../../plugins/inferrsi/skills/inferrsi/references/agent-trace.md)

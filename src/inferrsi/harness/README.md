@@ -145,6 +145,14 @@ becomes the next parent. Final runs a new independent evaluation of the retained
 with verified cleanup before switching revisions. Packaged benchmark tasks retain their
 frozen protocol. Select `--comparison abba` explicitly for paired project samples.
 
+New one-shot sequential project plans freeze `comparison.gate_rule = "exact_decimal"`.
+Round and Final compare the decimal representations of the recorded aggregate scores
+against the minimum parent gain and cumulative regression limit. Equality qualifies
+at either limit, but a parent still requires a strictly positive gain. Reported
+percentages and speedup retain their floating-point values. A displayed percentage
+can therefore round across the decision boundary. Plans without the key retain the
+original float comparisons for execution and replay. An unknown rule is rejected.
+
 New sequential plans freeze an explicit `reference_guard`. It can bound reference age,
 completed rounds and a short baseline probe. A stale or drifted reference blocks candidate
 execution until `refresh-references --drift` or an explicit close. Refresh remeasures the

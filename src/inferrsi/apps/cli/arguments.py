@@ -936,6 +936,11 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     mindie_actions = mindie.add_subparsers(dest="mindie_action", required=True)
     enable = mindie_actions.add_parser("enable", help="Approve a MindIE domain for this checkout")
     enable.add_argument("--domain", default="operators")
+    if not historical:
+        enable.add_argument(
+            "--reader-backend", choices=("legacy", "unified"), default="legacy",
+            help="Use the legacy graded reader or a synced MindIE-Agent snapshot",
+        )
     enable.add_argument(
         "--default-find", action="store_true",
         help="Include this MindIE grant in ordinary Find; requires --backend ascend",
@@ -946,7 +951,7 @@ def parser(*, parser_class=argparse.ArgumentParser, historical=False,
     )
     enable.add_argument(
         "--adapter-config", type=Path, default=Path.home() / ".config/mindie-agent/codex.json",
-        help="Installed MindIE Codex adapter configuration",
+        help="Reader configuration with absolute python and engine_config or kb_root paths",
     )
     mindie_actions.add_parser("disable", help="Revoke the project grant")
     mindie_actions.add_parser("describe", help="Discover read tools for the current project")

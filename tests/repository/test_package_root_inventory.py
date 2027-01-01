@@ -279,9 +279,9 @@ def test_git_view_reports_root_changes_before_and_after_staging(tmp_path: Path) 
     ]
 
 
-# #498 removed Infra and Model. #863 adds the Box control package.
+# #498 removed Infra and Model. #863 admitted Box and #2085 admits Optimization.
 PACKAGE_DIRECTORIES = frozenset(
-    {"apps", "benchmark", "box", "contracts", "harness", "knowledge", "resources"}
+    {"apps", "benchmark", "box", "contracts", "harness", "knowledge", "optimization", "resources"}
 )
 RETIRED_DIRECTORIES = frozenset({"infra", "model"})
 
@@ -311,7 +311,7 @@ def package_directories(repo: Path) -> set[str]:
 
 
 def test_the_package_holds_exactly_the_declared_directories() -> None:
-    assert len(PACKAGE_DIRECTORIES) == 7
+    assert len(PACKAGE_DIRECTORIES) == 8
     assert not PACKAGE_DIRECTORIES & RETIRED_DIRECTORIES
     on_disk = {
         path.name for path in (REPO / PACKAGE).iterdir()

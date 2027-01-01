@@ -507,7 +507,8 @@
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
       "tests/apps/test_mindie_context.py",
-      "tests/apps/test_mindie_runtime.py"
+      "tests/apps/test_mindie_runtime.py",
+      "tests/apps/test_mindie_unified.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"
@@ -535,6 +536,7 @@
       "tests/apps/test_apps_module_migrations.py",
       "tests/apps/test_mindie_project.py",
       "tests/apps/test_mindie_runtime.py",
+      "tests/apps/test_mindie_unified.py",
       "tests/examples/test_mindie_diagnosis.py"
     ],
     "status": "retired",
@@ -551,7 +553,8 @@
       "src/inferrsi/apps/integrations/mindie/project.py",
       "tests/repository/check_installed.py",
       "tests/apps/test_apps_module_migrations.py",
-      "tests/apps/test_mindie_project.py"
+      "tests/apps/test_mindie_project.py",
+      "tests/apps/test_mindie_unified.py"
     ],
     "status": "retired",
     "first_removal_version": "0.3.4"

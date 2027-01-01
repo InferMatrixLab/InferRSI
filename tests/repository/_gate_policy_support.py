@@ -16,7 +16,7 @@ REPO = Path(__file__).resolve().parents[2]
 ROOT = REPO / "src" / "inferrsi"
 MANIFEST = REPO / "docs" / "legacy-knowledge-manifest.json"
 NEW_CORES = ("knowledge", "benchmark", "apps")
-CORE_NAMES = ("knowledge", "harness", "benchmark", "apps")
+CORE_NAMES = ("knowledge", "harness", "benchmark", "apps", "optimization")
 # No root file is application assembly. A1 (#408) moved the CLI and its parser into
 # ``apps/cli/``, and A2 (#408) moved the task launcher into Apps. The #490 workflows
 # slice groups it at ``apps/workflows/benchmark_operations.py``.
@@ -398,6 +398,7 @@ class _Graph:
     edges: dict[str, set[str]]
     direct_targets: dict[str, set[str]]
     dynamic_imports: frozenset[str]
+    ambiguous: frozenset[str]
     cross_core: tuple[str, ...]
 
 
@@ -466,8 +467,14 @@ def _scan(root: Path, pairs: frozenset[tuple[str, str]]) -> _Graph:
     dynamic_imports = frozenset(
         name for name in modules if _has_dynamic_import(trees[name], name, trees)
     )
+    # A file and a package can map to the same dotted name. The single-path
+    # index alone cannot establish the import closure for such a module.
+    ambiguous = frozenset(
+        name for path in file_trees
+        if modules[name := _module_name(path.relative_to(root))] != path
+    )
     return _Graph(
-        trees, packages, edges, direct_targets, dynamic_imports,
+        trees, packages, edges, direct_targets, dynamic_imports, ambiguous,
         tuple(_cross_core_violations(root, pairs, modules, file_trees)),
     )
 
@@ -539,6 +546,8 @@ def _closure_violations(
         for node in expanded
         if node in graph.dynamic_imports
     ]
+    found += [f"{start} reaches ambiguous module {node}"
+              for node in expanded if node in graph.ambiguous]
     return found
 
 
@@ -924,16 +933,21 @@ def first_wave_report(
         )
 
     def benchmark_forbidden(node: str) -> bool:
-        return _core_of(node) in ("knowledge", "harness", "apps") or node in old_leaves
+        return (_core_of(node) in ("knowledge", "harness", "apps", "optimization")
+                or node in old_leaves)
 
     def h_entry_forbidden(node: str) -> bool:
         # Every harness module, including a new H entry, may not reach a new
         # core, an old root leaf, or the data leaf. No importer is exempt.
-        return _core_of(node) in NEW_CORES or node in old_leaves or node == leaf
+        return (_core_of(node) in (*NEW_CORES, "optimization")
+                or node in old_leaves or node == leaf)
 
     rules: dict[str, Callable[[str], bool]] = {
         "knowledge": outside_knowledge,
         "benchmark": benchmark_forbidden,
+        "optimization": lambda node: (
+            _core_of(node) not in (None, "optimization", "harness") or node in old_leaves
+        ),
         # Apps calls core public APIs and never passes through an old root leaf,
         # which since #412 R1 includes the three retired old-run forwarders.
         "apps": lambda node: node in old_leaves,
@@ -948,8 +962,8 @@ def first_wave_report(
         for v in _closure_violations(name, graph, lambda node: _core_of(node) is not None)
     ]
     # #498 slice 3a: the host bindings moved here from Infra keep its limit. They, and the
-    # permanent leaf importer among them, reach no Knowledge, Harness or Benchmark module
-    # and no Apps module outside the host package; the Apps rule already refuses an old
+    # permanent leaf importer among them, reach no other core and no Apps module
+    # outside the host package. The Apps rule already refuses an old
     # root leaf.
     host = [
         v
@@ -957,7 +971,7 @@ def first_wave_report(
         if _matches(name, "inferrsi.apps.host")
         for v in _closure_violations(
             name, graph,
-            lambda node: _core_of(node) in ("knowledge", "harness", "benchmark")
+            lambda node: _core_of(node) in ("knowledge", "harness", "benchmark", "optimization")
             or (_core_of(node) == "apps" and node != "inferrsi.apps"
                 and not _matches(node, "inferrsi.apps.host")),
         )

@@ -204,8 +204,25 @@ interfaces; existing CLI commands remain supported.
 | Knowledge | The skill library and knowledge records, search, cited knowledge/context export and the collected-context projection | Execution, task grading or campaign composition |
 | Harness | Command execution and process domains, AB/BA order, deadlines, source checks, optimization sessions, retained records, offline profile decoding and evidence | Task grading and verdicts, report presentation, device-specific conditions, request schemas or kernel dispatch |
 | Benchmark | Task discovery and packages, graders, metric validation, assessments and the old-run gates | Process execution, knowledge search or presentation |
-| Apps | CLI and the assembly of the three cores, host bindings (source identity, device discovery/qualification, environment facts), artifact digests and JSON writes, provider integrations including the Anthropic adapters, views and reports | Model constants, task rules or performance verdicts |
-| `contracts/`, `resources/` | The immutable RunSpec, JSON, claim and evidence-path helpers, and the neutral repository-pack reader | Business DTOs or core initialization; neither package is a fourth core |
+| Optimization | Pure interpretation of baseline evidence for the Agent | Session I/O, collection, grading or execution |
+| Apps | CLI and assembly of Knowledge, Harness, Benchmark and Optimization, host bindings (source identity, device discovery/qualification, environment facts), artifact digests and JSON writes, provider integrations including the Anthropic adapters, views and reports | Model constants, task rules or performance verdicts |
+| `contracts/`, `resources/` | The immutable RunSpec, JSON, claim and evidence-path helpers, and the neutral repository-pack reader | Business DTOs or core initialization |
+
+For opt-in baseline diagnostics, Apps passes only the current search facts to
+Optimization. The original receipt remains authoritative. The arrows below
+show evidence flow. Imports follow the
+[dependency rule](guides/module-layout.md#optimization) from Apps to
+Optimization to Harness. The baseline interpretation needs no Harness import.
+
+```mermaid
+flowchart LR
+    accTitle: Baseline diagnostics in a managed session
+    accDescr: Apps converts retained facts into Optimization inputs and delivers the diagnosis with the original receipt.
+    H[Harness] -->|Validated receipt| A[Apps]
+    A -->|Baseline| P[optimization/performance]
+    P -->|Diagnosis| A
+    A -->|Receipt and optional guidance| G[Agent]
+```
 
 Dependencies flow from entrypoints to Harness. #498 removed the Infra and Model
 packages, so Harness reaches neither. The campaign examples referenced as
@@ -267,11 +284,12 @@ the comparator; the engine AB/BA path retains its independent acceptance contrac
 
 ![Implemented modules mapped to directories](assets/modular-directory-map-en.svg)
 
-The four core READMEs cover current entry points and extension rules.
+The module guides cover current entry points and extension rules.
 
 - [Knowledge](../src/inferrsi/knowledge/README.md) owns retrieval and the packaged knowledge corpus.
 - [Harness](../src/inferrsi/harness/README.md) owns execution, run records and recovery.
 - [Benchmark](../src/inferrsi/benchmark/README.md) owns task definitions and independent assessment.
+- [Optimization](../src/inferrsi/optimization/README.md) interprets evidence supplied by Apps.
 - [Apps](guides/apps.md) owns the CLI and Python composition, host adapters and result delivery.
 
 The [contracts](contracts/) define versioned interfaces. The neutral

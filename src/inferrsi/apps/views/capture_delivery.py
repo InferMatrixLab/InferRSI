@@ -5,6 +5,7 @@ import json
 import re
 
 from inferrsi.apps.workflows.campaign import verify_capture
+from inferrsi.apps.workflows.decision_guidance import original_decision_read
 from inferrsi.harness.records.campaign_records import _identifier
 from inferrsi.harness.records.evidence import (
     inside as _inside,
@@ -227,6 +228,8 @@ def _joint_output(chunk, start):
 
 def managed_local_output(output):
     """Return the exact local envelope from a complete joint CLI response."""
+    if output.startswith('{"agent_guidance":'):
+        return original_decision_read(output)
     prefix, separator, _ = output.rpartition(_HINTS_SUFFIX)
     if (
         separator
@@ -245,6 +248,8 @@ def _matched_envelope(chunk, body):
     if "\n" not in body:
         if '"kind":"knowledge_search"' in body:
             chunk = portable_find_return(chunk)
+        elif '"decision_receipt":' in body:
+            chunk = "\n".join(original_decision_read(line) for line in chunk.split("\n"))
         return f"\n{body}\n" in chunk, None
     is_search = '"kind": "knowledge_search"' in body
     if is_search or '"next_read_args"' in body:

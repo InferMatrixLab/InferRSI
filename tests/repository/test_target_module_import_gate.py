@@ -311,6 +311,70 @@ def _scan_tree(files: dict[str, str]) -> list[str]:
         return cross_core_violations(root)
 
 
+@pytest.mark.parametrize("peer", ["knowledge", "benchmark", "harness", "apps"])
+def test_only_apps_can_assemble_optimization(peer):
+    edges = _scan_tree({
+        "optimization/performance/__init__.py": f"from inferrsi import {peer}",
+        f"{peer}/adapter.py": "from inferrsi.optimization import performance",
+    })
+    expected = []
+    if peer != "harness":
+        expected.append(f"optimization/performance/__init__.py imports inferrsi.{peer}")
+    if peer != "apps":
+        expected.append(f"{peer}/adapter.py imports inferrsi.optimization")
+    assert sorted(edges) == sorted(expected)
+
+
+@pytest.mark.parametrize("code,expected", [
+    ("import inferrsi.resources.transit", "inferrsi.knowledge"),
+    ("import importlib\nimportlib.import_module(name)", "an undeclared dynamic import"),
+])
+def test_optimization_isolation_includes_indirect_loads(tmp_path, code, expected):
+    report = _report(tmp_path, {
+        "optimization/backend.py": code,
+        "resources/transit.py": "import inferrsi.knowledge",
+        "knowledge/__init__.py": "",
+    })
+    assert any(f"inferrsi.optimization.backend reaches {expected}" in error
+               for error in report.violations)
+
+
+def test_optimization_may_reach_harness_via_its_public_api(tmp_path):
+    report = _report(tmp_path, {
+        "apps/cli.py": "import inferrsi.optimization.performance",
+        "optimization/performance/__init__.py": "from inferrsi.harness import analyzer",
+        "harness/analyzer/__init__.py": "",
+    })
+    assert not any("optimization" in item for item in report.violations)
+
+
+@pytest.mark.parametrize("path", ["apps/host/adapter", "benchmark/tasks/adapter", "harness/extra"])
+def test_host_benchmark_and_harness_cannot_reach_optimization_indirectly(tmp_path, path):
+    report = _report(tmp_path, {
+        f"{path}.py": "import inferrsi.resources.transit",
+        "resources/transit.py": "import inferrsi.optimization",
+        "optimization/__init__.py": "",
+    })
+    start = "inferrsi." + path.replace("/", ".")
+    assert any(f"{start} reaches inferrsi.optimization" in item for item in report.violations)
+
+
+@pytest.mark.parametrize("path,source", [
+    ("optimization/example", "from importlib import import_module"),
+    ("apps/host/example", "from inferrsi.optimization import performance"),
+    ("resources/relay", "from importlib import import_module"),
+])
+def test_closure_cannot_silently_drop_a_same_named_package(tmp_path, path, source):
+    report = _report(tmp_path, {
+        "optimization/start.py": "import inferrsi.resources.relay",
+        f"{path}.py": "",
+        f"{path}/__init__.py": source,
+    })
+    name = "inferrsi." + path.replace("/", ".")
+    assert any(f"ambiguous module {name}" in v for v in report.violations)
+    assert not report.isolation_complete
+
+
 class TargetModuleImportGateTest(unittest.TestCase):
     def test_no_new_cross_core_imports(self) -> None:
         # #412 R1: nothing is allowlisted any more, and the tree is still clean.
