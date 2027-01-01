@@ -412,6 +412,24 @@ def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
                 assert stale["verdict"] == "PASS" and skipped is None
                 assert len(scans) == 1
                 scans.clear()
+            # This attempt has not delivered a settlement offer yet. The private
+            # handoff may satisfy the same-command positive control without an
+            # identity scan. A later independent preview must still rescan.
+            from inferrsi.apps.cli.settlement import current_settlement
+            from inferrsi.harness.manager._async_round import _WaitReceipt
+
+            plan = json.loads((root / "plan.json").read_bytes())
+            retained = _WaitReceipt(stale)
+            retained._wait_runtime_identity = plan["runtime_identity"]
+            with monkeypatch.context() as same_command:
+                same_command.setattr(
+                    manager, "session_runtime_identity",
+                    lambda: (_ for _ in ()).throw(AssertionError("unexpected scan")),
+                )
+                assert current_settlement(
+                    root, plan, "wait", retained, submission["attempt_id"],
+                    offering=True, checked_runtime_identity=plan["runtime_identity"],
+                ) is not None
             # Observing that copy must not consume the matching runtime's first offer.
         result, update = _run(capsys, first)
         assert result["authoritative"] is True and result["reached"] == "settled"
@@ -452,7 +470,7 @@ def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
     assert preview(mismatched) is None
     assert current_settlement(root, plan, "wait", result, "b" * 32) is None
 
-    # A retained in-process handoff is valid only for the same offering command.
+    # An independent preview never trusts a retained in-process handoff.
     from inferrsi.harness.manager._async_round import _WaitReceipt
 
     retained = _WaitReceipt(result)
@@ -466,13 +484,6 @@ def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
 
         changed.setattr(manager, "session_runtime_identity", count_identity)
         assert current_settlement(root, plan, "wait", retained, stamp) is None
-        assert len(scans) == 1
-        # The same-command handoff is an explicit private argument, never a
-        # marker read from a Python receipt that a caller may retain.
-        assert current_settlement(
-            root, plan, "wait", retained, stamp, offering=True,
-            checked_runtime_identity=plan["runtime_identity"],
-        ) is not None
         assert len(scans) == 1
 
 
