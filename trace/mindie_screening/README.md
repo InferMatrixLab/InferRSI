@@ -12,7 +12,9 @@ Use the [MindIE environment](../../docs/examples/mindie-diagnosis.md) with
 the full simulator installed. Use the same InferRSI revision for the installed
 package and the preparation scripts. The prepared identity records the installed
 InferRSI build version and MindIE-Agent version. Changing either invalidates
-cached step costs. Choose the deployment first. The example
+cached step costs. Run preparation with `python -I` so the CLI and worker
+resolve package versions in the same isolated environment. Choose the
+deployment first. The example
 `window.json` describes one decode window and its retained baseline decisions.
 Use actual workload shapes in descending order of expected use. Replace the
 illustrative counts and noise fraction with values for the task.
@@ -144,7 +146,7 @@ variants and `w8a8_static`. A recipe in `precision` alone
 implies a BF16 residual stream. KV defaults to the residual dtype. Set
 `kv_cache_dtype` to `int8` for an 8-bit cache, or use `w4a8c8` or `w8a8c8`.
 Conflicting declarations or a different resolved recipe yield no prediction.
-The SDK must support the model and the complete step on the selected SKU.
+A scheduler cost requires SDK support for the complete step on the selected SKU.
 The step cost is an estimate for the declared recipe. It cannot establish
 per-layer quantization or accuracy of a mixed-precision checkpoint.
 
@@ -178,9 +180,10 @@ per-layer quantization or accuracy of a mixed-precision checkpoint.
   evaluation. Matching covers the SDK version, deployment conditions, protocol,
   model, SKU, TP, DP, EP, phase, ordered lengths and optional `prefix`. A
   legacy table without DP and EP means DP=1 and EP off. One SDK scenario
-  supplies missing rows. A missing operator ABI is recorded per step.
-  Reuse keeps gaps for requested steps outside the retry budget and removes
-  a gap when its row succeeds. A partial table remains usable. Reuse never
+  supplies missing rows. Verification also matches the proposal count and
+  optional acceptance count. Reuse retains matching logical evidence and its
+  ABI gap. To retry that prediction, prepare without the cache. Other requested
+  gaps remain until their row succeeds. A partial table remains usable. Reuse never
   copies a previous device authorization.
 * The optional scheduler window supports a standalone Python candidate file
   exposing `evaluate(requests, table)`. It returns batches of request indices
@@ -219,9 +222,12 @@ trees. A mismatched baseline, snapshot or reference scope prevents comparison.
 `s1.source_diff` lists per-file changes, qualified symbols, calls and guards.
 Static analysis reads source without importing the model. A unique direct
 module-level registration supplies the custom operator's `implementation`.
-`step_guards` follows the prepared table order for up to 32 steps. With DP=1
-the row hypothesis uses uncached prompt tokens for prefill and one row per
-sequence for decode. A guard can be `excluded`, `possible` or `unknown`.
+`step_guards` follows `operator_steps` for up to 32 distinct steps.
+`s1.step_guard_basis` labels this a `global_step_hypothesis`. With DP=1
+it uses the SDK's active tokens when available. Legacy rows
+use the prefill suffix or one row per decode sequence. A guard can be
+`excluded`, `possible` or `unknown`. Check the operator's local input
+rows in `effects` for a guard after a split or gather.
 MindIE uses tensor dimensions and parallel configuration fields, including
 their local aliases. Scalar names such as `rows` alone carry no step value.
 In comparisons, `and` and `or` preserve the selected operand. For example,
@@ -246,8 +252,71 @@ only its requests and step costs. Each summary table covers at most 32
 shapes and reserves three quarters of the 4 MiB record budget for other
 data. Check `operator_summary_limit` and `missing_operator_summary` before
 interpreting partial coverage. A price pair must name a requested step.
-If the budget runs out or the worker times out, prepared steps remain
-usable and `gaps` identifies missing steps and their reasons.
+The worker saves each completed step atomically. After a timeout with
+verified cleanup, cached rows and the last complete checkpoint remain
+usable. The in-flight step has no receipt. Check `gaps` for missing steps
+and their reasons. When private history approaches 4 MiB, S1 drops whole
+operator summaries from older epochs first and keeps the timing rows
+and accounting. If those alone exceed the limit, the previous index stays
+in place.
+
+For chunked prefill, give the cumulative length and already computed prefix
+for each requested block. The examples below use a 16-token tail and a
+separate four-row verification. Preparation prioritizes the shortest
+requested tail, a verification, and first, middle and last full blocks
+before spending the remaining budget in input order. Repeat counts belong
+to the workload. Each distinct shape needs only one table entry.
+
+```json
+[
+  {"phase": "prefill", "lengths": [4096]},
+  {"phase": "prefill", "lengths": [65536], "prefix": 61440},
+  {"phase": "prefill", "lengths": [131072], "prefix": 126976},
+  {"phase": "prefill", "lengths": [131088], "prefix": 131072},
+  {"phase": "verify", "lengths": [131072], "proposal_tokens": 3, "accepted_tokens": 2}
+]
+```
+
+* `shape` records request context, query lengths, draft roles, verification
+  width, active and padded tokens, capture mode and buckets. The SDK indexes
+  per-rank valid and allocated counts by DP replica. `ranks` identifies the
+  graph representatives actually returned. In a physical occurrence
+  `r1:s0:i2:embedding`, replica 1 runs stage 0 on die 2. Physical groups
+  use the die as their rank. Legacy groups can encode rank in the leading
+  `r` component with `i0`. Charge the global span once.
+  Local tensor rows can change across a gather or split.
+* Verification lengths are contexts. Omit `accepted_tokens` for unknown
+  acceptance. Zero is an explicit count. `advanced_tokens` describes SDK
+  progress for the supplied assumption. Actual commits and visible output
+  events still need separate evidence. Only priced prefill and decode go
+  into `table`. Complete verification spans live in `verification`.
+* A missing vector or affine ABI, or a failed logical binding check, leaves
+  a gap for that request. When available, its shape, logical graph and
+  isolated `operator_costs` samples remain in the summary. Each
+  `isolated_us` belongs to the named logical occurrence. Unsupported prices
+  remain gaps. These samples supply no step duration or service comparison.
+  On a deployment without speculation, a Verify hypothesis can require a
+  draft unavailable in the SDK catalog. Its gap preserves the other requests.
+  Deployment, identity and unexpected worker errors still fail the batch.
+* On the trusted side, `_mindie_ops.unpack(entry)` expands a bounded,
+  compressed JSON payload into `groups` and `graph`. Packing each step as a
+  unit compresses repeated layer layouts and occurrence names. Each physical
+  graph retains occurrence IDs, tensor ports, compute and traffic, data and
+  control dependencies, stream synchronization and kernel intervals.
+  `_mindie_ops.replay_parent(graph)` checks the recorded arrivals and returns
+  the parent boundary in nanoseconds. The SDK rounds start and end times
+  independently, so the interval can differ from the reported duration
+  by up to one nanosecond. Residual waits apply only to the recorded
+  execution. Size limits discard graph evidence as a unit.
+  Missing graph details (`incomplete_parent_graph`) and contradictory
+  intervals or replay (`inconsistent_parent_graph`) retain the independent
+  step timing and available shape. Neither supplies local prices or bounds.
+  Legacy summaries without kernel intervals retain their timing and scope.
+* For each physical data edge, S1 checks the producer occurrence, output
+  name and dtype. A view can change the shape. An empty producer with
+  rank `-1` denotes an implicit ABI operand.
+  Older graphs may omit the persistent buffer catalog. Neither an implicit
+  operand nor a buffer establishes a shared producer output.
 
 For each changed source path, `s1.operator_steps` maps calls and guards to
 physical rows, rank, stream and main or draft layers. It covers attention
@@ -261,7 +330,12 @@ second fusion credit.
 
 * `effects` records possible or excluded paths and outstanding assumptions.
   For matching QKV and index quantizers, `bounds` requires a new reuse
-  path at this shape, model role and layer. A call retained in both
+  path at this shape, model role and layer. Both `bounds` and `reference`
+  require a validated physical graph showing that the two quantizers read
+  the same producer occurrence and output on that die. The group tuple
+  `["norm", "x"]` names the producer and the quantizer's input. It cannot
+  distinguish `norm.normalized` from `norm.residual`. A legacy step with
+  only groups contributes zero to `upper_bound_steps`. A call retained in both
   versions can already provide reuse. S1 matches the registered operator
   and its operands across spellings such as `op` and `op.default`, keeping
   the original guard. Starting at `forward` and module calls, S1 follows
@@ -327,7 +401,9 @@ second fusion credit.
   `relative_change` is candidate time divided by parent time minus one.
 
 `s1.metric_coverage` tracks prefill and decode evidence for TTFT and TPOT
-separately. Step costs alone lack request order, waiting time and output
+separately. A logical-only step contributes to both `steps` (local evidence)
+and `missing_steps` (no whole-step cost). These counts overlap.
+Step costs alone lack request order, waiting time and output
 token counts. Both service estimates stay unknown. A scheduler window has
 its own advice. Local changes and bounds cannot change admission, device
 authorization or S4 selection.

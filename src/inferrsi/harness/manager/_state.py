@@ -1004,8 +1004,8 @@ def _commit_knowledge(root, ticket, delivery, *, external_search=None, retained_
     service_mode = service_io.is_service_record(plan)
     if "stage_id" in state:
         retained.update(reference_epoch=ticket.reference_epoch, stage_id=state["stage_id"])
-    elif service_mode:
-        # Prove a later round citation against the epoch that delivered the material.
+    elif service_mode or "reference_epoch" in state:
+        # Sequential projects also bind reads to the dispatched epoch, including zero.
         retained["reference_epoch"] = ticket.reference_epoch
     if service_mode:
         service_io.no_fingerprints(context)

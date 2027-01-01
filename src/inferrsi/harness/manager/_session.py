@@ -14,6 +14,7 @@ from functools import partial
 from pathlib import Path
 
 from ..records import agent_trace, service_io
+from ..records.evidence import EXACT_DECIMAL_GATE
 from . import _direction_policy as direction_policy
 from ._requests import (
     ScreenServiceCandidates,
@@ -425,7 +426,7 @@ def run_session(
         if not project and request.candidate_subagents:
             plan["candidate_subagents"] = True
         if guard is not None:
-            plan["comparison"]["reference_guard"] = guard
+            plan["comparison"].update(reference_guard=guard, gate_rule=EXACT_DECIMAL_GATE)
         elif project:
             plan["comparison"].update(decision=request.decision,
                                       require_explanation=request.require_explanation)

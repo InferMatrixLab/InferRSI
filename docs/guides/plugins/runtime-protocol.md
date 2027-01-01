@@ -142,9 +142,35 @@ task permissions, frozen inputs, budget and current state on every operation.
 | Analyzer | Compare profiles and retain a measured diagnosis | Offline CPU or session writes |
 | Evaluation | Measure the baseline, screen or evaluate candidates and independently retest | Device work |
 
-With guidance alone, only `session status --session DIR` can add an optional view. Before
-submitting work, read the original status in `receipt` if the wrapper is
-present. The adjacent `agent_guidance` object carries `schema_version: 1`,
+With guidance alone, `session start` and `session baseline` preserve all original
+top-level fields and may add a sibling `agent_guidance.performance_diagnostics`
+when a managed baseline becomes available. With Trace also enabled, look for
+the same optional field in the existing guidance envelope beside `receipt`.
+See [baseline interpretation](../../../src/inferrsi/optimization/README.md#baseline-diagnostics).
+The view uses the current search summary and never initiates a capture.
+
+With guidance enabled, `session diagnose` can attach an
+[assessment before editing](../../../src/inferrsi/optimization/README.md#before-the-first-edit)
+at `agent_guidance.optimization`. An authorized session-bound decision Read
+can attach a check at `agent_guidance.advice` with its `item_revision`. Both
+commands preserve the original top-level fields with either trace setting.
+The Read keeps its original content and byte count. Omit the hint if the
+remaining view budget cannot cover it. Delivery audits reconstruct the
+canonical Read only when the optional field exactly matches the check derived
+from the actual item. This records visibility, never adoption.
+
+Keep the same host settings throughout a task. With both settings, the first
+qualifying check reserves a guidance event in the existing local journal
+before presentation. A repeat under the same diagnosis, target, knowledge
+generation, item revision, round and reference consumes no new reminder.
+A busy or full journal may suppress the check. A broken output stream can
+lose a reserved hint. Deleting the journal also removes the deduplication
+record. Guidance alone writes no marker. It considers only the first eligible
+delivery of the material within the proposal using retained Read receipts.
+Consequently, switching settings mid-proposal can suppress or repeat a check.
+
+For `session status --session DIR`, read the original status in `receipt` if the
+wrapper is present. The adjacent `agent_guidance` object carries `schema_version: 1`,
 evidence sources and optional suggestions. A missing hint returns the original
 status unchanged. A pending attempt has no new hint. Device availability stays
 unknown. A summary suggestion requires replaying the retained profile with

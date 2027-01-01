@@ -110,7 +110,7 @@ _CLI_ACTIONS = (
      "--session DIR --bottleneck TEXT --evidence FILE", "Session with retained diagnosis"),
     ("Evaluation", "session.baseline", "session baseline", "device",
      "Measure original implementation", "project",
-     "--session DIR", "Baseline measurement and session status"),
+     "--session DIR", "Baseline measurement and status with optional performance diagnostics"),
     ("Evaluation", "candidate.screen", "session screen-candidates", "device",
      "Screen hypotheses", "screening_protocol",
      "--session DIR --candidate CHECKOUT", "Screening observations"),

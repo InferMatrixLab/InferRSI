@@ -24,6 +24,7 @@ from ..executor._ordinary import (
 from ..records import agent_trace, knowledge_capture
 from ..records.artifact_primitives import digest, sha256
 from ..records.atomic_json import atomic_write_json, durable_write_json
+from ..records.evidence import sequential_gate_rule
 from ..records.service_io import execution_plan_view, positive_number, safe_path
 from . import _attempt_recovery as attempt_recovery
 from . import _diagnosis_trace as diagnosis_trace
@@ -68,6 +69,7 @@ def control(root, plan, state, manifest):
         or manifest.get("plan_digest") != state.get("plan_digest")
     ):
         raise ValueError("Incompatible or changed frozen sequential project records")
+    sequential_gate_rule(plan["comparison"])
     return plan, state
 
 
@@ -466,6 +468,7 @@ def _assessment(root, plan, pending, execution):
             parent_value=pending["parent"]["score"] if pending["parent"] else None,
             initial_value=pending["initial"]["score"],
             cumulative_regression_limit=settings["cumulative_regression_limit"],
+            gate_rule=sequential_gate_rule(plan["comparison"]),
             final_target=plan.get("performance_target") if kind == "final" else None,
         )
     if probe is not None:

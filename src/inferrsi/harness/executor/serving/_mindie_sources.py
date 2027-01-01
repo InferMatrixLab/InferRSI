@@ -1,7 +1,7 @@
 import operator
 from time import monotonic
 
-from ._mindie_ops import STEP_LIMIT
+from ._mindie_ops import STEP_LIMIT, analysis_rows
 from .s1_common import analysis, sources
 
 _REGISTRATION = ("direct_register_custom_op", "op_name", "op_func", "torch.ops.vllm.")
@@ -60,8 +60,12 @@ def _inputs(identity, step):
         values[name + ".data_parallel_size"] = dp
     if dp == 1:
         lengths = step["lengths"]
-        rows = (sum(lengths) - len(lengths) * step.get("prefix", 0)
-                if step["phase"] == "prefill" else len(lengths))
+        if "shape" in step:
+            rows = step["shape"]["active_tokens"]
+        elif step["phase"] == "prefill":
+            rows = sum(lengths) - len(lengths) * step.get("prefix", 0)
+        else:
+            rows = len(lengths) * (1 + step.get("proposal_tokens", 0))
         if rows > 0:
             values.update({"x.shape[0]": rows, "hidden_states.shape[0]": rows})
     return values
@@ -88,7 +92,9 @@ def describe(pair, policy, result, deadline):
     if pair.scan:
         paths = sources.scan(pair.parent, pair.candidate, deadline)
         pair.binding["path_source"] = "scan"
-    inputs = [_inputs(policy["identity"], s) for s in policy["table"][:STEP_LIMIT]]
+    result["step_guard_basis"] = "global_step_hypothesis"
+    steps = analysis_rows(policy)
+    inputs = [_inputs(policy["identity"], s) for s in steps[:STEP_LIMIT]]
     touched = False
     if entry:
         before, after = sources.pair(pair.parent, pair.candidate, entry, deadline)
@@ -117,6 +123,6 @@ def describe(pair, policy, result, deadline):
                 result["gaps"].append("partial_source")
         if monotonic() >= deadline:
             raise TimeoutError
-    if files and len(inputs) < len(policy["table"]):
+    if files and len(inputs) < len(steps):
         result["gaps"].append("step_limit")
     return touched
