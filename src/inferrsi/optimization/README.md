@@ -124,7 +124,7 @@ one-condition counterexamples, cost boundaries and both delivery audits.
 On the current committed round, Apps passes the actual selection, quality
 result, measurement availability, profile freshness and remaining budget to
 `advise`. The assessment is optional. The session still owns every decision.
-The autonomous host receives it on the first eligible traced result.
+The autonomous host receives it on an eligible traced result.
 A guidance-only host can request it on a synchronous round with
 [`INFERRSI_AGENT_SETTLEMENT_ADVICE=1`](../../../docs/guides/plugins/runtime-protocol.md#optimization-components).
 This presentation option never changes the plan.
@@ -148,13 +148,17 @@ This presentation option never changes the plan.
   credit. The original receipt and verdict stay intact.
 - If a receipt had search budget but the window closes before append, the
   journal reserves no settlement key. A fresh wait that already reports
-  exhausted budget can still offer one no-action assessment. This requires
-  an intact, writable journal and a key that no other writer has claimed.
-- If an admitted append finishes late, keep the reservation and display its
-  assessment without an action. In either case remove next-round hints and
-  retain an eligible independent Final. The journal records the proposal at
-  write time. Its codes can precede the final clock check. A reservation
-  does not confirm display by the host.
+  exhausted budget can still offer one no-action assessment. If a concurrent
+  profile then credits time, the same attempt and reference can offer one
+  action. Its original key blocks both kinds of later offers. The separate
+  no-action key only blocks a repeat of that assessment. Both decisions use
+  the same locked journal read. Old keys remain binding.
+- If a timely action loses its window after admission, the assessment stays
+  visible with `action_withdrawn: true`, `advice: null` and no search step.
+  This consumes the action key even after a previous no-action assessment.
+  A valid independent Final can remain when only the clock expired. If the
+  campaign changed, remove all old actions. The journal records the proposal
+  at admission. It cannot confirm display by the host.
 
 Use the reported units. Project comparisons report relative percentages against
 the parent and initial references where available. Service feedback uses the

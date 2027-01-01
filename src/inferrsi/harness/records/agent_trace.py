@@ -12,6 +12,7 @@ import stat
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -175,7 +176,8 @@ def _lock_writer(fd: int) -> None:
 
 
 def _append(path: Path, line: bytes, once: str | None = None, *,
-            expires_at: float | None = None) -> bool:
+            expires_at: float | None = None, unless: str | None = None,
+            is_current: Callable[[], bool] | None = None) -> bool:
     access = os.O_RDWR if once else os.O_WRONLY
     flags = access | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -193,7 +195,8 @@ def _append(path: Path, line: bytes, once: str | None = None, *,
                 # Decide under the same file lock as the append, including across CLI processes.
                 os.lseek(fd, 0, os.SEEK_SET)
                 data = os.read(fd, info.st_size + 1)
-                if len(data) != info.st_size or once.encode("ascii") in data:
+                if (len(data) != info.st_size or once.encode("ascii") in data
+                        or (unless is not None and unless.encode("ascii") in data)):
                     return False
                 # Canonical lines need no unescaping. Refuse ambiguous input.
                 if ((data and not data.endswith(b"\n")) or b"\\" in data
@@ -202,6 +205,8 @@ def _append(path: Path, line: bytes, once: str | None = None, *,
                     return False
             # Both the process lock and the duplicate check can outlast an offer.
             # Check under the writer lock before committing the line or its key.
+            if is_current is not None and not is_current():
+                return False
             if expires_at is not None and time.time() >= expires_at:
                 return False
             if os.write(fd, line) != len(line):
@@ -217,7 +222,8 @@ def record_event(session_dir: Path, event_type: str, **fields) -> dict:
 
 
 def _record(session_dir: Path, event_type: str, fields: dict, once: str | None = None, *,
-            expires_at: float | None = None) -> dict:
+            expires_at: float | None = None, unless: str | None = None,
+            is_current: Callable[[], bool] | None = None) -> dict:
     event = {
         **fields, "schema_version": 1, "type": event_type, "event_id": once or uuid.uuid4().hex,
         "time": datetime.fromtimestamp(time.time(), timezone.utc).isoformat(),
@@ -233,10 +239,11 @@ def _record(session_dir: Path, event_type: str, fields: dict, once: str | None =
         if len(line) > 4096:
             raise ValueError("Trace event too large")
         path = _path(root)
-        if once is None and expires_at is None:
+        if once is None and expires_at is None and is_current is None:
             appended = _append(path, line)
         else:
-            appended = _append(path, line, once, expires_at=expires_at)
+            appended = _append(path, line, once, expires_at=expires_at, unless=unless,
+                               is_current=is_current)
         if not appended:
             return {}
     except BlockingIOError as exc:
@@ -270,15 +277,16 @@ def _guidance_marker(once_key: tuple) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
-def guidance_already_offered(root: Path, once_key: tuple) -> bool:
+def guidance_already_offered(root: Path, once_key: tuple, *alternatives: tuple) -> bool:
     """A positive match can only suppress work. _append still arbitrates under lock."""
     data, _ = bounded_record_bytes(root, FILENAME, _LIMIT)
-    marker = _guidance_marker(once_key)
-    return bool(data and f'"event_id":"{marker}"'.encode("ascii") in data)
+    return bool(data) and any(f'"event_id":"{_guidance_marker(key)}"'.encode("ascii") in data
+                              for key in (once_key, *alternatives))
 
 
 def observe_guidance(root: Path, action: str, hint: dict, *, once_key: tuple | None = None,
-                     expires_at: float | None = None) -> bool:
+                     expires_at: float | None = None, unless_key: tuple | None = None,
+                     is_current: Callable[[], bool] | None = None) -> bool:
     """Keep codes and fixed source names, never raw argv, documents or model text."""
     try:
         if not enabled():
@@ -296,10 +304,12 @@ def observe_guidance(root: Path, action: str, hint: dict, *, once_key: tuple | N
                   "sources": hint["sources"], "constraints": limits}
         if "attempt_id" in hint:
             fields["attempt_id"] = hint["attempt_id"]
-        if once_key is None and expires_at is None:
+        if once_key is None and expires_at is None and is_current is None:
             return bool(record_event(root, "guidance", **fields))
         marker = _guidance_marker(once_key) if once_key is not None else None
-        return bool(_record(root, "guidance", fields, marker, expires_at=expires_at))
+        unless = _guidance_marker(unless_key) if unless_key is not None else None
+        return bool(_record(root, "guidance", fields, marker, unless=unless,
+                            expires_at=expires_at, is_current=is_current))
     except Exception:
         return False
 

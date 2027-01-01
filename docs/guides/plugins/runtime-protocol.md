@@ -184,7 +184,7 @@ for a measurement may already return a settled result. Check `reached` and
 attempt must match the current settled record. An explicit ID must also match.
 An asynchronous round can settle during its first poll. That round uses
 the same checks as a settled wait and can deliver the assessment immediately.
-A subsequent wait with the same trace settings cannot repeat it. A multistage
+A later traced wait cannot repeat an admitted action. A multistage
 pre-check can also commit a rejection before launching the worker. In that
 case the round returns the assessment directly and no wait is required.
 Feedback requires an active session. After a reference refresh, a failed
@@ -192,8 +192,13 @@ attempt may leave `submit_current_conditions_candidate` as the next action.
 The assessment can suggest a check while both time and rounds remain.
 The service still requires acceptance under the current conditions.
 
-A traced delivery reserves one offer per attempt and reference in the same
-journal as a Read. Missing, truncated or busy journals and changed host
+The Read journal also deduplicates settlement offers per attempt and reference.
+A result without a search step can appear once. If profiling credit restores
+time, one subsequent action is possible. An admitted action blocks both kinds
+of later offers. If the action becomes stale after admission, the optional
+`optimization` object keeps the assessment with `action_withdrawn: true`,
+`search_available: false` and `advice: null`. Follow the current session
+before acting. Missing, truncated or busy journals and changed host
 settings have the same limitations. A first eligible wait after enabling the
 switches may be the first recorded offer. Guidance alone adds no wait marker
 and leaves wait output unchanged. Reading status, old rounds and earlier
@@ -201,8 +206,8 @@ reference epochs cannot cause a new settlement recommendation. A wait on a
 different runtime retains the recorded result without a new assessment.
 The first eligible benchmark wait checks installed sources against the frozen
 runtime identity, then checks that the session is still current. This local
-scan can take longer than displaying the receipt. A recorded offer for the
-same attempt and reference skips the scan on repeat. A missing marker never
+scan can take longer than displaying the receipt. A recorded offer that
+blocks the current request skips the scan on repeat. A missing marker never
 grants permission to issue a suggestion.
 
 For `session status --session DIR`, read the original status in `receipt` if the

@@ -279,7 +279,9 @@ def test_wait_rechecks_budget_after_trace_write(
     else:
         assert retry["attempt_id"] == submitted["attempt_id"]
         assert not retry["search_available"] and retry["advice"] is None
-    assert agent_trace.guidance_already_offered(root, key)
+    assert agent_trace.guidance_already_offered(root, key) is (crossing == "committed")
+    assert agent_trace.guidance_already_offered(root, (*key, "no_action")) is (
+        crossing != "committed")
     assert _run(capsys, args)[1] is None
 
 
@@ -359,7 +361,7 @@ def test_wait_rechecks_the_snapshot_after_verifying_the_runtime(
         busy.setattr(evaluation_window, "snapshot", advancing)
         first, skipped = _run(capsys, args)
         assert scanned and first["verdict"] == "PASS" and skipped is None
-    # The original wait wrote ordinary guidance only. A fresh read can still offer.
+    # The original wait made no reservation. A fresh read can still offer.
     second, update = _run(capsys, args)
     assert second["observation"] == first["observation"]
     assert update["attempt_id"] == submitted["attempt_id"]
@@ -567,6 +569,234 @@ def _staged_service(tmp_path):
                "authoritative": True, "remaining_search_seconds": 60, "round_limit": 4,
                "next_action": "edit_candidate_and_submit_round"}
     return plan, state, receipt
+
+
+def test_backfill_can_restore_time_on_the_same_service_attempt(tmp_path, monkeypatch):
+    from inferrsi.apps.cli.settlement import offer
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    plan, state, receipt = _staged_service(tmp_path)
+    state["deadline"] = 100
+    monkeypatch.setattr(time, "time", lambda: 90.25)
+    key = ("settlement", state["reference_epoch"], receipt["attempt_id"])
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    expired = {**receipt, "remaining_search_seconds": 0}
+    # A profile can still be preparing an older round before pending becomes visible.
+    assert offer(tmp_path, plan, "wait", expired)["optimization"]["advice"] is None
+    assert offer(tmp_path, plan, "wait", expired) is None
+    assert agent_trace.guidance_already_offered(tmp_path, (*key, "no_action"))
+    assert not agent_trace.guidance_already_offered(tmp_path, key)
+    state["profiling_accounting"] = {"profile": {"elapsed_seconds": 2.25}}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    monkeypatch.setattr(time, "time", lambda: 91.25)
+    fresh = {**receipt, "remaining_search_seconds": 1}
+    assert offer(tmp_path, plan, "wait", fresh)["optimization"]["advice"]
+    assert agent_trace.guidance_already_offered(tmp_path, key)
+    assert offer(tmp_path, plan, "wait", fresh) is None
+
+
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_an_action_supersedes_any_later_no_action_offer(tmp_path, monkeypatch, concurrent):
+    from inferrsi.apps.cli.settlement import offer
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    plan, state, receipt = _staged_service(tmp_path)
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    key = ("settlement", state["reference_epoch"], receipt["attempt_id"])
+    append = agent_trace._append
+    accepted = []
+
+    def admit_action():
+        accepted.append(offer(tmp_path, plan, "wait", receipt)["optimization"]["advice"])
+
+    def before_lock(*args, **kwargs):
+        monkeypatch.setattr(agent_trace, "_append", append)
+        admit_action()
+        return append(*args, **kwargs)
+
+    if concurrent:
+        monkeypatch.setattr(agent_trace, "_append", before_lock)
+    else:
+        admit_action()
+    expired = {**receipt, "remaining_search_seconds": 0}
+    assert offer(tmp_path, plan, "wait", expired) is None
+    assert len(accepted) == 1 and accepted[0]
+    assert agent_trace.guidance_already_offered(tmp_path, key)
+    assert not agent_trace.guidance_already_offered(tmp_path, (*key, "no_action"))
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_unmatched_wait_fallback_uses_the_live_service_cutoff(tmp_path, monkeypatch, late):
+    from inferrsi.apps.cli.orchestration import _round_or_wait, guidance
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    plan, state, receipt = _staged_service(tmp_path)
+    state.update(deadline=100, profiling_accounting={"old": {"elapsed_seconds": 5}})
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    # A wait can return an older observation alongside today's campaign status.
+    old = {**receipt["observation"], "reference_epoch": 0}
+    receipt.update(latest_observation=old, observation=old, remaining_search_seconds=0.5,
+                   can_finalize=True)
+    monkeypatch.setattr(time, "time", lambda: 94.5)
+
+    def fail(fd):
+        if late:
+            monkeypatch.setattr(time, "time", lambda: 95)
+        raise BlockingIOError
+
+    monkeypatch.setattr(agent_trace, "_lock_writer", fail)
+    hint = guidance(tmp_path, "wait", receipt, plan)
+    assert "round" in hint
+    result = _round_or_wait(tmp_path, "wait", receipt, plan, None, hint)
+    assert "optimization" not in result
+    assert "consider_independent_final" in result["suggestions"]
+    assert ("round" in result) is not late
+    assert ("before_wait" in result) is not late
+
+
+@pytest.mark.parametrize("during", ["reservation", "fallback"])
+def test_new_pending_attempt_before_trace_admission_retires_old_offer(
+    tmp_path, monkeypatch, during,
+):
+    from inferrsi.apps.cli.orchestration import _round_or_wait, guidance
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    plan, state, receipt = _staged_service(tmp_path)
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    key = ("settlement", state["reference_epoch"], receipt["attempt_id"])
+    lock = agent_trace._lock_writer
+    calls = []
+
+    def advance(fd):
+        lock(fd)
+        calls.append(True)
+        if len(calls) == 1 and during == "fallback":
+            raise BlockingIOError
+        state["pending"] = {"attempt_id": "b" * 32}
+        (tmp_path / "state.json").write_text(json.dumps(state))
+
+    monkeypatch.setattr(agent_trace, "_lock_writer", advance)
+    hint = guidance(tmp_path, "wait", receipt, plan)
+    assert "round" in hint
+    assert _round_or_wait(tmp_path, "wait", receipt, plan, None, hint) is None
+    assert calls and state["pending"]
+    assert not agent_trace.guidance_already_offered(tmp_path, key)
+    assert agent_trace.read_events(tmp_path) == ([], 0)
+
+
+@pytest.mark.parametrize("advance", ["pending", "complete", "refresh"])
+def test_new_attempt_before_first_snapshot_retires_stale_guidance(tmp_path, monkeypatch, advance):
+    from inferrsi.apps.cli.orchestration import _round_or_wait, guidance
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    plan, state, receipt = _staged_service(tmp_path)
+    if advance == "pending":
+        state["pending"] = {"attempt_id": "b" * 32}
+    elif advance == "refresh":
+        state.update(reference_epoch=2, conditions={"id": "updated"},
+                     requires_current_conditions_acceptance=True)
+    else:
+        state["rounds"].append({"number": 3})
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    hint = guidance(tmp_path, "wait", receipt, plan)
+    assert "round" in hint
+    assert _round_or_wait(tmp_path, "wait", receipt, plan, None, hint) is None
+    assert not (tmp_path / agent_trace.FILENAME).exists()
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_open_service_slot_preserves_current_diagnosis_only(tmp_path, monkeypatch, finished):
+    from inferrsi.apps.cli.orchestration import _round_or_wait, guidance
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    plan, state, receipt = _staged_service(tmp_path)
+    state["rounds"][0]["terminal"] = True
+    state["rounds"][-1]["terminal"] = finished
+    # The requested observation predates a refresh. A slot awaiting retry
+    # counts as allocated but does not consume a completed round.
+    state.update(reference_epoch=2, requires_current_conditions_acceptance=True)
+    receipt.update(reference_epoch=2, requires_current_conditions_acceptance=True,
+                   completed_rounds=1, allocated_rounds=2,
+                   next_action="record_bottleneck_diagnosis")
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    hint = guidance(tmp_path, "wait", receipt, plan)
+    assert "record_measured_bottleneck" in hint["suggestions"]
+    result = _round_or_wait(tmp_path, "wait", receipt, plan, None, hint)
+    assert result == (None if finished else hint)
+    assert "optimization" not in (result or {})
+
+
+@pytest.mark.parametrize("after", ["pending", "unreadable", "expired"])
+def test_admitted_offer_survives_the_last_snapshot(tmp_path, monkeypatch, after):
+    from inferrsi.apps.cli import evaluation_window, orchestration
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    plan, state, receipt = _staged_service(tmp_path)
+    state["deadline"] = 100
+    receipt["can_finalize"] = True
+    monkeypatch.setattr(time, "time", lambda: 89.5)
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    key = ("settlement", state["reference_epoch"], receipt["attempt_id"])
+    snapshot = evaluation_window.snapshot
+    checked = []
+
+    def advance(*args):
+        current = snapshot(*args)
+        if agent_trace.guidance_already_offered(tmp_path, key):
+            checked.append(True)
+            if after == "unreadable":
+                raise OSError
+            if after == "pending":
+                return {**current, "pending": {"attempt_id": "b" * 32}}
+            monkeypatch.setattr(time, "time", lambda: 90)
+        return current
+
+    monkeypatch.setattr(evaluation_window, "snapshot", advance)
+    hint = orchestration.guidance(tmp_path, "wait", receipt, plan)
+    assert "round" in hint
+    result = orchestration._round_or_wait(tmp_path, "wait", receipt, plan, None, hint)
+    assert checked and result["optimization"]["advice"] is None
+    assert not result["optimization"]["search_available"]
+    assert result["optimization"]["action_withdrawn"] is True
+    assert {"round", "before_wait", "knowledge"}.isdisjoint(result)
+    assert result["suggestions"] == (["consider_independent_final"] if after == "expired" else [])
+
+
+def test_expired_reopened_action_does_not_repeat_the_initial_assessment(tmp_path, monkeypatch):
+    from inferrsi.apps.cli.settlement import offer
+
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
+    plan, state, receipt = _staged_service(tmp_path)
+    state["deadline"] = 100
+    monkeypatch.setattr(time, "time", lambda: 90)
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    closed = {**receipt, "remaining_search_seconds": 0}
+    initial = offer(tmp_path, plan, "wait", closed)["optimization"]
+    assert initial["advice"] is None and "action_withdrawn" not in initial
+    state["profiling_accounting"] = {"profile": {"elapsed_seconds": 2}}
+    (tmp_path / "state.json").write_text(json.dumps(state))
+    append = agent_trace._append
+
+    def delayed(*args, **kwargs):
+        written = append(*args, **kwargs)
+        monkeypatch.setattr(time, "time", lambda: 92)
+        return written
+
+    monkeypatch.setattr(agent_trace, "_append", delayed)
+    late = offer(tmp_path, plan, "wait", receipt)["optimization"]
+    assert late == {**initial, "action_withdrawn": True}
+    assert offer(tmp_path, plan, "wait", closed) is None
+    events, rejected = agent_trace.read_events(tmp_path)
+    assert not rejected and len(events) == 2
+    assert all("action_withdrawn" not in event for event in events)
 
 
 def test_service_settlement_accounts_for_profiling_and_the_final_reserve(tmp_path, monkeypatch):

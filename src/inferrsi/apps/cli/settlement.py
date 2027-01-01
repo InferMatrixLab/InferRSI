@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -167,9 +168,16 @@ def _measurement(plan, state, receipt):
 
 @dataclass
 class SearchWindow:
-    """Carry only the matched attempt's cutoff through optional, potentially blocking writes."""
+    """Check both the campaign snapshot and its clock across blocking journal writes."""
 
     cutoff: float | None = None
+    is_current: Callable[[], bool] | None = None
+
+    def changed(self) -> bool:
+        try:
+            return self.is_current is not None and not self.is_current()
+        except Exception:
+            return True
 
     def expired(self) -> bool:
         return self.cutoff is not None and time.time() >= self.cutoff
@@ -184,11 +192,35 @@ def _search_cutoff(plan, state):
     return deadline - plan["final_reserve_seconds"]
 
 
+def _offer_keys(epoch, attempt, available):
+    # Keep the original action key. An assessment without a next action can
+    # be superseded once if the same attempt receives profiling credit.
+    action = ("settlement", epoch, attempt)
+    return (action,) if available else ((*action, "no_action"), action)
+
+
 def _search_time_left(plan, state, receipt):
     if not search_available(receipt, settled_service=service_io.is_service_record(plan)):
         return 0
     remaining = _search_cutoff(plan, state) - time.time()
     return max(0, min(receipt["remaining_search_seconds"], remaining))
+
+
+def _same_progress(state, receipt):
+    """Compare current progress separately from the requested observation."""
+    if not state or state.get("pending") is not None or state.get("reference_block_reason"):
+        return False
+    rounds = state["rounds"]
+    completed = len(rounds)
+    if "allocated_rounds" in receipt:
+        # Services can reuse a nonterminal slot after a reference refresh.
+        if receipt["allocated_rounds"] != len(rounds):
+            return False
+        completed = sum(row["terminal"] for row in rounds)
+    return (receipt.get("completed_rounds") == completed
+            and all(receipt.get(k) == state.get(k) for k in (
+                "reference_epoch", "conditions", "requires_current_conditions_acceptance",
+            )))
 
 
 def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
@@ -203,17 +235,22 @@ def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
             or receipt.get("next_action") in _RUNTIME_RECOVERY
             or receipt.get("reference_block_reason") or receipt.get("progress")):
         return None
+    if window is not None:
+        # Do not fall back to an obsolete round if the session has advanced
+        # between producing the receipt and the first bounded snapshot.
+        window.is_current = lambda: False
     state = evaluation_window.snapshot(root, plan)
-    if not state or state.get("pending") is not None or state.get("reference_block_reason"):
+    if not _same_progress(state, receipt):
         return None
+    # An older wait may still produce ordinary guidance. Bind the live clock
+    # even when the observation does not qualify for a new assessment.
+    if window is not None:
+        if search_available(receipt, settled_service=service_io.is_service_record(plan)):
+            window.cutoff = _search_cutoff(plan, state)
+        window.is_current = lambda: evaluation_window.snapshot(root, plan) == state
     attempt = _current(root, action, expected, receipt, state)
     if not attempt:
         return None
-    # Only a receipt that could continue searching can lose that opportunity.
-    # A fresh wait with no budget may still reserve a no-action assessment.
-    if window is not None and search_available(
-            receipt, settled_service=service_io.is_service_record(plan)):
-        window.cutoff = _search_cutoff(plan, state)
     return _assess_attempt(root, plan, receipt, state, attempt, offering)
 
 
@@ -224,9 +261,12 @@ def _assess_attempt(root, plan, receipt, state, attempt, offering):
         from ...harness.manager import session_runtime_identity
 
         # Skip the full source scan on a repeated offer, never on a preview.
-        key = ("settlement", state.get("reference_epoch"), attempt)
-        if offering and agent_trace.enabled() and agent_trace.guidance_already_offered(root, key):
-            return None
+        if offering and agent_trace.enabled():
+            available = search_available(
+                receipt, settled_service=service_io.is_service_record(plan))
+            keys = _offer_keys(state.get("reference_epoch"), attempt, available)
+            if agent_trace.guidance_already_offered(root, *keys):
+                return None
         if plan.get("runtime_identity") != session_runtime_identity():
             return None
         # A new attempt may have started while walking the installed runtime.
@@ -273,6 +313,17 @@ def _payload(review, hint_for):
     return payload
 
 
+def retired(payload, hint_for=None):
+    """Keep an admitted assessment even when its next step can no longer be shown."""
+    review = {**payload["optimization"], "search_available": False, "advice": None}
+    if payload["optimization"]["advice"] is not None:
+        review["action_withdrawn"] = True
+    try:
+        return _payload(review, hint_for)
+    except Exception:
+        return _payload(review, None)
+
+
 def offer(root, plan, action, receipt, expected=None, hint_for=None, *, window=None):
     """When recording is enabled, reserve the first offer without an extra state write."""
     try:
@@ -284,13 +335,15 @@ def offer(root, plan, action, receipt, expected=None, hint_for=None, *, window=N
         payload = _payload(review, hint_for)
         if not agent_trace.enabled():
             return payload if action == "round" else None
-        key = ("settlement", review["reference_epoch"], review["attempt_id"])
+        keys = _offer_keys(review["reference_epoch"], review["attempt_id"],
+                           review["search_available"])
         if window.expired() or not agent_trace.observe_guidance(
-                root, action, payload, once_key=key, expires_at=window.cutoff):
+                root, action, payload, once_key=keys[0], expires_at=window.cutoff,
+                unless_key=keys[1] if len(keys) > 1 else None, is_current=window.is_current):
             return None
         if review["search_available"] and window.expired():
             # Keep the reserved assessment, but retire the action before presentation.
-            return _payload({**review, "search_available": False, "advice": None}, hint_for)
+            return retired(payload, hint_for)
         return payload
     except Exception:
         return None
