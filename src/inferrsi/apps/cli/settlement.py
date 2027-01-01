@@ -266,7 +266,11 @@ def _assess_attempt(root, plan, receipt, state, attempt, offering):
             keys = _offer_keys(state.get("reference_epoch"), attempt, available)
             if agent_trace.guidance_already_offered(root, *keys):
                 return None
-        if plan.get("runtime_identity") != session_runtime_identity():
+        checked = receipt.get("_wait_runtime_identity")
+        if checked is not None:
+            if checked != plan.get("runtime_identity"):
+                return None
+        elif plan.get("runtime_identity") != session_runtime_identity():
             return None
         # A new attempt may have started while walking the installed runtime.
         if evaluation_window.snapshot(root, plan) != state:

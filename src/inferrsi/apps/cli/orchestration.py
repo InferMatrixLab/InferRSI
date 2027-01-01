@@ -206,24 +206,28 @@ def _round_or_wait(root, action, receipt, plan, expected, hint):
         closed = {**receipt, "remaining_search_seconds": 0}
         return guidance(root, action, closed, plan, expected)
 
-    update = offer(root, plan, action, receipt, expected, current_hint, window=window)
-    if window.changed():
-        return retired(update) if update else None
-    if update:
-        # The last snapshot may itself have crossed the cutoff.
-        return retired(update, current_hint) if window.expired() else update
-    # Either the reservation or the ordinary guidance write can wait for a lock.
-    available = not window.expired()
-    ordinary = current_hint(available)
-    if ordinary:
-        agent_trace.observe_guidance(root, action, ordinary,
-                                     expires_at=window.cutoff if available else None,
-                                     is_current=window.is_current)
+    try:
+        update = offer(root, plan, action, receipt, expected, current_hint, window=window)
         if window.changed():
-            return None
-        if available and window.expired():
-            return current_hint(False)
-    return ordinary
+            return retired(update) if update else None
+        if update:
+            # The last snapshot may itself have crossed the cutoff.
+            return retired(update, current_hint) if window.expired() else update
+        # Either the reservation or the ordinary guidance write can wait for a lock.
+        available = not window.expired()
+        ordinary = current_hint(available)
+        if ordinary:
+            agent_trace.observe_guidance(root, action, ordinary,
+                                         expires_at=window.cutoff if available else None,
+                                         is_current=window.is_current)
+            if window.changed():
+                return None
+            if available and window.expired():
+                return current_hint(False)
+        return ordinary
+    finally:
+        # This marker is only an in-process handoff from wait to settlement.
+        receipt.pop("_wait_runtime_identity", None)
 
 
 def present(args, receipt: dict) -> dict:

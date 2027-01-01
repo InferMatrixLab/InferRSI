@@ -13,7 +13,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from ..records import service_io
+from ..records import agent_trace, service_io
 from ..records.artifact_primitives import file_lock
 from ..records.atomic_json import atomic_write_json, durable_write_json
 from . import _round_worker
@@ -450,6 +450,37 @@ def _matched_worker_running(root: Path, matched: dict) -> bool:
     return _probe_lock_held_readonly(lock_path)
 
 
+def _wait_runtime_check(plan: dict) -> tuple[object | None, str | None]:
+    """Check the reader once before exposing a settled asynchronous result."""
+    expected = plan.get("runtime_identity")
+    try:
+        from . import session_runtime_identity
+        from ._runtime import session_runtime_digest
+
+        if isinstance(expected, dict):
+            actual = session_runtime_identity()
+        elif isinstance(expected, str):
+            actual = session_runtime_digest()
+        else:
+            return None, "runtime_identity_missing"
+    except (OSError, TypeError, ValueError):
+        return None, "runtime_identity_mismatch"
+    return actual, None if actual == expected else "runtime_identity_mismatch"
+
+
+def _read_only_wait_status(status: dict, reason: str) -> dict:
+    recovery = ("use_recorded_runtime_version" if reason == "runtime_version_mismatch"
+                else "restore_frozen_runtime")
+    return {
+        **status,
+        "read_only": True,
+        "can_finalize": False,
+        "can_continue": False,
+        "next_action": recovery,
+        "final_block_reason": reason,
+    }
+
+
 def _settled_wait_payload(root: Path, plan: dict, state: dict, matched: dict, until: str) -> dict:
     from . import _state, _static_round
 
@@ -462,6 +493,13 @@ def _settled_wait_payload(root: Path, plan: dict, state: dict, matched: dict, un
     else:
         status = _state._service_status(root, plan, state)
         observation = _state._service_round_view(root, matched)
+    runtime_identity, runtime_reason = _wait_runtime_check(plan)
+    if runtime_reason is not None:
+        status = _read_only_wait_status(status, runtime_reason)
+    elif agent_trace.enabled():
+        # Consumed by settlement guidance during this same command. The CLI
+        # removes it before returning an unadorned receipt.
+        status["_wait_runtime_identity"] = runtime_identity
     exit_code = 2 if (state.get("state") == "blocked" and state.get("pending") is None) else 0
     return {
         **status,
@@ -607,6 +645,9 @@ def wait_service_round(
 
                 status = _service_status(root, plan, state)
                 status = cleanup_status(root, status, read_only=True) or status
+                _, runtime_reason = _wait_runtime_check(plan)
+                if runtime_reason is not None:
+                    status = _read_only_wait_status(status, runtime_reason)
                 return {
                     **status,
                     "attempt_id": target_id,
@@ -619,6 +660,10 @@ def wait_service_round(
                     "progress": read_progress(root, pending["path"], target_id),
                     "exit_code": 2,
                 }
+            _, runtime_reason = _wait_runtime_check(plan)
+            recovery = ("use_recorded_runtime_version"
+                        if runtime_reason == "runtime_version_mismatch"
+                        else "restore_frozen_runtime")
             return {
                 "session": str(root),
                 "attempt_id": target_id,
@@ -628,7 +673,9 @@ def wait_service_round(
                 "worker_running": False,
                 "authoritative": False,
                 "verdict": None,
-                "next_action": "recover_pending_round",
+                "next_action": recovery if runtime_reason is not None else "recover_pending_round",
+                **({"read_only": True, "can_finalize": False, "can_continue": False,
+                    "final_block_reason": runtime_reason} if runtime_reason is not None else {}),
                 "progress": progress,
                 "exit_code": 2,
             }

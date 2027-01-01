@@ -1141,6 +1141,20 @@ def test_wait_readonly_when_worker_lock_absent_leaves_dir_unchanged(tmp_path, mo
         assert res["state"] == "worker_exited_unsettled"
         assert res["worker_running"] is False
 
+    # A worker-exited wait still preserves the recovery boundary when the reader
+    # runtime does not match the frozen session runtime.
+    monkeypatch.setattr(
+        async_round, "_wait_runtime_check",
+        lambda plan: (None, "runtime_identity_mismatch"),
+    )
+    mismatched = _op(WaitSession(
+        session=root, until="settled", attempt="missing-lock-002", timeout=0.0,
+    ))
+    assert mismatched["state"] == "worker_exited_unsettled"
+    assert mismatched["read_only"] is True
+    assert mismatched["can_finalize"] is False and mismatched["can_continue"] is False
+    assert mismatched["next_action"] == "restore_frozen_runtime"
+
     # 2. Settled target A returned through _settled_wait_payload -> _service_status while
     #    second async attempt B is pending with absent .runtime-worker.lock, plus session status.
     wait_a = _op(WaitSession(session=root, until="settled", attempt=aid_a, timeout=0.0))

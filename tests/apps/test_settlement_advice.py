@@ -286,7 +286,7 @@ def test_wait_rechecks_budget_after_trace_write(
 
 
 @pytest.mark.parametrize("rejection", ["different_runtime", "unreadable_runtime", "changed_state"])
-def test_wait_drops_expired_round_hints_even_if_verification_fails(
+def test_wait_keeps_receipt_read_only_when_runtime_verification_fails(
     task, tmp_path, monkeypatch, capsys, rejection,
 ):
     from inferrsi.apps.cli import evaluation_window
@@ -320,11 +320,19 @@ def test_wait_drops_expired_round_hints_even_if_verification_fails(
         receipt, hint = view.get("receipt", view), view.get("agent_guidance", {})
         assert time.time() == cutoff and receipt["remaining_search_seconds"] > 0
         assert receipt["verdict"] == "PASS"
-        assert receipt["next_action"] == "edit_candidate_and_submit_round"
-        assert {"optimization", "round", "before_wait", "knowledge"}.isdisjoint(hint)
-        final = ["consider_independent_final"] if receipt.get("can_finalize") else []
-        assert hint.get("suggestions", []) == final
-    # The failed check did not reserve an offer. Restore the clock and matching runtime.
+        if rejection == "changed_state":
+            # The runtime still matches. The post-read snapshot check can suppress
+            # settlement advice, while the authoritative receipt remains usable.
+            assert receipt["next_action"] == "edit_candidate_and_submit_round"
+            assert "read_only" not in receipt
+            assert {"optimization", "round", "before_wait", "knowledge"}.isdisjoint(hint)
+        else:
+            assert receipt["read_only"] is True
+            assert receipt["can_finalize"] is False and receipt["can_continue"] is False
+            assert receipt["next_action"] == "restore_frozen_runtime"
+            assert {"optimization", "round", "before_wait", "knowledge"}.isdisjoint(hint)
+            assert hint["suggestions"] == ["restore_frozen_runtime"]
+    # The failed check preserved the authoritative receipt and did not reserve an offer.
     again, update = _run(capsys, args)
     assert again["observation"] == receipt["observation"]
     assert update["attempt_id"] == submitted["attempt_id"] and update["search_available"]
@@ -418,7 +426,8 @@ def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
         for wait in (other, first):
             again, repeat = _run(capsys, wait)
             assert again["observation"] == result["observation"] and repeat is None
-        assert len(scans) == 1  # A reserved offer needs no further runtime scan.
+        # Each CLI wait is a separate command and therefore rechecks the runtime.
+        assert len(scans) == 3
         assert (root / "state.json").read_bytes() == before
         if score == 2:
             previous = explicit
@@ -431,9 +440,9 @@ def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
     def preview(value):
         return current_settlement(root, plan, "wait", value, stamp)
 
-    assert len(scans) == 1
+    assert len(scans) == 4
     assert preview(result)["attempt_id"] == stamp
-    assert len(scans) == 2  # An independent preview still verifies the runtime.
+    assert len(scans) == 5  # An independent preview still verifies the runtime.
     for key, value in (("reached", "measured"), ("authoritative", False), ("timed_out", True),
                        ("exit_code", 2),
                        ("attempt_id", "0"*32), ("reference_epoch", 1), ("pending", {"round": 3})):
