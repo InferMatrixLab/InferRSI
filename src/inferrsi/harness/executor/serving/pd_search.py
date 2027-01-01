@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import socket
 from contextlib import contextmanager
@@ -18,6 +19,7 @@ from inferrsi.box.repos.vllm_ascend.zygote_campaign import (
     parse_visible_device_env,
     probe_ascend_hbm_mb,
 )
+from inferrsi.box.repos.vllm_common import pd_proxy as _pd_proxy_module
 from inferrsi.box.repos.vllm_common.config import parse_workload_payload
 from inferrsi.box.repos.vllm_common.pd_lab import (
     D,
@@ -399,6 +401,17 @@ def verify_resources(plan, baseline, deadline):
         sleep(0.1)
 
 
+def _pd_proxy_receipt() -> dict[str, str]:
+    proxy_cls = _pd_proxy_module.PDProxy
+    source = Path(inspect.getsourcefile(proxy_cls) or _pd_proxy_module.__file__)
+    return {
+        "mode": "box_pd_proxy",
+        "implementation": f"{proxy_cls.__module__}.{proxy_cls.__qualname__}",
+        "sha256": sha256(source.read_bytes()).hexdigest(),
+        "concurrency_model": "threading_http_server_backlog_128",
+    }
+
+
 class ManagedPDSearch(NativeVllmBoxSearch):
     supports_uds_profile = True
 
@@ -627,6 +640,11 @@ class ManagedPDSearch(NativeVllmBoxSearch):
             "pd_pids": {
                 **{name: side._process.pid for name, side in self._lab.sides.items()},
                 "proxy": os.getpid(),
+            },
+            "pd_proxy": _pd_proxy_receipt(),
+            "pd_kv_ports": {
+                name: int(side.config.engine_args["kv_transfer_config"]["kv_port"])
+                for name, side in self._lab.sides.items()
             },
         }
 

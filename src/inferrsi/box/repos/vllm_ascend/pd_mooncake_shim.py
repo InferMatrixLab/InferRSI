@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib.abc
 import json
@@ -15,15 +16,74 @@ from typing import Any
 
 SHIM_ENV = "INFERRSI_BOX_PD_PULL_SHIM"
 _SHIM_TAG = "_inferrsi_box_pd_mooncake_shimmed"
+_CONNECTOR_MODULE = "vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake.connector"
 _TARGET_MODULES = frozenset(
     {
-        "vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake.connector",
+        _CONNECTOR_MODULE,
         "vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake.heartbeat",
         "vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake.pull_scheduler",
         "vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake.pull_worker",
     }
 )
 _READ_LOCAL = threading.local()
+
+
+def _source_defines_native_quiescence(path: Path) -> bool:
+    try:
+        if not path.is_file():
+            return False
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, UnicodeDecodeError, SyntaxError):
+        return False
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "MooncakePullConnector":
+            for item in node.body:
+                if (
+                    isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and item.name == "get_kv_transfer_quiescence"
+                ):
+                    return True
+    return False
+
+
+_CONNECTOR_RELPATH = Path("vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake/connector.py")
+
+
+def _find_connector_source(module: Any = None) -> Path | None:
+    mod_file = getattr(module, "__file__", None) if module is not None else None
+    if isinstance(mod_file, str) and mod_file:
+        sibling = Path(mod_file).resolve().with_name("connector.py")
+        if sibling.is_file():
+            return sibling
+    pkg = sys.modules.get("vllm_ascend")
+    for base in getattr(pkg, "__path__", ()) or ():
+        candidate = Path(base) / "distributed/kv_transfer/kv_p2p/mooncake/connector.py"
+        if candidate.is_file():
+            return candidate
+    for entry in list(sys.path):
+        try:
+            candidate = Path(entry or ".") / _CONNECTOR_RELPATH
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _has_native_connector_quiescence(module: Any = None) -> bool:
+    for candidate in (module, sys.modules.get(_CONNECTOR_MODULE)):
+        if candidate is None:
+            continue
+        conn_cls = getattr(candidate, "MooncakePullConnector", None)
+        if conn_cls is None:
+            continue
+        if getattr(conn_cls, _SHIM_TAG, False):
+            return False
+        return callable(getattr(conn_cls, "get_kv_transfer_quiescence", None))
+    connector_path = _find_connector_source(module)
+    if connector_path is not None:
+        return _source_defines_native_quiescence(connector_path)
+    return False
 
 
 class PullReadTracker:
@@ -261,6 +321,8 @@ class PullReceipts:
 
 
 def patch_heartbeat_module(module: Any) -> bool:
+    if _has_native_connector_quiescence(module):
+        return False
     cls = getattr(module, "MooncakeHeartbeatThread", None)
     if cls is None or getattr(cls, _SHIM_TAG, False):
         return False
@@ -297,6 +359,8 @@ def patch_heartbeat_module(module: Any) -> bool:
 
 
 def patch_pull_scheduler_module(module: Any) -> bool:
+    if _has_native_connector_quiescence(module):
+        return False
     sched_cls = getattr(module, "MooncakePullConnectorScheduler", None)
     send_cls = getattr(module, "MooncakeSchedulerSendingThread", None)
     recv_cls = getattr(module, "MooncakeSchedulerRecvingThread", None)
@@ -447,6 +511,8 @@ def patch_pull_scheduler_module(module: Any) -> bool:
 
 
 def patch_pull_worker_module(module: Any) -> bool:
+    if _has_native_connector_quiescence(module):
+        return False
     recv_cls = getattr(module, "MooncakePullRecvingThread", None)
     if recv_cls is None or getattr(recv_cls, _SHIM_TAG, False):
         return False
@@ -540,6 +606,8 @@ def patch_pull_worker_module(module: Any) -> bool:
 
 
 def patch_connector_module(module: Any) -> bool:
+    if _has_native_connector_quiescence(module):
+        return False
     conn_cls = getattr(module, "MooncakePullConnector", None)
     if conn_cls is None or getattr(conn_cls, _SHIM_TAG, False):
         return False
@@ -634,7 +702,9 @@ def install_shim() -> bool:
     """Install the opt-in Mooncake pull receipt shim when activated by Box."""
     if os.environ.get(SHIM_ENV) != "1":
         return False
-    for name in _TARGET_MODULES:
+    if _has_native_connector_quiescence():
+        return False
+    for name in sorted(_TARGET_MODULES):
         loaded = sys.modules.get(name)
         if loaded is not None:
             patch_loaded_module(name, loaded)

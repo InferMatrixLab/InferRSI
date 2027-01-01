@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -146,8 +147,20 @@ class PDHttpSide(NativeHttpVllmLab):
                 raise BoxError("restart_required", "PD requires explicit pause and connector reset")
 
     def _argv(self, env_path, uds_path):
+        receipt_dir = uds_path.parent
+        info = receipt_dir.lstat()
+        if (
+            not receipt_dir.is_absolute()
+            or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077
+        ):
+            raise BoxError(
+                "restart_required",
+                "PD launch directory must be an absolute private 0700 directory",
+            )
         transfer = dict(self.config.engine_args["kv_transfer_config"])
-        extra = dict(transfer["kv_connector_extra_config"], pull_receipt_dir=str(uds_path.parent))
+        extra = dict(transfer["kv_connector_extra_config"], pull_receipt_dir=str(receipt_dir))
         transfer["kv_connector_extra_config"] = extra
         args = dict(self.config.engine_args, kv_transfer_config=transfer)
         self.config = replace(self.config, engine_args=args)

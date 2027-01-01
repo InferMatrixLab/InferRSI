@@ -41,7 +41,7 @@
   `pull_transfer_mode: "request"`、`kv_load_failure_policy: "fail"`，Decode 侧显式固定
   `mode: 0`、`cudagraph_mode: "FULL_DECODE_ONLY"`、`cudagraph_mm_encoder: false` 与
   `--no-enable-prefix-caching`。配套 `round_execution: {"adapter": "ascend_pd_decode", "box": "auto", "async_overlap": true}`：
-  纯 `vllm_ascend/` Python/Triton 补丁（`vllm_ascend/distributed/kv_transfer/` 除外）在常驻 1P1D Box 上原地热更新并重录 Decode target+MTP ACLGraph，通过只读侧观测端点提供 `/v1/models` 与 `/metrics` 并复用 UDS Decode 窗口 profiling，测完回滚基线；触及 `csrc/`、`CMakeLists.txt`、`cmake/` 或其他不可热更模块时自动安全退出常驻 Box 并回退到 4 卡 `DeviceLease` 保护下的隔离重编译/冷启三进程评测；`session final` 始终先确认常驻 Box 退出再执行独立冷态复测。
+  纯 `vllm_ascend/` Python/Triton 补丁（`vllm_ascend/distributed/kv_transfer/` 除外）在常驻 1P1D Box 上原地热更新并重录 Decode target+MTP ACLGraph，通过只读侧观测端点提供 `/v1/models` 与 `/metrics` 并复用 UDS Decode 窗口 profiling，测完回滚基线；触及 `csrc/`、`CMakeLists.txt`、`cmake/` 或其他不可热更模块时自动安全退出常驻 Box 并回退到 4 卡 `DeviceLease` 保护下的隔离重编译/冷启三进程评测；`session final` 始终先确认常驻 Box 退出再执行独立冷态复测。由于 Box 经进程内 `PDProxy`（`proxy_mode="box_pd_proxy"`，`proxy_workers=null`，显式记录实现、哈希与并发模型）而非冷启外部脚本（`proxy_mode="external_script"`）转发请求，离线 `assess` 严禁跨代理比对（直接返回 `INCONCLUSIVE`）；开启 Box 评测时须同时冻结冷启基线（`--reference-*`，供冷启回退与独立 `session final`）与同代理 Box 基线（`--box-reference-*`，由 `python -m inferrsi.harness.executor.serving.packaged_ascend measure-pd-box-baseline` 采集），缺失同代理基线时 `box: auto` 自动退回冷启同代理评测。
 - **`a3`（预留，未验证，默认 fail-closed）**：Ascend A3 系列 4 die（Prefill TP1×PP2×DP1 + Decode TP1×PP1×DP2 + Proxy）。
 - **`a5`（预留，未验证，默认 fail-closed）**：Ascend 950DT / A5 系列 2 卡（Prefill TP1 + Decode TP1 + Proxy，`Eco-Tech/Qwen4-35B-A3B-w4a8-mxfp`）。
 

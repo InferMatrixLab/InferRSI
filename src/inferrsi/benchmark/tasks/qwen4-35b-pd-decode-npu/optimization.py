@@ -742,6 +742,8 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--model-path", required=True, type=Path)
     cli.add_argument("--reference-trial", required=True, type=Path)
     cli.add_argument("--reference-identity", required=True, type=Path)
+    cli.add_argument("--box-reference-trial", default=None, type=Path)
+    cli.add_argument("--box-reference-identity", default=None, type=Path)
     cli.add_argument("--host", default="127.0.0.1")
     cli.add_argument("--proxy-port", type=int, default=0)
     cli.add_argument("--prefill-port", type=int, default=0)
@@ -771,6 +773,18 @@ def validate_arguments(arguments: list[str]) -> dict:
     model_path = args.model_path.resolve(strict=True)
     ref_trial = args.reference_trial.resolve(strict=True)
     ref_identity = args.reference_identity.resolve(strict=True)
+    if (args.box_reference_trial is None) != (args.box_reference_identity is None):
+        raise ValueError(
+            "Both --box-reference-trial and --box-reference-identity must be provided together"
+        )
+    box_ref_trial = (
+        args.box_reference_trial.resolve(strict=True) if args.box_reference_trial else None
+    )
+    box_ref_identity = (
+        args.box_reference_identity.resolve(strict=True)
+        if args.box_reference_identity
+        else None
+    )
     tokenizer_path = args.tokenizer_path.resolve(strict=True) if args.tokenizer_path else None
 
     if not prepared.is_dir() or prepared.is_symlink():
@@ -783,6 +797,12 @@ def validate_arguments(arguments: list[str]) -> dict:
         raise ValueError("--reference-trial must be a regular directory")
     if not ref_identity.is_file() or ref_identity.is_symlink():
         raise ValueError("--reference-identity must be a regular file")
+    if box_ref_trial is not None and (not box_ref_trial.is_dir() or box_ref_trial.is_symlink()):
+        raise ValueError("--box-reference-trial must be a regular directory")
+    if box_ref_identity is not None and (
+        not box_ref_identity.is_file() or box_ref_identity.is_symlink()
+    ):
+        raise ValueError("--box-reference-identity must be a regular file")
     if tokenizer_path is not None and not tokenizer_path.is_dir():
         raise ValueError("--tokenizer-path must be a directory")
 
@@ -855,6 +875,66 @@ def validate_arguments(arguments: list[str]) -> dict:
     if rc != 0 or verified.get("status") != "verified":
         detail = verified.get("reason") or stderr or "baseline verification failed"
         raise ValueError(f"Invalid baseline reference: {detail}")
+    if verified.get("proxy_mode") != "external_script":
+        raise ValueError(
+            "--reference-identity must use external_script proxy for cold fallback and final"
+        )
+
+    box_reference_files: dict[str, str] | None = None
+    if box_ref_trial is not None and box_ref_identity is not None:
+        box_rc, box_verified, box_stderr = _run_benchmark_cli(
+            [
+                "verify-baseline",
+                "--prepared",
+                str(prepared),
+                "--trial",
+                str(box_ref_trial),
+                "--identity",
+                str(box_ref_identity),
+            ]
+        )
+        if box_rc != 0 or box_verified.get("status") != "verified":
+            detail = box_verified.get("reason") or box_stderr or "Box baseline verification failed"
+            raise ValueError(f"Invalid Box baseline reference: {detail}")
+        if (
+            box_verified.get("proxy_mode") != "box_pd_proxy"
+            or box_verified.get("service_lifetime") != "box"
+        ):
+            raise ValueError(
+                "--box-reference-identity must use box_pd_proxy with service_lifetime='box'"
+            )
+        cold_ident = json.loads(ref_identity.read_bytes())
+        box_ident = json.loads(box_ref_identity.read_bytes())
+
+        def _parity_env_map(raw: object) -> dict[str, str]:
+            if not isinstance(raw, dict):
+                return {}
+            return {
+                str(k): str(v) for k, v in raw.items() if str(k) != "ASCEND_RT_VISIBLE_DEVICES"
+            }
+
+        if (
+            box_verified["policy_sha256"] != verified["policy_sha256"]
+            or box_verified["model"] != verified["model"]
+            or box_verified["source_tree_sha256"] != verified["source_tree_sha256"]
+            or box_verified["proxy_script_sha256"] != verified["proxy_script_sha256"]
+            or box_verified.get("resolved_max_model_len") != verified.get("resolved_max_model_len")
+            or _normalize_serve_args_for_parity(box_ident.get("prefill_serve_args") or [])
+            != _normalize_serve_args_for_parity(cold_ident.get("prefill_serve_args") or [])
+            or _normalize_serve_args_for_parity(box_ident.get("decode_serve_args") or [])
+            != _normalize_serve_args_for_parity(cold_ident.get("decode_serve_args") or [])
+            or _parity_env_map(box_ident.get("prefill_env_overrides"))
+            != _parity_env_map(cold_ident.get("prefill_env_overrides"))
+            or _parity_env_map(box_ident.get("decode_env_overrides"))
+            != _parity_env_map(cold_ident.get("decode_env_overrides"))
+        ):
+            raise ValueError(
+                "Box baseline reference must match the cold baseline policy, source, and flags"
+            )
+        box_reference_files = {
+            "baseline-identity.json": sha_file(box_ref_identity),
+            **_collect_tree_hashes(box_ref_trial, prefix="baseline/"),
+        }
 
     proxy_workers = (
         verified["proxy_workers"] if args.proxy_workers is None else int(args.proxy_workers)
@@ -914,13 +994,14 @@ def validate_arguments(arguments: list[str]) -> dict:
             )
         )
     )
+    box_ineligible_reason: str | None = None
+    if box_ineligible:
+        box_ineligible_reason = "prepare an a2-box baseline with standard 1P1D serving flags"
+    elif box_reference_files is None:
+        box_ineligible_reason = "missing_box_proxy_baseline"
     return {
         "task_id": policy["task_id"],
-        **(
-            {"box_ineligible_reason": "prepare an a2-box baseline with standard 1P1D serving flags"}
-            if box_ineligible
-            else {}
-        ),
+        **({"box_ineligible_reason": box_ineligible_reason} if box_ineligible_reason else {}),
         **profile_fields,
         "baseline_vllm_ascend_commit": commit,
         "prepared": str(prepared),
@@ -928,6 +1009,15 @@ def validate_arguments(arguments: list[str]) -> dict:
         "model_path": str(model_path),
         "reference_trial": str(ref_trial),
         "reference_identity": str(ref_identity),
+        **(
+            {
+                "box_reference_trial": str(box_ref_trial),
+                "box_reference_identity": str(box_ref_identity),
+                "box_reference_files": box_reference_files,
+            }
+            if box_reference_files is not None
+            else {}
+        ),
         "host": args.host,
         "proxy_port": args.proxy_port,
         "prefill_port": args.prefill_port,
@@ -992,6 +1082,15 @@ def arguments(candidate: Path, output: Path, settings: dict) -> list[str]:
         "--collect-timeout-seconds",
         str(settings["collect_timeout_seconds"]),
     ]
+    if settings.get("box_reference_trial") and settings.get("box_reference_identity"):
+        argv.extend(
+            [
+                "--box-reference-trial",
+                str(settings["box_reference_trial"]),
+                "--box-reference-identity",
+                str(settings["box_reference_identity"]),
+            ]
+        )
     if settings.get("build_timeout_seconds") is not None:
         argv.extend(["--build-timeout-seconds", str(settings["build_timeout_seconds"])])
     if settings.get("third_party_sha256"):
@@ -1136,12 +1235,20 @@ def _normalize_serve_args_for_parity(serve_args: list[str]) -> list[str]:
     return normalized
 
 
-def _check_inputs(output: Path, candidate: Path, settings: dict) -> bytes:
+def _check_inputs(
+    output: Path, candidate: Path, settings: dict, *, use_box_reference: bool = False
+) -> bytes:
+    if use_box_reference:
+        expected_ref = settings.get("box_reference_files")
+        if not isinstance(expected_ref, dict):
+            raise ValueError("Box baseline reference was not frozen for this session")
+    else:
+        expected_ref = settings["reference_files"]
     observed_ref = {
         "baseline-identity.json": sha_file(output / "baseline-identity.json"),
         **_collect_tree_hashes(output / "baseline", prefix="baseline/"),
     }
-    if observed_ref != settings["reference_files"]:
+    if observed_ref != expected_ref:
         raise ValueError("Baseline reference changed after freeze")
     baseline_bytes = (Path(settings["prepared"]) / "baseline.py").read_bytes()
     patch = read_patch(candidate, baseline_bytes=baseline_bytes)
@@ -1391,6 +1498,8 @@ def _verify_box(
         or proof.get("tree") != tree
         or proof.get("commit") != policy["baseline_vllm_ascend_commit"]
         or identity.get("service_lifetime") != "box"
+        or identity.get("proxy_mode") != "box_pd_proxy"
+        or identity.get("proxy_workers") is not None
         or policy["profile"] != "a2-box"
         or "launcher_exit_code" in receipt
         or "cleanup_confirmed" in receipt
@@ -1546,8 +1655,16 @@ def evaluate_measurement(
         if not required.is_file() or required.is_symlink():
             raise ValueError(f"Missing measurement artifact: {required.name}")
 
-    patch = _check_inputs(output, candidate, settings)
-    if sha_file(cand_ident_path) == settings["reference_files"]["baseline-identity.json"]:
+    receipt = json.loads(receipt_path.read_bytes())
+    use_box_reference = receipt.get("schema_version") == 2 and (
+        not diagnostic or "box_reference_files" in settings
+    )
+    patch = _check_inputs(output, candidate, settings, use_box_reference=use_box_reference)
+    cand_ident_sha = sha_file(cand_ident_path)
+    frozen_identity_shas = {settings["reference_files"]["baseline-identity.json"]}
+    if isinstance(settings.get("box_reference_files"), dict):
+        frozen_identity_shas.add(settings["box_reference_files"]["baseline-identity.json"])
+    if cand_ident_sha in frozen_identity_shas:
         raise ValueError("The baseline identity cannot be reused for a candidate evaluation")
 
     policy = json.loads((prepared / "policy.json").read_bytes())
@@ -1557,7 +1674,6 @@ def evaluate_measurement(
     )
     expected_native = any(_is_native_build_path(rel) for rel in changed_files)
 
-    receipt = json.loads(receipt_path.read_bytes())
     base_ident = json.loads(base_ident_path.read_bytes())
     cand_ident = json.loads(cand_ident_path.read_bytes())
     cand_src = cand_ident.get("vllm_ascend_source") or {}
@@ -1570,7 +1686,6 @@ def evaluate_measurement(
     if expected_third_party != settings["third_party_sha256"]:
         raise ValueError("csrc/third_party native headers in --repo changed after freeze")
 
-    cand_ident_sha = sha_file(cand_ident_path)
     if (
         receipt.get("schema_version") not in (1, 2)
         or receipt.get("commit") != commit

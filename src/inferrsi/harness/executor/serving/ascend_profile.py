@@ -20,7 +20,7 @@ from ...records.atomic_json import atomic_write_json, durable_write_json
 from ...records.optimization_log import read_regular
 from ...records.service_io import safe_path
 from .._ordinary import validate_frozen_files
-from .packaged_ascend import NativePDRound, NativeRound, _lease_devices
+from .packaged_ascend import NativePDRound, NativeRound, _cold_devices, _lease_devices
 
 
 def _clock_offset():
@@ -179,6 +179,11 @@ def _matches_pd_decode_workers(captures, workers, decode_rt_devices, env=None):
     expected_by_pid = {w["pid"]: w for w in decode_workers}
     if len(observed_by_pid) != len(decode_workers) or set(observed_by_pid) != set(expected_by_pid):
         return False
+    if len(decode_rt_devices) != len(decode_workers) or any(
+        type(w.get("rank")) is not int or not 0 <= w["rank"] < len(decode_rt_devices)
+        for w in decode_workers
+    ):
+        return False
     observed_devices = set(observed_by_pid.values())
     if not _matches_pd_decode_devices(observed_devices, decode_rt_devices, env=env):
         return False
@@ -187,10 +192,23 @@ def _matches_pd_decode_workers(captures, workers, decode_rt_devices, env=None):
     }
     if observed_devices == set(logical_by_pid.values()):
         return observed_by_pid == logical_by_pid
-    if observed_devices == set(decode_rt_devices):
-        rt_by_pid = {w["pid"]: decode_rt_devices[w["rank"]] for w in decode_workers}
+    rt_by_pid = {w["pid"]: decode_rt_devices[w["rank"]] for w in decode_workers}
+    if observed_devices == set(rt_by_pid.values()):
         return observed_by_pid == rt_by_pid
-    return True
+    env_map = os.environ if env is None else env
+    vis_raw = (env_map.get("ASCEND_VISIBLE_DEVICES") or "").strip()
+    if vis_raw:
+        tokens = [tok.strip() for tok in vis_raw.split(",") if tok.strip()]
+        if tokens and all(tok.isdigit() for tok in tokens):
+            visible = [int(tok) for tok in tokens]
+            if all(0 <= idx < len(visible) for idx in decode_rt_devices):
+                physical_by_pid = {
+                    w["pid"]: visible[decode_rt_devices[w["rank"]]]
+                    for w in decode_workers
+                }
+                if observed_devices == set(physical_by_pid.values()):
+                    return observed_by_pid == physical_by_pid
+    return False
 
 
 def run_pd_decode_box(directory, plan, binding, command, traces, tool):
@@ -203,6 +221,12 @@ def run_pd_decode_box(directory, plan, binding, command, traces, tool):
     candidate = directory / plan["candidate_name"]
     if sha256(candidate) != binding["source_sha256"]:
         raise ValueError("Profile candidate differs from the retained input")
+    if (
+        os.environ.get("INFERRSI_BOX_LEASE_DIR")
+        and "task.json" in settings.get("prepared_files", {})
+        and "policy.json" in settings.get("prepared_files", {})
+    ):
+        _cold_devices(settings)
     raw_traces = directory / "raw-traces"
     if raw_traces.exists() or raw_traces.is_symlink():
         raise ValueError("Diagnostic raw trace directory already exists")
@@ -299,6 +323,12 @@ def run_pd_decode(directory, plan, binding, command, traces, tool):
     candidate = directory / plan["candidate_name"]
     if sha256(candidate) != binding["source_sha256"]:
         raise ValueError("Profile candidate differs from the retained input")
+    if (
+        os.environ.get("INFERRSI_BOX_LEASE_DIR")
+        and "task.json" in settings.get("prepared_files", {})
+        and "policy.json" in settings.get("prepared_files", {})
+    ):
+        _cold_devices(settings)
     raw_traces = directory / "raw-traces"
     if raw_traces.exists() or raw_traces.is_symlink():
         raise ValueError("Diagnostic raw trace directory already exists")

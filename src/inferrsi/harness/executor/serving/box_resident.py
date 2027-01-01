@@ -2400,10 +2400,17 @@ def verify_and_acquire_resident(
     )
     expected_lease_devices = _spec_lease_devices(selected_spec)
     expected_pd_devices = None
+    expected_pd_kv_ports = None
     if is_pd:
         from .pd_search import pd_devices_map
 
-        expected_pd_devices = pd_devices_map(selected_spec.native_serve["pd"])
+        pd_plan = selected_spec.native_serve["pd"]
+        expected_pd_devices = pd_devices_map(pd_plan)
+        expected_pd_kv_ports = {
+            side: int(pd_plan[side]["kv_port"])
+            for side in ("prefill", "decode")
+            if isinstance(pd_plan.get(side), dict) and type(pd_plan[side].get("kv_port")) is int
+        }
     record = read_owner_record(root)
     if record is not None:
         if not is_resident_record(record):
@@ -2537,6 +2544,8 @@ def verify_and_acquire_resident(
         lease_meta["lease_devices"] = list(expected_lease_devices)
     if is_pd:
         lease_meta["pd_devices"] = expected_pd_devices
+        if expected_pd_kv_ports:
+            lease_meta["pd_kv_ports"] = expected_pd_kv_ports
     atomic_write_json(
         bootstrap_path,
         {

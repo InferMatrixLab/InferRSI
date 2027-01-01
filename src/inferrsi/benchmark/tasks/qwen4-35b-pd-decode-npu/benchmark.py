@@ -2551,6 +2551,50 @@ def _verify_identity(
     if not isinstance(proxy_sha, str) or not _HEX64_RE.fullmatch(proxy_sha):
         raise ValueError("Service identity missing valid proxy_script_sha256")
 
+    service_lifetime = ident.get("service_lifetime")
+    proxy_mode = ident.get("proxy_mode")
+    if proxy_mode is None:
+        if service_lifetime == "box":
+            raise ValueError("Box service identity must declare proxy_mode='box_pd_proxy'")
+        proxy_mode = "external_script"
+    if proxy_mode not in {"external_script", "box_pd_proxy"}:
+        raise ValueError(f"Unsupported service identity proxy_mode: {proxy_mode!r}")
+    if proxy_mode == "external_script":
+        if service_lifetime == "box":
+            raise ValueError("Box service identity cannot declare proxy_mode='external_script'")
+        proxy_workers = ident.get("proxy_workers")
+        if type(proxy_workers) is not int or proxy_workers < 1:
+            raise ValueError("External proxy identity requires positive integer proxy_workers")
+        if (
+            ident.get("box_proxy_sha256") is not None
+            or ident.get("proxy_concurrency_model") is not None
+        ):
+            raise ValueError("External proxy identity cannot carry box_pd_proxy fields")
+        proxy_implementation = (
+            ident.get("proxy_implementation")
+            or ident.get("proxy_script_relpath")
+            or "external_script"
+        )
+        if not isinstance(proxy_implementation, str) or not proxy_implementation.strip():
+            raise ValueError("Service identity missing valid proxy_implementation")
+        box_proxy_sha256 = None
+        proxy_concurrency_model = None
+    else:
+        if service_lifetime != "box":
+            raise ValueError("box_pd_proxy identity requires service_lifetime='box'")
+        if ident.get("proxy_workers") is not None:
+            raise ValueError("box_pd_proxy identity must set proxy_workers to null")
+        proxy_workers = None
+        proxy_implementation = ident.get("proxy_implementation")
+        box_proxy_sha256 = ident.get("box_proxy_sha256")
+        proxy_concurrency_model = ident.get("proxy_concurrency_model")
+        if not isinstance(proxy_implementation, str) or not proxy_implementation.strip():
+            raise ValueError("box_pd_proxy identity missing valid proxy_implementation")
+        if not isinstance(box_proxy_sha256, str) or not _HEX64_RE.fullmatch(box_proxy_sha256):
+            raise ValueError("box_pd_proxy identity missing valid box_proxy_sha256")
+        if not isinstance(proxy_concurrency_model, str) or not proxy_concurrency_model.strip():
+            raise ValueError("box_pd_proxy identity missing valid proxy_concurrency_model")
+
     return {
         "identity_sha256": sha(raw_bytes),
         "launch_mode": ident["launch_mode"],
@@ -2571,8 +2615,13 @@ def _verify_identity(
         "served_model_name": ident["served_model_name"],
         "model_source": ident.get("model_source"),
         "vllm_ascend_source": source,
+        "service_lifetime": service_lifetime,
+        "proxy_mode": proxy_mode,
+        "proxy_implementation": proxy_implementation,
+        "box_proxy_sha256": box_proxy_sha256,
+        "proxy_concurrency_model": proxy_concurrency_model,
         "proxy_script_sha256": proxy_sha,
-        "proxy_workers": ident.get("proxy_workers"),
+        "proxy_workers": proxy_workers,
         "model_assets": ident.get("model_assets"),
         "prefill_serve_args": prefill_args,
         "decode_serve_args": decode_args,
@@ -3995,10 +4044,29 @@ def assess(
                 raise ValueError(
                     "Baseline and candidate decode_env_overrides differ across launches"
                 )
+            if ident["proxy_mode"] != ref["proxy_mode"]:
+                raise ValueError(
+                    "Baseline and candidate proxy_mode differ across launches "
+                    "(cannot compare external_script against box_pd_proxy)"
+                )
+            if ident["proxy_implementation"] != ref["proxy_implementation"]:
+                raise ValueError(
+                    "Baseline and candidate proxy_implementation differ across launches"
+                )
             if ident["proxy_script_sha256"] != ref["proxy_script_sha256"]:
                 raise ValueError("Baseline and candidate PD proxy scripts differ across launches")
-            if ident["proxy_workers"] != ref["proxy_workers"]:
-                raise ValueError("Baseline and candidate proxy_workers differ across launches")
+            if ref["proxy_mode"] == "external_script":
+                if ident["proxy_workers"] != ref["proxy_workers"]:
+                    raise ValueError("Baseline and candidate proxy_workers differ across launches")
+            else:
+                if ident["box_proxy_sha256"] != ref["box_proxy_sha256"]:
+                    raise ValueError(
+                        "Baseline and candidate box_proxy_sha256 differ across launches"
+                    )
+                if ident["proxy_concurrency_model"] != ref["proxy_concurrency_model"]:
+                    raise ValueError(
+                        "Baseline and candidate proxy_concurrency_model differ across launches"
+                    )
 
         expected_manifest = read(Path(prepared) / "model-assets.json")
         expected_asset_count = len(expected_manifest["files"])
@@ -5130,6 +5198,11 @@ def verify_baseline(prepared: Path, trial: Path, identity: Path) -> dict:
         "task_id": policy["task_id"],
         "policy_sha256": policy_hash,
         "model": doc["model"],
+        "service_lifetime": ident["service_lifetime"],
+        "proxy_mode": ident["proxy_mode"],
+        "proxy_implementation": ident["proxy_implementation"],
+        "box_proxy_sha256": ident["box_proxy_sha256"],
+        "proxy_concurrency_model": ident["proxy_concurrency_model"],
         "proxy_workers": ident["proxy_workers"],
         "resolved_max_model_len": ident.get("resolved_max_model_len"),
         "source_tree_sha256": src["source_tree_sha256"],
@@ -5175,6 +5248,26 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
     return True
 
 
+def _rewrite_serve_args_kv_port(serve_args: list[str], kv_port: int) -> list[str]:
+    updated: list[str] = []
+    idx = 0
+    while idx < len(serve_args):
+        token = str(serve_args[idx])
+        if token == "--kv-transfer-config" and idx + 1 < len(serve_args):
+            payload = json.loads(str(serve_args[idx + 1]))
+            if isinstance(payload, dict):
+                payload = dict(payload, kv_port=int(kv_port))
+                canonical = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+                updated.extend(["--kv-transfer-config", canonical])
+            else:
+                updated.extend([token, str(serve_args[idx + 1])])
+            idx += 2
+            continue
+        updated.append(token)
+        idx += 1
+    return updated
+
+
 def _measure_box(
     box,
     prepared: Path,
@@ -5183,6 +5276,7 @@ def _measure_box(
     model_path: Path,
     output: Path,
     *,
+    reference_identity: Path,
     tree: str,
     proxy_workers: int,
     prefill_devices: str | None,
@@ -5198,7 +5292,7 @@ def _measure_box(
         raise ValueError("1P1D Box requires the a2-box profile")
     commit = policy["baseline_vllm_ascend_commit"]
     launcher = runpy.run_path(str(prepared / "baseline.py"))
-    reference = read(output / "baseline-identity.json")
+    reference = read(reference_identity)
 
     def prepare_parent(path: Path):
         if path.is_symlink():
@@ -5282,10 +5376,34 @@ def _measure_box(
         proxy_url = live["endpoint"]
         side_urls = live.get("pd_side_urls") or {}
         pd_pids = live.get("pd_pids") or {}
+        pd_proxy = live.get("pd_proxy") or {}
+        pd_kv_ports = live.get("pd_kv_ports") or {}
         prefill_url = side_urls.get("prefill")
         decode_url = side_urls.get("decode")
         if not prefill_url or not decode_url:
             raise ValueError("1P1D Box missing read-only Prefill/Decode observer endpoints")
+        if (
+            not isinstance(pd_proxy, dict)
+            or pd_proxy.get("mode") != "box_pd_proxy"
+            or not isinstance(pd_proxy.get("implementation"), str)
+            or not pd_proxy["implementation"].strip()
+            or not isinstance(pd_proxy.get("sha256"), str)
+            or not _HEX64_RE.fullmatch(pd_proxy["sha256"])
+            or not isinstance(pd_proxy.get("concurrency_model"), str)
+            or not pd_proxy["concurrency_model"].strip()
+        ):
+            raise ValueError("1P1D Box missing verified box_pd_proxy provenance metadata")
+        if "prefill" in pd_kv_ports and "decode" in pd_kv_ports:
+            p_kv = int(pd_kv_ports["prefill"])
+            d_kv = int(pd_kv_ports["decode"])
+            identity["prefill_kv_port"] = p_kv
+            identity["decode_kv_port"] = d_kv
+            identity["prefill_serve_args"] = _rewrite_serve_args_kv_port(
+                identity["prefill_serve_args"], p_kv
+            )
+            identity["decode_serve_args"] = _rewrite_serve_args_kv_port(
+                identity["decode_serve_args"], d_kv
+            )
         parsed_proxy = urllib.parse.urlsplit(proxy_url)
         parsed_prefill = urllib.parse.urlsplit(prefill_url)
         parsed_decode = urllib.parse.urlsplit(decode_url)
@@ -5341,6 +5459,11 @@ def _measure_box(
                     "proxy": {**proxy_models, "healthcheck": proxy_health},
                 },
                 service_lifetime="box",
+                proxy_mode="box_pd_proxy",
+                proxy_implementation=pd_proxy["implementation"],
+                box_proxy_sha256=pd_proxy["sha256"],
+                proxy_concurrency_model=pd_proxy["concurrency_model"],
+                proxy_workers=None,
             )
             launcher["_write_json_atomic_new"](cand_identity_path, identity)
             collected = collect(
@@ -5376,6 +5499,8 @@ def evaluate(
     model_path: Path,
     reference_trial: Path,
     reference_identity: Path,
+    box_reference_trial: Path | None = None,
+    box_reference_identity: Path | None = None,
     host: str = "127.0.0.1",
     proxy_port: int = 0,
     prefill_port: int = 0,
@@ -5417,11 +5542,29 @@ def evaluate(
     model_path = Path(model_path).resolve(strict=True)
     reference_trial = Path(reference_trial).resolve(strict=True)
     reference_identity = Path(reference_identity).resolve(strict=True)
+    if (box_reference_trial is None) != (box_reference_identity is None):
+        raise ValueError(
+            "--box-reference-trial and --box-reference-identity must be provided together"
+        )
+    if box_reference_trial is not None and box_reference_identity is not None:
+        box_reference_trial = Path(box_reference_trial).resolve(strict=True)
+        box_reference_identity = Path(box_reference_identity).resolve(strict=True)
     candidate = Path(candidate).resolve(strict=True)
     output = Path(output).resolve()
 
     policy, _, _ = load_prepared(prepared)
     verified = verify_baseline(prepared, reference_trial, reference_identity)
+    if verified.get("proxy_mode") != "external_script":
+        raise ValueError("--reference-identity must use external_script proxy")
+    if box_reference_trial is not None and box_reference_identity is not None:
+        box_verified = verify_baseline(prepared, box_reference_trial, box_reference_identity)
+        if (
+            box_verified.get("proxy_mode") != "box_pd_proxy"
+            or box_verified.get("service_lifetime") != "box"
+        ):
+            raise ValueError(
+                "--box-reference-identity must use box_pd_proxy with service_lifetime='box'"
+            )
     task_spec = read(prepared / "task.json")
     profile_spec = task_spec["hardware_profiles"][policy["profile"]]
     resolved_proxy_workers = (
@@ -5459,8 +5602,6 @@ def evaluate(
         changed_files = _changed_patch_files(engine) if patch else ()
         needs_native_rebuild = any(_is_native_build_path(rel) for rel in changed_files)
 
-        _copy_regular_tree(reference_trial, output / "baseline")
-        shutil.copyfile(reference_identity, output / "baseline-identity.json")
         (output / "engine.patch").write_bytes(patch)
 
         built_artifacts_sha: str | None = None
@@ -5468,6 +5609,8 @@ def evaluate(
         third_party_sha: str | None = None
         build_log_path = output / "build.log"
         if needs_native_rebuild:
+            _copy_regular_tree(reference_trial, output / "baseline")
+            shutil.copyfile(reference_identity, output / "baseline-identity.json")
             staged_artifacts_sha = _hash_gitignored_build_artifacts(repo)
             build_rc, rebuilt_sha, rebuilt_manifest, build_diag, tp_sha = _build_native_extensions(
                 repo,
@@ -5532,8 +5675,19 @@ def evaluate(
         measured = None
         if box is not None:
             if needs_native_rebuild:
-                box.retire_for_cold(reason="native_rebuild_required")
+                box.retire_for_cold(
+                    reason="native_rebuild_required",
+                    prefill_devices=prefill_devices,
+                    decode_devices=decode_devices,
+                )
             else:
+                if not diagnostic_profile and (
+                    box_reference_trial is None or box_reference_identity is None
+                ):
+                    raise ValueError(
+                        "Scored Box evaluation requires --box-reference-trial and "
+                        "--box-reference-identity with proxy_mode='box_pd_proxy'"
+                    )
                 measured = _measure_box(
                     box,
                     prepared,
@@ -5541,6 +5695,7 @@ def evaluate(
                     engine,
                     model_path,
                     output,
+                    reference_identity=box_reference_identity or reference_identity,
                     tree=tree,
                     proxy_workers=resolved_proxy_workers,
                     prefill_devices=prefill_devices,
@@ -5550,6 +5705,18 @@ def evaluate(
                     collect_timeout_seconds=collect_timeout_seconds,
                     diagnostic_profile=diagnostic_profile,
                 )
+
+        if not (output / "baseline").exists():
+            if (
+                measured is not None
+                and box_reference_trial is not None
+                and box_reference_identity is not None
+            ):
+                _copy_regular_tree(box_reference_trial, output / "baseline")
+                shutil.copyfile(box_reference_identity, output / "baseline-identity.json")
+            else:
+                _copy_regular_tree(reference_trial, output / "baseline")
+                shutil.copyfile(reference_identity, output / "baseline-identity.json")
 
         dormant_trace_dir = None
         if measured is not None:
@@ -5920,6 +6087,8 @@ def main(argv=None) -> int:
     eval_cmd.add_argument("--model-path", type=Path, required=True)
     eval_cmd.add_argument("--reference-trial", type=Path, required=True)
     eval_cmd.add_argument("--reference-identity", type=Path, required=True)
+    eval_cmd.add_argument("--box-reference-trial", type=Path, default=None)
+    eval_cmd.add_argument("--box-reference-identity", type=Path, default=None)
     eval_cmd.add_argument("--host", default="127.0.0.1")
     eval_cmd.add_argument("--proxy-port", type=int, default=0)
     eval_cmd.add_argument("--prefill-port", type=int, default=0)
@@ -6059,6 +6228,8 @@ def main(argv=None) -> int:
                 model_path=args.model_path,
                 reference_trial=args.reference_trial,
                 reference_identity=args.reference_identity,
+                box_reference_trial=args.box_reference_trial,
+                box_reference_identity=args.box_reference_identity,
                 host=args.host,
                 proxy_port=args.proxy_port,
                 prefill_port=args.prefill_port,

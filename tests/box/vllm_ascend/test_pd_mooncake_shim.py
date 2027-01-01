@@ -225,3 +225,99 @@ def test_write_bootstrap_dir_permissions_and_env_gate(tmp_path, monkeypatch):
             sys.meta_path[:] = [
                 h for h in sys.meta_path if not isinstance(h, shim._MooncakeImportHook)
             ]
+
+
+def test_native_connector_prevents_patching_other_modules_in_both_import_orders(
+    tmp_path, monkeypatch
+):
+    conn_name = "vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake.connector"
+    hb_name = "vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake.heartbeat"
+
+    class NativeConnector:
+        def get_kv_transfer_quiescence(self, action="status", prefix=None):
+            return {"native": True}
+
+    class Heartbeat:
+        def __init__(self):
+            self.requests = {}
+
+    orig_hb_init = Heartbeat.__init__
+    conn_mod = types.ModuleType(conn_name)
+    conn_mod.MooncakePullConnector = NativeConnector
+    hb_mod = types.ModuleType(hb_name)
+    hb_mod.MooncakeHeartbeatThread = Heartbeat
+
+    monkeypatch.setenv(shim.SHIM_ENV, "1")
+    monkeypatch.setitem(sys.modules, conn_name, conn_mod)
+    monkeypatch.setitem(sys.modules, hb_name, hb_mod)
+    try:
+        assert shim.install_shim() is False
+        assert Heartbeat.__init__ is orig_hb_init
+        assert not getattr(Heartbeat, shim._SHIM_TAG, False)
+        assert shim.patch_heartbeat_module(hb_mod) is False
+        assert Heartbeat.__init__ is orig_hb_init
+    finally:
+        sys.meta_path[:] = [
+            h for h in sys.meta_path if not isinstance(h, shim._MooncakeImportHook)
+        ]
+
+    pkg_root = tmp_path / "native_pkg"
+    mc_dir = pkg_root / "vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake"
+    mc_dir.mkdir(parents=True)
+    for rel in (
+        "vllm_ascend",
+        "vllm_ascend/distributed",
+        "vllm_ascend/distributed/kv_transfer",
+        "vllm_ascend/distributed/kv_transfer/kv_p2p",
+        "vllm_ascend/distributed/kv_transfer/kv_p2p/mooncake",
+    ):
+        (pkg_root / rel / "__init__.py").write_text("", encoding="utf-8")
+    (mc_dir / "heartbeat.py").write_text(
+        "class MooncakeHeartbeatThread:\n"
+        "    def __init__(self):\n"
+        "        self.requests = {}\n",
+        encoding="utf-8",
+    )
+    (mc_dir / "connector.py").write_text(
+        "class MooncakePullConnector:\n"
+        "    def get_kv_transfer_quiescence(self, action='status', prefix=None):\n"
+        "        return {'native': True}\n",
+        encoding="utf-8",
+    )
+
+    saved_modules = {
+        name: sys.modules.pop(name)
+        for name in list(sys.modules)
+        if name == "vllm_ascend" or name.startswith("vllm_ascend.")
+    }
+    monkeypatch.syspath_prepend(str(pkg_root))
+    try:
+        assert shim.install_shim() is False
+        assert not any(isinstance(h, shim._MooncakeImportHook) for h in sys.meta_path)
+        import importlib
+
+        loaded_hb = importlib.import_module(hb_name)
+        orig_loaded_init = loaded_hb.MooncakeHeartbeatThread.__init__
+        assert shim.patch_heartbeat_module(loaded_hb) is False
+        assert loaded_hb.MooncakeHeartbeatThread.__init__ is orig_loaded_init
+        assert not getattr(loaded_hb.MooncakeHeartbeatThread, shim._SHIM_TAG, False)
+        loaded_conn = importlib.import_module(conn_name)
+        assert shim.patch_connector_module(loaded_conn) is False
+        assert not getattr(loaded_conn.MooncakePullConnector, shim._SHIM_TAG, False)
+
+        for name in list(sys.modules):
+            if name == "vllm_ascend" or name.startswith("vllm_ascend."):
+                sys.modules.pop(name, None)
+        sys.meta_path.insert(0, shim._MooncakeImportHook())
+        hooked_hb = importlib.import_module(hb_name)
+        assert not getattr(hooked_hb.MooncakeHeartbeatThread, shim._SHIM_TAG, False)
+        hooked_conn = importlib.import_module(conn_name)
+        assert not getattr(hooked_conn.MooncakePullConnector, shim._SHIM_TAG, False)
+    finally:
+        for name in list(sys.modules):
+            if name == "vllm_ascend" or name.startswith("vllm_ascend."):
+                sys.modules.pop(name, None)
+        sys.modules.update(saved_modules)
+        sys.meta_path[:] = [
+            h for h in sys.meta_path if not isinstance(h, shim._MooncakeImportHook)
+        ]

@@ -143,7 +143,16 @@ def _pd_record(ledger, stage, operation, *, identity=None):
     return {stage: {**projection, "response_sha256": response_digest(event)}}
 
 
-def _build_pd_launch_spec(tmp_path, engine):
+def _build_pd_launch_spec(
+    tmp_path,
+    engine,
+    *,
+    prefill_kv_port: int = 34610,
+    decode_kv_port: int = 34630,
+    base_env: dict[str, str] | None = None,
+    prefill_devices: str | None = None,
+    decode_devices: str | None = None,
+):
     launcher = runpy.run_path(str(TASK_DIR / "baseline.py"))
     proxy_script = engine / PROFILE["proxy"]["script_relpath"]
     proxy_script.parent.mkdir(parents=True, exist_ok=True)
@@ -157,18 +166,24 @@ def _build_pd_launch_spec(tmp_path, engine):
         proxy_port=19510,
         prefill_port=19511,
         decode_port=19513,
-        prefill_kv_port=34610,
-        decode_kv_port=34630,
+        prefill_kv_port=prefill_kv_port,
+        decode_kv_port=decode_kv_port,
         profile_name="a2-box",
         vllm_ascend_dir=engine,
         verify_mode="none",
         allow_remote_model=False,
         prefill_extra_serve_args=[],
         decode_extra_serve_args=[],
-        base_env={"ASCEND_RT_VISIBLE_DEVICES": "4,5,6,7", "PATH": "/usr/bin:/bin"},
+        base_env=(
+            base_env
+            if base_env is not None
+            else {"ASCEND_RT_VISIBLE_DEVICES": "4,5,6,7", "PATH": "/usr/bin:/bin"}
+        ),
         image_digest="sha256:" + "0" * 64,
         proxy_workers=2,
         local_ip="127.0.0.1",
+        prefill_devices=prefill_devices,
+        decode_devices=decode_devices,
     )
     return commands, envs, identity
 
@@ -352,6 +367,13 @@ def pd_target(tmp_path, monkeypatch):
                             "decode": "http://127.0.0.1:21002",
                         },
                         "pd_pids": {"prefill": 99, "decode": 199, "proxy": 299},
+                        "pd_proxy": {
+                            "mode": "box_pd_proxy",
+                            "implementation": "inferrsi.box.repos.vllm_common.pd_proxy.PDProxy",
+                            "sha256": "c" * 64,
+                            "concurrency_model": "threading_http_server_backlog_128",
+                        },
+                        "pd_kv_ports": {"prefill": 34610, "decode": 34630},
                         "boot_workers": workers,
                     }
                 )
@@ -566,10 +588,14 @@ def test_managed_pd_search_activate_reference_and_receipt_fields(pd_target):
     service._lab = SimpleNamespace(
         sides={
             "prefill": SimpleNamespace(
-                _process=SimpleNamespace(pid=900), startup={"workers": p_workers}
+                _process=SimpleNamespace(pid=900),
+                startup={"workers": p_workers},
+                config=SimpleNamespace(engine_args={"kv_transfer_config": {"kv_port": 34610}}),
             ),
             "decode": SimpleNamespace(
-                _process=SimpleNamespace(pid=901), startup={"workers": d_workers}
+                _process=SimpleNamespace(pid=901),
+                startup={"workers": d_workers},
+                config=SimpleNamespace(engine_args={"kv_transfer_config": {"kv_port": 34630}}),
             ),
         },
         side_urls={"prefill": "http://127.0.0.1:22001", "decode": "http://127.0.0.1:22002"},
@@ -597,9 +623,14 @@ def test_managed_pd_search_activate_reference_and_receipt_fields(pd_target):
     service._activate_reference(pending, evidence)
     assert serving_calls == [False]
     assert len(evidence["workers"]) == 4
-    assert service._extra_service_receipt()["pd_side_urls"] == service._lab.side_urls
-    assert service._extra_service_receipt()["pd_pids"]["prefill"] == 900
-    assert service._extra_service_receipt()["pd_pids"]["decode"] == 901
+    extra_receipt = service._extra_service_receipt()
+    assert extra_receipt["pd_side_urls"] == service._lab.side_urls
+    assert extra_receipt["pd_pids"]["prefill"] == 900
+    assert extra_receipt["pd_pids"]["decode"] == 901
+    assert extra_receipt["pd_proxy"]["mode"] == "box_pd_proxy"
+    assert len(extra_receipt["pd_proxy"]["sha256"]) == 64
+    assert extra_receipt["pd_proxy"]["concurrency_model"] == "threading_http_server_backlog_128"
+    assert extra_receipt["pd_kv_ports"] == {"prefill": 34610, "decode": 34630}
     assert len(service._boot_workers()) == 4
 
     participants["decode/workers/rank0:1"]["pid"] += 1
@@ -632,6 +663,18 @@ def test_pd_decode_profile_predicate_worker_matching_and_reference_stage(pd_targ
     )
     assert ascend._matches_pd_decode_workers(
         {"a": (6, 200), "b": (7, 201)}, workers, [6, 7]
+    )
+    assert ascend._matches_pd_decode_workers(
+        {"a": (6, 200), "b": (7, 201)},
+        workers,
+        [2, 3],
+        env={"ASCEND_VISIBLE_DEVICES": "4,5,6,7"},
+    )
+    assert not ascend._matches_pd_decode_workers(
+        {"a": (6, 201), "b": (7, 200)},
+        workers,
+        [2, 3],
+        env={"ASCEND_VISIBLE_DEVICES": "4,5,6,7"},
     )
     assert not ascend._matches_pd_decode_workers(
         {"a": (0, 201), "b": (1, 200)}, workers, [6, 7]
@@ -753,6 +796,11 @@ def test_qwen4_pd_decode_verify_box_and_tamper_rejection(tmp_path):
     box_path.write_text(json.dumps(proof))
     identity = {
         "service_lifetime": "box",
+        "proxy_mode": "box_pd_proxy",
+        "proxy_implementation": "inferrsi.box.repos.vllm_common.pd_proxy.PDProxy",
+        "box_proxy_sha256": "c" * 64,
+        "proxy_concurrency_model": "threading_http_server_backlog_128",
+        "proxy_workers": None,
         "devices": 4,
         "prefill_devices": 2,
         "decode_devices": 2,
@@ -789,3 +837,360 @@ def test_qwen4_pd_decode_verify_box_and_tamper_rejection(tmp_path):
     receipt["box_sha256"] = sha256(box_path)
     with pytest.raises(ValueError, match="MTP graph recapture"):
         opt["_verify_box"](output, bad_graphs, receipt, candidate, identity, policy, "b" * 40)
+
+
+def test_cold_and_diagnostic_device_lease_rejects_mismatched_explicit_role_devices(
+    pd_target, tmp_path, monkeypatch
+):
+    pd_target.plan["evaluation_settings"]["prefill_devices"] = "0,1"
+    pd_target.plan["evaluation_settings"]["decode_devices"] = "2,3"
+
+    with pytest.raises(ValueError, match="do not map cleanly"):
+        native._cold_devices(pd_target.plan["evaluation_settings"])
+
+    with ExitStack() as stack:
+        box = native.NativePDRound(
+            pd_target.root, pd_target.directory, pd_target.plan, pd_target.pending,
+            trial_stack=stack,
+        )
+        with pytest.raises(ValueError, match="do not map cleanly"):
+            box.retire_for_cold(
+                reason="native_rebuild_required",
+                prefill_devices="0,1",
+                decode_devices="2,3",
+            )
+
+    with pytest.raises(ValueError, match="do not map cleanly"):
+        with native.cold_launch(
+            pd_target.directory, pd_target.plan, pd_target.pending, mode="independent_final"
+        ):
+            pytest.fail("cold_launch must reject mismatched explicit role devices")
+
+    launcher = runpy.run_path(str(TASK_DIR / "baseline.py"))
+    with pytest.raises(ValueError, match="partition ASCEND_RT_VISIBLE_DEVICES"):
+        launcher["resolve_pd_visible_devices"](
+            2,
+            2,
+            {"ASCEND_RT_VISIBLE_DEVICES": "4,5,6,7"},
+            prefill_devices="0,1",
+            decode_devices="2,3",
+        )
+
+    pd_target.plan["evaluation_settings"]["prefill_devices"] = "6,7"
+    pd_target.plan["evaluation_settings"]["decode_devices"] = "4,5"
+    assert native._cold_devices(pd_target.plan["evaluation_settings"]) == (
+        "npu-6",
+        "npu-7",
+        "npu-4",
+        "npu-5",
+    )
+    cmds, envs, ident = _build_pd_launch_spec(
+        tmp_path,
+        pd_target.launch["engine"],
+        prefill_devices="6,7",
+        decode_devices="4,5",
+    )
+    profile = native.pd_graph_profile(
+        cmds, envs, ident, policy_digest="a" * 64, protocol_digest="b" * 64
+    )
+    assert profile.lease_devices == ("npu-6", "npu-7", "npu-4", "npu-5")
+
+
+def test_two_round_real_resident_binding_reuses_despite_new_ephemeral_kv_ports(
+    pd_target, tmp_path, monkeypatch
+):
+    from inferrsi.harness.executor.device_lease import DeviceLease
+
+    engine = pd_target.launch["engine"]
+    commit = pd_target.launch["commit"]
+    base = {"revision": commit, "reference_epoch": 0, "source_repo": str(engine)}
+    plan_for_resident = {
+        **pd_target.plan,
+        "python": "python3",
+        "evaluation_prefix": [],
+        "evaluation_settings": {
+            "sampling": {"stage_timeout_seconds": 60},
+            "box_zygote": {"enabled": False},
+        },
+    }
+
+    cmds1, envs1, ident1 = _build_pd_launch_spec(
+        tmp_path, engine, prefill_kv_port=34610, decode_kv_port=34630
+    )
+    policy_digest1 = native.digest(
+        [
+            pd_target.plan["round_execution"],
+            native._strip_kv_ports_from_serve_args(ident1["prefill_serve_args"]),
+            native._strip_kv_ports_from_serve_args(ident1["decode_serve_args"]),
+        ]
+    )
+    protocol_digest = native.digest(
+        [pd_target.plan["frozen_files"], pd_target.plan["evaluation_settings"]]
+    )
+    profile1 = native.pd_graph_profile(
+        cmds1, envs1, ident1, policy_digest=policy_digest1, protocol_digest=protocol_digest
+    )
+    binding1 = resident.resident_binding(pd_target.root, plan_for_resident, base, profile1)
+    binding1["purpose"] = "round"
+
+    lease = DeviceLease(tmp_path / "locks")
+    resident_dir = pd_target.root / "search/resident-round1"
+    resident_dir.mkdir(parents=True)
+    receipt_path = resident_dir / "service-endpoint.json"
+    receipt_path.write_text("{}", encoding="utf-8")
+    owner = {
+        "schema_version": resident.RESIDENT_SCHEMA_VERSION,
+        "mode": resident.RESIDENT_MODE,
+        "state": "idle_ready",
+        "path": "search/resident-round1",
+        "supervisor_nonce": "nonce-1",
+        "supervisor_socket": str(tmp_path / "sup.sock"),
+        "service_id": "svc-1",
+        "instance_id": "inst-1",
+        "lease_id": "lease-1",
+        "service_pid": 900,
+        "service_pgid": 900,
+        "lease_dir": str(lease.directory.resolve()),
+        "device": profile1.device,
+        "lease_devices": list(profile1.lease_devices),
+        "pd_devices": {"prefill": [4, 5], "decode": [6, 7]},
+        "pd_kv_ports": {"prefill": 34610, "decode": 34630},
+        "patch_stack": [],
+        "enrollment_mode": profile1.enrollment_mode,
+        "profile_registration": profile1.registration,
+        "binding": binding1,
+    }
+    resident.write_owner_record(pd_target.root, owner)
+
+    cmds2, envs2, ident2 = _build_pd_launch_spec(
+        tmp_path, engine, prefill_kv_port=45110, decode_kv_port=45130
+    )
+    reused_ports = native._reusable_pd_kv_ports(pd_target.root)
+    assert reused_ports == {"prefill": 34610, "decode": 34630}
+    policy_digest2 = native.digest(
+        [
+            pd_target.plan["round_execution"],
+            native._strip_kv_ports_from_serve_args(ident2["prefill_serve_args"]),
+            native._strip_kv_ports_from_serve_args(ident2["decode_serve_args"]),
+        ]
+    )
+    profile2 = native.pd_graph_profile(
+        cmds2,
+        envs2,
+        ident2,
+        policy_digest=policy_digest2,
+        protocol_digest=protocol_digest,
+        reuse_kv_ports=reused_ports,
+    )
+    binding2 = resident.resident_binding(pd_target.root, plan_for_resident, base, profile2)
+    binding2["purpose"] = "round"
+    assert policy_digest2 == policy_digest1
+    assert profile2.registration == profile1.registration
+    assert binding2 == binding1
+
+    monkeypatch.undo()
+    monkeypatch.setattr(native, "discover_ascend_container_devices", lambda: (4, 5, 6, 7))
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "4,5,6,7")
+
+    def fake_rpc(_sock, payload, timeout=15.0):
+        assert payload["action"] == "verify_and_acquire"
+        matched = payload["expected_binding"] == binding1
+        return {
+            "ok": True,
+            "identity_ok": True,
+            "nonce": "nonce-1",
+            "service_live": True,
+            "service_pid": 900,
+            "service_pgid": 900,
+            "instance_id": "inst-1",
+            "lease_id": "lease-1",
+            "parent_restored": True,
+            "patch_stack": [],
+            "binding": binding1,
+            "isolated": False,
+            "acquired": matched,
+            "service_receipt": str(receipt_path),
+        }
+
+    monkeypatch.setattr(resident, "_rpc", fake_rpc)
+    proxy, busy = resident.verify_and_acquire_resident(
+        pd_target.root,
+        plan_for_resident,
+        base,
+        profile2,
+        lease,
+        idle_timeout_seconds=60.0,
+        formal=True,
+    )
+    assert proxy is not None
+    assert proxy.reused is True
+    assert busy["state"] == "busy"
+    assert busy["pd_kv_ports"] == {"prefill": 34610, "decode": 34630}
+
+
+def test_pd_proxy_mode_mismatch_fails_closed_in_assess_and_validate_arguments(tmp_path):
+    bench = runpy.run_path(str(TASK_DIR / "benchmark.py"))
+    opt = runpy.run_path(str(TASK_DIR / "optimization.py"))
+    launcher = runpy.run_path(str(TASK_DIR / "baseline.py"))
+
+    repo = tmp_path / "repo"
+    (repo / "vllm_ascend").mkdir(parents=True)
+    (repo / "vllm_ascend/__init__.py").write_text("", encoding="utf-8")
+    proxy_script = repo / PROFILE["proxy"]["script_relpath"]
+    proxy_script.parent.mkdir(parents=True, exist_ok=True)
+    proxy_script.write_text("# proxy\n", encoding="utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "base")
+    commit = _git(repo, "rev-parse", "HEAD")
+
+    model = tmp_path / "model"
+    model.mkdir()
+    manifest = json.loads((TASK_DIR / "model-assets.json").read_bytes())
+    model_files = []
+    for entry in manifest["files"][:1]:
+        p = model / entry["path"]
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"ok")
+        model_files.append({"path": entry["path"], "bytes": 2, "sha256": sha256(p)})
+    prepared = tmp_path / "prepared"
+    bench["prepare"](
+        prepared,
+        concurrencies=[2],
+        requests_per_concurrency=2,
+        warmup_requests=1,
+        warmup_output_tokens=8,
+        profile="a2-box",
+        image_digest="sha256:" + "0" * 64,
+        baseline_vllm_ascend_commit=commit,
+        target_prompt_tokens=256,
+        prompt_token_tolerance=64,
+        target_output_tokens=16,
+        output_token_tolerance=4,
+        max_cached_prefix_tokens=32,
+        min_external_kv_hit_ratio=0.9,
+        tokenizer_mode="whitespace",
+        gates={
+            "min_improvement_pct": 10.0,
+            "max_tpot_regression_pct": 20.0,
+            "max_tpot_p95_ms": None,
+            "max_ttft_regression_pct": 20.0,
+            "min_needle_recall": 1.0,
+            "max_repetition_ratio": 0.8,
+        },
+    )
+    _, _, cold_ident = launcher["build_launch_spec"](
+        task_root=prepared,
+        model_path=str(model),
+        host="127.0.0.1",
+        proxy_port=19510,
+        prefill_port=19511,
+        decode_port=19513,
+        prefill_kv_port=34610,
+        decode_kv_port=34630,
+        profile_name="a2-box",
+        vllm_ascend_dir=repo,
+        verify_mode="none",
+        allow_remote_model=False,
+        prefill_extra_serve_args=[],
+        decode_extra_serve_args=[],
+        base_env={"ASCEND_RT_VISIBLE_DEVICES": "0,1,2,3", "PATH": "/usr/bin:/bin"},
+        image_digest="sha256:" + "0" * 64,
+        proxy_workers=2,
+        local_ip="127.0.0.1",
+    )
+    assert cold_ident["proxy_mode"] == "external_script"
+    assert cold_ident["proxy_implementation"] == PROFILE["proxy"]["script_relpath"]
+
+    policy, _, _ = bench["load_prepared"](prepared)
+    profile_spec = json.loads((prepared / "task.json").read_bytes())["hardware_profiles"]["a2-box"]
+    live_base = {
+        **cold_ident,
+        "launch_mode": "live",
+        "launch_session_id": "a" * 32,
+        "session_attestation_url": "http://127.0.0.1:29999/session",
+        "launch_pids": {"prefill": 11, "decode": 12, "proxy": 13},
+        "launch_started_utc": "2027-01-01T00:00:00Z",
+        "ready_at_utc": "2027-01-01T00:00:01Z",
+        "readiness": {
+            "prefill": {
+                "models_url": "http://127.0.0.1:19511/v1/models",
+                "http_status": 200,
+                "served_model_id": "Qwen4-35B-A3B",
+                "reported_max_model_len": 524288,
+                "models_response_sha256": "1" * 64,
+            },
+            "decode": {
+                "models_url": "http://127.0.0.1:19513/v1/models",
+                "http_status": 200,
+                "served_model_id": "Qwen4-35B-A3B",
+                "reported_max_model_len": 524288,
+                "models_response_sha256": "2" * 64,
+            },
+            "proxy": {
+                "models_url": "http://127.0.0.1:19510/v1/models",
+                "http_status": 200,
+                "served_model_id": "Qwen4-35B-A3B",
+                "reported_max_model_len": 524288,
+                "models_response_sha256": "3" * 64,
+                "healthcheck": {
+                    "healthcheck_url": "http://127.0.0.1:19510/healthcheck",
+                    "http_status": 200,
+                    "status": "ok",
+                    "prefill_instances": 1,
+                    "decode_instances": 1,
+                    "healthcheck_response_sha256": "4" * 64,
+                },
+            },
+        },
+    }
+    ext_path = tmp_path / "ext-ident.json"
+    ext_path.write_text(json.dumps(live_base), encoding="utf-8")
+    v_ext = bench["_verify_identity"](ext_path, policy, profile_spec, "Qwen4-35B-A3B")
+    assert v_ext["proxy_mode"] == "external_script"
+    assert v_ext["proxy_workers"] == 2
+
+    box_ident = {
+        **live_base,
+        "launch_session_id": "b" * 32,
+        "service_lifetime": "box",
+        "proxy_mode": "box_pd_proxy",
+        "proxy_implementation": "inferrsi.box.repos.vllm_common.pd_proxy.PDProxy",
+        "box_proxy_sha256": "c" * 64,
+        "proxy_concurrency_model": "threading_http_server_backlog_128",
+        "proxy_workers": None,
+    }
+    box_path = tmp_path / "box-ident.json"
+    box_path.write_text(json.dumps(box_ident), encoding="utf-8")
+    v_box = bench["_verify_identity"](box_path, policy, profile_spec, "Qwen4-35B-A3B")
+    assert v_box["proxy_mode"] == "box_pd_proxy"
+    assert v_box["proxy_workers"] is None
+
+    spoofed_box = {**live_base, "service_lifetime": "box"}
+    spoof_path = tmp_path / "spoof-ident.json"
+    spoof_path.write_text(json.dumps(spoofed_box), encoding="utf-8")
+    with pytest.raises(ValueError, match="cannot declare proxy_mode='external_script'"):
+        bench["_verify_identity"](spoof_path, policy, profile_spec, "Qwen4-35B-A3B")
+    assert opt["_check_inputs"] is not None
+
+
+def test_pd_http_side_argv_rejects_non_0700_receipt_dir(tmp_path):
+    from inferrsi.box.protocol import BoxError
+    from inferrsi.box.repos.vllm_ascend.pd import PDConfig, PDHttpSide
+
+    bad_dir = tmp_path / "world-readable"
+    bad_dir.mkdir(mode=0o755)
+    bad_dir.chmod(0o755)
+    cfg = PDConfig(
+        model="m",
+        env={},
+        engine_args={
+            "kv_transfer_config": {
+                "kv_role": "kv_producer",
+                "kv_connector_extra_config": {},
+            }
+        },
+    )
+    side = PDHttpSide(cfg, "lease-p", lambda argv, n: None)
+    with pytest.raises(BoxError, match="private 0700"):
+        side._argv(bad_dir / "env.json", bad_dir / "serve.sock")
