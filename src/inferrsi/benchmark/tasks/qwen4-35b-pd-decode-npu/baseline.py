@@ -26,6 +26,7 @@ _IMAGE_DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 CLEANUP_FAILURE_EXIT_CODE = 86
 
 IGNORED_DIRS = {
+    ".deps",
     ".git",
     ".hg",
     ".mypy_cache",
@@ -37,7 +38,16 @@ IGNORED_DIRS = {
     "dist",
     "node_modules",
 }
-IGNORED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info")
+IGNORED_REL_DIRS = frozenset(
+    {
+        "csrc/build",
+        "csrc/build_cache",
+        "csrc/build_out",
+        "csrc/output",
+        "csrc/third_party",
+    }
+)
+IGNORED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info", ".run")
 _STRIP_PROXY_ENV = (
     "http_proxy",
     "https_proxy",
@@ -46,6 +56,7 @@ _STRIP_PROXY_ENV = (
     "ALL_PROXY",
     "all_proxy",
 )
+_STRIP_CHILD_ENV = (*_STRIP_PROXY_ENV, "VLLM_TORCH_PROFILER_DIR")
 _REDACTED_ENV_KEYS = {
     "PYTHONPATH",
     "LD_LIBRARY_PATH",
@@ -210,7 +221,16 @@ def hash_source_tree(source_dir: Path) -> dict:
     file_count = 0
     total_bytes = 0
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_DIRS)
+        rel_dir = Path(dirpath).relative_to(root).as_posix()
+        kept_dirs: list[str] = []
+        for dirname in sorted(dirnames):
+            if dirname in IGNORED_DIRS:
+                continue
+            child_rel = dirname if rel_dir == "." else f"{rel_dir}/{dirname}"
+            if child_rel in IGNORED_REL_DIRS:
+                continue
+            kept_dirs.append(dirname)
+        dirnames[:] = kept_dirs
         for name in sorted(filenames):
             if name.endswith(IGNORED_SUFFIXES):
                 continue
@@ -715,7 +735,15 @@ def build_launch_spec(
     def _build_role_args(
         role_name: str, kv_port: int, extra_args: list[str]
     ) -> tuple[list[str], int | None]:
-        serve_args = _apply_max_model_len(profile[role_name]["serve_args"], max_model_len)
+        base_args = profile[role_name]["serve_args"]
+        for arg in extra_args:
+            option = str(arg).partition("=")[0].replace("_", "-")
+            if (
+                (option.startswith("--prof") and "--profiler-config".startswith(option))
+                or option.startswith("--profiler-config.")
+            ):
+                raise ValueError(f"The hardware profile fixes {role_name} --profiler-config")
+        serve_args = _apply_max_model_len(base_args, max_model_len)
         serve_args.extend(
             [
                 "--kv-transfer-config",
@@ -847,6 +875,32 @@ def build_launch_spec(
     return commands, envs, identity
 
 
+def _bind_profiler_directory(
+    command: list[str], identity_output: Path, trace_dir: Path | None = None
+) -> Path | None:
+    """Bind only the live Decode argv. Identity retains the {trace_dir} template for parity."""
+    if "--profiler-config" not in command:
+        return None
+    index = command.index("--profiler-config") + 1
+    if index >= len(command):
+        raise ValueError("Missing value after --profiler-config")
+    config = json.loads(command[index])
+    if not isinstance(config, dict) or config.get("torch_profiler_dir") != "{trace_dir}":
+        return None
+    directory = (
+        Path(trace_dir)
+        if trace_dir is not None
+        else identity_output.with_name(identity_output.name + ".traces")
+    )
+    if directory.is_symlink():
+        raise ValueError("Profiler trace directory cannot be a symbolic link")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+    resolved = directory.resolve()
+    config["torch_profiler_dir"] = str(resolved)
+    command[index] = json.dumps(config, separators=(",", ":"))
+    return resolved
+
+
 def _pgroup_exists(pgid: int, *, proc_root: Path = Path("/proc")) -> bool:
     try:
         os.killpg(pgid, 0)
@@ -959,7 +1013,7 @@ def _terminate_and_reap(
 
 
 def _child_env(base: dict[str, str], overrides: dict[str, str]) -> dict[str, str]:
-    merged = {k: v for k, v in base.items() if k not in _STRIP_PROXY_ENV}
+    merged = {k: v for k, v in base.items() if k not in _STRIP_CHILD_ENV}
     merged.update(overrides)
     return merged
 
@@ -994,6 +1048,7 @@ def main(argv=None):
     parser.add_argument("--prefill-extra-serve-arg", action="append", default=[])
     parser.add_argument("--decode-extra-serve-arg", action="append", default=[])
     parser.add_argument("--ready-timeout-seconds", type=float, default=1800.0)
+    parser.add_argument("--decode-trace-dir", type=Path, default=None)
     parser.add_argument("--watch-parent-stdin", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
@@ -1061,6 +1116,10 @@ def main(argv=None):
                 "refusing to attach a live 1P1D launch receipt to a pre-existing server"
             )
 
+    bound_trace_dir = _bind_profiler_directory(
+        commands["decode"], args.identity_output, args.decode_trace_dir
+    )
+    identity_written = False
     base_env = dict(os.environ)
     procs: dict[str, subprocess.Popen] = {}
     stop_requested = [False]
@@ -1239,6 +1298,7 @@ def main(argv=None):
             "proxy": proxy_ready,
         }
         _write_json_atomic_new(args.identity_output, identity)
+        identity_written = True
 
         while all(p.poll() is None for p in procs.values()) and not stop_requested[0]:
             time.sleep(0.1)
@@ -1269,6 +1329,15 @@ def main(argv=None):
                 session_thread.join(timeout=2)
             signal.signal(signal.SIGTERM, prev_term)
             signal.signal(signal.SIGINT, prev_int)
+            if (
+                bound_trace_dir is not None
+                and not identity_written
+                and args.decode_trace_dir is None
+            ):
+                try:
+                    bound_trace_dir.rmdir()
+                except OSError:
+                    pass
         if cleanup_errors:
             print("1P1D cleanup failed: " + "; ".join(cleanup_errors), file=sys.stderr)
             return CLEANUP_FAILURE_EXIT_CODE

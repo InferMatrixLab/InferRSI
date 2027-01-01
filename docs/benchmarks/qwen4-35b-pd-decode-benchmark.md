@@ -16,7 +16,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `benchmark.py` | 题包可执行入口：冻结策略、1P1D 并发吞吐与质量探针 SSE 采集、双端 `/metrics` 防绕过、离线验收、基线校验与单轮候选补丁评测（`evaluate`） |
-| `optimization.py` | 无设备库迭代协议：冻结基线与策略哈希、限定 `vllm_ascend/` 补丁范围（保护 PD Proxy 脚本）、在 `session round` / `session final` 中离线复核与打分 |
+| `optimization.py` | 无设备库迭代协议：冻结基线与策略哈希、限定 `vllm_ascend/`、`csrc/`、`CMakeLists.txt`、`cmake/` 补丁范围（保护 PD Proxy 与 `setup.py`）、离线复核原生重编译/编译失败与 Decode 诊断回执 |
 | `baseline.py` | 统一托管 Prefill + Decode + Proxy 三进程、全量模型校验、三进程存活会话证明与 POSIX 进程组全回收 |
 | `task.json` | 硬件基线配置（`hardware_profiles`：`a2` 默认 4 卡，预留 `a3` / `a5`）、模型版本与 1P1D 评测口径 |
 | `model-assets.json` | `Eco-Tech/Qwen4-35B-A3B-w4a8`（rev `2b3c6317`）全部 37 个文件的字节数与 SHA256 清单 |
@@ -29,11 +29,13 @@
 
 - **`a2`（默认，4 卡，配置上限 `--max-model-len 524288`）**：Ascend A2 系列 1P1D ——
   Prefill（2 卡，TP2×PP1×DP1 + EP，`kv_producer`，`--enforce-eager`，`--enable-chunked-prefill`，`--enable-prefix-caching`）+
-  Decode（2 卡，TP2×PP1×DP1 + EP，`kv_consumer`，`FULL_DECODE_ONLY`，MTP-3）+
+  Decode（2 卡，TP2×PP1×DP1 + EP，`kv_consumer`，`FULL_DECODE_ONLY`，MTP-3，预置空闲时零采集的 `--profiler-config`）+
   PD Proxy（`examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py`），通过
   `MooncakeConnectorV2` 与 `VLLM_USE_V2_MODEL_RUNNER=1`、`--block-size 1024`、`--enable-prompt-tokens-details` 协同运行。
   对 Prefill 或 Decode 任一侧解析后的 `--max-model-len > 524288` 默认 **fail-closed**，仅在显式
   `--allow-unverified-profile` 下放行实验性联调，且 `assess` 一律返回 `INCONCLUSIVE`。
+  `tests/e2e/qwen4_pd_decode/acceptance.json` 记录端到端默认验收门槛（主指标 Decode 吞吐提升 `min_improvement_pct: 50`，即 `+50%`），
+  `prepare` 仍要求显式传入 `--min-improvement-pct` 等全部门槛参数。
 - **`a3`（预留，未验证，默认 fail-closed）**：Ascend A3 系列 4 die（Prefill TP1×PP2×DP1 + Decode TP1×PP1×DP2 + Proxy）。
 - **`a5`（预留，未验证，默认 fail-closed）**：Ascend 950DT / A5 系列 2 卡（Prefill TP1 + Decode TP1 + Proxy，`Eco-Tech/Qwen4-35B-A3B-w4a8-mxfp`）。
 
@@ -127,13 +129,32 @@ inferrsi session start benchmark qwen4-35b-pd-decode-npu \
 ```
 
 每轮候选以相对钉死基线提交的累积 Git 补丁提交至 `work/candidate.py`（编码为单个 Python 字符串字面量
-`repr(patch_text)`，评测器仅以 `ast.literal_eval` 按数据解析，永不执行其中代码），且补丁严格限定于
-`vllm_ascend/` 目录内（`examples/` 下的 PD Proxy 脚本不可修改，同时禁止符号链接、子模块及编译产物）。
-每轮 `session round` 与 `session final` 会在隔离临时克隆（`git clone --shared`）中打补丁、将 `vllm_ascend/` 下被
-gitignore 的预编译产物以普通文件方式暂存并把其摘要 `staged_artifacts_sha256` 写入 `checkout-receipt.json`
-（拒绝越界或悬空符号链接）、动态或按指定端口启动全新三进程 1P1D 栈、采集质量探针/吞吐队列/双端 `/metrics`
-并确认 launcher 以退出码 `0` 有序退出且 launcher 与三组服务进程组均已清空，再由 `optimization.py:assess`
-离线复核冻结哈希、预编译产物摘要、树摘要与 `benchmark.py assess` 全量门禁（含 P/D 计数器连续性）。
+`repr(patch_text)`，评测器加载时仅以 `ast.literal_eval` 按数据解析 `candidate.py`，不将其作为 Python 执行；
+补丁应用到隔离临时克隆后，Python/Triton 代码在隔离的 vLLM 服务进程内运行，触及原生 C++/CMake 的补丁则在
+临时克隆内执行隔离构建）。补丁显式白名单覆盖 `vllm_ascend/`、`csrc/`、`CMakeLists.txt` 与 `cmake/`（允许
+修改并重编译底层 AscendC C++ 算子与自定义 ACLNN；`examples/` 下的 PD Proxy 脚本与 `setup.py` 不可修改，
+同时禁止构建输出目录、符号链接、子模块及预编译二进制产物）。
+每轮 `session round` 与 `session final` 会在隔离临时克隆（`git clone --shared`）中打补丁、暂存 `vllm_ascend/`
+下被 gitignore 的预编译产物并记录 `staged_artifacts_sha256`；纯 Python/Triton 改动零重编译直通，
+触及 `csrc/`、`CMakeLists.txt` 或 `cmake/` 的改动则在隔离克隆内以 `GIT_CONFIG_GLOBAL=/dev/null` 与
+`COMPILE_CUSTOM_KERNELS=1` 执行 `python setup.py build_ext --inplace` 重编译（脱敏日志落盘至 `build.log`，
+清理临时构建目录并核验重编译产物摘要 `built_artifacts_sha256` 与 Git 树不变；`evaluate` 退出码约定为
+`0` 正常、`1` 基础设施故障、`2` 静态补丁违规、`3`（`NATIVE_BUILD_FAILED_EXIT_CODE`，可归因编译错误，
+由离线 `optimization.py:assess` 依据冻结 `build.log`/`build_returncode`/`build_log_sha256` 与补丁重放
+核验为不中断会话的 `candidate_failure`/`native_build_failed`）与 `86`（`CLEANUP_FAILURE_EXIT_CODE`））。
+随后启动全新三进程 1P1D 栈（清除环境中的 `VLLM_TORCH_PROFILER_DIR` 并禁止 Prefill/Decode 额外参数覆盖
+`--profiler-config`）、确认正式计分期间空闲 profiler 目录无输出、采集质量探针/吞吐队列/双端
+`/metrics` 并确认 launcher 以退出码 `0` 有序退出且 launcher 与三组服务进程组均已清空，再由 `optimization.py:assess`
+离线复核冻结哈希、预编译/重编译产物摘要、树摘要与 `benchmark.py assess` 全量门禁（含 P/D 计数器连续性；
+正式计分模式见到 `diagnostic=true` 回执或 `candidate/profile.json` 一律拒收）。
+E2E 任务的 +50% 吞吐门槛（须逐并发档位各自满足）维护在 `tests/e2e/qwen4_pd_decode/acceptance.json`，
+`prepare --min-improvement-pct` 保持显式必填、不在仓库 CI 中写死默认门槛。
+在 `benchmarks compare --focus inferrsi` 或独立 `--profiling auto|each|first` 会话中，Harness 通过
+`evaluate --diagnostic-profile` 在 Decode 端以 `/start_profile` / `/stop_profile` 包裹单次短并发 Decode 诊断队列，
+通过队列前后成对采样的 `time.time_ns()` / `time.perf_counter_ns()` 区间把单调 SSE 时间戳对齐到 epoch 纳秒时钟
+（拒绝 `> 10 ms` 墙钟跳变或 `offset_range_ns > 20 ms`），离线导出每张 Decode 卡的 CANN 算子与逻辑通信统计并裁剪到
+`[decode_start_ns, decode_end_ns)`（`torch-npu-decode-op-summary-v1`，明细留存于 `decode-operators.json`，
+不产出正式评分 `result.json`）。
 若有序回收无法确认（如退出码 `86`、采集后 launcher 被异常杀死如 `-9`，或任意服务进程组残留），
 `evaluate` 返回退出码 `86` 且不产出可晋级结果，`assess` 将其（或缺失 `cleanup_confirmed=true` 与
 `launcher_exit_code=0` 的回执）拒收为不可晋级 `INCONCLUSIVE`（`launcher_cleanup_failed`）。

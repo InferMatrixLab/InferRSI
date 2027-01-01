@@ -15,7 +15,19 @@ import tempfile
 from pathlib import Path
 
 ALLOWED_SCOPE = "vllm_ascend/"
-DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info")
+ALLOWED_SCOPE_PREFIXES = ("vllm_ascend/", "csrc/", "cmake/")
+ALLOWED_SCOPE_FILES = frozenset({"CMakeLists.txt"})
+NATIVE_BUILD_PREFIXES = ("csrc/", "cmake/")
+NATIVE_BUILD_FILES = frozenset({"CMakeLists.txt"})
+DISALLOWED_PREFIXES = (
+    "csrc/build/",
+    "csrc/build_cache/",
+    "csrc/build_out/",
+    "csrc/output/",
+    "csrc/third_party/",
+)
+DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info", ".run")
+NATIVE_BUILD_FAILED_EXIT_CODE = 3
 CLEANUP_FAILURE_EXIT_CODE = 86
 STATIC_FAILURE_REASONS = frozenset(
     {
@@ -26,6 +38,15 @@ STATIC_FAILURE_REASONS = frozenset(
     }
 )
 _GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_BUILD_INFRA_ERROR_RE = re.compile(
+    r"No space left on device|Cannot find CMake executable|Permission denied|"
+    r"Could not determine chip type automatically|ascendc_kernel_cmake does not exist|"
+    r"Failed to locate torch path|Retrieve torch version.*failed|"
+    r"fatal: unable to access|Could not resolve host|"
+    r"MemoryError|OutOfMemoryError|Cannot allocate memory|std::bad_alloc|\bKilled\b",
+    re.IGNORECASE,
+)
 
 
 class PatchScopeError(ValueError):
@@ -99,11 +120,42 @@ def candidate_failure_result(candidate: Path, reason: str) -> dict:
     }
 
 
+def _is_allowed_patch_path(rel: str) -> bool:
+    return rel in ALLOWED_SCOPE_FILES or rel.startswith(ALLOWED_SCOPE_PREFIXES)
+
+
+def _is_native_build_path(rel: str) -> bool:
+    return rel in NATIVE_BUILD_FILES or rel.startswith(NATIVE_BUILD_PREFIXES)
+
+
 def _has_disallowed_path(rel: str) -> bool:
     parts = Path(rel).parts
     if any(part == ".." or part.endswith(".egg-info") for part in parts):
         return True
+    if any(rel.startswith(prefix) for prefix in DISALLOWED_PREFIXES):
+        return True
     return rel.endswith(DISALLOWED_SUFFIXES)
+
+
+def _is_build_infrastructure_error(log_text: str) -> bool:
+    return bool(_BUILD_INFRA_ERROR_RE.search(log_text))
+
+
+def _extract_build_diagnostic(log_text: str) -> str:
+    lines = [line.strip() for line in log_text.splitlines() if line.strip()]
+    error_lines = [
+        line
+        for line in lines
+        if re.search(
+            r"\berror:|\bfatal error:|CMake Error|undefined reference|FAILED:|"
+            r"CalledProcessError|RuntimeError|SyntaxError",
+            line,
+            re.IGNORECASE,
+        )
+    ]
+    selected = error_lines[-6:] if error_lines else lines[-6:]
+    summary = " | ".join(selected) if selected else "Native AscendC C++ build failed"
+    return summary[:512]
 
 
 def checkout_and_patch(repo: Path, commit: str, patch: bytes, engine: Path) -> tuple[str, str]:
@@ -145,8 +197,11 @@ def checkout_and_patch(repo: Path, commit: str, patch: bytes, engine: Path) -> t
         if not names:
             raise PatchApplyError("Non-empty patch produced no staged file changes")
         for rel in names:
-            if not rel.startswith(ALLOWED_SCOPE) or _has_disallowed_path(rel):
-                raise PatchScopeError(f"Patch modifies path outside {ALLOWED_SCOPE}: {rel}")
+            if not _is_allowed_patch_path(rel) or _has_disallowed_path(rel):
+                raise PatchScopeError(
+                    "Patch modifies path outside allowed scope "
+                    f"(vllm_ascend/, csrc/, cmake/, CMakeLists.txt): {rel}"
+                )
         staged = git("diff", "--cached", "--no-renames", "--raw", "-z")
         if staged.returncode != 0:
             raise RuntimeError("git diff --cached --raw failed")
@@ -254,8 +309,29 @@ def _hash_gitignored_build_artifacts(repo: Path) -> str:
 
 
 def _validate_patch_offline(repo: Path, commit: str, patch: bytes) -> tuple[str, str]:
+    tree, status, _ = _validate_patch_offline_with_files(repo, commit, patch)
+    return tree, status
+
+
+def _validate_patch_offline_with_files(
+    repo: Path, commit: str, patch: bytes
+) -> tuple[str, str, tuple[str, ...]]:
     with tempfile.TemporaryDirectory(prefix="inferrsi-pd-patch-") as tmp:
-        return checkout_and_patch(repo, commit, patch, Path(tmp) / "engine")
+        engine = Path(tmp) / "engine"
+        tree, status = checkout_and_patch(repo, commit, patch, engine)
+        if not patch:
+            return tree, status, ()
+        raw_names = subprocess.run(
+            ["git", "diff", "--cached", "--no-renames", "--name-only", "-z"],
+            cwd=engine,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        if raw_names.returncode != 0:
+            raise RuntimeError("git diff --cached failed")
+        names = tuple(os.fsdecode(item) for item in raw_names.stdout.split(b"\0") if item)
+        return tree, status, names
 
 
 def _positive(value: object) -> bool:
@@ -303,6 +379,7 @@ def parser() -> argparse.ArgumentParser:
     cli.add_argument("--decode-extra-serve-arg", action="append", default=[])
     cli.add_argument("--ready-timeout-seconds", type=float, default=1800.0)
     cli.add_argument("--collect-timeout-seconds", type=float, default=600.0)
+    cli.add_argument("--build-timeout-seconds", type=float, default=1800.0)
     return cli
 
 
@@ -341,7 +418,11 @@ def validate_arguments(arguments: list[str]) -> dict:
     explicit_ports = [p for p in port_values if p != 0]
     if len(set(explicit_ports)) != len(explicit_ports):
         raise ValueError("Explicit 1P1D ports must be pairwise distinct")
-    if not _positive(args.ready_timeout_seconds) or not _positive(args.collect_timeout_seconds):
+    if (
+        not _positive(args.ready_timeout_seconds)
+        or not _positive(args.collect_timeout_seconds)
+        or not _positive(args.build_timeout_seconds)
+    ):
         raise ValueError("Timeout settings must be positive finite numbers")
 
     task_dir = Path(__file__).resolve().parent
@@ -411,8 +492,30 @@ def validate_arguments(arguments: list[str]) -> dict:
         "baseline-identity.json": sha_file(ref_identity),
         **_collect_tree_hashes(ref_trial, prefix="baseline/"),
     }
+    task_spec = json.loads((prepared / "task.json").read_bytes())
+    profile_spec = task_spec["hardware_profiles"][policy["profile"]]
+    decode_args = profile_spec["decode"]["serve_args"]
+    has_decode_profiler = False
+    if "--profiler-config" in decode_args:
+        idx = decode_args.index("--profiler-config") + 1
+        if idx < len(decode_args):
+            prof_cfg = json.loads(decode_args[idx])
+            has_decode_profiler = (
+                isinstance(prof_cfg, dict)
+                and prof_cfg.get("profiler") == "torch"
+                and prof_cfg.get("torch_profiler_dir") == "{trace_dir}"
+            )
+    profile_fields = (
+        {
+            "decode_profile": "pd-decode-span-v1",
+            "decode_device_count": int(profile_spec["decode_devices"]),
+        }
+        if has_decode_profiler
+        else {}
+    )
     return {
         "task_id": policy["task_id"],
+        **profile_fields,
         "baseline_vllm_ascend_commit": commit,
         "prepared": str(prepared),
         "repo": str(repo),
@@ -437,6 +540,7 @@ def validate_arguments(arguments: list[str]) -> dict:
         "decode_extra_serve_args": list(args.decode_extra_serve_arg),
         "ready_timeout_seconds": float(args.ready_timeout_seconds),
         "collect_timeout_seconds": float(args.collect_timeout_seconds),
+        "build_timeout_seconds": float(args.build_timeout_seconds),
         "prepared_files": prepared_files,
         "reference_files": reference_files,
         "staged_artifacts_sha256": staged_artifacts_sha,
@@ -481,6 +585,8 @@ def arguments(candidate: Path, output: Path, settings: dict) -> list[str]:
         "--collect-timeout-seconds",
         str(settings["collect_timeout_seconds"]),
     ]
+    if settings.get("build_timeout_seconds") is not None:
+        argv.extend(["--build-timeout-seconds", str(settings["build_timeout_seconds"])])
     for flag, key in (
         ("--nic-name", "nic_name"),
         ("--comm-res-path", "comm_res_path"),
@@ -588,7 +694,158 @@ def build_iterative_result(
     }
 
 
-def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
+def _normalize_serve_args_for_parity(serve_args: list[str]) -> list[str]:
+    normalized: list[str] = []
+    idx = 0
+    while idx < len(serve_args):
+        token = str(serve_args[idx])
+        if token == "--kv-transfer-config" and idx + 1 < len(serve_args):
+            payload = json.loads(str(serve_args[idx + 1]))
+            if isinstance(payload, dict):
+                payload = dict(payload)
+                payload.pop("kv_port", None)
+                canonical = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+                normalized.extend(["--kv-transfer-config", canonical])
+            else:
+                normalized.extend([token, str(serve_args[idx + 1])])
+            idx += 2
+            continue
+        if token.startswith("--kv-transfer-config="):
+            raw = token.split("=", 1)[1]
+            payload = json.loads(raw)
+            if isinstance(payload, dict):
+                payload = dict(payload)
+                payload.pop("kv_port", None)
+                canonical = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+                normalized.extend(["--kv-transfer-config", canonical])
+            else:
+                normalized.append(token)
+            idx += 1
+            continue
+        normalized.append(token)
+        idx += 1
+    return normalized
+
+
+def _check_inputs(output: Path, candidate: Path, settings: dict) -> bytes:
+    observed_ref = {
+        "baseline-identity.json": sha_file(output / "baseline-identity.json"),
+        **_collect_tree_hashes(output / "baseline", prefix="baseline/"),
+    }
+    if observed_ref != settings["reference_files"]:
+        raise ValueError("Baseline reference changed after freeze")
+    baseline_bytes = (Path(settings["prepared"]) / "baseline.py").read_bytes()
+    patch = read_patch(candidate, baseline_bytes=baseline_bytes)
+    if (output / "engine.patch").read_bytes() != patch:
+        raise ValueError("Recorded engine.patch disagrees with submitted candidate")
+    return patch
+
+
+def _verify_diagnostic_profile(
+    output: Path,
+    *,
+    prepared: Path,
+    policy: dict,
+    base_ident: dict,
+    cand_ident: dict,
+    cand_ident_sha: str,
+) -> dict:
+    if (output / "result.json").exists() or (output / "candidate/result.json").exists():
+        raise ValueError("Diagnostic profile must not produce scored result artifacts")
+    profile_path = output / "candidate" / "profile.json"
+    if not profile_path.is_file() or profile_path.is_symlink():
+        raise ValueError("Missing candidate/profile.json for diagnostic profile")
+    doc = json.loads(profile_path.read_bytes())
+    expected_conc = min(int(policy["concurrencies"][0]), 16)
+    expected_out = max(2, min(32, int(policy["target_output_tokens"])))
+    if (
+        doc.get("schema_version") != 1
+        or doc.get("phase") != "profile"
+        or doc.get("formal_evidence") is not False
+        or doc.get("status") != "profiled"
+        or doc.get("policy_sha256") != sha_file(prepared / "policy.json")
+        or doc.get("service_identity_sha256") != cand_ident_sha
+        or doc.get("profile") != policy["profile"]
+        or doc.get("decode_devices") != cand_ident.get("decode_devices")
+        or doc.get("concurrency") != expected_conc
+        or doc.get("target_output_tokens") != expected_out
+    ):
+        raise ValueError("Invalid Decode diagnostic profile metadata")
+    if cand_ident.get("proxy_script_sha256") != base_ident.get("proxy_script_sha256"):
+        raise ValueError("Diagnostic PD proxy script hash differs from baseline")
+    continuity = doc.get("session_continuity")
+    if (
+        not isinstance(continuity, dict)
+        or not isinstance(continuity.get("before"), dict)
+        or not isinstance(continuity.get("after"), dict)
+        or continuity["before"].get("launch_session_id") != cand_ident.get("launch_session_id")
+        or continuity["after"].get("launch_session_id") != cand_ident.get("launch_session_id")
+        or continuity["before"].get("challenge") == continuity["after"].get("challenge")
+    ):
+        raise ValueError("Diagnostic profile lacks valid before/after session continuity")
+    if (
+        _normalize_serve_args_for_parity(cand_ident["prefill_serve_args"])
+        != _normalize_serve_args_for_parity(base_ident["prefill_serve_args"])
+        or _normalize_serve_args_for_parity(cand_ident["decode_serve_args"])
+        != _normalize_serve_args_for_parity(base_ident["decode_serve_args"])
+        or "--profiler-config" not in cand_ident["decode_serve_args"]
+    ):
+        raise ValueError("Diagnostic serving arguments differ from baseline parity")
+    requests = doc.get("requests")
+    if not isinstance(requests, list) or len(requests) != expected_conc:
+        raise ValueError("Diagnostic profile request count mismatch")
+    for req in requests:
+        if (
+            not isinstance(req, dict)
+            or req.get("phase") != "profile"
+            or req.get("success") is not True
+            or req.get("finish_reason") != "length"
+            or type(req.get("cached_tokens")) is not int
+            or req["cached_tokens"] > policy["max_cached_prefix_tokens"]
+            or not isinstance(req.get("usage"), dict)
+            or abs(req["usage"]["prompt_tokens"] - policy["target_prompt_tokens"])
+            > policy["prompt_token_tolerance"]
+            or abs(req["usage"]["completion_tokens"] - expected_out)
+            > policy["output_token_tolerance"]
+            or type(req.get("dispatch_ns")) is not int
+            or type(req.get("first_token_ns")) is not int
+            or type(req.get("last_token_ns")) is not int
+            or not (req["dispatch_ns"] < req["first_token_ns"] <= req["last_token_ns"])
+        ):
+            raise ValueError("Invalid request record in Decode diagnostic profile")
+    window = doc.get("window")
+    decode_start_ns = min(r["first_token_ns"] for r in requests)
+    decode_end_ns = max(r["last_token_ns"] for r in requests)
+    if (
+        not isinstance(window, dict)
+        or window.get("start_ns") != decode_start_ns
+        or window.get("end_ns") != decode_end_ns
+        or doc.get("decode_start_ns") != decode_start_ns
+        or doc.get("decode_end_ns") != decode_end_ns
+        or decode_end_ns <= decode_start_ns
+        or type(window.get("epoch_offset_ns")) is not int
+        or type(window.get("offset_range_ns")) is not int
+        or not 0 <= window["offset_range_ns"] <= 20_000_000
+    ):
+        raise ValueError("Invalid Decode profile timing window")
+    pd_summary = doc.get("pd_summary")
+    if (
+        not isinstance(pd_summary, dict)
+        or not isinstance(doc.get("pd_metrics"), dict)
+        or not _positive(pd_summary.get("external_kv_hit_ratio"))
+        or float(pd_summary["external_kv_hit_ratio"]) < float(policy["min_external_kv_hit_ratio"])
+    ):
+        raise ValueError("Decode diagnostic profile failed 1P1D external KV verification")
+    return {
+        "status": "profiled",
+        "decode_devices": int(cand_ident["decode_devices"]),
+        "window": window,
+    }
+
+
+def evaluate_measurement(
+    output: Path, candidate: Path, settings: dict, *, diagnostic: bool = False
+) -> dict:
     prepared = Path(settings["prepared"])
     if _collect_tree_hashes(prepared) != settings["prepared_files"]:
         raise ValueError("Prepared task files changed after freeze")
@@ -605,24 +862,16 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
         if not required.is_file() or required.is_symlink():
             raise ValueError(f"Missing measurement artifact: {required.name}")
 
-    observed_ref = {
-        "baseline-identity.json": sha_file(base_ident_path),
-        **_collect_tree_hashes(output / "baseline", prefix="baseline/"),
-    }
-    if observed_ref != settings["reference_files"]:
-        raise ValueError("Baseline reference changed after freeze")
-
+    patch = _check_inputs(output, candidate, settings)
     if sha_file(cand_ident_path) == settings["reference_files"]["baseline-identity.json"]:
         raise ValueError("The baseline identity cannot be reused for a candidate evaluation")
 
-    baseline_bytes = (prepared / "baseline.py").read_bytes()
-    patch = read_patch(candidate, baseline_bytes=baseline_bytes)
-    if patch_path.read_bytes() != patch:
-        raise ValueError("Recorded engine.patch disagrees with submitted candidate")
-
     policy = json.loads((prepared / "policy.json").read_bytes())
     commit = policy["baseline_vllm_ascend_commit"]
-    expected_tree, expected_status = _validate_patch_offline(Path(settings["repo"]), commit, patch)
+    expected_tree, expected_status, changed_files = _validate_patch_offline_with_files(
+        Path(settings["repo"]), commit, patch
+    )
+    expected_native = any(_is_native_build_path(rel) for rel in changed_files)
 
     receipt = json.loads(receipt_path.read_bytes())
     base_ident = json.loads(base_ident_path.read_bytes())
@@ -634,6 +883,7 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
     if expected_staged != settings["staged_artifacts_sha256"]:
         raise ValueError("Staged prebuilt vllm_ascend artifacts in --repo changed after freeze")
 
+    cand_ident_sha = sha_file(cand_ident_path)
     if (
         receipt.get("schema_version") != 1
         or receipt.get("commit") != commit
@@ -641,10 +891,31 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
         or receipt.get("status") != expected_status
         or receipt.get("patch_sha256") != sha_bytes(patch)
         or receipt.get("staged_artifacts_sha256") != expected_staged
-        or receipt.get("candidate_identity_sha256") != sha_file(cand_ident_path)
+        or receipt.get("candidate_identity_sha256") != cand_ident_sha
         or receipt.get("source_tree_sha256") != cand_src.get("source_tree_sha256")
+        or bool(receipt.get("diagnostic", False)) is not bool(diagnostic)
     ):
         raise ValueError("Checkout receipt does not match candidate patch or identity")
+    build_log_path = output / "build.log"
+    if expected_native:
+        if (
+            receipt.get("native_rebuild") is not True
+            or not isinstance(receipt.get("built_artifacts_sha256"), str)
+            or not _HEX64_RE.fullmatch(receipt["built_artifacts_sha256"])
+            or not build_log_path.is_file()
+            or build_log_path.is_symlink()
+            or receipt.get("build_log_sha256") != sha_file(build_log_path)
+        ):
+            raise ValueError("Native AscendC C++ patch lacks verified rebuild receipt")
+    else:
+        if (
+            receipt.get("native_rebuild")
+            or "built_artifacts_sha256" in receipt
+            or "build_log_sha256" in receipt
+            or build_log_path.exists()
+            or build_log_path.is_symlink()
+        ):
+            raise ValueError("Non-native patch cannot carry native rebuild artifacts")
     if (
         receipt.get("cleanup_confirmed") is not True
         or type(receipt.get("launcher_exit_code")) is not int
@@ -656,6 +927,21 @@ def evaluate_measurement(output: Path, candidate: Path, settings: dict) -> dict:
         raise ValueError("Candidate vllm_ascend_source git state mismatches submitted patch")
     if bool(patch) and cand_src.get("source_tree_sha256") == base_src.get("source_tree_sha256"):
         raise ValueError("Non-empty patch did not change hashed vllm_ascend source tree")
+
+    if diagnostic:
+        return _verify_diagnostic_profile(
+            output,
+            prepared=prepared,
+            policy=policy,
+            base_ident=base_ident,
+            cand_ident=cand_ident,
+            cand_ident_sha=cand_ident_sha,
+        )
+    if (
+        (output / "candidate" / "profile.json").exists()
+        or (output / "candidate" / "profile.json").is_symlink()
+    ):
+        raise ValueError("Scored evaluation must not contain diagnostic profile artifacts")
 
     rc, assess_report, stderr = _run_benchmark_cli(
         [
@@ -725,6 +1011,51 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
 
     candidate = Path(directory) / "candidate.py"
     recorded = json.loads(result_path.read_bytes())
+
+    if (
+        execution.get("returncode") == NATIVE_BUILD_FAILED_EXIT_CODE
+        and execution.get("status") == "failed"
+        and recorded.get("status") == "candidate_failure"
+        and recorded.get("reason") == "native_build_failed"
+    ):
+        files = _collect_tree_hashes(output, prefix="measurement/")
+        build_log = output / "build.log"
+        if (
+            (output / "checkout-receipt.json").exists()
+            or not build_log.is_file()
+            or build_log.is_symlink()
+        ):
+            raise ValueError("Invalid native build failure evidence")
+        patch = _check_inputs(output, candidate, settings)
+        commit = settings["baseline_vllm_ascend_commit"]
+        expected_tree, _, changed_files = _validate_patch_offline_with_files(
+            Path(settings["repo"]), commit, patch
+        )
+        if not any(_is_native_build_path(rel) for rel in changed_files):
+            raise ValueError("Native build failure requires an edited native source path")
+        rc = recorded.get("build_returncode")
+        if type(rc) is not int or not 1 <= rc <= 125:
+            raise ValueError("Invalid native build return code")
+        log_text = build_log.read_text(encoding="utf-8", errors="replace")
+        if _is_build_infrastructure_error(log_text):
+            raise ValueError("Infrastructure build error cannot be classified as candidate failure")
+        expected_payload = {
+            **candidate_failure_result(candidate, "native_build_failed"),
+            "diagnostic": _extract_build_diagnostic(log_text),
+            "build_returncode": rc,
+            "build_log_sha256": sha_file(build_log),
+            "patch_sha256": sha_bytes(patch),
+            "commit": commit,
+            "tree": expected_tree,
+        }
+        if recorded != expected_payload:
+            raise ValueError("Native build failure record disagrees with replay evidence")
+        return {
+            **candidate_failure_result(candidate, "native_build_failed"),
+            "diagnostic": recorded["diagnostic"],
+            "quality_passed": None,
+            "evidence_files": files,
+        }
 
     if (
         recorded.get("status") == "candidate_failure"

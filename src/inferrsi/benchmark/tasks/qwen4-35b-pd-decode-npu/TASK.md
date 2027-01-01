@@ -29,7 +29,13 @@ Prefill computes the prompt and transfers hybrid GDN + QSA cache blocks to Decod
   ModelScope revision `2b3c63170839dd188025a5aaf96d73336fde2e49`, 37-file SHA-256 manifest in
   `model-assets.json`). `--max-model-len 524288` is sized for 32 GiB `Ascend 910B4` HBM; any
   final resolved `--max-model-len > 524288` on either Prefill or Decode fails closed unless
-  `--allow-unverified-profile` is passed.
+  `--allow-unverified-profile` is passed. Decode `serve_args` includes a dormant vLLM
+  `--profiler-config` (`torch_profiler_dir: "{trace_dir}"`) that stays idle during scored
+  runs and activates via `/start_profile` and `/stop_profile` only during unscored search
+  diagnostics. `baseline.py` binds `{trace_dir}` on live launch (`--decode-trace-dir` or
+  `<identity-output>.traces`) while keeping `{trace_dir}` in `decode_serve_args` for exact
+  cross-arm parity, and rejects `--decode-extra-serve-arg` overrides of `--profiler-config`.
+  Rebuild references prepared without this flag.
 - **`a3` (reserved, unverified; fails closed):** Ascend A3 series 1P1D on `4` dies — Prefill
   TP1 x PP2 x DP1 (`2` dies) + Decode TP1 x PP1 x DP2 (`2` dies) + PD Proxy,
   `Eco-Tech/Qwen4-35B-A3B-w4a8` (configured with A3 runtime guardrails: `GBSA_PAGE_SIZE=128`,
@@ -48,11 +54,16 @@ and `assess`. The package `LICENSE` covers InferRSI task code only.
 
 ## Allowed and prohibited changes
 
-- **Allowed:** Edits inside the candidate `vllm-ascend` source directory (Decode attention /
-  GDN / QSA kernels, MoE / EP dispatch, MTP verification, MooncakeConnectorV2 KV transfer,
-  graph capture, scheduler / host overhead) preserving output correctness, the PD proxy
-  script hash, and OpenAI SSE compatibility.
-- **Prohibited:** Editing frozen `prepare` files or the PD proxy script, changing
+- **Allowed:** Edits inside the candidate `vllm-ascend` source directory under `vllm_ascend/`,
+  `csrc/`, `CMakeLists.txt`, and `cmake/` (including underlying AscendC C++ kernels, custom
+  ACLNN operators, pybind/torch adapters, Decode attention / GDN / QSA kernels, MoE / EP
+  dispatch, MTP verification, MooncakeConnectorV2 KV transfer, graph capture, and scheduler /
+  host overhead) preserving output correctness, the PD proxy script hash, and OpenAI SSE
+  compatibility.
+- **Prohibited:** Editing frozen `prepare` files, the PD proxy script under `examples/`, or
+  `setup.py`, submitting prebuilt binaries (`.so`, `.o`, `.a`, `.run`, `.pyc`, `.pyo`,
+  `.egg-info`), build output directories (`csrc/build/`, `csrc/output/`, `csrc/build_out/`,
+  `csrc/build_cache/`, `csrc/third_party/`), symlinks, or submodules, changing
   weights/quantization/tokenizer, bypassing 1P1D disaggregation onto a single node, disabling
   Needle/repetition quality checks, truncating fixed-length throughput outputs, or relying on
   prefix-cache hits to skip Prefill and Mooncake KV transfer.
@@ -266,15 +277,20 @@ inferrsi session start benchmark qwen4-35b-pd-decode-npu \
 ```
 
 Each candidate submission in `work/candidate.py` is a cumulative Git patch relative to
-the pinned `baseline_vllm_ascend_commit`, modifying files under `vllm_ascend/` only
-(the PD proxy script under `examples/` cannot be modified, and symlinks, submodules, or
-compiled binaries are rejected), encoded as one Python string literal
-(`repr(patch_text)`). The evaluator reads `candidate.py` as data via `ast.literal_eval`
-and never executes it as Python:
+the pinned `baseline_vllm_ascend_commit`, modifying files under `vllm_ascend/`, `csrc/`,
+`CMakeLists.txt`, or `cmake/` only (the PD proxy script under `examples/`, `setup.py`,
+build output directories, symlinks, submodules, and compiled binaries are rejected),
+encoded as one Python string literal (`repr(patch_text)`). The evaluator parses `candidate.py`
+as data via `ast.literal_eval` and never executes `candidate.py` as Python on load; once the
+patch is applied inside the isolated temporary checkout, candidate Python/Triton code runs
+inside the isolated vLLM server processes and candidate native edits (`csrc/`, `CMakeLists.txt`,
+`cmake/`) execute `COMPILE_CUSTOM_KERNELS=1 python setup.py build_ext --inplace` at build time
+within that temporary clone (`GIT_CONFIG_GLOBAL=/dev/null`, POSIX process-group reaping,
+sanitized `build.log`, and post-build tree/artifact verification).
 
 ```bash
-git -C <writable-vllm-ascend> add -A -- vllm_ascend
-git -C <writable-vllm-ascend> diff --cached --no-renames HEAD -- vllm_ascend > engine.patch
+git -C <writable-vllm-ascend> add -A -- vllm_ascend csrc CMakeLists.txt cmake
+git -C <writable-vllm-ascend> diff --cached --no-renames HEAD -- vllm_ascend csrc CMakeLists.txt cmake > engine.patch
 python -c 'import sys; print(repr(sys.stdin.buffer.read().decode()))' < engine.patch \
   > <session-dir>/work/candidate.py
 inferrsi session round --session <session-dir> --candidate <session-dir>/work/candidate.py \
@@ -284,15 +300,44 @@ inferrsi session round --session <session-dir> --candidate <session-dir>/work/ca
 On each `session round` and independent `session final`, `benchmark.py evaluate` clones
 `--repo` at `baseline_vllm_ascend_commit` into a clean temporary checkout (`git clone --shared`;
 do not run `git gc --prune` on `--repo` during active evaluations),
-applies the `vllm_ascend/`-only patch, stages any gitignored prebuilt artifacts under
+applies the cumulative patch, stages any gitignored prebuilt artifacts under
 `vllm_ascend/` as regular files (materializing in-scope symlinks, rejecting out-of-scope or
 dangling symlinks, adding anchored exclude entries for the staged paths in the temporary
-clone, and binding the verified destination manifest digest as `staged_artifacts_sha256` in
-`checkout-receipt.json`), launches the fresh 3-process 1P1D stack (`prepared/baseline.py`
-on dynamic free or explicit ports), collects the quality probe, throughput cohorts, and
-P/D `/metrics`, confirms orderly launcher exit (`0`) plus empty launcher and all three
-serving POSIX process groups, verifies neither git tree nor staged prebuilt artifacts
-changed during measurement, and runs offline `assess`. Dynamic port selection (`--*-port 0`)
+clone, and binding the verified `--repo` digest as `staged_artifacts_sha256` in
+`checkout-receipt.json`). Pure Python/Triton edits under `vllm_ascend/` skip compilation.
+When a patch edits native AscendC C++ or CMake sources (`csrc/`, `CMakeLists.txt`, `cmake/`),
+`evaluate` stages optional `csrc/third_party/` from `--repo`, runs an isolated
+`COMPILE_CUSTOM_KERNELS=1 python setup.py build_ext --inplace` inside the temporary clone
+(capturing sanitized output in `build.log`, bounded by `--build-timeout-seconds`), removes
+transient build directories, verifies tracked Git state is unchanged, and binds the compiled
+`vllm_ascend/` artifact manifest as `built_artifacts_sha256` (`native_rebuild: true`).
+Exit codes are `0` (completed), `1` (infrastructure failure), `2` (static patch failure),
+`3` (`NATIVE_BUILD_FAILED_EXIT_CODE`, attributable C++/CMake compilation errors excluding
+missing toolchains, disk-full, OOM, or signal kills — verified offline from frozen
+`build.log`, `build_returncode`, `build_log_sha256`, and patch replay as non-aborting
+`candidate_failure` `native_build_failed` with a bounded diagnostic), and `86`
+(`CLEANUP_FAILURE_EXIT_CODE`).
+`evaluate` then launches the fresh 3-process 1P1D stack (`prepared/baseline.py`
+on dynamic free or explicit ports, stripping ambient `VLLM_TORCH_PROFILER_DIR` and locking
+`--profiler-config` against overrides on both Prefill and Decode), verifies the dormant
+Decode profiler directory stays empty during scored runs, collects the quality probe,
+throughput cohorts, and P/D `/metrics`, confirms orderly launcher exit (`0`) plus empty
+launcher and all three serving POSIX process groups, verifies neither git tree nor active
+build artifacts changed during measurement, and runs offline `assess`. For `--focus inferrsi`
+comparisons and standalone `--profiling auto|each|first` sessions on the `a2` profile, the
+Harness search profiler invokes `evaluate --diagnostic-profile --profile-trace-dir <dir>` to
+bracket one short, unscored concurrent Decode cohort (after 1 warmup) with `/start_profile`
+and `/stop_profile` on Decode, aligns client monotonic SSE timestamps to epoch nanoseconds
+via paired `time.time_ns()` / `time.perf_counter_ns()` brackets before and after the cohort
+(rejecting wall-clock step drift `> 10 ms` or `offset_range_ns > 20 ms`), writes
+`candidate/profile.json` without a scored `result.json` (scored `assess` rejects diagnostic
+receipts and any `candidate/profile.json`), exports per-device CANN CSVs via `msprof`, and
+clips operators to `[decode_start_ns, decode_end_ns)` (`torch-npu-decode-op-summary-v1`,
+details in `decode-operators.json`).
+For E2E campaign acceptance defaults (such as the +50% throughput target, required at every
+configured concurrency level), see `tests/e2e/qwen4_pd_decode/acceptance.json`;
+`prepare --min-improvement-pct` remains an explicit required parameter with no repo-wide
+CI default. Dynamic port selection (`--*-port 0`)
 probes ephemeral sockets before launch and fails closed via `baseline.py`'s pre-launch
 listener check if another process claims a port in between; pass explicit ports on shared
 hosts if needed. If orderly cleanup cannot be confirmed (exit `86`, abrupt launcher exit

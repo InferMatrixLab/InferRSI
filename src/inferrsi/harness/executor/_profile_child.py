@@ -26,6 +26,11 @@ def resident_ttft(plan):
             and plan["evaluation_settings"].get("box_profile") == "ttft-first-token-v1")
 
 
+def ascend_pd_decode(plan):
+    return (plan.get("task_source") == "benchmark"
+            and plan.get("evaluation_settings", {}).get("decode_profile") == "pd-decode-span-v1")
+
+
 @contextmanager
 def _lease(directory, plan):
     from inferrsi.harness.executor.serving.packaged import cold_service, retire
@@ -84,6 +89,13 @@ def main(directory, command):
         if vendor != "msprof":
             raise ValueError("Ascend diagnostics require msprof for offline export")
         atomic_write_json(output, run(directory, plan, binding, command, traces, tool))
+        return
+    if ascend_pd_decode(plan):
+        from inferrsi.harness.executor.serving.ascend_profile import run_pd_decode
+
+        if vendor != "msprof":
+            raise ValueError("Ascend diagnostics require msprof for offline export")
+        atomic_write_json(output, run_pd_decode(directory, plan, binding, command, traces, tool))
         return
     options = ([f"--output={traces}"] if vendor == "msprof" else
                ["profile", "--trace=cuda,nvtx", f"--output={traces / 'report'}"])

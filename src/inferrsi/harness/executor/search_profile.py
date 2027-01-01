@@ -8,7 +8,7 @@ import shutil
 import time
 from pathlib import Path
 
-from ..profiler.search_evidence import MSPROF_TTFT, read_capture
+from ..profiler.search_evidence import MSPROF_PD_DECODE, MSPROF_TTFT, read_capture
 from ..records.artifact_primitives import digest
 from ..records.optimization_log import read_regular
 from . import _profile_child, candidates
@@ -40,6 +40,8 @@ def _workload(root, directory, plan, deadline):
     if _profile_child.resident_ttft(plan):
         end = time.time() + deadline - time.monotonic()
         return [str(end), *args], directory, dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    if _profile_child.ascend_pd_decode(plan):
+        return args, directory, dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     command = benchmark_command(frozen / "benchmark.py", args, python=plan["python"],
                                 launch_directory=directory / "execution")
     return command, directory, dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -120,6 +122,13 @@ def replay(root, directory, plan, source, expected, deadline):
     if _profile_child.resident_ttft(plan):
         if (capture.get("decoder") != MSPROF_TTFT or not proof or proof.get("requests") != 1
                 or len(proof["routes"][-1]["workers"]) != len(capture["devices"])):
+            return {"available": False, "reason": "incomplete_device_coverage"}
+        return capture
+    if _profile_child.ascend_pd_decode(plan):
+        expected_devices = plan["evaluation_settings"].get("decode_device_count")
+        if (capture.get("decoder") != MSPROF_PD_DECODE
+                or type(expected_devices) is not int or expected_devices < 1
+                or len(capture.get("devices") or ()) != expected_devices):
             return {"available": False, "reason": "incomplete_device_coverage"}
         return capture
     if plan["task_source"] == "benchmark":

@@ -3454,3 +3454,507 @@ with Path({str(log)!r}).open("a") as stream:
     attempt("final", "unsafe", None)
     assert log.read_text().splitlines() == ["served", "served"]
     assert (locks / "npu-6.quarantined").is_file()
+
+
+_NATIVE_SETUP_PY = """
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+assert os.environ.get("COMPILE_CUSTOM_KERNELS") == "1", "COMPILE_CUSTOM_KERNELS=1 required"
+root = Path(__file__).resolve().parent
+src = (root / "csrc/kernels/decode_fast.cpp").read_text(encoding="utf-8")
+header = root / "csrc/third_party/catlass/include/catlass.h"
+assert header.is_file(), "missing staged third_party catlass header"
+
+if "INFRA_DISK_FULL" in src:
+    print("fatal error: No space left on device", file=sys.stderr)
+    raise SystemExit(1)
+if "BROKEN_CPP_SYNTAX" in src:
+    print(f"{root}/csrc/kernels/decode_fast.cpp:4:1: error: expected ';' before '}}'",
+          file=sys.stderr)
+    raise SystemExit(1)
+
+m = re.search(r"DECODE_DELAY_MS\\s*=\\s*([0-9]+(?:\\.[0-9]+)?)", src)
+if not m:
+    print("csrc/kernels/decode_fast.cpp: error: missing DECODE_DELAY_MS", file=sys.stderr)
+    raise SystemExit(1)
+delay_s = float(m.group(1)) / 1000.0
+(root / "build/temp").mkdir(parents=True, exist_ok=True)
+(root / "build/temp/obj.o").write_bytes(b"obj")
+(root / "csrc/build").mkdir(parents=True, exist_ok=True)
+(root / "csrc/build/tmp.o").write_bytes(b"obj")
+(root / "csrc/output").mkdir(parents=True, exist_ok=True)
+(root / "csrc/output/pkg.run").write_bytes(b"run")
+(root / "vllm_ascend/_C_decode_speed.so").write_text(
+    json.dumps({"chunk_delay_s": delay_s}) + "\\n", encoding="utf-8"
+)
+print("built vllm_ascend/_C_decode_speed.so successfully")
+"""
+
+
+_FAKE_PD_VLLM_NATIVE_AND_PROFILE = """
+import json
+import os
+import signal
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from vllm_ascend import decode_tuning
+
+args = sys.argv[1:]
+port = int(args[args.index("--port") + 1])
+host = args[args.index("--host") + 1]
+model_name = args[args.index("--served-model-name") + 1]
+max_len = int(args[args.index("--max-model-len") + 1])
+trace_dir = None
+if "--profiler-config" in args:
+    cfg = json.loads(args[args.index("--profiler-config") + 1])
+    trace_dir = cfg.get("torch_profiler_dir")
+
+so_path = Path(decode_tuning.__file__).with_name("_C_decode_speed.so")
+native_delay = None
+if so_path.is_file():
+    native_delay = float(json.loads(so_path.read_text(encoding="utf-8"))["chunk_delay_s"])
+
+lock = threading.Lock()
+stats = {"prompt": 0.0, "gen": 0.0, "ext_q": 0.0, "ext_h": 0.0, "drafts": 0.0, "acc": 0.0}
+profile_events = []
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/v1/models":
+            body = json.dumps({
+                "object": "list",
+                "data": [{"id": model_name, "object": "model", "max_model_len": max_len}],
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/_tuning":
+            delay = native_delay if native_delay is not None else float(decode_tuning.CHUNK_DELAY_S)
+            body = json.dumps({"chunk_delay_s": delay}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if self.path == "/metrics":
+            with lock:
+                lbl = f'engine="0",model_name="{model_name}"'
+                lines = [
+                    f'vllm:prompt_tokens_total{{{lbl}}} {stats["prompt"]}',
+                    f'vllm:generation_tokens_total{{{lbl}}} {stats["gen"]}',
+                    f'vllm:external_prefix_cache_queries_total{{{lbl}}} {stats["ext_q"]}',
+                    f'vllm:external_prefix_cache_hits_total{{{lbl}}} {stats["ext_h"]}',
+                    f'vllm:spec_decode_num_drafts_total{{{lbl}}} {stats["drafts"]}',
+                    f'vllm:spec_decode_num_accepted_tokens_total{{{lbl}}} {stats["acc"]}',
+                    f'vllm:num_preemptions_total{{{lbl}}} 0.0',
+                ]
+            body = ("\\n".join(lines) + "\\n").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length") or "0")
+        raw = self.rfile.read(length) if length else b"{}"
+        if self.path == "/_record":
+            req = json.loads(raw.decode("utf-8"))
+            with lock:
+                for k, v in req.items():
+                    stats[k] = stats.get(k, 0.0) + float(v)
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
+        if self.path == "/start_profile":
+            profile_events.append("start")
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
+        if self.path == "/stop_profile":
+            profile_events.append("stop")
+            if trace_dir:
+                root = Path(trace_dir)
+                ranks = int(os.environ.get("INFERRSI_TEST_DECODE_TRACE_RANKS", "2"))
+                for rank in range(ranks):
+                    dev_dir = root / f"worker{rank}_ascend_pt/PROF_{rank}/device_{rank}"
+                    dev_dir.mkdir(parents=True, exist_ok=True)
+                    (dev_dir / f"info.json.{rank}").write_text(
+                        json.dumps({"pid": os.getpid() + rank + 1, "devices": rank}),
+                        encoding="utf-8",
+                    )
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, fmt, *a):
+        return
+
+
+class ReusableServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    request_queue_size = 64
+
+
+server = ReusableServer((host, port), Handler)
+
+
+def _stop(*_a):
+    threading.Thread(target=server.shutdown, daemon=True).start()
+
+
+signal.signal(signal.SIGTERM, _stop)
+signal.signal(signal.SIGINT, _stop)
+timer = threading.Timer(60.0, server.shutdown)
+timer.daemon = True
+timer.start()
+server.serve_forever(poll_interval=0.02)
+timer.cancel()
+server.server_close()
+"""
+
+
+def _build_native_pd_fixture(tmp_path: Path, monkeypatch) -> dict:
+    extra = {
+        ".gitignore": (
+            "vllm_ascend/*.so\n"
+            "build/\n"
+            "csrc/build/\n"
+            "csrc/output/\n"
+            "csrc/build_out/\n"
+            "csrc/build_cache/\n"
+            "csrc/third_party/\n"
+            "__pycache__/\n"
+        ),
+        "setup.py": _NATIVE_SETUP_PY,
+        "CMakeLists.txt": "project(vllm_ascend_C)\n",
+        "cmake/utils.cmake": "# utils\n",
+        "csrc/kernels/decode_fast.cpp": "constexpr double DECODE_DELAY_MS = 150.0;\n",
+    }
+    fx = _build_pd_fixture(tmp_path, monkeypatch, extra_repo_files=extra)
+    catlass = fx["repo"] / "csrc/third_party/catlass/include/catlass.h"
+    catlass.parent.mkdir(parents=True, exist_ok=True)
+    catlass.write_text("#pragma once\n", encoding="utf-8")
+    (fx["repo"] / "vllm_ascend/_C_decode_speed.so").write_text(
+        json.dumps({"chunk_delay_s": 0.15}) + "\n", encoding="utf-8"
+    )
+    _install_fake_vllm(tmp_path / "bin-pd", _FAKE_PD_VLLM_NATIVE_AND_PROFILE)
+    return fx
+
+
+def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monkeypatch):
+    fx = _build_native_pd_fixture(tmp_path, monkeypatch)
+    mod = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+    eval_args = [
+        "--prepared", str(fx["prepared"]),
+        "--repo", str(fx["repo"]),
+        "--model-path", str(fx["model"]),
+        "--reference-trial", str(fx["base_trial"]),
+        "--reference-identity", str(fx["base_ident"]),
+        "--local-ip", "127.0.0.1",
+        "--build-timeout-seconds", "30",
+    ]
+    settings = mod["validate_arguments"](eval_args)
+    assert settings["decode_profile"] == "pd-decode-span-v1"
+    assert settings["decode_device_count"] == 2
+
+    # Disallowed paths (setup.py, csrc/build/, .run, examples/) stay rejected.
+    csrc_build_patch = (
+        "diff --git a/csrc/build/generated.cpp b/csrc/build/generated.cpp\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/csrc/build/generated.cpp\n"
+        "@@ -0,0 +1 @@\n"
+        "+// bad\n"
+    )
+    prebuilt_run_patch = (
+        "diff --git a/vllm_ascend/prebuilt.run b/vllm_ascend/prebuilt.run\n"
+        "new file mode 100644\n"
+        "--- /dev/null\n"
+        "+++ b/vllm_ascend/prebuilt.run\n"
+        "@@ -0,0 +1 @@\n"
+        "+bin\n"
+    )
+    bad_patches = (
+        _make_patch_from_repo(fx["repo"], fx["commit"], {"setup.py": _NATIVE_SETUP_PY + "\n# x\n"}),
+        csrc_build_patch,
+        prebuilt_run_patch,
+    )
+    for idx, bad_patch in enumerate(bad_patches):
+        assert bad_patch.startswith("diff --git ")
+        attempt = tmp_path / f"bad-scope-{idx}"
+        attempt.mkdir()
+        cand = attempt / "candidate.py"
+        cand.write_text(repr(bad_patch), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"),
+             *mod["arguments"](cand, attempt / "measurement", settings)],
+            capture_output=True, text=True, timeout=30,
+        )
+        assert proc.returncode == 2
+        res = run_task_protocol(
+            fx["task_dir"], _sha256(fx["task_dir"] / "optimization.py"), "assess",
+            directory=attempt, settings=settings,
+            execution={"status": "failed", "returncode": 2},
+        )
+        assert res["reason"] == "patch_scope_violation"
+
+    # Valid AscendC C++ + CMake edit rebuilds in isolation and passes >1.5x (+50%) gain.
+    cpp_patch = _make_patch_from_repo(
+        fx["repo"], fx["commit"],
+        {
+            "csrc/kernels/decode_fast.cpp": "constexpr double DECODE_DELAY_MS = 30.0;\n",
+            "CMakeLists.txt": "project(vllm_ascend_C)\n# optimized\n",
+            "cmake/utils.cmake": "# utils updated\n",
+        },
+    )
+    ok_attempt = tmp_path / "cpp-ok"
+    ok_attempt.mkdir()
+    ok_cand = ok_attempt / "candidate.py"
+    ok_cand.write_text(repr(cpp_patch), encoding="utf-8")
+    ok_out = ok_attempt / "measurement"
+    proc = subprocess.run(
+        [sys.executable, str(fx["task_dir"] / "benchmark.py"),
+         *mod["arguments"](ok_cand, ok_out, settings)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    receipt = json.loads((ok_out / "checkout-receipt.json").read_bytes())
+    assert receipt["native_rebuild"] is True
+    assert re.fullmatch(r"[0-9a-f]{64}", receipt["built_artifacts_sha256"])
+    assert receipt["built_artifacts_sha256"] != receipt["staged_artifacts_sha256"]
+    assert receipt["build_log_sha256"] == _sha256(ok_out / "build.log")
+    assert "built vllm_ascend/_C_decode_speed.so successfully" in (ok_out / "build.log").read_text()
+
+    assessed = run_task_protocol(
+        fx["task_dir"], _sha256(fx["task_dir"] / "optimization.py"), "assess",
+        directory=ok_attempt, settings=settings,
+        execution={"status": "completed", "returncode": 0},
+    )
+    assert assessed["status"] == "completed"
+    assert assessed["verdict"] == "PASS"
+    assert assessed["eligible"] is True
+    assert assessed["speedup"] > 1.5
+
+    # Tampering native rebuild receipt fails offline replay.
+    _write_json(ok_out / "checkout-receipt.json", {**receipt, "native_rebuild": False})
+    with pytest.raises(ValueError, match="Native AscendC C\\+\\+ patch lacks verified rebuild"):
+        mod["evaluate_measurement"](ok_out, ok_cand, settings)
+
+    # Candidate C++ compile failure yields exit 3 / native_build_failed with sanitized diagnostic.
+    broken_patch = _make_patch_from_repo(
+        fx["repo"], fx["commit"],
+        {"csrc/kernels/decode_fast.cpp": "BROKEN_CPP_SYNTAX\n"},
+    )
+    fail_attempt = tmp_path / "cpp-compile-fail"
+    fail_attempt.mkdir()
+    fail_cand = fail_attempt / "candidate.py"
+    fail_cand.write_text(repr(broken_patch), encoding="utf-8")
+    fail_out = fail_attempt / "measurement"
+    fail_proc = subprocess.run(
+        [sys.executable, str(fx["task_dir"] / "benchmark.py"),
+         *mod["arguments"](fail_cand, fail_out, settings)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert fail_proc.returncode == 3, (fail_proc.stdout, fail_proc.stderr)
+    assert str(tmp_path) not in (fail_out / "build.log").read_text()
+    fail_assessed = run_task_protocol(
+        fx["task_dir"], _sha256(fx["task_dir"] / "optimization.py"), "assess",
+        directory=fail_attempt, settings=settings,
+        execution={"status": "failed", "returncode": 3},
+    )
+    assert fail_assessed["status"] == "candidate_failure"
+    assert fail_assessed["reason"] == "native_build_failed"
+    assert "expected ';'" in fail_assessed["diagnostic"]
+    assert str(tmp_path) not in fail_assessed["diagnostic"]
+
+    # Infrastructure failure (e.g. disk full) must NOT be misclassified as candidate_failure.
+    infra_patch = _make_patch_from_repo(
+        fx["repo"], fx["commit"],
+        {"csrc/kernels/decode_fast.cpp": "INFRA_DISK_FULL\n"},
+    )
+    infra_attempt = tmp_path / "cpp-infra-fail"
+    infra_attempt.mkdir()
+    infra_cand = infra_attempt / "candidate.py"
+    infra_cand.write_text(repr(infra_patch), encoding="utf-8")
+    infra_proc = subprocess.run(
+        [sys.executable, str(fx["task_dir"] / "benchmark.py"),
+         *mod["arguments"](infra_cand, infra_attempt / "measurement", settings)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert infra_proc.returncode == 1
+    infra_assessed = run_task_protocol(
+        fx["task_dir"], _sha256(fx["task_dir"] / "optimization.py"), "assess",
+        directory=infra_attempt, settings=settings,
+        execution={"status": "failed", "returncode": 1},
+    )
+    assert infra_assessed["status"] == "infrastructure_failure"
+    assert infra_assessed["verdict"] == "INCONCLUSIVE"
+
+
+def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
+    tmp_path, monkeypatch,
+):
+    from inferrsi.harness.manager import _search_profile as profile_manager
+    from inferrsi.harness.profiler import search as search_policy
+    from inferrsi.harness.profiler import search_evidence
+    from inferrsi.harness.records.artifact_primitives import digest, sha256
+
+    fx = _build_native_pd_fixture(tmp_path, monkeypatch)
+    # Fake msprof CLI reads the real profile.json window from the parent diagnostic dir
+    # and exports aligned per-device CANN CSVs for each PROF_<rank> directory.
+    msprof_path = tmp_path / "bin-pd/msprof"
+    msprof_path.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "out = Path([a for a in sys.argv[1:] if a.startswith('--output=')][0].split('=', 1)[1])\n"
+        "prof = json.loads((out.parent / 'measurement/candidate/profile.json').read_bytes())\n"
+        "win = prof['window']\n"
+        "start_ns = win['start_ns'] + win['epoch_offset_ns']\n"
+        "end_ns = win['end_ns'] + win['epoch_offset_ns']\n"
+        "mid_ns = (start_ns + end_ns) // 2\n"
+        "fmt = lambda ns: f'{ns // 1000}.{ns % 1000:03d}'\n"
+        "for cap in sorted(out.glob('PROF_*')):\n"
+        "    dev = int(cap.name.split('_')[1])\n"
+        "    ms = cap / 'mindstudio_profiler_output'\n"
+        "    ms.mkdir(parents=True, exist_ok=True)\n"
+        "    (ms / 'op_summary.csv').write_text(\n"
+        "        'Device_id,OP Type,Task Type,Task ID,Task Start Time(us),Task Duration(us)\\n'\n"
+        "        f'{dev},MatMulV2,AI_CORE,1,{fmt(start_ns)},20\\n'\n"
+        "        f'{dev},BeforePrefill,AI_CORE,2,{fmt(start_ns - 5_000_000)},5\\n'\n"
+        "        f'{dev},hcom_allReduce_,COMMUNICATION,N/A,{fmt(mid_ns)},10\\n'\n"
+        "        f'{dev},hcom_allReduce_,COMMUNICATION,3,{fmt(mid_ns)},10\\n',\n"
+        "        encoding='utf-8',\n"
+        "    )\n"
+        "    (ms / 'op_statistic.csv').write_text(\n"
+        "        'Device_id,OP Type,Count,Total Time(us)\\n'\n"
+        "        f'{dev},MatMulV2,1,20\\n{dev},BeforePrefill,1,5\\n',\n"
+        "        encoding='utf-8',\n"
+        "    )\n"
+        "    (ms / 'communication_statistic.csv').write_text(\n"
+        "        'Device_id,OP Type,Count,Total Time(us)\\n'\n"
+        "        f'{dev},hcom_allReduce_,1,10\\n',\n"
+        "        encoding='utf-8',\n"
+        "    )\n",
+        encoding="utf-8",
+    )
+    msprof_path.chmod(msprof_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    session = tmp_path / "session-pd-profile"
+    frozen = session / "frozen"
+    shutil.copytree(fx["task_dir"], frozen)
+    eval_args = [
+        "--prepared", str(fx["prepared"]),
+        "--repo", str(fx["repo"]),
+        "--model-path", str(fx["model"]),
+        "--reference-trial", str(fx["base_trial"]),
+        "--reference-identity", str(fx["base_ident"]),
+        "--local-ip", "127.0.0.1",
+    ]
+    settings = run_task_protocol(
+        frozen, sha256(frozen / "optimization.py"), "validate_arguments", arguments=eval_args,
+    )
+    files = {p.relative_to(frozen).as_posix(): sha256(p)
+             for p in frozen.rglob("*") if p.is_file()}
+    best_rel = "baseline.py"
+    shutil.copyfile(frozen / "baseline.py", session / best_rel)
+    best_sha = sha256(session / best_rel)
+    plan = {
+        "schema_version": 2,
+        "task_source": "benchmark",
+        "candidate_name": "candidate.py",
+        "python": sys.executable,
+        "baseline_sha256": best_sha,
+        "round_limit": 2,
+        "evaluation_prefix": [],
+        "evaluation_timeout_seconds": 60,
+        "final_reserve_seconds": 10,
+        "evaluation_settings": settings,
+        "frozen_files": files,
+        **search_policy.freeze("auto"),
+    }
+    (session / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    state = {
+        "plan_digest": digest(plan),
+        "state": "active",
+        "deadline": time.time() + 120,
+        "best": {"path": best_rel, "sha256": best_sha},
+        "rounds": [],
+    }
+    (session / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    profile_manager.capture(session, plan, state)
+    receipt = state["search_profiles"][0]
+    assert receipt["available"] is True, receipt
+    assert receipt["formal_evidence"] is False
+    assert receipt["backend"] == "torch_npu"
+    assert receipt["decoder"] == search_evidence.MSPROF_PD_DECODE
+    assert receipt["coverage"] == "decode_span_first_to_last_token"
+    assert receipt["devices"] == [0, 1]
+    assert receipt["communication"] is True
+    assert receipt["decode_span_ns"] > 0
+    assert receipt["operators"] == [
+        {"name": "MatMulV2", "calls": 2, "total_us": 40.0},
+        {"name": "hcom_allReduce_", "calls": 2, "total_us": 20.0},
+    ]
+    cap_dir = search_policy.directory(session, receipt["binding"])
+    assert (cap_dir / "decode-operators.json").is_file()
+    assert not (cap_dir / "measurement/result.json").exists()
+    assert not (cap_dir / "measurement/candidate/result.json").exists()
+    assert (cap_dir / "measurement/candidate/profile.json").is_file()
+    # Diagnostic measurement cannot be accepted as a scored round.
+    protocol = runpy.run_path(str(frozen / "optimization.py"))
+    assert protocol["assess"](
+        cap_dir, settings, {"status": "completed", "returncode": 0}
+    )["score"] is None
+    with pytest.raises(ValueError, match="Checkout receipt"):
+        protocol["evaluate_measurement"](
+            cap_dir / "measurement", cap_dir / "candidate.py", settings
+        )
+    receipt_copy = json.loads((cap_dir / "measurement/checkout-receipt.json").read_bytes())
+    receipt_copy["diagnostic"] = False
+    (cap_dir / "measurement/checkout-receipt.json").write_text(
+        json.dumps(receipt_copy), encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="diagnostic profile artifacts"):
+        protocol["evaluate_measurement"](
+            cap_dir / "measurement", cap_dir / "candidate.py", settings
+        )
+
+    # Missing second Decode rank withholds operator ranking cleanly.
+    monkeypatch.setenv("INFERRSI_TEST_DECODE_TRACE_RANKS", "1")
+    state_miss = {
+        **state,
+        "rounds": [{"kind": "round", "selection": {"outcome": "adopted", "score": 1.2,
+                    "best_score_before": 1.0}, "assessment": {"verdict": "PASS"},
+                    "best_after": {"sha256": best_sha}}],
+        "search_profiles": [],
+    }
+    profile_manager.capture(session, plan, state_miss, before_round=2)
+    miss_receipt = state_miss["search_profiles"][0]
+    assert miss_receipt["available"] is False
+    assert miss_receipt["reason"] == "incomplete_device_coverage"

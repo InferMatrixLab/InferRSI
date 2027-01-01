@@ -4073,3 +4073,119 @@ def test_a2_assess_reports_six_metric_cluster_telemetry_and_a3_stays_reserved(tm
         report["cases"][0]["candidate"]["input_tok_per_s_per_npu"]
         + report["cases"][0]["candidate"]["output_tok_per_s_per_npu"]
     )
+
+
+def test_qwen4_pd_decode_e2e_acceptance_target_is_50_pct(tmp_path):
+    acceptance_path = Path(__file__).resolve().parents[1] / "e2e/qwen4_pd_decode/acceptance.json"
+    gates = json.loads(acceptance_path.read_text(encoding="utf-8"))
+    assert gates["min_improvement_pct"] == 50
+    assert gates["min_needle_recall"] == 1
+    assert 0 < gates["min_external_kv_hit_ratio"] <= 1.0
+    prepared = _prepare_synthetic(
+        tmp_path,
+        name="prepared-50pct",
+        min_external_kv_hit_ratio=gates["min_external_kv_hit_ratio"],
+        gates={
+            "min_improvement_pct": gates["min_improvement_pct"],
+            "max_tpot_regression_pct": gates["max_tpot_regression_pct"],
+            "max_tpot_p95_ms": None,
+            "max_ttft_regression_pct": gates["max_ttft_regression_pct"],
+            "min_needle_recall": gates["min_needle_recall"],
+            "max_repetition_ratio": gates["max_repetition_ratio"],
+        },
+    )
+    policy = json.loads((prepared / "policy.json").read_text(encoding="utf-8"))
+    assert policy["gates"]["min_improvement_pct"] == 50.0
+
+
+def test_a2_decode_profiler_config_fixed_and_source_hash_handles_csrc(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="a2-prof")
+    repo = _make_vllm_ascend_dir(tmp_path, "vllm-csrc", "v = 1\n")
+    (repo / "csrc/kernels").mkdir(parents=True)
+    (repo / "csrc/kernels/fast_decode.cpp").write_text("// v1\n", encoding="utf-8")
+    (repo / "csrc/output").mkdir(parents=True)
+    (repo / "csrc/output/transient.txt").write_text("ignored\n", encoding="utf-8")
+    (repo / "csrc/third_party/catlass").mkdir(parents=True)
+    (repo / "csrc/third_party/catlass/h.h").write_text("ignored\n", encoding="utf-8")
+    (repo / "CMakeLists.txt").write_text("project(test)\n", encoding="utf-8")
+    (repo / "cmake").mkdir()
+    (repo / "cmake/utils.cmake").write_text("# utils\n", encoding="utf-8")
+
+    h1 = launcher.hash_source_tree(repo)["source_tree_sha256"]
+    (repo / "csrc/output/transient.txt").write_text("changed-ignored\n", encoding="utf-8")
+    (repo / "csrc/third_party/catlass/h.h").write_text("changed-ignored\n", encoding="utf-8")
+    assert launcher.hash_source_tree(repo)["source_tree_sha256"] == h1
+    (repo / "csrc/kernels/fast_decode.cpp").write_text("// v2\n", encoding="utf-8")
+    assert launcher.hash_source_tree(repo)["source_tree_sha256"] != h1
+
+    commands, _, identity = launcher.build_launch_spec(
+        task_root=plan,
+        model_path="Eco-Tech/Qwen4-35B-A3B-w4a8",
+        host="127.0.0.1",
+        proxy_port=18510,
+        prefill_port=18511,
+        decode_port=18513,
+        prefill_kv_port=33610,
+        decode_kv_port=33630,
+        profile_name="a2",
+        vllm_ascend_dir=repo,
+        verify_mode="none",
+        allow_remote_model=True,
+        prefill_extra_serve_args=[],
+        decode_extra_serve_args=[],
+        base_env={"ASCEND_VISIBLE_DEVICES": "0,1,2,3"},
+        image_digest=_TEST_IMAGE_DIGEST,
+        dry_run=True,
+    )
+    assert "--profiler-config" in identity["decode_serve_args"]
+    idx = identity["decode_serve_args"].index("--profiler-config") + 1
+    assert json.loads(identity["decode_serve_args"][idx])["torch_profiler_dir"] == "{trace_dir}"
+    assert "--profiler-config" in commands["decode"]
+
+    with pytest.raises(ValueError, match="fixes decode --profiler-config"):
+        launcher.build_launch_spec(
+            task_root=plan,
+            model_path="Eco-Tech/Qwen4-35B-A3B-w4a8",
+            host="127.0.0.1",
+            proxy_port=18510,
+            prefill_port=18511,
+            decode_port=18513,
+            prefill_kv_port=33610,
+            decode_kv_port=33630,
+            profile_name="a2",
+            vllm_ascend_dir=repo,
+            verify_mode="none",
+            allow_remote_model=True,
+            prefill_extra_serve_args=[],
+            decode_extra_serve_args=["--profiler-config={}"],
+            base_env={"ASCEND_VISIBLE_DEVICES": "0,1,2,3"},
+            image_digest=_TEST_IMAGE_DIGEST,
+            dry_run=True,
+        )
+
+    with pytest.raises(ValueError, match="fixes prefill --profiler-config"):
+        launcher.build_launch_spec(
+            task_root=plan,
+            model_path="Eco-Tech/Qwen4-35B-A3B-w4a8",
+            host="127.0.0.1",
+            proxy_port=18510,
+            prefill_port=18511,
+            decode_port=18513,
+            prefill_kv_port=33610,
+            decode_kv_port=33630,
+            profile_name="a2",
+            vllm_ascend_dir=repo,
+            verify_mode="none",
+            allow_remote_model=True,
+            prefill_extra_serve_args=["--profiler-config={}"],
+            decode_extra_serve_args=[],
+            base_env={"ASCEND_VISIBLE_DEVICES": "0,1,2,3"},
+            image_digest=_TEST_IMAGE_DIGEST,
+            dry_run=True,
+        )
+
+    child = launcher._child_env(
+        {"PATH": "/usr/bin", "VLLM_TORCH_PROFILER_DIR": "/tmp/ambient-trace"},
+        {"ASCEND_RT_VISIBLE_DEVICES": "2,3"},
+    )
+    assert "VLLM_TORCH_PROFILER_DIR" not in child

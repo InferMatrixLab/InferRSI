@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import runpy
+import shutil
 import subprocess
 import time
 from contextlib import contextmanager
@@ -12,7 +13,7 @@ from functools import partial
 from pathlib import Path
 
 from ...profiler.capture import validate_trace_directory
-from ...profiler.search_evidence import worker_statistics
+from ...profiler.search_evidence import MSPROF_PD_DECODE, worker_statistics
 from ...records.artifact_primitives import sha256
 from ...records.atomic_json import atomic_write_json
 from ...records.optimization_log import read_regular
@@ -146,6 +147,69 @@ def run(directory, plan, binding, command, traces, tool):
         result, details = worker_statistics(traces, devices, window)
         if details is not None:
             atomic_write_json(directory / "ttft-operators.json", details)
+        return result
+    except subprocess.CalledProcessError:
+        return {"available": False, "reason": "profile_export_failed"}
+    except (ValueError, OSError, csv.Error):
+        return {"available": False, "reason": "operator_timing_unavailable"}
+
+
+def run_pd_decode(directory, plan, binding, command, traces, tool):
+    """Run one unscored 1P1D Decode diagnostic cohort and export Decode-span CANN timings."""
+    root = directory.parents[1]
+    frozen = root / "frozen"
+    settings = plan["evaluation_settings"]
+    validate_frozen_files(frozen, plan["frozen_files"])
+    validate_frozen_files(Path(settings["prepared"]), settings["prepared_files"])
+    candidate = directory / plan["candidate_name"]
+    if sha256(candidate) != binding["source_sha256"]:
+        raise ValueError("Profile candidate differs from the retained input")
+    raw_traces = directory / "raw-traces"
+    if raw_traces.exists() or raw_traces.is_symlink():
+        raise ValueError("Diagnostic raw trace directory already exists")
+    task = runpy.run_path(str(frozen / "benchmark.py"))
+    rc = task["main"]([
+        *command, "--diagnostic-profile", "--profile-trace-dir", str(raw_traces),
+    ])
+    if rc == 86:
+        raise RuntimeError("Unconfirmed 1P1D diagnostic cleanup")
+    if rc:
+        if raw_traces.is_dir() and not raw_traces.is_symlink():
+            shutil.rmtree(raw_traces, ignore_errors=True)
+        return {"available": False, "reason": "replay_failed"}
+    output = directory / "measurement"
+    protocol = runpy.run_path(str(frozen / "optimization.py"))
+    verified = protocol["evaluate_measurement"](output, candidate, settings, diagnostic=True)
+    if verified.get("status") != "profiled":
+        raise ValueError("Unverified PD Decode diagnostic")
+    if raw_traces.is_symlink() or not raw_traces.is_dir():
+        return {"available": False, "reason": "incomplete_device_coverage"}
+    try:
+        workers = _take_traces(raw_traces, traces)
+    except (ValueError, OSError):
+        return {"available": False, "reason": "incomplete_device_coverage"}
+    finally:
+        if raw_traces.is_dir() and not raw_traces.is_symlink():
+            shutil.rmtree(raw_traces, ignore_errors=True)
+    expected_devices = verified["decode_devices"]
+    pids = [pid for _, pid in workers.values()]
+    if (len(workers) != expected_devices
+            or len(set(pids)) != len(workers)
+            or any(pid <= 0 for pid in pids)):
+        return {"available": False, "reason": "incomplete_device_coverage"}
+    devices = {path: device for path, (device, _) in workers.items()}
+    window = verified["window"]
+    try:
+        subprocess.run([tool, "--export=on", "--type=all", f"--output={traces}"], check=True)
+        result, details = worker_statistics(
+            traces,
+            devices,
+            window,
+            decoder=MSPROF_PD_DECODE,
+            require_communication=expected_devices > 1,
+        )
+        if details is not None:
+            atomic_write_json(directory / "decode-operators.json", details)
         return result
     except subprocess.CalledProcessError:
         return {"available": False, "reason": "profile_export_failed"}
