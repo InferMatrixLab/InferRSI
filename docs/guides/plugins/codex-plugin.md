@@ -230,11 +230,16 @@ feed units with all prerequisites inside that domain are eligible. Local
 private units, shorthand IDs and cross-domain redirects are excluded.
 
 The grant pins the snapshot. If it changes, inspect the new source and rerun
-the same enable command to approve it. Repeat Find after changing a grant.
-Sessions bound to the old grant cannot follow the change. To return to SQLite,
-use `mindie enable --reader-backend legacy` with the original domain and
-legacy adapter configuration. A failed enable leaves the previous grant intact.
-Use `mindie disable` to revoke access if neither catalog is usable.
+the same enable command to approve it. **Repeat Find after changing a grant.**
+A standalone Read uses the current grant. If the same unit revision exists in
+both snapshots, old `read_args` can return a body from the new snapshot.
+Evidence import rejects that body paired with the old query. Managed sessions
+remain bound to their original grant and reject the change.
+
+To return to SQLite, use `inferrsi mindie enable --reader-backend legacy`
+with the original domain and legacy adapter configuration. A failed enable
+leaves the previous grant intact. Use `inferrsi mindie disable` to revoke
+access if neither catalog is usable.
 
 ### Find navigation
 
