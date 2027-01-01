@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "case_id": "kernel_authoring",
+  "name": "From an operator edit to the code running in the original caller",
+  "kind": "diagnostic",
+  "entrypoint": "replay.py",
+  "artifacts": []
+}
