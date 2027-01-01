@@ -6,11 +6,12 @@ import os
 import socket
 from contextlib import contextmanager
 from copy import deepcopy
+from hashlib import sha256
 from pathlib import Path
 from subprocess import TimeoutExpired
 from time import monotonic, sleep
 
-from inferrsi.box.protocol import BoxError
+from inferrsi.box.protocol import BoxError, encode
 from inferrsi.box.repos.vllm_ascend.pd import PDConfig, PDHttpSide
 from inferrsi.box.repos.vllm_ascend.zygote_campaign import (
     discover_ascend_container_devices,
@@ -32,6 +33,7 @@ from .box_search import (
     BoxSearchError,
     ManagedBoxSearch,
     NativeVllmBoxSearch,
+    PackagedPDGraphAdapter,
     RuntimeBoxRoundAdapter,
 )
 from .hardware import normalize_pd_plan
@@ -44,8 +46,38 @@ _PREFILL_KEYS = {
     "prefix_caching",
     "enforce_eager",
     "speculative_config",
+    "serve_args",
 }
 _DECODE_KEYS = _PREFILL_KEYS | {"compilation_config"}
+_PD_FORBIDDEN_SERVE_FLAGS = frozenset({
+    "--config",
+    "--host",
+    "--port",
+    "--uds",
+    "--grpc",
+    "--grpc-port",
+    "--headless",
+    "--api-server-count",
+    "--middleware",
+    "--distributed-executor-backend",
+    "--worker-extension-cls",
+    "--enable-prefix-caching",
+    "--disable-prefix-caching",
+    "--no-enable-prefix-caching",
+    "--enforce-eager",
+    "--no-enforce-eager",
+    "--tensor-parallel-size",
+    "-tp",
+    "--pipeline-parallel-size",
+    "-pp",
+    "--data-parallel-size",
+    "-dp",
+    "--kv-transfer-config",
+    "--compilation-config",
+    "--speculative-config",
+    "--additional-config",
+    "--enable-expert-parallel",
+})
 
 
 def is_pd_spec(spec) -> bool:
@@ -94,15 +126,32 @@ def _valid_speculative_config(cfg, *, eager):
     return True
 
 
-def _validate_pd_sides(plan, args, *, error_cls) -> tuple[tuple[tuple[str, str, dict], ...], bool]:
+def _valid_pd_serve_args(args) -> bool:
+    if not isinstance(args, list):
+        return False
+    for token in args:
+        if not isinstance(token, str):
+            return False
+        head = token.split("=", 1)[0].replace("_", "-")
+        if head in _PD_FORBIDDEN_SERVE_FLAGS:
+            return False
+    return True
+
+
+def _validate_pd_sides(
+    plan, args, *, error_cls, allow_serve_args: bool = False
+) -> tuple[tuple[tuple[str, str, dict], ...], bool]:
     instances = normalize_pd_plan(plan, error_cls=error_cls)
     tp_by_role: dict[str, int] = {}
     prefix_caching_by_role: dict[str, bool] = {}
     spec_by_role: dict[str, dict | None] = {}
+    serve_args_by_role: dict[str, list[str]] = {}
     decode_comp_configs: list[dict | None] = []
     decode_eager_modes: set[bool] = set()
     for _, role, row in instances:
         allowed_keys = _PREFILL_KEYS if role == P else _DECODE_KEYS
+        if not allow_serve_args:
+            allowed_keys = allowed_keys - {"serve_args"}
         if (
             not isinstance(row, dict)
             or set(row) - allowed_keys
@@ -119,8 +168,12 @@ def _validate_pd_sides(plan, args, *, error_cls) -> tuple[tuple[tuple[str, str, 
                 or not isinstance(value, str)
                 for key, value in row.get("env", {}).items()
             )
+            or ("serve_args" in row and not _valid_pd_serve_args(row["serve_args"]))
         ):
             raise error_cls("invalid PD device or transport declaration")
+        side_args = list(row.get("serve_args", ()))
+        if serve_args_by_role.setdefault(role, side_args) != side_args:
+            raise error_cls("PD instances of the same role must agree on serve_args")
         tp_size = len(row["devices"])
         if tp_by_role.setdefault(role, tp_size) != tp_size:
             raise error_cls("PD instances of the same role must share one tensor_parallel_size")
@@ -202,6 +255,7 @@ def validate_pd(spec):
     plan = native["pd"]
     args = native["engine_args"]
     dynamic = isinstance(spec, RuntimeBoxRoundAdapter)
+    packaged = isinstance(spec, PackagedPDGraphAdapter)
     source_roots_ok = (
         native.get("source_roots") == {"vllm_ascend": "{candidate}/vllm_ascend"}
         if dynamic
@@ -220,13 +274,16 @@ def validate_pd(spec):
             )
         )
     )
+    serve_args_ok = (
+        _valid_pd_serve_args(native["serve_args"]) if packaged else not native["serve_args"]
+    )
     if (
         not isinstance(plan, dict)
         or set(plan) - {"idle_hbm_mb"} != {P, D, "kv_lease_duration"}
         or type(plan["kv_lease_duration"]) is not int
         or plan["kv_lease_duration"] < 6
         or native["backend"] != "vllm_ascend"
-        or native["serve_args"]
+        or not serve_args_ok
         or any(not isinstance(key, str) or not key.isidentifier() for key in args)
         or native.get("workspace_on_pythonpath", True) is not True
         or not source_roots_ok
@@ -275,7 +332,9 @@ def validate_pd(spec):
         or {**native["default_sampling_params"], **opts["sampling_params"]}.get("temperature") != 0
     ):
         raise ValueError("PD requires one deterministic all-rank generation probe")
-    instances, decode_graph = _validate_pd_sides(plan, args, error_cls=ValueError)
+    instances, decode_graph = _validate_pd_sides(
+        plan, args, error_cls=ValueError, allow_serve_args=packaged,
+    )
     _validate_pd_rebuild(spec, decode_graph=decode_graph, error_cls=ValueError)
     devices = [device for _, _, row in instances for device in row["devices"]]
     if "idle_hbm_mb" in plan:
@@ -341,18 +400,20 @@ def verify_resources(plan, baseline, deadline):
 
 
 class ManagedPDSearch(NativeVllmBoxSearch):
-    supports_uds_profile = False
+    supports_uds_profile = True
 
     def _build_lab(self, workspace, environment, expected, on_launch_rejected, *, launch=None):
         native = self.profile.native_serve
         plan = native["pd"]
         args = native["engine_args"]
+        packaged = isinstance(self.profile, PackagedPDGraphAdapter)
         if args.get("enforce_eager", True) is not True or "compilation_config" in args:
             raise BoxError("restart_required", "PD shared engine_args must remain eager")
         instances, decode_graph = _validate_pd_sides(
             plan,
             args,
             error_cls=lambda msg: BoxError("restart_required", msg),
+            allow_serve_args=packaged,
         )
         _validate_pd_rebuild(
             self.profile,
@@ -383,6 +444,21 @@ class ManagedPDSearch(NativeVllmBoxSearch):
         dynamic = isinstance(self.profile, RuntimeBoxRoundAdapter)
         paths = dict(launch["paths"]) if launch else {}
         paths.setdefault("candidate", str(workspace))
+        trace_sources = [
+            *native["env"].values(),
+            *native["serve_args"],
+            *(v for _, _, row in instances for v in row.get("env", {}).values()),
+            *(v for _, _, row in instances for v in row.get("serve_args", ())),
+        ]
+        if self.directory is not None and any("{trace_dir}" in value for value in trace_sources):
+            from ...profiler.capture import validate_trace_directory
+
+            trace_dir = validate_trace_directory(
+                self.directory, self.DEFAULT_PROFILE_TRACE_DIR, create=True,
+            )
+            self._profile_trace_rel = self.DEFAULT_PROFILE_TRACE_DIR
+            self._profile_trace_dir = trace_dir
+            paths.setdefault("trace_dir", str(trace_dir))
 
         def resolve(value):
             for key, path in paths.items():
@@ -401,6 +477,8 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 raise BoxError("restart_required", "qualified PD source escapes loaded checkout")
         else:
             source_roots = {"vllm_ascend": str(workspace / "vllm_ascend")}
+        service_cwd = self._service_cwd(workspace) if packaged else workspace
+        service_env = self._service_env(workspace, environment) if packaged else environment
 
         def build(name, role_name, kv_role, row):
             extra = {
@@ -443,6 +521,9 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 engine_args["compilation_config"] = deepcopy(row["compilation_config"])
             if "speculative_config" in row:
                 engine_args["speculative_config"] = deepcopy(row["speculative_config"])
+            side_serve_args = tuple(
+                resolve(value) for value in (*native["serve_args"], *row.get("serve_args", ()))
+            )
             cfg = PDConfig(
                 model=native["model"],
                 env=env,
@@ -485,8 +566,8 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 )
                 with supervised_service(
                     [*(launch["prefix"] if launch else ()), *argv],
-                    workspace,
-                    environment,
+                    service_cwd,
+                    service_env,
                     directory,
                     expected,
                     on_launch_rejected=launch_rejected,
@@ -508,6 +589,7 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 f"{self.start_identity.lease_id}-{name}",
                 domain,
                 executable=resolved_executable,
+                serve_args=side_serve_args,
                 wait_timeout=self._timeout,
             )
 
@@ -527,7 +609,56 @@ class ManagedPDSearch(NativeVllmBoxSearch):
             self.start_identity.lease_id,
             timeout=self._timeout,
             cleanup_resources=lambda end: verify_resources(plan, baseline, end),
+            observe_sides=packaged,
         )
+
+    def _boot_workers(self):
+        return [
+            {"side": name, **worker}
+            for name, side in self._lab.sides.items()
+            for worker in side.startup["workers"]
+        ]
+
+    def _extra_service_receipt(self):
+        if not isinstance(self.profile, PackagedPDGraphAdapter):
+            return {}
+        return {
+            "pd_side_urls": self._lab.side_urls,
+            "pd_pids": {
+                **{name: side._process.pid for name, side in self._lab.sides.items()},
+                "proxy": os.getpid(),
+            },
+        }
+
+    def _activate_reference(self, pending, evidence):
+        if (
+            pending["box_delta"] is not None
+            or self.parent_hashes
+            or self.parent_stack
+            or self.loaded_revision != self.parent_revision
+            or self.loaded_revision != pending["parent"]["revision"]
+        ):
+            raise BoxSearchError("Expected an unmodified packaged PD reference")
+        self._prove_parent(evidence, "source_before")
+        reset = self._receipt(evidence, "evaluation_reset", self.box.reset("state"))
+        workers = self._workers()
+        participants = reset["participants"]
+        if (
+            reset["source_hashes"]
+            or reset["patch_stack"]
+            or len(participants) != len(workers)
+            or any(
+                participants.get(f"{w['side']}/workers/rank0:{w['rank']}", {}).get("pid")
+                != w["pid"]
+                for w in workers
+            )
+        ):
+            raise BoxSearchError("Reference PD reset did not prove the launched worker ranks")
+        self._lab.open_cold_serving(min(self.end, monotonic() + self._timeout), open_stage=False)
+        digest = sha256(encode({"loaded_revision": self.loaded_revision})).hexdigest()
+        self._provenance = self.provenance(self.loaded_revision, digest, self.box.identity)
+        self._current_evidence = evidence
+        evidence.update(activation=self._provenance, workers=workers)
 
     def _workers(self):
         return [
@@ -596,7 +727,10 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                 }
                 for name, side in self._lab.sides.items()
             }
-            self._lab.open_cold_serving(min(self.end, monotonic() + self._timeout))
+            self._lab.open_cold_serving(
+                min(self.end, monotonic() + self._timeout),
+                open_stage=not isinstance(self.profile, PackagedPDGraphAdapter),
+            )
         return result
 
     def settle_round(self, evidence, *, keep):

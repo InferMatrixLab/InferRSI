@@ -36,6 +36,12 @@
   `--allow-unverified-profile` 下放行实验性联调，且 `assess` 一律返回 `INCONCLUSIVE`。
   `tests/e2e/qwen4_pd_decode/acceptance.json` 记录端到端默认验收门槛（主指标 Decode 吞吐提升 `min_improvement_pct: 50`，即 `+50%`），
   `prepare` 仍要求显式传入 `--min-improvement-pct` 等全部门槛参数。
+- **`a2-box`（Box 热更新与 `async_overlap` 专用 4 卡 1P1D profile）**：与 `a2` 同拓扑，固定
+  `VLLM_WORKER_MULTIPROC_METHOD=spawn`、`enable_npugraph_ex: false`、`kv_lease_duration: 60`、
+  `pull_transfer_mode: "request"`、`kv_load_failure_policy: "fail"`，Decode 侧显式固定
+  `mode: 0`、`cudagraph_mode: "FULL_DECODE_ONLY"`、`cudagraph_mm_encoder: false` 与
+  `--no-enable-prefix-caching`。配套 `round_execution: {"adapter": "ascend_pd_decode", "box": "auto", "async_overlap": true}`：
+  纯 `vllm_ascend/` Python/Triton 补丁（`vllm_ascend/distributed/kv_transfer/` 除外）在常驻 1P1D Box 上原地热更新并重录 Decode target+MTP ACLGraph，通过只读侧观测端点提供 `/v1/models` 与 `/metrics` 并复用 UDS Decode 窗口 profiling，测完回滚基线；触及 `csrc/`、`CMakeLists.txt`、`cmake/` 或其他不可热更模块时自动安全退出常驻 Box 并回退到 4 卡 `DeviceLease` 保护下的隔离重编译/冷启三进程评测；`session final` 始终先确认常驻 Box 退出再执行独立冷态复测。
 - **`a3`（预留，未验证，默认 fail-closed）**：Ascend A3 系列 4 die（Prefill TP1×PP2×DP1 + Decode TP1×PP1×DP2 + Proxy）。
 - **`a5`（预留，未验证，默认 fail-closed）**：Ascend 950DT / A5 系列 2 卡（Prefill TP1 + Decode TP1 + Proxy，`Eco-Tech/Qwen4-35B-A3B-w4a8-mxfp`）。
 

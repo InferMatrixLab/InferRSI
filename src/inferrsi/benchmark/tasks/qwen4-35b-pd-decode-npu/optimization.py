@@ -895,8 +895,32 @@ def validate_arguments(arguments: list[str]) -> dict:
         if has_decode_profiler
         else {}
     )
+    box_ineligible = (
+        policy["profile"] != "a2-box"
+        or bool(args.prefill_extra_serve_arg)
+        or bool(args.decode_extra_serve_arg)
+        or args.host != "127.0.0.1"
+        or args.local_ip != "127.0.0.1"
+        or bool(args.nic_name)
+        or bool(args.comm_res_path)
+        or any(
+            p != 0
+            for p in (
+                args.proxy_port,
+                args.prefill_port,
+                args.decode_port,
+                args.prefill_kv_port,
+                args.decode_kv_port,
+            )
+        )
+    )
     return {
         "task_id": policy["task_id"],
+        **(
+            {"box_ineligible_reason": "prepare an a2-box baseline with standard 1P1D serving flags"}
+            if box_ineligible
+            else {}
+        ),
         **profile_fields,
         "baseline_vllm_ascend_commit": commit,
         "prepared": str(prepared),
@@ -1277,8 +1301,234 @@ def _verify_diagnostic_profile(
     }
 
 
+def _verify_pd_graph_workers(evidence, workers):
+    expected_keys = {
+        f"{w['side']}/workers/rank0:{w['rank']}": w for w in workers
+    }
+    decode_shapes = {}
+    for stage in ("install", "evaluation_reset", "check", "uninstall", "idle_reset"):
+        event = evidence[stage]
+        phase = "observed" if stage == "check" else "committed"
+        participants = event["details"]["participants"]
+        if (
+            event["code"] != "ok"
+            or event["phase"] != phase
+            or not event["transaction_id"]
+            or set(participants) != set(expected_keys)
+        ):
+            raise ValueError("Box PD patch transaction or worker group did not settle")
+        for key, expected in expected_keys.items():
+            worker = participants[key]
+            if (
+                worker.get("rank") != expected["rank"]
+                or worker.get("pid") != expected["pid"]
+                or worker.get("side") != expected["side"]
+            ):
+                raise ValueError("Box PD participant differs from serving worker")
+            if stage in ("install", "uninstall") and worker.get("abstain") is True:
+                continue
+            if (
+                worker.get("code") != "ok"
+                or worker.get("phase") != phase
+                or any(worker.get(k) != event[k] for k in ("operation_id", "transaction_id"))
+            ):
+                raise ValueError("Box PD participant differs from settled operation")
+            if stage not in ("install", "uninstall"):
+                continue
+            if expected["side"] == "prefill":
+                if worker.get("graphs") is not None:
+                    raise ValueError("Eager PD Prefill worker cannot report graphs")
+                continue
+            graphs = worker.get("graphs")
+            if not isinstance(graphs, dict):
+                raise ValueError("Missing PD Decode worker graph recapture receipt")
+            buckets = {"target": graphs, **(graphs.get("managed_graphs") or {})}
+            if (
+                (stage == "install" and (
+                    graphs.get("release_old") is not True
+                    or graphs.get("freed_graphs_count", 0) <= 0
+                ))
+                or set(buckets) != {"target", "speculator_prefill", "speculator_decode"}
+                or any(
+                    not g.get("captured_sizes") or g.get("eager_sizes")
+                    for g in buckets.values()
+                )
+            ):
+                raise ValueError("Incomplete PD Decode target or MTP graph recapture")
+            for name, group in buckets.items():
+                sizes = group["captured_sizes"]
+                if decode_shapes.setdefault(name, sizes) != sizes:
+                    raise ValueError("Inconsistent PD Decode graph sizes across ranks or rollback")
+
+
+def _verify_box(
+    output: Path,
+    proof: object,
+    receipt: dict,
+    candidate: Path,
+    identity: dict,
+    policy: dict,
+    tree: str,
+    *,
+    diagnostic: bool = False,
+) -> None:
+    path = output / "box-receipt.json"
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("Missing box-receipt.json for schema_version=2 checkout receipt")
+    if (
+        not isinstance(proof, dict)
+        or proof != json.loads(path.read_bytes())
+        or proof.get("version") != 1
+        or proof.get("adapter") != "ascend_pd_decode"
+        or (
+            proof.get("mode") not in {"hot_patch", "cold_restart"}
+            and not (diagnostic and proof.get("mode") == "reference")
+        )
+        or proof.get("cleanup_verified") is not True
+        or type(proof.get("pid")) is not int
+        or proof["pid"] != (identity.get("launch_pids") or {}).get("prefill")
+        or proof.get("candidate_sha256") != sha_file(candidate)
+        or proof.get("tree") != tree
+        or proof.get("commit") != policy["baseline_vllm_ascend_commit"]
+        or identity.get("service_lifetime") != "box"
+        or policy["profile"] != "a2-box"
+        or "launcher_exit_code" in receipt
+        or "cleanup_confirmed" in receipt
+        or receipt.get("native_rebuild")
+        or receipt.get("box_sha256") != sha_file(path)
+    ):
+        raise ValueError("1P1D Box proof does not bind the candidate, checkout, and service")
+    routes = proof.get("routes")
+    if (
+        not isinstance(routes, list)
+        or not 1 <= len(routes) <= 2
+        or any(row.get("cleanup_verified") is not True for row in routes)
+        or any(row.get("disposition") != "absent" or row.get("audit") for row in routes[:-1])
+    ):
+        raise ValueError("1P1D Box fallback repeated measurement or failed to retire")
+    route = routes[-1]
+    audit = route.get("audit") or {}
+    if diagnostic:
+        if audit.get("stage") != "profile-active":
+            raise ValueError("Missing 1P1D Box profile stage audit")
+        count = 1 + min(int(policy["concurrencies"][0]), 16)
+    else:
+        doc = json.loads((output / "candidate/result.json").read_bytes())
+        count = (
+            len(doc.get("warmups") or ())
+            + len((doc.get("quality_probe") or {}).get("requests") or ())
+            + sum(len(c.get("requests") or ()) for c in (doc.get("cohorts") or ()))
+        )
+    if (
+        route.get("pid") != proof["pid"]
+        or route.get("mode") != proof["mode"]
+        or audit.get("verified") is not True
+        or audit.get("requests_required") != count
+        or not count
+        or audit.get("completed_requests_delta") != count
+        or proof.get("requests") != count
+        or not audit.get("activation_id")
+        or audit.get("metrics_delta") not in (None, count)
+    ):
+        raise ValueError("1P1D Box request window differs from the scored trial")
+    workers = route.get("workers")
+    if not isinstance(workers, list):
+        raise ValueError("1P1D Box proof missing worker inventory")
+    prefill_workers = [w for w in workers if w.get("side") == "prefill"]
+    decode_workers = [w for w in workers if w.get("side") == "decode"]
+    all_pids = [w.get("pid") for w in workers]
+    if (
+        len(workers) != identity["devices"]
+        or len(prefill_workers) != identity["prefill_devices"]
+        or len(decode_workers) != identity["decode_devices"]
+        or {w.get("rank") for w in prefill_workers} != set(range(identity["prefill_devices"]))
+        or {w.get("rank") for w in decode_workers} != set(range(identity["decode_devices"]))
+        or len(set(all_pids)) != len(workers)
+        or any(type(p) is not int or p <= 0 for p in all_pids)
+        or any(
+            w.get("prefix_cache_enabled") is not True or w.get("graphs_enabled") is not False
+            for w in prefill_workers
+        )
+        or any(
+            w.get("prefix_cache_enabled") is not False or w.get("graphs_enabled") is not True
+            for w in decode_workers
+        )
+    ):
+        raise ValueError("1P1D Box did not verify the Prefill/Decode worker group")
+    evidence = route["evidence"]
+    if diagnostic and proof["mode"] == "reference":
+        if (
+            route.get("disposition") != "idle_ready"
+            or evidence.get("patch_id")
+            or evidence["activation"]["revision"] != proof["commit"]
+            or evidence["activation"]["identity"]["activation_id"] != audit["activation_id"]
+            or evidence["source_before"] != evidence["source_after"]
+            or evidence["handoff"]["patch_stack"] != []
+        ):
+            raise ValueError("1P1D Box profile did not restore the verified reference")
+        return
+    if proof["mode"] != "hot_patch":
+        if (
+            route.get("resident_reused")
+            or route.get("disposition") != "absent"
+            or evidence.get("cold_loaded") is not True
+        ):
+            raise ValueError("1P1D Box restart lacks independent launch and retirement evidence")
+        return
+    _verify_pd_graph_workers(evidence, workers)
+    check = evidence["check"]["details"]
+    witnesses = check["witnesses"]
+    handoff = check.get("kv_handoff_witness")
+    active = evidence["activation"]
+    disabled = evidence["measurement_instrumentation"]
+    expected_worker_pairs = {(w["side"], w["rank"], w["pid"]) for w in workers}
+    observed_disabled_pairs = {(w["side"], w["rank"], w["pid"]) for w in disabled}
+    if (
+        route.get("disposition") != "idle_ready"
+        or active["revision"] != tree
+        or active["loaded_revision"] != proof["commit"]
+        or active["identity"]["activation_id"] != audit["activation_id"]
+        or active["modules"] != evidence["install"]["details"]["source_hashes"]
+        or check.get("witness_policy") != "all_ranks"
+        or not isinstance(handoff, list)
+        or {h.get("tp_rank") for h in handoff} != set(range(identity["decode_devices"]))
+        or any(
+            h.get("failed") is not False or (h.get("bytes_transferred") or 0) <= 0
+            for h in handoff
+        )
+        or not evidence.get("runtime_targets")
+        or evidence["evaluation_reset"]["identity"] != active["identity"]
+        or evidence["check"]["identity"] != active["identity"]
+        or evidence["idle_reset"]["identity"] != evidence["handoff"]["identity"]
+        or evidence["source_before"] != evidence["source_after"]
+        or any(
+            not (
+                witnesses.get(f"{name}:{target}", {}).get("hit") is True
+                and witnesses.get(f"{name}:{target}", {}).get("policy_satisfied") is True
+            )
+            for name, targets in evidence["runtime_targets"].items()
+            for target in targets
+        )
+        or len(disabled) != len(workers)
+        or observed_disabled_pairs != expected_worker_pairs
+        or any(
+            w.get("enabled") is not False or w.get("identity") != active["identity"]
+            for w in disabled
+        )
+        or evidence["handoff"]["retained"] is not False
+        or evidence["handoff"]["revision"] != proof["commit"]
+        or evidence["handoff"]["patch_stack"] != []
+    ):
+        raise ValueError("1P1D Box hot measurement lacks all-rank activation and rollback evidence")
+
+
 def evaluate_measurement(
-    output: Path, candidate: Path, settings: dict, *, diagnostic: bool = False
+    output: Path,
+    candidate: Path,
+    settings: dict,
+    *,
+    proof: object = None,
+    diagnostic: bool = False,
 ) -> dict:
     prepared = Path(settings["prepared"])
     if _collect_tree_hashes(prepared) != settings["prepared_files"]:
@@ -1322,7 +1572,7 @@ def evaluate_measurement(
 
     cand_ident_sha = sha_file(cand_ident_path)
     if (
-        receipt.get("schema_version") != 1
+        receipt.get("schema_version") not in (1, 2)
         or receipt.get("commit") != commit
         or receipt.get("tree") != expected_tree
         or receipt.get("status") != expected_status
@@ -1334,36 +1584,55 @@ def evaluate_measurement(
     ):
         raise ValueError("Checkout receipt does not match candidate patch or identity")
     build_log_path = output / "build.log"
-    if expected_native:
-        if (
-            receipt.get("native_rebuild") is not True
-            or receipt.get("third_party_sha256") != expected_third_party
-            or not build_log_path.is_file()
-            or build_log_path.is_symlink()
-            or build_log_path.stat().st_size > _MAX_BUILD_LOG_BYTES + 4096
-            or receipt.get("build_log_sha256") != sha_file(build_log_path)
-        ):
-            raise ValueError("Native AscendC C++ patch lacks verified rebuild receipt")
-        _validate_built_artifacts_manifest(
-            receipt.get("built_artifacts"), receipt.get("built_artifacts_sha256")
+    if receipt["schema_version"] == 2:
+        if expected_native or build_log_path.exists() or build_log_path.is_symlink():
+            raise ValueError("Native AscendC C++ patch cannot use schema_version=2 Box receipt")
+        _verify_box(
+            output,
+            proof,
+            receipt,
+            candidate,
+            cand_ident,
+            policy,
+            expected_tree,
+            diagnostic=diagnostic,
         )
     else:
+        if expected_native:
+            if (
+                receipt.get("native_rebuild") is not True
+                or receipt.get("third_party_sha256") != expected_third_party
+                or not build_log_path.is_file()
+                or build_log_path.is_symlink()
+                or build_log_path.stat().st_size > _MAX_BUILD_LOG_BYTES + 4096
+                or receipt.get("build_log_sha256") != sha_file(build_log_path)
+            ):
+                raise ValueError("Native AscendC C++ patch lacks verified rebuild receipt")
+            _validate_built_artifacts_manifest(
+                receipt.get("built_artifacts"), receipt.get("built_artifacts_sha256")
+            )
+        else:
+            if (
+                receipt.get("native_rebuild")
+                or "built_artifacts" in receipt
+                or "built_artifacts_sha256" in receipt
+                or "build_log_sha256" in receipt
+                or "third_party_sha256" in receipt
+                or build_log_path.exists()
+                or build_log_path.is_symlink()
+            ):
+                raise ValueError("Non-native patch cannot carry native rebuild artifacts")
         if (
-            receipt.get("native_rebuild")
-            or "built_artifacts" in receipt
-            or "built_artifacts_sha256" in receipt
-            or "build_log_sha256" in receipt
-            or "third_party_sha256" in receipt
-            or build_log_path.exists()
-            or build_log_path.is_symlink()
+            cand_ident.get("service_lifetime") == "box"
+            or (
+                isinstance(proof, dict)
+                and proof.get("mode") not in {"independent_final", "cold"}
+            )
+            or receipt.get("cleanup_confirmed") is not True
+            or type(receipt.get("launcher_exit_code")) is not int
+            or receipt.get("launcher_exit_code") != 0
         ):
-            raise ValueError("Non-native patch cannot carry native rebuild artifacts")
-    if (
-        receipt.get("cleanup_confirmed") is not True
-        or type(receipt.get("launcher_exit_code")) is not int
-        or receipt.get("launcher_exit_code") != 0
-    ):
-        raise ValueError("Unconfirmed launcher cleanup; measurement is not promotable")
+            raise ValueError("Unconfirmed launcher cleanup; measurement is not promotable")
 
     if cand_src.get("git_head") != commit or cand_src.get("git_dirty") is not bool(patch):
         raise ValueError("Candidate vllm_ascend_source git state mismatches submitted patch")
@@ -1530,7 +1799,9 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
             "evidence_files": {"measurement/result.json": sha_file(result_path)},
         }
 
-    data = evaluate_measurement(output, candidate, settings)
+    data = evaluate_measurement(
+        output, candidate, settings, proof=execution.get("box_execution")
+    )
     if (
         recorded != data
         or execution.get("returncode") != 0

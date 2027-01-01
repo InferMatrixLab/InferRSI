@@ -35,6 +35,7 @@ from .box_search import (
     ManagedBoxSearch,
     NativeVllmBoxSearch,
     PackagedGraphAdapter,
+    PackagedPDGraphAdapter,
     RuntimeBoxRoundAdapter,
     compound_module_fields,
     decode_module_source,
@@ -186,7 +187,7 @@ def _read_bounded_json_object(path: Path, label: str) -> dict | None:
 
 
 def _spec_lease_devices(spec) -> tuple[str, ...]:
-    if isinstance(spec, PackagedGraphAdapter):
+    if isinstance(spec, (PackagedGraphAdapter, PackagedPDGraphAdapter)):
         return spec.lease_devices
     native = getattr(spec, "native_serve", None)
     if isinstance(native, dict) and "pd" in native:
@@ -706,8 +707,12 @@ def read_round_profile(root, registration):
 
 
 def _reconstruct_spec(kind: str, data: dict):
-    if kind in ("runtime_adapter", "packaged_graph"):
-        return runtime_box_round_adapter(data, packaged=kind == "packaged_graph")
+    if kind in ("runtime_adapter", "packaged_graph", "packaged_pd_graph"):
+        return runtime_box_round_adapter(
+            data,
+            packaged=kind == "packaged_graph",
+            packaged_pd=kind == "packaged_pd_graph",
+        )
     fields = {**data, "reset_items": tuple(data["reset_items"])}
     if data.get("modules"):
         fields.update(compound_module_fields(data))
@@ -2490,7 +2495,10 @@ def verify_and_acquire_resident(
                 service_pgid=record.get("service_pgid"),
                 plan_python=plan["python"],
                 evaluation_prefix=plan["evaluation_prefix"],
-                supports_uds_profile=selected_spec.native_serve is not None and not is_pd,
+                supports_uds_profile=(
+                    selected_spec.native_serve is not None
+                    and (not is_pd or isinstance(selected_spec, PackagedPDGraphAdapter))
+                ),
             )
             return proxy, busy_record
 
@@ -2514,7 +2522,9 @@ def verify_and_acquire_resident(
     lease_id = uuid4().hex
     startup_id = uuid4().hex
     bootstrap_path = resident_dir / "supervisor-bootstrap.json"
-    if isinstance(selected_spec, PackagedGraphAdapter):
+    if isinstance(selected_spec, PackagedPDGraphAdapter):
+        spec_kind = "packaged_pd_graph"
+    elif isinstance(selected_spec, PackagedGraphAdapter):
         spec_kind = "packaged_graph"
     elif isinstance(selected_spec, RuntimeBoxRoundAdapter):
         spec_kind = "runtime_adapter"
@@ -2654,7 +2664,10 @@ def verify_and_acquire_resident(
         reused=False,
         plan_python=plan["python"],
         evaluation_prefix=plan["evaluation_prefix"],
-        supports_uds_profile=selected_spec.native_serve is not None and not is_pd,
+        supports_uds_profile=(
+            selected_spec.native_serve is not None
+            and (not is_pd or isinstance(selected_spec, PackagedPDGraphAdapter))
+        ),
     )
     return proxy, busy_record
 

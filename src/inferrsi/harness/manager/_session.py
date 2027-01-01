@@ -550,7 +550,8 @@ def run_session(
     benchmark_async = (plan.get("task_source") == "benchmark"
                        and plan.get("round_execution", {}).get("async_overlap") is True)
     benchmark_cleanup = (request.action == "recover" and plan.get("task_source") == "benchmark"
-                         and plan.get("round_execution", {}).get("adapter") == "ascend_ttft"
+                         and plan.get("round_execution", {}).get("adapter")
+                         in ("ascend_ttft", "ascend_pd_decode")
                          and plan["round_execution"]["box"] != "off")
     if not benchmark_async and plan.get(LEVEL_KEY) == "multistage" and getattr(
         request, "async_round", False

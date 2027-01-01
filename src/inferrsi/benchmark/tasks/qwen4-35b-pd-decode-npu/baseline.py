@@ -567,6 +567,8 @@ def _build_kv_transfer_json(
     }
     if profile.get("kv_lease_duration") is not None:
         extra["kv_lease_duration"] = int(profile["kv_lease_duration"])
+    if profile.get("pull_transfer_mode") is not None:
+        extra["pull_transfer_mode"] = str(profile["pull_transfer_mode"])
     if comm_res_path:
         extra["ascend_local_comm_res_path"] = comm_res_path
     payload = {
@@ -575,6 +577,8 @@ def _build_kv_transfer_json(
         "kv_port": int(kv_port),
         "kv_connector_extra_config": extra,
     }
+    if profile.get("kv_load_failure_policy") is not None:
+        payload["kv_load_failure_policy"] = str(profile["kv_load_failure_policy"])
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
 

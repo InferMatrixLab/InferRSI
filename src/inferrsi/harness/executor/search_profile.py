@@ -37,7 +37,7 @@ def _workload(root, directory, plan, deadline):
         candidate=source, output=directory / "measurement", settings=plan["evaluation_settings"],
         deadline=deadline, launch_directory=directory,
     )
-    if _profile_child.resident_ttft(plan):
+    if _profile_child.resident_ttft(plan) or _profile_child.resident_pd_decode(plan):
         end = time.time() + deadline - time.monotonic()
         return [str(end), *args], directory, dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
     if _profile_child.ascend_pd_decode(plan):
@@ -64,10 +64,9 @@ def _require_cleanup(directory, execution, plan, expected):
     if pd_cleanup.exists() or pd_cleanup.is_symlink():
         raise ValueError("Unconfirmed 1P1D diagnostic cleanup")
     marker = directory / "box-execution.json"
-    if _profile_child.resident_ttft(plan):
+    if _profile_child.resident_ttft(plan) or _profile_child.resident_pd_decode(plan):
         from .serving.packaged import verify_transactions
 
-        # NativeRound writes its intent before acquiring the supervisor.
         if not marker.exists() and not marker.is_symlink():
             return
         receipt = json.loads(read_regular(marker, STDOUT_LIMIT_BYTES))
@@ -133,6 +132,13 @@ def replay(root, directory, plan, source, expected, deadline):
                 or type(expected_devices) is not int or expected_devices < 1
                 or len(capture.get("devices") or ()) != expected_devices):
             return {"available": False, "reason": "incomplete_device_coverage"}
+        if _profile_child.resident_pd_decode(plan) and proof:
+            if proof.get("mode") in ("hot_patch", "reference", "cold_restart"):
+                decode_workers = [
+                    w for w in proof["routes"][-1]["workers"] if w.get("side") == "decode"
+                ]
+                if len(decode_workers) != len(capture["devices"]):
+                    return {"available": False, "reason": "incomplete_device_coverage"}
         return capture
     if plan["task_source"] == "benchmark":
         # The same offline verifier checks the replay. Never import its score.

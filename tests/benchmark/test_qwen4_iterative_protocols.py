@@ -2179,7 +2179,7 @@ def test_pd_decode_full_managed_iterative_session_and_final(tmp_path, monkeypatc
         )
         == 0
     )
-    r1 = json.loads(capsys.readouterr().out)
+    r1 = _wait_ttft_round(session, capsys)
     assert r1["state"] == "active"
     assert r1["best"]["kind"] == "baseline"
 
@@ -2204,7 +2204,7 @@ def test_pd_decode_full_managed_iterative_session_and_final(tmp_path, monkeypatc
         )
         == 0
     )
-    r2 = json.loads(capsys.readouterr().out)
+    r2 = _wait_ttft_round(session, capsys)
     assert r2["best"]["candidate_id"] == "candidate-002"
     assert r2["best"]["score"] > 1.5
 

@@ -36,6 +36,21 @@ Prefill computes the prompt and transfers hybrid GDN + QSA cache blocks to Decod
   `<identity-output>.traces`) while keeping `{trace_dir}` in `decode_serve_args` for exact
   cross-arm parity, and rejects `--decode-extra-serve-arg` overrides of `--profiler-config`.
   Rebuild references prepared without this flag.
+- **`a2-box` (Box-eligible 1P1D profile; configured context ceiling `--max-model-len 524288`):**
+  Same 4-NPU 1P1D topology as `a2`, frozen for managed resident Box hot-patching and
+  `async_overlap` (`round_execution: {"adapter": "ascend_pd_decode", "box": "auto", "async_overlap": true}`):
+  Prefill remains eager with `--enable-prefix-caching`, Decode runs non-eager
+  `FULL_DECODE_ONLY` with `"mode": 0`, `"cudagraph_mm_encoder": false`,
+  `--no-enable-prefix-caching`, `"enable_npugraph_ex": false`, and
+  `VLLM_WORKER_MULTIPROC_METHOD=spawn` on both roles, with explicit Mooncake pull transfer
+  settings (`kv_lease_duration=60`, `pull_transfer_mode="request"`,
+  `kv_load_failure_policy="fail"`). Pure Python/Triton edits under `vllm_ascend/` (outside
+  `vllm_ascend/distributed/kv_transfer/`) hot-patch the resident 1P1D service with Decode
+  target+MTP graph recapture and read-only per-side `/v1/models` + `/metrics` observers, then
+  restore the clean parent; edits touching `csrc/`, `CMakeLists.txt`, `cmake/`, or
+  non-hot-patchable modules safely retire the resident Box and fall back to isolated native
+  rebuild / cold 3-process launch under the 4-NPU `DeviceLease` (`box: auto`), while
+  `session final` always retires the resident Box before an independent cold measurement.
 - **`a3` (reserved, unverified; fails closed):** Ascend A3 series 1P1D on `4` dies — Prefill
   TP1 x PP2 x DP1 (`2` dies) + Decode TP1 x PP1 x DP2 (`2` dies) + PD Proxy,
   `Eco-Tech/Qwen4-35B-A3B-w4a8` (configured with A3 runtime guardrails: `GBSA_PAGE_SIZE=128`,

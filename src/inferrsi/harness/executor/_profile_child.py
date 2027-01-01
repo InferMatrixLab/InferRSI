@@ -26,6 +26,13 @@ def resident_ttft(plan):
             and plan["evaluation_settings"].get("box_profile") == "ttft-first-token-v1")
 
 
+def resident_pd_decode(plan):
+    policy = plan.get("round_execution", {})
+    return (plan.get("task_source") == "benchmark" and policy.get("adapter") == "ascend_pd_decode"
+            and policy.get("box") in ("on", "auto") and not policy.get("ineligible_reason")
+            and plan["evaluation_settings"].get("decode_profile") == "pd-decode-span-v1")
+
+
 def ascend_pd_decode(plan):
     return (plan.get("task_source") == "benchmark"
             and plan.get("evaluation_settings", {}).get("decode_profile") == "pd-decode-span-v1")
@@ -38,7 +45,7 @@ def _lease(directory, plan):
     from inferrsi.harness.records.atomic_json import durable_write_json
 
     policy = plan.get("round_execution", {})
-    if policy.get("adapter") != "ascend_ttft" or policy["box"] == "off":
+    if policy.get("adapter") not in ("ascend_ttft", "ascend_pd_decode") or policy["box"] == "off":
         yield
         return
     # The supervisor may time out during retirement, before the first lease receipt.
@@ -90,12 +97,24 @@ def main(directory, command):
             raise ValueError("Ascend diagnostics require msprof for offline export")
         atomic_write_json(output, run(directory, plan, binding, command, traces, tool))
         return
+    if resident_pd_decode(plan):
+        from inferrsi.harness.executor.serving.ascend_profile import run_pd_decode_box
+
+        if vendor != "msprof":
+            raise ValueError("Ascend diagnostics require msprof for offline export")
+        atomic_write_json(
+            output, run_pd_decode_box(directory, plan, binding, command, traces, tool)
+        )
+        return
     if ascend_pd_decode(plan):
         from inferrsi.harness.executor.serving.ascend_profile import run_pd_decode
 
         if vendor != "msprof":
             raise ValueError("Ascend diagnostics require msprof for offline export")
-        atomic_write_json(output, run_pd_decode(directory, plan, binding, command, traces, tool))
+        with _lease(directory, plan):
+            atomic_write_json(
+                output, run_pd_decode(directory, plan, binding, command, traces, tool)
+            )
         return
     options = ([f"--output={traces}"] if vendor == "msprof" else
                ["profile", "--trace=cuda,nvtx", f"--output={traces / 'report'}"])

@@ -1,0 +1,227 @@
+"""Offline CPU tests for the opt-in Mooncake pull drain & receipt runtime shim."""
+
+from __future__ import annotations
+
+import json
+import os
+import queue
+import stat
+import sys
+import threading
+import types
+from types import SimpleNamespace
+
+import pytest
+
+from inferrsi.box.repos.vllm_ascend import pd_mooncake_shim as shim
+
+
+def _fake_receiver():
+    return SimpleNamespace(
+        request_queue=queue.Queue(),
+        finished_requests=queue.Queue(),
+        invalid_block_ids=set(),
+        invalid_block_ids_lock=threading.Lock(),
+        is_alive=lambda: True,
+    )
+
+
+def test_pull_read_tracker_arm_finish_and_isolation():
+    tracker = shim.PullReadTracker(rank=1)
+    receiver = _fake_receiver()
+    assert tracker.snapshot(receiver, "status", None) == {
+        "dp_rank": 0,
+        "pp_rank": 0,
+        "tp_rank": 1,
+        "unfinished_tasks": 0,
+        "pending_reads": 0,
+        "finished_requests": 0,
+        "invalid_block_ids": 0,
+    }
+    tracker.snapshot(receiver, "arm", "cmpl-box-1")
+    tracker.enqueue(["cmpl-box-1-abc", "unrelated-req"])
+    assert tracker.snapshot(receiver, "status", None)["pending_reads"] == 2
+    tracker.record_read(["cmpl-box-1-abc"], 65536)
+    tracker.record_read(["unrelated-req"], 4096)
+
+    req_match = SimpleNamespace(
+        remote_engine_id="eng-prefill",
+        remote_request_id="cmpl-box-1-p",
+        remote_block_ids=[[1, 2]],
+    )
+    req_other = SimpleNamespace(
+        remote_engine_id="eng-prefill",
+        remote_request_id="unrelated-p",
+        remote_block_ids=[[3]],
+    )
+    finished_q: queue.Queue = queue.Queue()
+    tracker.finish("cmpl-box-1-abc", req_match, False, finished_q)
+    tracker.finish("unrelated-req", req_other, False, finished_q)
+
+    finished = tracker.snapshot(receiver, "finish", "cmpl-box-1")
+    assert finished["pending_reads"] == 0
+    assert finished["kv_handoff_witness"] == [
+        {
+            "request_id": "cmpl-box-1-abc",
+            "remote_engine_id": "eng-prefill",
+            "remote_request_id": "cmpl-box-1-p",
+            "num_blocks": 2,
+            "bytes_transferred": 65536,
+            "failed": False,
+            "dp_rank": 0,
+            "pp_rank": 0,
+            "tp_rank": 1,
+        }
+    ]
+    assert "kv_handoff_witness" not in tracker.snapshot(receiver, "status", None)
+    with pytest.raises(ValueError, match="Invalid Mooncake handoff probe transition"):
+        tracker.snapshot(receiver, "finish", "cmpl-box-1")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory permissions required")
+def test_pull_receipts_atomic_json_and_reset_counters(tmp_path):
+    p_dir = tmp_path / "p"
+    d_dir = tmp_path / "d"
+    p_dir.mkdir(mode=0o700)
+    d_dir.mkdir(mode=0o700)
+
+    producer_receipts = shim.PullReceipts(str(p_dir), dp_rank=0, dp_size=1)
+    consumer_receipts = shim.PullReceipts(str(d_dir), dp_rank=0, dp_size=1)
+
+    pool = SimpleNamespace(num_gpu_blocks=10, get_num_free_blocks=lambda: 9)
+    manager = SimpleNamespace(block_pool=pool, get_block_ids=lambda _k: ())
+
+    p_sched = SimpleNamespace(
+        kv_transfer_config=SimpleNamespace(is_kv_producer=True, kv_role="kv_producer"),
+        engine_id="eng-p",
+        _reqs_need_send={},
+        _reqs_need_recv={},
+        _reqs_in_batch={},
+        _reqs_recv_info={},
+        _sending_thread=SimpleNamespace(
+            is_alive=lambda: True,
+            state_lock=threading.Lock(),
+            delayed_free_requests={},
+            renewed_requests={},
+            finished_requests=queue.Queue(),
+            lease_expired=False,
+        ),
+        _recving_thread=None,
+        _heartbeat_thread=None,
+    )
+    producer_receipts.record("p-1", offered_blocks=3)
+    producer_receipts.record("p-1", finished_sending=True)
+    assert producer_receipts.publish(p_sched, manager) is True
+    p_doc = json.loads((p_dir / "pull.json").read_text(encoding="utf-8"))
+    assert p_doc["version"] == 1
+    assert p_doc["sequence"] == 1
+    assert p_doc["role"] == "kv_producer"
+    assert p_doc["engine_id"] == "eng-p"
+    assert p_doc["clean"] is True
+    assert p_doc["requests"]["p-1"] == {"offered_blocks": 3, "finished_sending": True}
+
+    d_sched = SimpleNamespace(
+        kv_transfer_config=SimpleNamespace(is_kv_producer=False, kv_role="kv_consumer"),
+        engine_id="eng-d",
+        _reqs_need_send={},
+        _reqs_need_recv={"d-busy": True},
+        _reqs_in_batch={},
+        _reqs_recv_info={},
+        _sending_thread=None,
+        _recving_thread=SimpleNamespace(
+            is_alive=lambda: True,
+            request_queue=queue.Queue(),
+            notification_failed=False,
+        ),
+        _heartbeat_thread=SimpleNamespace(
+            is_alive=lambda: True,
+            state_lock=threading.Lock(),
+            requests={},
+            sending=False,
+        ),
+    )
+    consumer_receipts.record("d-1", remote_request_id="p-1", external_tokens=2048, failed=False)
+    consumer_receipts.record("d-1", consumed=True, status="FINISHED_STOPPED")
+    assert consumer_receipts.publish(d_sched, manager) is False
+    d_doc = json.loads((d_dir / "pull.json").read_text(encoding="utf-8"))
+    assert d_doc["sequence"] == 1
+    assert d_doc["clean"] is False
+    assert d_doc["requests"]["d-1"] == {
+        "remote_request_id": "p-1",
+        "external_tokens": 2048,
+        "consumed": True,
+        "failed": False,
+        "status": "FINISHED_STOPPED",
+    }
+
+    d_sched._reqs_need_recv.clear()
+    assert consumer_receipts.publish(d_sched, manager) is True
+    d_doc2 = json.loads((d_dir / "pull.json").read_text(encoding="utf-8"))
+    assert d_doc2["sequence"] == 2
+    assert d_doc2["clean"] is True
+
+
+def test_shim_patches_legacy_connector_and_is_noop_when_native_exists(tmp_path):
+    r_dir = tmp_path / "receipts"
+    r_dir.mkdir(mode=0o700)
+    receiver = _fake_receiver()
+    receiver.tracker = shim.PullReadTracker(rank=0)
+
+    class FakeConnector:
+        def __init__(self, vllm_config, role, kv_cache_config=None):
+            self.vllm_config = vllm_config
+            self._kv_cache_manager = SimpleNamespace(
+                block_pool=SimpleNamespace(num_gpu_blocks=4, get_num_free_blocks=lambda: 3),
+                get_block_ids=lambda _k: (),
+            )
+            self.connector_scheduler = None
+            self.connector_worker = SimpleNamespace(
+                engine_id="eng-fake",
+                _recving_thread=receiver,
+            )
+
+    conn_mod = types.ModuleType("fake_connector")
+    conn_mod.MooncakePullConnector = FakeConnector
+    assert shim.patch_connector_module(conn_mod) is True
+    assert callable(getattr(FakeConnector, "get_kv_transfer_quiescence", None))
+    assert callable(getattr(FakeConnector, "reset_cache", None))
+
+    inst = FakeConnector(SimpleNamespace(), "worker")
+    assert inst.get_kv_transfer_quiescence()["tp_rank"] == 0
+    assert inst.reset_cache() is None
+
+    class NativeConnector:
+        def get_kv_transfer_quiescence(self, action="status", prefix=None):
+            return {"native": True}
+
+    native_mod = types.ModuleType("native_connector")
+    native_mod.MooncakePullConnector = NativeConnector
+    assert shim.patch_connector_module(native_mod) is False
+    assert NativeConnector().get_kv_transfer_quiescence() == {"native": True}
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory permissions required")
+def test_write_bootstrap_dir_permissions_and_env_gate(tmp_path, monkeypatch):
+    bootstrap = shim.write_bootstrap_dir(tmp_path)
+    assert bootstrap == tmp_path / "bootstrap"
+    assert stat.S_IMODE(bootstrap.stat().st_mode) == 0o700
+    site = bootstrap / "sitecustomize.py"
+    assert site.is_file()
+    text = site.read_text(encoding="utf-8")
+    assert shim.SHIM_ENV in text
+    assert "install_shim()" in text
+
+    monkeypatch.delenv(shim.SHIM_ENV, raising=False)
+    before = list(sys.meta_path)
+    assert shim.install_shim() is False
+    assert sys.meta_path == before
+
+    if os.name == "posix":
+        monkeypatch.setenv(shim.SHIM_ENV, "1")
+        try:
+            assert shim.install_shim() is True
+            assert any(isinstance(h, shim._MooncakeImportHook) for h in sys.meta_path)
+        finally:
+            sys.meta_path[:] = [
+                h for h in sys.meta_path if not isinstance(h, shim._MooncakeImportHook)
+            ]
