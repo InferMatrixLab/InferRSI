@@ -11,6 +11,7 @@ from inferrsi.knowledge.atomic.decision_view import DecisionReader, RecordPin
 from inferrsi.knowledge.atomic.source_catalog import decode_record
 
 RECORDS = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library/records"
+CANDIDATE_RECORDS = Path(__file__).resolve().parents[2] / "knowledge-candidates/records"
 CUDA = "vllm_omni.cuda.diffusion.minimax_h3_"
 KV = "vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse"
 SP = "vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets"
@@ -18,8 +19,8 @@ QWEN = "vllm_omni.ascend.diffusion.qwen_image_21_eager_t2i"
 METHOD = "vllm_omni.common.diffusion.measurement_and_profiling"
 
 
-def _read(identity, purpose, *, expect_absent=False, **target):
-    path = RECORDS / (identity + ".json")
+def _read(identity, purpose, *, expect_absent=False, records_root=RECORDS, **target):
+    path = records_root / (identity + ".json")
     raw = path.read_bytes()
     doc = decode_record(path.name, raw)
     ref = "package:" + identity
@@ -295,31 +296,36 @@ def test_edge_dit_actions_follow_the_reviewed_device_and_task():
 
 def test_ready_actions_follow_the_reviewed_device_and_task():
     identity = "ready.cuda.llm.recurrent_state_drafting"
+    records_root = CANDIDATE_RECORDS
     target = dict(backend="cuda", hardware="NVIDIA-B200", model="Qwen3.8-27B",
                   workload="temperature-0-thinking-block-7", engine="SGLang", dtype="BF16")
     control = {"separate-adaptation-from-state-access"}
     implementation = control | {"trust-only-committed-state",
                 "run-only-on-the-verified-engine", "respect-reader-batch-and-block-limits"}
     paper = (b"7.97%", b"8.50%", b"3.16x", b"pretrained")
-    body, actions = _read(identity, "action", **target)
+    body, actions = _read(identity, "action", records_root=records_root, **target)
     assert set(actions) == implementation | {"attribute-speedup-to-the-paper"}
     assert b"7.97%" in body
-    device_body, device_only = _read(identity, "action", backend="cuda", hardware="NVIDIA-B200")
+    device_body, device_only = _read(identity, "action", records_root=records_root,
+                                     backend="cuda", hardware="NVIDIA-B200")
     assert set(device_only) == control
     assert all(token not in device_body for token in paper)
     for label, other in (("hardware", {**target, "hardware": "H100"}),
                          ("model", {**target, "model": "Qwen3.8-27B-FP8"}),
                          ("workload", {**target, "workload": "sampling-temperature-0.7"}),
                          ("backend", {"backend": "cuda"})):
-        narrowed_body, narrowed = _read(identity, "action", **other)
+        narrowed_body, narrowed = _read(identity, "action", records_root=records_root, **other)
         assert set(narrowed) == (control if label in ("backend", "model") else implementation)
         assert all(token not in narrowed_body for token in paper), label
-    _, other_backend = _read(identity, "action", **{**target, "backend": "rocm"})
+    _, other_backend = _read(identity, "action", records_root=records_root,
+                             **{**target, "backend": "rocm"})
     assert not other_backend
-    mechanism, items = _read(identity, "mechanism", backend="cuda")
+    mechanism, items = _read(identity, "mechanism", records_root=records_root, backend="cuda")
     assert "no-state-control-absent-in-repo" in items
     assert all(token not in mechanism for token in paper)
-    summary = json.loads((RECORDS / (identity + ".json")).read_text(encoding="utf-8"))["summary"]
+    summary = json.loads(
+        (records_root / (identity + ".json")).read_text(encoding="utf-8")
+    )["summary"]
     assert all(token.decode() not in summary for token in paper)
 
 
@@ -335,9 +341,11 @@ def test_ready_actions_follow_the_reviewed_device_and_task():
 ])
 def test_engine_gate_explains_withheld_actions(changes, verdict, reason):
     identity = "ready.cuda.llm.recurrent_state_drafting"
+    records_root = CANDIDATE_RECORDS
     target = dict(backend="cuda", model="Qwen3.8-27B", engine="SGLang", dtype="BF16")
     target.update(changes)
-    body, items = _read(identity, "action", **{k: v for k, v in target.items() if v})
+    body, items = _read(identity, "action", records_root=records_root,
+                        **{k: v for k, v in target.items() if v})
     warnings = {w["id"]: w for w in json.loads(body)["warnings"]}
     gate = "run-only-on-the-verified-engine"
     assert gate not in items and warnings[gate]["verdict"] == verdict
@@ -350,7 +358,9 @@ def test_engine_gate_explains_withheld_actions(changes, verdict, reason):
 
 
 def test_engine_match_is_a_local_preflight():
+    records_root = CANDIDATE_RECORDS
     _, items = _read("ready.cuda.llm.recurrent_state_drafting", "action",
+                     records_root=records_root,
                      backend="cuda", engine="SGLang", model="Qwen3.8-27B", dtype="BF16")
     gate = items["run-only-on-the-verified-engine"]
     assert gate["verdict"] == "match" and "prepare_engine.py" in gate["anchor"]

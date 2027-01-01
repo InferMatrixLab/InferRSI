@@ -12,13 +12,14 @@ from inferrsi.knowledge.atomic.decision_view import DecisionReader, RecordPin
 from inferrsi.knowledge.atomic.record_contract import index_records, validate_transition
 
 LIB = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library"
+CANDIDATE = Path(__file__).resolve().parents[2] / "knowledge-candidates"
 READY = "ready.cuda.llm.recurrent_state_drafting"
 ENGINE = "run-only-on-the-verified-engine"
 
 
 @pytest.fixture
 def record():
-    return json.loads((LIB / "records" / (READY + ".json")).read_bytes())
+    return json.loads((CANDIDATE / "records" / (READY + ".json")).read_bytes())
 
 
 def action(row):
@@ -43,7 +44,7 @@ def test_reject_incomplete_action(record, field):
 def test_skill_links_are_not_item_coverage(record):
     from inferrsi.knowledge.atomic.searchspace_index import resolve_record_cells
 
-    card = json.loads((LIB / "tasks/inference-task-router/references/routes/performance.json")
+    card = json.loads((CANDIDATE / "tasks/inference-task-router/references/routes/performance.json")
                       .read_bytes())
     index = index_records([record])
     cells = resolve_record_cells("task-performance", card, index)
