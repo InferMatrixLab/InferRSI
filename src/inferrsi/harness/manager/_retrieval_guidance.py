@@ -86,6 +86,7 @@ def build_retrieval_guidance(
     active_diagnosis_id: str | None = None,
     reference_epoch: int | None = None,
     has_external_knowledge: bool = False,
+    suggest_retrieval: bool = True,
     stall_threshold: int = DEFAULT_STALL_THRESHOLD,
 ) -> dict[str, Any] | None:
     """Return read-only advisory stagnation guidance when stalled >= stall_threshold."""
@@ -101,18 +102,19 @@ def build_retrieval_guidance(
     )
     if stalled < stall_threshold:
         return None
-    suggested_actions = [
-        "revisit_diagnosis_or_escalate_abstraction",
-        "search_negative_cases_for_revisit_conditions",
-    ]
-    if has_external_knowledge:
-        suggested_actions.append("consult_frozen_external_channel")
+    suggested_actions = ["revisit_diagnosis_or_escalate_abstraction"]
+    if suggest_retrieval:
+        suggested_actions.append("search_negative_cases_for_revisit_conditions")
+        if has_external_knowledge:
+            suggested_actions.append("consult_frozen_external_channel")
     suggested_actions.append("consider_fresh_subsession_for_debiased_exploration")
-    return {
+    guidance: dict[str, Any] = {
         "stalled_rounds_on_diagnosis": stalled,
         "stall_threshold": stall_threshold,
         "stagnation_detected": True,
         "current_diagnosis_id": active_diagnosis_id,
         "suggested_actions": suggested_actions,
-        "recommended_find_args": ["--kinds", "case", "--no-external"],
     }
+    if suggest_retrieval:
+        guidance["recommended_find_args"] = ["--kinds", "case", "--no-external"]
+    return guidance

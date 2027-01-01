@@ -14,7 +14,7 @@ import pytest
 from inferrsi.harness import evaluator, executor, manager
 from inferrsi.harness.executor import service_revision
 from inferrsi.harness.executor.candidates import identity, retain
-from inferrsi.harness.manager import _retrieval_guidance, _service_search
+from inferrsi.harness.manager import _retrieval_guidance, _service_search, _state
 from inferrsi.harness.manager._retrieval_guidance import (
     DEFAULT_STALL_THRESHOLD,
     SettledRound,
@@ -961,6 +961,8 @@ def test_ordinary_session_guidance_triggers_exclusions_resets_and_invariance(
         assert guidance["stalled_rounds_on_diagnosis"] == 3
         assert guidance["stagnation_detected"] is True
         assert guidance["current_diagnosis_id"] == diag_id
+        assert "search_negative_cases_for_revisit_conditions" in guidance["suggested_actions"]
+        assert guidance["recommended_find_args"] == ["--kinds", "case", "--no-external"]
         assert "consult_frozen_external_channel" in guidance["suggested_actions"]
         service_io.no_fingerprints(guidance)
 
@@ -1118,6 +1120,8 @@ def test_sequential_session_per_round_semantics_and_epoch_reset(one_shot_harness
         guidance = status_view["retrieval_guidance"]
         assert guidance["stalled_rounds_on_diagnosis"] == 3
         assert guidance["current_diagnosis_id"] == diag_id
+        assert "search_negative_cases_for_revisit_conditions" in guidance["suggested_actions"]
+        assert guidance["recommended_find_args"] == ["--kinds", "case", "--no-external"]
         service_io.no_fingerprints(guidance)
 
     refreshed = h.run(
@@ -1173,7 +1177,7 @@ def test_service_reuse_session_per_round_semantics_exclusions_resets_and_no_fing
     s.submit(behavior={"mode": "measured", "a": 100, "b": 100}, version="r4-flat")
     assert "retrieval_guidance" not in s.run(manager.SessionStatus)
 
-    s.submit(behavior={"mode": "measured", "a": 100, "b": 100}, version="r5-flat")
+    stalled = s.submit(behavior={"mode": "measured", "a": 100, "b": 100}, version="r5-flat")
 
     calls: list[bool] = []
 
@@ -1192,13 +1196,25 @@ def test_service_reuse_session_per_round_semantics_exclusions_resets_and_no_fing
             guard.setattr(module, "hashlib", SimpleNamespace(sha256=forbidden_sha256))
         status_view = s.run(manager.SessionStatus)
         inspected_view = manager.inspect_session_status(s.root)
+        # Even a plan carrying external settings must not advertise a service channel.
+        plan = service_io.read(s.root / "plan.json")
+        plan["external_knowledge"] = {"channel": "cannbot-knowledge", "backend": "ascend"}
+        external_view = _state._service_status(s.root, plan, service_io.read(s.root / "state.json"))
 
     assert not calls
-    for payload in (status_view, inspected_view):
+    expected = {
+        "stalled_rounds_on_diagnosis": 3,
+        "stall_threshold": 3,
+        "stagnation_detected": True,
+        "current_diagnosis_id": diag_id,
+        "suggested_actions": [
+            "revisit_diagnosis_or_escalate_abstraction",
+            "consider_fresh_subsession_for_debiased_exploration",
+        ],
+    }
+    for payload in (stalled, status_view, inspected_view, external_view):
         service_io.no_fingerprints(payload)
-        guidance = payload["retrieval_guidance"]
-        assert guidance["stalled_rounds_on_diagnosis"] == 3
-        assert guidance["current_diagnosis_id"] == diag_id
+        assert payload["retrieval_guidance"] == expected
 
     owner_marker = s.root / "service-search-owner.json"
     owner_marker.write_text('{"search_id": "box-001"}', encoding="utf-8")
@@ -1219,7 +1235,7 @@ def test_service_reuse_session_per_round_semantics_exclusions_resets_and_no_fing
             behavior={"mode": "measured", "a": 90, "b": 90},
             version=f"r{idx}-flat-after-best",
         )
-    assert s.run(manager.SessionStatus)["retrieval_guidance"]["stalled_rounds_on_diagnosis"] == 3
+    assert s.run(manager.SessionStatus)["retrieval_guidance"] == expected
 
     refreshed = s.refresh("Epoch re-anchor after stall")
     assert refreshed["reference_epoch"] == 1
@@ -1280,6 +1296,8 @@ def test_service_reuse_interrupted_executions_add_zero_even_with_checkpoint(serv
     guidance = s.run(manager.SessionStatus)["retrieval_guidance"]
     assert guidance["stalled_rounds_on_diagnosis"] == 3
     assert guidance["current_diagnosis_id"] == diag_id
+    assert "recommended_find_args" not in guidance
+    assert "search_negative_cases_for_revisit_conditions" not in guidance["suggested_actions"]
 
     promoted_interrupted = s.submit(
         behavior={"mode": "interrupted_after_checkpoint", "a": 90, "b": 90},
