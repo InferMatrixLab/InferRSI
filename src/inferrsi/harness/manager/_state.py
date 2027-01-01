@@ -3048,7 +3048,8 @@ def _service_status(root, plan, state):
         diagnosis_required=bool(plan.get("diagnosis_required")),
         active_diagnosis_id=diagnosis["id"] if diagnosis else None,
         reference_epoch=state.get("reference_epoch"),
-        has_external_knowledge="external_knowledge" in plan,
+        # Service Find has no Case hits. Status cannot verify an external channel.
+        suggest_retrieval=False,
     )
     finals = _service_final_attempts(state)
     latest = [_service_round_view(root, attempt) for attempt in state["attempts"][-1:]]
