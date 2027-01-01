@@ -452,6 +452,15 @@ def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
     assert preview(mismatched) is None
     assert current_settlement(root, plan, "wait", result, "b" * 32) is None
 
+    # A retained in-process handoff is valid only for the same offering command.
+    from inferrsi.harness.manager._async_round import _WaitReceipt
+
+    retained = _WaitReceipt(result)
+    retained._wait_runtime_identity = plan["runtime_identity"]
+    with monkeypatch.context() as changed:
+        changed.setattr(manager, "session_runtime_identity", lambda: {"changed": "runtime"})
+        assert current_settlement(root, plan, "wait", retained, stamp) is None
+
 
 @pytest.mark.parametrize("failure", ["import", "presentation"])
 def test_optional_settlement_failure_preserves_provisional_guidance(tmp_path, monkeypatch, failure):

@@ -266,7 +266,9 @@ def _assess_attempt(root, plan, receipt, state, attempt, offering):
             keys = _offer_keys(state.get("reference_epoch"), attempt, available)
             if agent_trace.guidance_already_offered(root, *keys):
                 return None
-        checked = getattr(receipt, "_wait_runtime_identity", None)
+        # The handoff is valid only for this command's bounded offer. Independent
+        # previews must always verify the reader, even when they retain the object.
+        checked = getattr(receipt, "_wait_runtime_identity", None) if offering else None
         if checked is not None:
             if checked != plan.get("runtime_identity"):
                 return None
