@@ -791,8 +791,25 @@ def test_real_repo_head_commit_parity_with_and_without_cache(tmp_path: Path) -> 
         pytest.skip("Shallow checkout without HEAD~1")
     base_sha = _git(repo_root, "rev-parse", "HEAD~1^{commit}")
     cand_sha = _git(repo_root, "rev-parse", "HEAD^{commit}")
-    cache = tmp_path / "repo_parity_cache"
+    _check_commit_parity(repo_root, base_sha, cand_sha, tmp_path / "repo_parity_cache")
 
+
+@pytest.mark.parametrize(("changes", "expected"), [
+    ({"record.json": '{"enabled": true}\n'}, 0),
+    ({"new.py": "x = 1\n"}, 1),
+    ({"utils/a.py": None}, 1),
+    ({"utils/a.py": None, "utils/a.txt": "x = 1\n"}, 1),
+], ids=["json-only", "add-python", "delete-python", "rename-from-python"])
+def test_commit_parity_with_optional_dependency_cache(
+    tmp_path: Path, changes: dict[str, str | None], expected: int,
+) -> None:
+    repo = tmp_path / "repo"
+    base = _init_git_repo(repo, {"record.json": "{}\n", "utils/a.py": "x = 1\n"})
+    candidate = _commit_files(repo, changes)
+    assert _check_commit_parity(repo, base, candidate, tmp_path / "cache") == expected
+
+
+def _check_commit_parity(repo_root: Path, base_sha: str, cand_sha: str, cache: Path) -> int:
     _clear_mem_caches()
     direct = gate.run_gatekeeper(
         repo_root, base_sha, None, {}, 12, True, candidate_ref=cand_sha,
@@ -807,7 +824,43 @@ def test_real_repo_head_commit_parity_with_and_without_cache(tmp_path: Path) -> 
     )
     assert asdict(cold) == asdict(direct)
     assert asdict(warm) == asdict(direct)
-    assert len(_pydeps_files(cache)) <= 1
+    # Deletions and renames can require the base snapshot via the old path.
+    python_changed = any(
+        (change[key] or "").endswith(".py")
+        for change in direct.changes for key in ("old_path", "new_path")
+    )
+    return _assert_snapshot_count(cache, python_changed=python_changed)
+
+
+def _assert_snapshot_count(cache: Path, *, python_changed: bool) -> int:
+    try:
+        count = len(_pydeps_files(cache))
+    except FileNotFoundError:
+        count = 0
+    assert count == (1 if python_changed else 0)
+    return count
+
+
+def test_parity_without_python_accepts_absent_or_empty_cache(tmp_path: Path) -> None:
+    cache = tmp_path / "cache"
+    assert _assert_snapshot_count(cache, python_changed=False) == 0
+    cache.mkdir()
+    assert _assert_snapshot_count(cache, python_changed=False) == 0
+
+
+@pytest.mark.parametrize(("python_changed", "snapshots"), [
+    (True, None), (True, 0), (True, 2), (False, 1),
+], ids=["missing", "empty", "duplicate", "unexpected"])
+def test_parity_rejects_wrong_snapshot_count(
+    tmp_path: Path, python_changed: bool, snapshots: int | None,
+) -> None:
+    cache = tmp_path / "cache"
+    if snapshots is not None:
+        cache.mkdir()
+        for index in range(snapshots):
+            (cache / f"pydeps-v1-{index}").touch()
+    with pytest.raises(AssertionError):
+        _assert_snapshot_count(cache, python_changed=python_changed)
 
 
 def test_cli_cache_dir_and_l0_snapshot_batch_resolution_parity(tmp_path: Path) -> None:
