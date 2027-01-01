@@ -55,7 +55,7 @@ def search_available(receipt: dict, *, settled_service: bool = False) -> bool:
     allocated = receipt.get("allocated_rounds")
     if retry:
         budget_available = True
-    elif settled_service and isinstance(allocated, int):
+    elif isinstance(allocated, int):
         budget_available = allocated < receipt.get("round_limit", 0)
     else:
         budget_available = receipt.get("completed_rounds", 0) < receipt.get("round_limit", 0)
