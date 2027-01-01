@@ -879,6 +879,9 @@ def test_failed_attempt_after_service_refresh_can_retry(tmp_path, quality, condi
                                   {**receipt, **changes}, latest["attempt_id"])
 
     assert not search_available(receipt)  # No new pre-wait or component suggestions.
+    assert not search_available(
+        {**receipt, "allocated_rounds": receipt["round_limit"]}, settled_service=True,
+    )
     review = assess()
     assert review["search_available"] and not review["selected"]
     assert review["advice"]["condition"] == condition
