@@ -8,6 +8,7 @@ becomes the next patch parent merely because it started successfully.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 import runpy
@@ -17,7 +18,7 @@ import subprocess
 import tempfile
 import time
 import urllib.parse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -29,7 +30,7 @@ from inferrsi.box.repos.vllm_ascend import (
 )
 from inferrsi.box.repos.vllm_common.pd_lab import DisaggregatedPDLab
 
-from ...records.artifact_primitives import digest, sha256
+from ...records.artifact_primitives import digest, file_lock, sha256
 from ...records.box_transactions import AttemptTransactions
 from ..device_lease import DeviceLease, resolve_box_lease_dir
 from . import box_resident as resident
@@ -1249,24 +1250,65 @@ def measure_pd_box_baseline(
                     or "1P1D Box baseline cleanup was not verified"
                 )
         verified = benchmark["verify_baseline"](prepared, staged_trial, staged_identity)
-        if output_trial.exists() or output_identity.exists():
-            raise ValueError("Box baseline output trial and identity paths already exist")
         output_trial.parent.mkdir(parents=True, exist_ok=True)
         output_identity.parent.mkdir(parents=True, exist_ok=True)
-        tmp_trial = output_trial.parent / f".{output_trial.name}.{uuid4().hex}.tmp"
-        tmp_ident = output_identity.parent / f".{output_identity.name}.{uuid4().hex}.tmp"
-        try:
-            shutil.copytree(staged_trial, tmp_trial)
-            shutil.copyfile(staged_identity, tmp_ident)
-            os.replace(tmp_trial, output_trial)
-            os.replace(tmp_ident, output_identity)
-        except BaseException:
-            shutil.rmtree(tmp_trial, ignore_errors=True)
-            tmp_ident.unlink(missing_ok=True)
-            if output_trial.exists():
-                shutil.rmtree(output_trial, ignore_errors=True)
-            output_identity.unlink(missing_ok=True)
-            raise
+        lock_paths = sorted(
+            {
+                output_trial.parent / f".{output_trial.name}.publish.lock",
+                output_identity.parent / f".{output_identity.name}.publish.lock",
+            },
+            key=lambda p: str(p),
+        )
+        with ExitStack() as publish_locks:
+            for lock_path in lock_paths:
+                publish_locks.enter_context(file_lock(lock_path))
+            if (
+                output_trial.exists()
+                or output_trial.is_symlink()
+                or output_identity.exists()
+                or output_identity.is_symlink()
+            ):
+                raise FileExistsError("Box baseline output trial and identity paths already exist")
+            tmp_ident = output_identity.parent / f".{output_identity.name}.{uuid4().hex}.tmp"
+            published_trial_ino: int | None = None
+            published_ident_ino: int | None = None
+            try:
+                shutil.copyfile(staged_identity, tmp_ident)
+                try:
+                    os.link(tmp_ident, output_identity)
+                except OSError as exc:
+                    if exc.errno == errno.EEXIST:
+                        raise FileExistsError(
+                            f"Refusing to overwrite existing path: {output_identity}"
+                        ) from exc
+                    with output_identity.open("xb") as dst:
+                        dst.write(tmp_ident.read_bytes())
+                published_ident_ino = output_identity.lstat().st_ino
+                tmp_ident.unlink(missing_ok=True)
+
+                output_trial.mkdir(exist_ok=False)
+                published_trial_ino = output_trial.lstat().st_ino
+                for entry in sorted(staged_trial.iterdir()):
+                    dest = output_trial / entry.name
+                    if entry.is_dir():
+                        shutil.copytree(entry, dest)
+                    else:
+                        shutil.copyfile(entry, dest)
+            except BaseException:
+                tmp_ident.unlink(missing_ok=True)
+                if published_trial_ino is not None:
+                    try:
+                        if output_trial.lstat().st_ino == published_trial_ino:
+                            shutil.rmtree(output_trial, ignore_errors=True)
+                    except OSError:
+                        pass
+                if published_ident_ino is not None:
+                    try:
+                        if output_identity.lstat().st_ino == published_ident_ino:
+                            output_identity.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                raise
     return verified
 
 

@@ -1131,6 +1131,164 @@ def test_measure_pd_box_baseline_cli_lifecycle_and_lease_cleanup(
             assert lease._marker(dev).exists()
 
 
+@pytest.mark.parametrize("conflict", ["both_published", "shared_identity", "shared_trial"])
+def test_measure_pd_box_baseline_publish_conflict_preserves_existing_baseline(
+    pd_target, tmp_path, monkeypatch, conflict
+):
+    from inferrsi.harness.executor.serving import pd_search as pd_search_mod
+
+    prepared = tmp_path / f"prep-conflict-{conflict}"
+    prepared.mkdir()
+    repo = pd_target.launch["engine"]
+    commit = pd_target.launch["commit"]
+    model = tmp_path / f"model-conflict-{conflict}"
+    model.mkdir()
+    out_trial = tmp_path / f"trial-{conflict}"
+    out_ident = tmp_path / f"ident-{conflict}.json"
+    cmds, envs, base_ident = _build_pd_launch_spec(tmp_path, repo)
+
+    (prepared / "task.json").write_bytes((TASK_DIR / "task.json").read_bytes())
+    (prepared / "policy.json").write_text(
+        json.dumps({"profile": "a2-box", "baseline_vllm_ascend_commit": commit}),
+        encoding="utf-8",
+    )
+    (prepared / "baseline.py").write_text(
+        "import json\n"
+        "from pathlib import Path\n"
+        f"_CMDS = {cmds!r}\n"
+        f"_ENVS = {envs!r}\n"
+        f"_IDENT = {base_ident!r}\n"
+        "def build_launch_spec(**kwargs):\n"
+        "    return dict(_CMDS), dict(_ENVS), dict(_IDENT)\n"
+        "def probe_models_endpoint(url, model, timeout=10.0):\n"
+        "    return {'models_url': url, 'http_status': 200, 'served_model_id': model,\n"
+        "            'reported_max_model_len': 524288, 'models_response_sha256': '1' * 64}\n"
+        "def probe_proxy_healthcheck(url, timeout=10.0):\n"
+        "    return {'healthcheck_url': url, 'http_status': 200, 'status': 'ok',\n"
+        "            'prefill_instances': 1, 'decode_instances': 1,\n"
+        "            'healthcheck_response_sha256': '2' * 64}\n"
+        "class _Srv:\n"
+        "    def shutdown(self): pass\n"
+        "    def server_close(self): pass\n"
+        "class _Thr:\n"
+        "    def join(self, timeout=5.0): pass\n"
+        "def _start_session_attestation_server(**kwargs):\n"
+        "    return _Srv(), _Thr(), 'http://127.0.0.1:29999/session'\n"
+        "def _utc_now():\n"
+        "    return '2027-01-01T00:00:01Z'\n"
+        "def _write_json_atomic_new(path, payload):\n"
+        "    Path(path).write_text(json.dumps(payload), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (prepared / "benchmark.py").write_text(
+        "import json\n"
+        "from pathlib import Path\n"
+        f"_COMMIT = {commit!r}\n"
+        f"_CONFLICT = {conflict!r}\n"
+        f"_OUT_TRIAL = {str(out_trial)!r}\n"
+        f"_OUT_IDENT = {str(out_ident)!r}\n"
+        "def load_prepared(p):\n"
+        "    return ({'profile': 'a2-box', 'baseline_vllm_ascend_commit': _COMMIT,\n"
+        "             'image_digest': 'sha256:' + '0' * 64, 'warmup_requests': 1,\n"
+        "             'concurrencies': [2], 'requests_per_concurrency': 2},\n"
+        "            [{'id': 'q0'}], 'a' * 64)\n"
+        "def _checkout_and_patch(repo, commit, patch, dst):\n"
+        "    Path(dst).mkdir(parents=True, exist_ok=True)\n"
+        "    return 'b' * 40, ''\n"
+        "def _stage_gitignored_build_artifacts(repo, dst):\n"
+        "    return 'c' * 64, ()\n"
+        "def _pick_distinct_ports(host, req):\n"
+        "    return {'proxy_port': 19510, 'prefill_port': 19511, 'decode_port': 19513,\n"
+        "            'prefill_kv_port': 34610, 'decode_kv_port': 34630}\n"
+        "def collect(prepared, output, **kwargs):\n"
+        "    Path(output).mkdir(parents=True, exist_ok=True)\n"
+        "    (Path(output) / 'result.json').write_text(json.dumps({'status': 'collected'}))\n"
+        "    return {'status': 'collected'}\n"
+        "def verify_baseline(prepared, trial, identity):\n"
+        "    if _CONFLICT in ('both_published', 'shared_trial'):\n"
+        "        Path(_OUT_TRIAL).mkdir(parents=True, exist_ok=True)\n"
+        "        (Path(_OUT_TRIAL) / 'result.json').write_text('winner-trial', encoding='utf-8')\n"
+        "    if _CONFLICT in ('both_published', 'shared_identity'):\n"
+        "        Path(_OUT_IDENT).write_text('winner-ident', encoding='utf-8')\n"
+        "    return {'status': 'verified'}\n",
+        encoding="utf-8",
+    )
+
+    class FakeManagedPD:
+        def __init__(self, directory, profile, settings, manager, **kwargs):
+            self.directory = Path(directory)
+            self.service_receipt = self.directory / "service-endpoint.json"
+            self.service_id = None
+            self.formal = False
+            self.cleanup_verified = True
+            self.cleanup_error = None
+
+        def open(
+            self, workspace, argv, env, expected, pending, deadline, close_external,
+            evidence, *, on_launch_rejected, launch, attempt,
+        ):
+            self.service_receipt.write_text(
+                json.dumps(
+                    {
+                        "endpoint": "http://127.0.0.1:21000",
+                        "pd_side_urls": {
+                            "prefill": "http://127.0.0.1:21001",
+                            "decode": "http://127.0.0.1:21002",
+                        },
+                        "pd_pids": {
+                            "prefill": os.getpid(),
+                            "decode": os.getpid(),
+                            "proxy": os.getpid(),
+                        },
+                        "pd_proxy": {
+                            "mode": "box_pd_proxy",
+                            "implementation": "inferrsi.box.repos.vllm_common.pd_proxy.PDProxy",
+                            "sha256": "d" * 64,
+                            "concurrency_model": "threading_http_server_backlog_128",
+                        },
+                        "pd_kv_ports": {"prefill": 34610, "decode": 34630},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return SimpleNamespace(pid=os.getpid(), poll=lambda: None), {
+                "started_at": time.time()
+            }
+
+        def begin_stage(self, stage, deadline, *, requests):
+            return ("scope",)
+
+        def finish_stage(self, scope, outcome, deadline, definition):
+            definition["box_request_audit"] = {
+                "verified": True,
+                "requests_required": 4,
+                "completed_requests_delta": 4,
+                "metrics_delta": None,
+            }
+
+        def close(self):
+            return True
+
+    monkeypatch.setattr(pd_search_mod, "ManagedPDSearch", FakeManagedPD)
+    with pytest.raises(FileExistsError, match="already exist"):
+        native.measure_pd_box_baseline(
+            prepared=prepared,
+            repo=repo,
+            model_path=model,
+            output_trial=out_trial,
+            output_identity=out_ident,
+        )
+
+    if conflict in ("both_published", "shared_trial"):
+        assert (out_trial / "result.json").read_text(encoding="utf-8") == "winner-trial"
+    else:
+        assert not out_trial.exists()
+    if conflict in ("both_published", "shared_identity"):
+        assert out_ident.read_text(encoding="utf-8") == "winner-ident"
+    else:
+        assert not out_ident.exists()
+
+
 def test_two_round_real_resident_binding_reuses_despite_new_ephemeral_kv_ports(
     pd_target, tmp_path, monkeypatch
 ):
