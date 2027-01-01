@@ -23,8 +23,6 @@ FINAL = "independently_retest_selected_candidate_with_final"
 Operator = Callable[[int], int]
 
 
-# Build a signed-byte ReLU into a lookup table. Two different sources can
-# produce exactly the same table, so keep both identities.
 def original(x):
     return max(0, x)
 
@@ -178,7 +176,6 @@ def replay(events, read_status, *, treatment, cost=1):
             pending = None
 
         if isinstance(event, Return):
-            # Read even after diagnosis. Reusing its result misses recovery and Final.
             status = read_status(now)
             deadline = now + status["remaining_search_seconds"]
             result = handoff(event, status, treatment=treatment, cost=cost)
@@ -272,8 +269,6 @@ def replay(events, read_status, *, treatment, cost=1):
     }
 
 
-# Only these synthetic events are replayed. The status stream is separate from
-# the host returns, just as diagnose alone cannot supply a search budget.
 DIAGNOSIS = {"id": "diagnosis-1", "reference_epoch": None}
 DIAGNOSE = Return("diagnosis", DIAGNOSIS, "operator", original,
                   json.dumps({"diagnosis": DIAGNOSIS}, indent=2) + "\n")
@@ -299,7 +294,6 @@ def pair(events, *statuses):
         stream = iter(statuses)
 
         def read_status(now):
-            # An unchanged cutoff leaves less time after a longer return.
             snapshot = next(stream)
             remaining = max(0, statuses[0]["remaining_search_seconds"] - now)
             return {**snapshot, "remaining_search_seconds": min(
@@ -412,8 +406,6 @@ def dispatch_cases():
     for report in cases["revert"].values():
         require(report["iterations"] == 2 and report["first_valid_patch_seconds"] is None,
                 "Restoring the original counted as a valid patch")
-    # The two implementations agree on every input. A numeric check or a
-    # comparison of just the tables cannot distinguish the stale load.
     require(build(original).table == build(corrected).table, "Invalid stale control")
     cases["old_image"] = pair((
         (0, DIAGNOSE), EDIT_EVENT, (5, "build"), (6, build(original)), (7, "feedback"),
