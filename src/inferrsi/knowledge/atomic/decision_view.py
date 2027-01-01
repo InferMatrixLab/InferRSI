@@ -116,6 +116,8 @@ def _citations(record: dict, item: RecordItem, *, by_value: bool) -> list[dict]:
     fields = ("url", "locator", "commit")
     if not by_value:
         fields += ("content_sha256",)
+    if item.scope:
+        fields += ("rechecked_at",)
     return [
         {field: source[field] for field in fields if field in source}
         for source in record["sources"] if source["id"] in refs
@@ -170,14 +172,25 @@ class _Inputs:
             "limitations": item.body.get("limitations", []),
             "evidence": _citations(self.records[ref], item, by_value=self.by_value),
         }
+        if item.scope:
+            for field in ("unrestricted", "anchor", "acceptance", "requires_exception"):
+                if field in item.body:
+                    basis[field] = item.body[field]
         if item.is_claim:
             basis.update(use=item.body["use"], kind=item.body["kind"])
         return basis
 
     def _item(self, decision: Decision) -> dict:
         item = self.snapshot.items[decision.key]
+        basis = self._basis(item)
+        if item.scope:
+            # Keep the full review rationale on the original, outside the per-item budget.
+            basis.update(searchspace=[list(cell) for cell in item.scope.cells],
+                         rechecked_at=item.scope.rechecked_at)
+            if not decision.reasons:
+                basis["verdict"] = "match"
         return {
-            **self._basis(item),
+            **basis,
             "text": item.body["description" if item.is_claim else "text"],
             "requires": [self._basis(self.snapshot.items[k]) for k in item.requires],
             "checked_through": decision.checked_through, "recheck_by": decision.recheck_by,
@@ -187,8 +200,14 @@ class _Inputs:
     def _warning(self, decision: Decision) -> dict:
         ref, identity = decision.key
         warning = {"ref": ref, "id": identity, "reasons": list(decision.reasons)}
+        item = self.snapshot.items[decision.key]
+        if item.scope:
+            states = {reason.partition(".")[0] for reason in decision.reasons}
+            for state in ("conflict", "unknown", "analogue"):
+                if state in states:
+                    warning["verdict"] = state
+                    break
         if "disputed" in decision.reasons:
-            item = self.snapshot.items[decision.key]
             warning["evidence"] = [
                 citation for key in (item.key, *item.requires)
                 if self.snapshot.items[key].state == "disputed"
@@ -331,6 +350,12 @@ class DecisionReader:
             self.generation, visible, frozenset(verified), frozenset(measured),
             frozenset(unscoped),
         ), records, pins, self.by_value)
+
+    def route_items(self, task: str, card: dict) -> dict:
+        """Resolve optional navigation against this generation's permission-checked items."""
+        from .searchspace_index import resolve_record_cells
+
+        return resolve_record_cells(task, card, self._open().snapshot.items)
 
     def allows_original(self, ref: str) -> bool:
         """An exact original cannot be redacted if it names an inaccessible edge."""

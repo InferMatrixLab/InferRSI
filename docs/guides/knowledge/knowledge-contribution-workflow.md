@@ -57,6 +57,56 @@ The catalog builder computes SHA-256 hashes from committed Git file bytes.
 Maintainers bind exact source revisions, byte ranges and publication permissions
 when preparing a [released snapshot](knowledge-layout.md#atomic-library-for-domain-authors-and-apps).
 
+## Review Record applicability
+
+For a new or edited Record, use schema v2. Declare `searchspace` as a nonempty
+list of distinct resource and stage pairs, for example `[["Accelerator", "Verify"]]`.
+The corresponding task route card can request pairs with `record_cells`.
+Use the primary task name to select its listed card from the router.
+
+```sh
+inferrsi read --task task-performance
+inferrsi skills show inference-task-router
+inferrsi skills resource inference-task-router references/routes/performance.json
+```
+
+When a built-in card declares cells, the explicit resource lookup uses
+`DecisionReader.route_items` to return `record_navigation` with its task,
+generation and visible candidate keys. Keys alone grant no action. Use a real
+question and facts with Find, follow its returned `read_args` and compare
+delivered items within the same generation. A missing navigation field leaves
+only the resource path. Explicit skill roots stay separate from installed
+Record indexes. Neither ranking nor the primary task instructions change.
+
+Each item needs `when` conditions or a reason per `unrestricted` dimension
+for model, engine and backend. A concrete Record backend already counts.
+Provide direct `evidence_refs` and set `review.evidence` to `source` for guidance
+or historical attribution. Effects and quality claims need `measurement`, a
+workload and cited original trials. Actions need an `anchor`, an `acceptance`
+check and `requires` edges. Justify an empty list with `requires_exception`.
+
+Check each citation against the original bytes and locator. Record its digest
+and source `rechecked_at` date. Record the applicability decision in
+`scope_review` with `decision` set to `confirmed`, a `reason` and a UTC
+`rechecked_at` timestamp at whole-second precision. A changed condition also
+requires a fresh review and rationale for dependent actions. Keep existing
+deadlines. Unchanged Records without this declaration get a lifecycle warning.
+
+For the recurrent drafting example, run the same probe in the checkout and
+with a separately staged wheel containing the reviewed source revisions.
+
+```sh
+PYTHONPATH=src python tests/apps/test_record_route_probe.py
+"$WHEEL_PYTHON" -I tests/apps/test_record_route_probe.py
+```
+
+Inspect the returned `read_args` and the delivered items. A match permits a
+local check. Missing facts and legacy `any` stay unknown. An explicit
+`analogue_on: ["model"]` allows a model mismatch to appear as a reference
+when every affected prerequisite also permits it. Conflicts take precedence.
+Warnings cannot deliver actions. Historical observations keep their
+`historical_only` restriction.
+
 ## Review a changed Skill with Find and Read
 
 Run this Python example with the `inferrsi` CLI on your path. It keeps two

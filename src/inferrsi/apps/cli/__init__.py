@@ -1387,15 +1387,18 @@ def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_
                     record = installed_skills.show(args.name)
                 record["authority"] = "Reading instructions does not authorize their commands."
                 _print(record)
-            elif installed_skills is not None:
-                path = installed_skills.resource(
-                    args.name, args.path, reference=args.skills_action == "reference",
-                )
-                _print({"path": str(path)})
-            elif args.skills_action == "reference":
-                _print({"path": str(skill_reference(root, args.name, args.path))})
             else:
-                _print({"path": str(skill_resource(root, args.name, args.path))})
+                from .atomic_knowledge import resource_output
+
+                if installed_skills is not None:
+                    path = installed_skills.resource(
+                        args.name, args.path, reference=args.skills_action == "reference",
+                    )
+                elif args.skills_action == "reference":
+                    path = skill_reference(root, args.name, args.path)
+                else:
+                    path = skill_resource(root, args.name, args.path)
+                _print(resource_output(args, path, atomic))
             return 0
         if args.command == "knowledge" and args.knowledge_action == "directory":
             from ...harness.manager.knowledge_directory import session_directory
