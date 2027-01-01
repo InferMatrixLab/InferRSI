@@ -362,9 +362,17 @@ def test_patch_heartbeat_handles_staticmethod_classmethod_and_multi_peer_trackin
 
     hb._close_peer(peer1, "poller")
     assert hb.sending is True
+    hb._close_peer(peer1, "poller")
+    hb._close_peer(("ctx", ("127.0.0.1", 9999), "poller"), "poller")
+    assert hb.sending is True
     hb._close_peer(peer2, "poller")
     assert hb.sending is False
-    assert closed_calls == [(peer1, "poller"), (peer2, "poller")]
+    assert closed_calls == [
+        (peer1, "poller"),
+        (peer1, "poller"),
+        (("ctx", ("127.0.0.1", 9999), "poller"), "poller"),
+        (peer2, "poller"),
+    ]
 
     hb.requests["req-timeout"] = ("127.0.0.1", 1001, "remote-1")
     peer_timeout = hb._connect_peer("ctx", ("127.0.0.1", 1001), "poller")
@@ -501,3 +509,34 @@ def test_patch_pull_scheduler_log_lease_finish_distinguishes_normal_done_from_ex
         ("req-expired-zero", 0.0),
         ("req-expired-kw", 1.25),
     ]
+
+    class UnknownSignatureSendingThread:
+        def __init__(self):
+            self.state_lock = threading.Lock()
+
+        def _retrieve_expired_requests_locked(self):
+            return []
+
+        def _log_lease_finish(self, request_id: str, reason: str = "unknown") -> None:
+            pass
+
+    class FakeScheduler2:
+        def __init__(self, vllm_config):
+            self.kv_transfer_config = SimpleNamespace(get_from_extra_config=lambda _k, d=None: d)
+
+        def update_state_after_alloc(self, request, blocks, num_external_tokens):
+            pass
+
+        def request_finished(self, request, block_ids):
+            return False, None
+
+        def update_connector_output(self, connector_output):
+            pass
+
+    mod2 = types.ModuleType("fake_pull_sched_unknown_sig")
+    mod2.MooncakePullConnectorScheduler = FakeScheduler2
+    mod2.MooncakeSchedulerSendingThread = UnknownSignatureSendingThread
+    assert shim.patch_pull_scheduler_module(mod2) is True
+    unknown_sender = UnknownSignatureSendingThread()
+    unknown_sender._log_lease_finish("req-unknown")
+    assert unknown_sender.lease_expired is True

@@ -341,11 +341,11 @@ def patch_heartbeat_module(module: Any) -> bool:
     try:
         raw_connect = inspect.getattr_static(cls, "_connect_peer")
     except AttributeError:
-        raw_connect = None
+        raw_connect = getattr(cls, "_connect_peer", None)
     try:
         raw_close = inspect.getattr_static(cls, "_close_peer")
     except AttributeError:
-        raw_close = None
+        raw_close = getattr(cls, "_close_peer", None)
     orig_connect = getattr(cls, "_connect_peer", None)
     orig_close = getattr(cls, "_close_peer", None)
 
@@ -353,8 +353,8 @@ def patch_heartbeat_module(module: Any) -> bool:
         orig_init(self, *args, **kwargs)
         if not hasattr(self, "sending"):
             self.sending = False
-        if not hasattr(self, "_open_peers"):
-            self._open_peers = 0
+        if not hasattr(self, "_open_peer_ids"):
+            self._open_peer_ids = set()
 
     cls.__init__ = patched_init
     if (
@@ -368,17 +368,27 @@ def patch_heartbeat_module(module: Any) -> bool:
             peer = _invoke_class_hook(raw_connect, type(self), self, args, kwargs)
             if peer is not None:
                 with self.state_lock:
-                    self._open_peers = getattr(self, "_open_peers", 0) + 1
+                    peer_ids = getattr(self, "_open_peer_ids", None)
+                    if peer_ids is None:
+                        peer_ids = set()
+                        self._open_peer_ids = peer_ids
+                    peer_ids.add(id(peer))
                     self.sending = True
             return peer
 
         def patched_close(self, *args, **kwargs):
+            peer = kwargs.get("peer", args[0] if args else None)
             try:
                 return _invoke_class_hook(raw_close, type(self), self, args, kwargs)
             finally:
                 with self.state_lock:
-                    self._open_peers = max(0, getattr(self, "_open_peers", 0) - 1)
-                    self.sending = self._open_peers > 0
+                    peer_ids = getattr(self, "_open_peer_ids", None)
+                    if peer_ids is not None:
+                        if peer is not None:
+                            peer_ids.discard(id(peer))
+                        self.sending = bool(peer_ids)
+                    else:
+                        self.sending = False
 
         cls._connect_peer = patched_connect
         cls._close_peer = patched_close
@@ -418,14 +428,24 @@ def patch_pull_scheduler_module(module: Any) -> bool:
 
             send_cls._retrieve_expired_requests_locked = retrieve_expired
         if callable(orig_log_expire):
+            try:
+                log_expire_sig = inspect.signature(orig_log_expire)
+            except (TypeError, ValueError):
+                log_expire_sig = None
+            has_expired_by = (
+                log_expire_sig is not None and "expired_by" in log_expire_sig.parameters
+            )
 
             def log_lease_finish(self, *args, **kwargs):
-                expired_by = (
-                    kwargs["expired_by"]
-                    if "expired_by" in kwargs
-                    else (args[1] if len(args) >= 2 else None)
-                )
-                if expired_by is not None:
+                expired = True
+                if has_expired_by and log_expire_sig is not None:
+                    try:
+                        bound = log_expire_sig.bind(self, *args, **kwargs)
+                        bound.apply_defaults()
+                        expired = bound.arguments.get("expired_by") is not None
+                    except TypeError:
+                        expired = True
+                if expired:
                     with self.state_lock:
                         self.lease_expired = True
                 return orig_log_expire(self, *args, **kwargs)
