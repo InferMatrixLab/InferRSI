@@ -103,6 +103,7 @@ def test_find_card_describes_the_reader_contract(adapter):
     ({"query": "x", "purpose": None}, "purpose"),
     ({"query": "x", "purpose": "lookup"}, "purpose"),
     ({"query": "x", "purpose": "action", "conditions": None}, "conditions"),
+    ({"query": "x", "purpose": "action", "conditions": []}, "conditions"),
     ({"query": "x", "purpose": "action", "conditions": "private.json"}, "conditions"),
 ])
 def test_find_reports_bad_arguments_without_dispatch(
@@ -118,6 +119,12 @@ def test_find_reports_bad_arguments_without_dispatch(
     assert response["code"] == "invalid_find_arguments"
     assert field in response["error"] and "private.json" not in response["error"]
     assert "matches" not in response and "no_match" not in response
+    if field == "conditions":
+        message = response["error"]
+        assert ("file path" in message) == isinstance(inputs["conditions"], str)
+        if inputs["conditions"] is None:
+            assert "omit" in message.lower() and "null" in message
+            assert response["example"]["conditions"] == {"backend": None}
     jsonschema.validate(response["example"], find_tool.card.input_params)
     if not inputs or not {"purpose", "conditions"}.intersection(inputs):
         assert set(response["example"]) == {"query"}

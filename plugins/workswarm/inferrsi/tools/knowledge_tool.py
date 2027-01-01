@@ -143,8 +143,12 @@ def _encoded_conditions(scope: dict) -> bytes:
     if scope["purpose"] not in PURPOSES:
         raise _InvalidFind(f"Choose one purpose: {', '.join(PURPOSES)}.")
     facts = scope.get("conditions", {})
-    if not isinstance(facts, dict):
+    if isinstance(facts, str):
         raise _InvalidFind("Pass conditions as an object of target facts, never a file path.")
+    if not isinstance(facts, dict):
+        raise _InvalidFind(
+            "Omit conditions or pass an object of target facts. Only individual facts may be null."
+        )
     for field, value in facts.items():
         if field not in CONDITION_FIELDS:
             raise _InvalidFind(
