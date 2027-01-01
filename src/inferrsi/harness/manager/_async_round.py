@@ -50,6 +50,12 @@ WAIT_TARGETS = ("measured", "settled")
 _MEASURED_REACHED_STAGES = frozenset({"measured", "quality", "settling", "settled", "failed_early"})
 
 
+class _WaitReceipt(dict):
+    """Keep the same-command runtime handoff out of serialized wait receipts."""
+
+    __slots__ = ("_wait_runtime_identity",)
+
+
 def progress_file_path(root: Path, relative_path: str) -> Path:
     return service_io.safe_path(root, relative_path) / PROGRESS_FILE
 
@@ -471,8 +477,13 @@ def _wait_runtime_check(plan: dict) -> tuple[object | None, str | None]:
 def _read_only_wait_status(status: dict, reason: str) -> dict:
     recovery = ("use_recorded_runtime_version" if reason == "runtime_version_mismatch"
                 else "restore_frozen_runtime")
+    clean = dict(status)
+    # A mismatched reader may inspect history, but must not receive stale search
+    # or recovery commands from the retained status projection.
+    clean.pop("retrieval_guidance", None)
+    clean.pop("recovery_command", None)
     return {
-        **status,
+        **clean,
         "read_only": True,
         "can_finalize": False,
         "can_continue": False,
@@ -493,15 +504,13 @@ def _settled_wait_payload(root: Path, plan: dict, state: dict, matched: dict, un
     else:
         status = _state._service_status(root, plan, state)
         observation = _state._service_round_view(root, matched)
-    runtime_identity, runtime_reason = _wait_runtime_check(plan)
-    if runtime_reason is not None:
-        status = _read_only_wait_status(status, runtime_reason)
-    elif agent_trace.enabled():
-        # Consumed by settlement guidance during this same command. The CLI
-        # removes it before returning an unadorned receipt.
-        status["_wait_runtime_identity"] = runtime_identity
+    runtime_identity = runtime_reason = None
+    if plan.get("task_source") == "benchmark":
+        runtime_identity, runtime_reason = _wait_runtime_check(plan)
+        if runtime_reason is not None:
+            status = _read_only_wait_status(status, runtime_reason)
     exit_code = 2 if (state.get("state") == "blocked" and state.get("pending") is None) else 0
-    return {
+    result = _WaitReceipt({
         **status,
         "attempt_id": attempt_id,
         "round_number": matched.get("round_number"),
@@ -512,7 +521,11 @@ def _settled_wait_payload(root: Path, plan: dict, state: dict, matched: dict, un
         "observation": observation,
         "latest_observation": observation,
         "exit_code": exit_code,
-    }
+    })
+    if runtime_reason is None and runtime_identity is not None and agent_trace.enabled():
+        # This attribute is intentionally absent from JSON and copied receipts.
+        result._wait_runtime_identity = runtime_identity
+    return result
 
 
 def wait_service_round(
@@ -645,7 +658,10 @@ def wait_service_round(
 
                 status = _service_status(root, plan, state)
                 status = cleanup_status(root, status, read_only=True) or status
-                _, runtime_reason = _wait_runtime_check(plan)
+                _, runtime_reason = (
+                    _wait_runtime_check(plan)
+                    if plan.get("task_source") == "benchmark" else (None, None)
+                )
                 if runtime_reason is not None:
                     status = _read_only_wait_status(status, runtime_reason)
                 return {
@@ -660,7 +676,10 @@ def wait_service_round(
                     "progress": read_progress(root, pending["path"], target_id),
                     "exit_code": 2,
                 }
-            _, runtime_reason = _wait_runtime_check(plan)
+            _, runtime_reason = (
+                _wait_runtime_check(plan)
+                if plan.get("task_source") == "benchmark" else (None, None)
+            )
             recovery = ("use_recorded_runtime_version"
                         if runtime_reason == "runtime_version_mismatch"
                         else "restore_frozen_runtime")

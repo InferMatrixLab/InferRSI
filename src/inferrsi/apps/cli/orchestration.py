@@ -14,7 +14,7 @@ from .guidance import search_available, with_baseline
 from .plugin import TRACE_REFERENCE
 
 
-def _before_wait(plan: dict) -> dict:
+def _before_wait(plan: dict, receipt: dict | None = None) -> dict:
     """Describe the execution boundary. The agent chooses whether to use the time."""
     from ...harness.manager import delegation_host_available, draft_host_available
 
@@ -44,7 +44,10 @@ def _before_wait(plan: dict) -> dict:
             and not plan.get("grading_job") and not service_io.is_service_record(plan)
             and plan.get("candidate_kind") == "file"
             and plan.get("working_candidate") == "work/candidate.py"):
-        if draft_host_available():
+        round_number = (receipt or {}).get("round_number")
+        final_round = (type(round_number) is int
+                       and round_number >= plan.get("round_limit", round_number + 1))
+        if draft_host_available() and not final_round:
             before["delegation_allowed"] = True
             before["candidate_draft"] = {
                 "scope": "isolated_candidate", "task": "candidate_implementation",
@@ -117,7 +120,7 @@ def _guidance(root: Path, action: str, receipt: dict, plan: dict,
             return {**common, "progress": "unknown", "suggestions": ["check_original_attempt"]}
         wait = _bound_wait(receipt, expected)
         if wait.get("attempt_id") and wait.get("stage") not in evaluation_window.ENDING:
-            wait["before_wait"] = _before_wait(plan)
+            wait["before_wait"] = _before_wait(plan, receipt)
         return {**common, **wait}
     latest = receipt.get("latest_observation") or {}
     if (action == "status" and expected and not pending
@@ -147,7 +150,7 @@ def _guidance(root: Path, action: str, receipt: dict, plan: dict,
         return view if suggestions else None
     if (next_action == "edit_candidate_and_submit_round"
             and (receipt.get("diagnosis") or not plan.get("diagnosis_required"))):
-        view["before_wait"] = _before_wait(plan)
+        view["before_wait"] = _before_wait(plan, receipt)
         check = plan.get("candidate_pre_check") or plan.get("candidate_static_check")
         async_ok = (plan.get("round_execution", {}).get("async_overlap")
                     or (receipt.get("evaluation_mode") == "service_reuse" and plan.get("box_round")
@@ -227,7 +230,10 @@ def _round_or_wait(root, action, receipt, plan, expected, hint):
         return ordinary
     finally:
         # This marker is only an in-process handoff from wait to settlement.
-        receipt.pop("_wait_runtime_identity", None)
+        try:
+            delattr(receipt, "_wait_runtime_identity")
+        except AttributeError:
+            pass
 
 
 def present(args, receipt: dict) -> dict:
