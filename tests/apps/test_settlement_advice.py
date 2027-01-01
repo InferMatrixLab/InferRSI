@@ -718,6 +718,7 @@ def test_open_service_slot_preserves_current_diagnosis_only(tmp_path, monkeypatc
     plan, state, receipt = _staged_service(tmp_path)
     state["rounds"][0]["terminal"] = True
     state["rounds"][-1]["terminal"] = finished
+    plan["round_limit"] = 2
     # The requested observation predates a refresh. A slot awaiting retry
     # counts as allocated but does not consume a completed round.
     state.update(reference_epoch=2, requires_current_conditions_acceptance=True)
@@ -879,6 +880,9 @@ def test_failed_attempt_after_service_refresh_can_retry(tmp_path, quality, condi
                                   {**receipt, **changes}, latest["attempt_id"])
 
     assert not search_available(receipt)  # No new pre-wait or component suggestions.
+    assert search_available(
+        {**receipt, "allocated_rounds": receipt["round_limit"] - 1}, settled_service=True,
+    )
     assert not search_available(
         {**receipt, "allocated_rounds": receipt["round_limit"]}, settled_service=True,
     )
