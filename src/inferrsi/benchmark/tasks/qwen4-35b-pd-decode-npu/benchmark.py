@@ -7,6 +7,7 @@ at module load time; the HuggingFace tokenizer is imported lazily inside ``colle
 
 import argparse
 import ast
+import collections
 import concurrent.futures
 import hashlib
 import http.client
@@ -77,12 +78,25 @@ _BUILD_SCRATCH_REL_DIRS = (
 )
 _BUILD_INFRA_ERROR_RE = re.compile(
     r"No space left on device|Cannot find CMake executable|Permission denied|"
+    r"PermissionError|FileNotFoundError|ModuleNotFoundError|ImportError|"
     r"Could not determine chip type automatically|ascendc_kernel_cmake does not exist|"
     r"Failed to locate torch path|Retrieve torch version.*failed|"
     r"fatal: unable to access|Could not resolve host|"
+    r"No such file or directory:\s*['\"][^'\"]+['\"]|"
+    r":\s*(?:cmake|ninja|make|g\+\+|gcc|clang\+\+|clang|bisheng|ccec|ld):"
+    r"\s*(?:command )?not found|"
     r"MemoryError|OutOfMemoryError|Cannot allocate memory|std::bad_alloc|\bKilled\b",
     re.IGNORECASE,
 )
+_BUILD_CANDIDATE_ERROR_RE = re.compile(
+    r"(?:^|[\s'\"])(?:<vllm-ascend>/)?csrc/[^\s:]+:\d+(?::\d+)?:\s*(?:fatal\s+)?error:|"
+    r"CMake Error at (?:<vllm-ascend>/)?(?:CMakeLists\.txt|cmake/[^\s:]+|csrc/[^\s:]+):\d+|"
+    r"(?:undefined reference to|multiple definition of|ld(?:\.[a-z0-9_+-]+)?:\s*error:)",
+    re.MULTILINE,
+)
+_MAX_BUILD_LOG_BYTES = 256 * 1024
+_BUILD_LOG_HEAD_BYTES = 64 * 1024
+_BUILD_LOG_TAIL_BYTES = _MAX_BUILD_LOG_BYTES - _BUILD_LOG_HEAD_BYTES
 NATIVE_BUILD_FAILED_EXIT_CODE = 3
 CLEANUP_FAILURE_EXIT_CODE = 86
 
@@ -4424,8 +4438,93 @@ def _rmtree_writable(path: Path) -> None:
     shutil.rmtree(path, onerror=_on_exc)
 
 
+def _is_native_artifact_rel(rel: str) -> bool:
+    return rel.endswith(".so") or "/cann_ops_custom/" in f"/{rel}"
+
+
 def _is_build_infrastructure_error(log_text: str) -> bool:
     return bool(_BUILD_INFRA_ERROR_RE.search(log_text))
+
+
+def _is_attributable_native_build_failure(log_text: str) -> bool:
+    return bool(
+        not _BUILD_INFRA_ERROR_RE.search(log_text)
+        and _BUILD_CANDIDATE_ERROR_RE.search(log_text)
+    )
+
+
+class _BoundedLogCapture:
+    """Streaming head+tail byte cap so runaway builds never exhaust RAM or disk."""
+
+    def __init__(
+        self,
+        *,
+        head_limit: int = _BUILD_LOG_HEAD_BYTES,
+        tail_limit: int = _BUILD_LOG_TAIL_BYTES,
+    ) -> None:
+        self._head_limit = head_limit
+        self._tail_limit = tail_limit
+        self._head = bytearray()
+        self._tail: collections.deque[bytes] = collections.deque()
+        self._tail_size = 0
+        self.omitted_bytes = 0
+
+    def feed(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        if len(self._head) < self._head_limit:
+            take = min(len(chunk), self._head_limit - len(self._head))
+            self._head.extend(chunk[:take])
+            chunk = chunk[take:]
+        if not chunk:
+            return
+        if len(chunk) >= self._tail_limit:
+            self.omitted_bytes += self._tail_size + (len(chunk) - self._tail_limit)
+            self._tail.clear()
+            self._tail.append(chunk[-self._tail_limit :])
+            self._tail_size = self._tail_limit
+            return
+        self._tail.append(chunk)
+        self._tail_size += len(chunk)
+        while self._tail_size > self._tail_limit:
+            overflow = self._tail_size - self._tail_limit
+            oldest = self._tail[0]
+            if len(oldest) <= overflow:
+                self._tail.popleft()
+                self._tail_size -= len(oldest)
+                self.omitted_bytes += len(oldest)
+            else:
+                self._tail[0] = oldest[overflow:]
+                self._tail_size -= overflow
+                self.omitted_bytes += overflow
+
+    def render_text(self) -> str:
+        head_text = bytes(self._head).decode("utf-8", errors="replace")
+        if not self._tail and self.omitted_bytes == 0:
+            return head_text
+        tail_text = b"".join(self._tail).decode("utf-8", errors="replace")
+        if self.omitted_bytes == 0:
+            return head_text + tail_text
+        marker = f"\n[... build output truncated: omitted {self.omitted_bytes} bytes ...]\n"
+        return head_text + marker + tail_text
+
+
+def _stage_non_native_helper_artifacts(
+    repo: Path, engine: Path, *, existing_rels: set[str]
+) -> None:
+    discovered = _discover_gitignored_build_files(repo)
+    added: list[str] = []
+    for rel, src in discovered.items():
+        if rel in existing_rels or _is_native_artifact_rel(rel):
+            continue
+        dst = engine / rel
+        if dst.exists() or dst.is_symlink():
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        added.append(rel)
+    if added:
+        _append_git_excludes(engine, tuple(sorted(added)))
 
 
 def _sanitize_build_log(raw_text: str, *, engine: Path, scratch: Path, repo: Path) -> str:
@@ -4513,7 +4612,7 @@ def _reap_build_process(proc: subprocess.Popen) -> None:
             time.sleep(0.05)
 
 
-def _materialize_built_artifacts(engine: Path) -> tuple[str, tuple[str, ...]]:
+def _materialize_built_artifacts(engine: Path) -> tuple[str, dict[str, str]]:
     discovered = _discover_gitignored_build_files(engine)
     rels = tuple(sorted(discovered.keys()))
     manifest: dict[str, str] = {}
@@ -4529,7 +4628,7 @@ def _materialize_built_artifacts(engine: Path) -> tuple[str, tuple[str, ...]]:
     if rels:
         _append_git_excludes(engine, rels)
     digest = sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-    return digest, rels
+    return digest, manifest
 
 
 def _build_native_extensions(
@@ -4539,10 +4638,14 @@ def _build_native_extensions(
     scratch: Path,
     build_log_path: Path,
     timeout_seconds: float,
-) -> tuple[int, str | None, tuple[str, ...], str | None]:
+) -> tuple[int, str | None, dict[str, str] | None, str | None]:
     setup_py = engine / "setup.py"
     if setup_py.is_symlink() or not setup_py.is_file():
         raise RuntimeError("Native AscendC C++ rebuild requires a regular setup.py in --repo")
+    if _discover_gitignored_build_files(engine):
+        raise RuntimeError(
+            "Clean native build checkout unexpectedly contains pre-existing build artifacts"
+        )
     _stage_optional_third_party(repo, engine)
     gitconfig = scratch / "build-gitconfig"
     gitconfig.write_text("", encoding="utf-8")
@@ -4560,38 +4663,61 @@ def _build_native_extensions(
                 f"{existing_ld}{os.pathsep}{hal_dir}" if existing_ld else hal_dir
             )
 
-    raw_log = scratch / "raw-build.log"
+    capture = _BoundedLogCapture()
     popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
-    with raw_log.open("wb") as log_stream:
-        proc = subprocess.Popen(
-            [sys.executable, "setup.py", "build_ext", "--inplace"],
-            cwd=engine,
-            env=build_env,
-            stdin=subprocess.DEVNULL,
-            stdout=log_stream,
-            stderr=subprocess.STDOUT,
-            **popen_kwargs,
-        )
-        try:
-            rc = proc.wait(timeout=timeout_seconds)
-        except subprocess.TimeoutExpired as exc:
-            _reap_build_process(proc)
-            raw_text = raw_log.read_text(encoding="utf-8", errors="replace")
-            build_log_path.write_text(
-                _sanitize_build_log(raw_text, engine=engine, scratch=scratch, repo=repo),
-                encoding="utf-8",
-            )
-            raise TimeoutError(
-                f"Native AscendC C++ build timed out after {timeout_seconds}s"
-            ) from exc
-        except BaseException:
-            _reap_build_process(proc)
-            raise
-        finally:
-            _reap_build_process(proc)
+    proc = subprocess.Popen(
+        [sys.executable, "setup.py", "build_ext", "--inplace"],
+        cwd=engine,
+        env=build_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        **popen_kwargs,
+    )
 
-    raw_text = raw_log.read_text(encoding="utf-8", errors="replace")
-    sanitized = _sanitize_build_log(raw_text, engine=engine, scratch=scratch, repo=repo)
+    def _drain_stdout() -> None:
+        stream = proc.stdout
+        if stream is None:
+            return
+        try:
+            while True:
+                chunk = stream.read(8192)
+                if not chunk:
+                    break
+                capture.feed(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    reader = threading.Thread(target=_drain_stdout, daemon=True)
+    reader.start()
+    try:
+        rc = proc.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired as exc:
+        _reap_build_process(proc)
+        reader.join(timeout=5.0)
+        sanitized = _sanitize_build_log(
+            capture.render_text(), engine=engine, scratch=scratch, repo=repo
+        )
+        build_log_path.write_text(sanitized, encoding="utf-8")
+        raise TimeoutError(
+            f"Native AscendC C++ build timed out after {timeout_seconds}s"
+        ) from exc
+    except BaseException:
+        _reap_build_process(proc)
+        reader.join(timeout=5.0)
+        raise
+    finally:
+        _reap_build_process(proc)
+        reader.join(timeout=5.0)
+
+    sanitized = _sanitize_build_log(
+        capture.render_text(), engine=engine, scratch=scratch, repo=repo
+    )
     build_log_path.write_text(sanitized, encoding="utf-8")
 
     for rel_dir in _BUILD_SCRATCH_REL_DIRS:
@@ -4602,20 +4728,22 @@ def _build_native_extensions(
             raise RuntimeError(
                 f"Native AscendC C++ build terminated abnormally (rc={rc}); see {build_log_path}"
             )
-        if _is_build_infrastructure_error(sanitized):
+        if not _is_attributable_native_build_failure(sanitized):
             raise RuntimeError(
-                f"Native AscendC C++ build encountered an infrastructure error (rc={rc}); "
-                f"see {build_log_path}"
+                f"Native AscendC C++ build failed due to infrastructure or unattributed "
+                f"toolchain error (rc={rc}); see {build_log_path}"
             )
-        return rc, None, (), _extract_build_diagnostic(sanitized)
+        return rc, None, None, _extract_build_diagnostic(sanitized)
 
-    built_sha, built_rels = _materialize_built_artifacts(engine)
-    if not built_rels:
+    built_sha, built_manifest = _materialize_built_artifacts(engine)
+    if not built_manifest or not any(
+        _is_native_artifact_rel(rel) for rel in built_manifest
+    ):
         raise RuntimeError(
-            "Native AscendC C++ build succeeded but produced no compiled artifacts "
+            "Native AscendC C++ build succeeded but produced no compiled extensions "
             "under vllm_ascend/"
         )
-    return 0, built_sha, built_rels, None
+    return 0, built_sha, built_manifest, None
 
 
 def _copy_regular_tree(src: Path, dst: Path) -> None:
@@ -5035,16 +5163,16 @@ def evaluate(
         changed_files = _changed_patch_files(engine) if patch else ()
         needs_native_rebuild = any(_is_native_build_path(rel) for rel in changed_files)
 
-        staged_artifacts_sha, staged_rels = _stage_gitignored_build_artifacts(repo, engine)
         _copy_regular_tree(reference_trial, output / "baseline")
         shutil.copyfile(reference_identity, output / "baseline-identity.json")
         (output / "engine.patch").write_bytes(patch)
 
-        built_artifacts_sha = staged_artifacts_sha
-        active_artifact_rels = staged_rels
+        built_artifacts_sha: str | None = None
+        built_artifacts_manifest: dict[str, str] | None = None
         build_log_path = output / "build.log"
         if needs_native_rebuild:
-            build_rc, rebuilt_sha, rebuilt_rels, build_diag = _build_native_extensions(
+            staged_artifacts_sha = _hash_gitignored_build_artifacts(repo)
+            build_rc, rebuilt_sha, rebuilt_manifest, build_diag = _build_native_extensions(
                 repo,
                 engine,
                 scratch=scratch_path,
@@ -5068,9 +5196,14 @@ def evaluate(
                     file=sys.stderr,
                 )
                 return NATIVE_BUILD_FAILED_EXIT_CODE, payload
-            assert rebuilt_sha is not None
+            assert rebuilt_sha is not None and rebuilt_manifest is not None
             built_artifacts_sha = rebuilt_sha
-            active_artifact_rels = rebuilt_rels
+            built_artifacts_manifest = rebuilt_manifest
+            _stage_non_native_helper_artifacts(
+                repo, engine, existing_rels=set(rebuilt_manifest.keys())
+            )
+            active_artifact_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
+            active_artifacts_sha = _hash_staged_paths(engine, active_artifact_rels)
 
             pre_tree = subprocess.check_output(
                 ["git", "write-tree"], cwd=engine, timeout=30
@@ -5087,6 +5220,11 @@ def evaluate(
             ).decode("utf-8").strip()
             if pre_status != status:
                 raise RuntimeError("Native build modified candidate vllm-ascend git status")
+        else:
+            staged_artifacts_sha, active_artifact_rels = _stage_gitignored_build_artifacts(
+                repo, engine
+            )
+            active_artifacts_sha = staged_artifacts_sha
 
         initial_ignored_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
 
@@ -5261,7 +5399,7 @@ def evaluate(
         ).decode("utf-8").strip()
         if post_status != status:
             raise RuntimeError("Candidate vllm-ascend git status changed during measurement")
-        if _hash_staged_paths(engine, active_artifact_rels) != built_artifacts_sha:
+        if _hash_staged_paths(engine, active_artifact_rels) != active_artifacts_sha:
             raise RuntimeError("Staged vllm-ascend build artifacts changed during measurement")
         final_ignored_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
         if final_ignored_rels != initial_ignored_rels:
@@ -5283,7 +5421,9 @@ def evaluate(
             "launcher_exit_code": launcher_rc,
         }
         if needs_native_rebuild:
+            assert built_artifacts_sha is not None and built_artifacts_manifest is not None
             receipt["native_rebuild"] = True
+            receipt["built_artifacts"] = built_artifacts_manifest
             receipt["built_artifacts_sha256"] = built_artifacts_sha
             receipt["build_log_sha256"] = _sha_file(build_log_path)
         if diagnostic_profile:

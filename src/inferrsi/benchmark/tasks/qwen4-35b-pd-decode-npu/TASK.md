@@ -306,16 +306,20 @@ dangling symlinks, adding anchored exclude entries for the staged paths in the t
 clone, and binding the verified `--repo` digest as `staged_artifacts_sha256` in
 `checkout-receipt.json`). Pure Python/Triton edits under `vllm_ascend/` skip compilation.
 When a patch edits native AscendC C++ or CMake sources (`csrc/`, `CMakeLists.txt`, `cmake/`),
-`evaluate` stages optional `csrc/third_party/` from `--repo`, runs an isolated
+`evaluate` starts from a clean temporary checkout with no pre-staged `.so` artifacts (staging
+only optional `csrc/third_party/` from `--repo`), runs an isolated
 `COMPILE_CUSTOM_KERNELS=1 python setup.py build_ext --inplace` inside the temporary clone
-(capturing sanitized output in `build.log`, bounded by `--build-timeout-seconds`), removes
-transient build directories, verifies tracked Git state is unchanged, and binds the compiled
-`vllm_ascend/` artifact manifest as `built_artifacts_sha256` (`native_rebuild: true`).
+(streaming output through a bounded 256 KiB head+tail capture with truncation marker into
+sanitized `build.log` on both normal and timeout paths, bounded by `--build-timeout-seconds`),
+removes transient build directories, verifies tracked Git state is unchanged, requires freshly
+compiled extensions under `vllm_ascend/`, and binds both the per-file `built_artifacts`
+manifest and its recomputable digest `built_artifacts_sha256` (`native_rebuild: true`).
 Exit codes are `0` (completed), `1` (infrastructure failure), `2` (static patch failure),
-`3` (`NATIVE_BUILD_FAILED_EXIT_CODE`, attributable C++/CMake compilation errors excluding
-missing toolchains, disk-full, OOM, or signal kills — verified offline from frozen
-`build.log`, `build_returncode`, `build_log_sha256`, and patch replay as non-aborting
-`candidate_failure` `native_build_failed` with a bounded diagnostic), and `86`
+`3` (`NATIVE_BUILD_FAILED_EXIT_CODE`, exclusively for compilation/CMake/linker errors
+positively attributed to candidate native sources and free of infrastructure/toolchain errors
+— missing compilers such as `FileNotFoundError` and unattributed crashes remain exit `1` —
+verified offline from frozen bounded `build.log`, `build_returncode`, `build_log_sha256`, and
+patch replay as non-aborting `candidate_failure` `native_build_failed`), and `86`
 (`CLEANUP_FAILURE_EXIT_CODE`).
 `evaluate` then launches the fresh 3-process 1P1D stack (`prepared/baseline.py`
 on dynamic free or explicit ports, stripping ambient `VLLM_TORCH_PROFILER_DIR` and locking

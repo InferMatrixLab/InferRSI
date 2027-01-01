@@ -12,6 +12,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 ALLOWED_SCOPE = "vllm_ascend/"
@@ -41,11 +42,37 @@ _GIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _BUILD_INFRA_ERROR_RE = re.compile(
     r"No space left on device|Cannot find CMake executable|Permission denied|"
+    r"PermissionError|FileNotFoundError|ModuleNotFoundError|ImportError|"
     r"Could not determine chip type automatically|ascendc_kernel_cmake does not exist|"
     r"Failed to locate torch path|Retrieve torch version.*failed|"
     r"fatal: unable to access|Could not resolve host|"
+    r"No such file or directory:\s*['\"][^'\"]+['\"]|"
+    r":\s*(?:cmake|ninja|make|g\+\+|gcc|clang\+\+|clang|bisheng|ccec|ld):"
+    r"\s*(?:command )?not found|"
     r"MemoryError|OutOfMemoryError|Cannot allocate memory|std::bad_alloc|\bKilled\b",
     re.IGNORECASE,
+)
+_BUILD_CANDIDATE_ERROR_RE = re.compile(
+    r"(?:^|[\s'\"])(?:<vllm-ascend>/)?csrc/[^\s:]+:\d+(?::\d+)?:\s*(?:fatal\s+)?error:|"
+    r"CMake Error at (?:<vllm-ascend>/)?(?:CMakeLists\.txt|cmake/[^\s:]+|csrc/[^\s:]+):\d+|"
+    r"(?:undefined reference to|multiple definition of|ld(?:\.[a-z0-9_+-]+)?:\s*error:)",
+    re.MULTILINE,
+)
+_MAX_BUILD_LOG_BYTES = 256 * 1024
+_TRACKED_METRIC_KEYS = (
+    "prompt_tokens_total",
+    "generation_tokens_total",
+    "external_prefix_cache_queries_total",
+    "external_prefix_cache_hits_total",
+    "spec_decode_num_drafts_total",
+    "spec_decode_num_accepted_tokens_total",
+    "num_preemptions_total",
+)
+_PREFILL_REQUIRED_METRICS = ("prompt_tokens_total", "generation_tokens_total")
+_DECODE_REQUIRED_METRICS = (
+    "prompt_tokens_total",
+    "generation_tokens_total",
+    "external_prefix_cache_hits_total",
 )
 
 
@@ -137,8 +164,197 @@ def _has_disallowed_path(rel: str) -> bool:
     return rel.endswith(DISALLOWED_SUFFIXES)
 
 
+def _is_native_artifact_rel(rel: str) -> bool:
+    return rel.endswith(".so") or "/cann_ops_custom/" in f"/{rel}"
+
+
 def _is_build_infrastructure_error(log_text: str) -> bool:
     return bool(_BUILD_INFRA_ERROR_RE.search(log_text))
+
+
+def _is_attributable_native_build_failure(log_text: str) -> bool:
+    return bool(
+        not _BUILD_INFRA_ERROR_RE.search(log_text)
+        and _BUILD_CANDIDATE_ERROR_RE.search(log_text)
+    )
+
+
+def _validate_built_artifacts_manifest(manifest: object, expected_digest: object) -> None:
+    if (
+        not isinstance(manifest, dict)
+        or not manifest
+        or not isinstance(expected_digest, str)
+        or not _HEX64_RE.fullmatch(expected_digest)
+    ):
+        raise ValueError("Native AscendC C++ patch lacks verified rebuild receipt")
+    normalized: dict[str, str] = {}
+    for rel, digest in manifest.items():
+        if (
+            not isinstance(rel, str)
+            or not rel.startswith(ALLOWED_SCOPE)
+            or rel.startswith("/")
+            or "\\" in rel
+            or any(_is_skipped_build_part(part) or not part for part in Path(rel).parts)
+            or not isinstance(digest, str)
+            or not _HEX64_RE.fullmatch(digest)
+        ):
+            raise ValueError("Invalid built_artifacts manifest entry in checkout receipt")
+        normalized[rel] = digest
+    if not any(_is_native_artifact_rel(rel) for rel in normalized):
+        raise ValueError("Native build manifest contains no compiled extension artifacts")
+    recomputed = sha_bytes(
+        json.dumps(normalized, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    )
+    if recomputed != expected_digest:
+        raise ValueError("built_artifacts_sha256 disagrees with built_artifacts manifest")
+
+
+def _nonnegative(value: object) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+        and float(value) >= 0.0
+    )
+
+
+def _validate_metrics_snapshot(
+    snapshot: object,
+    *,
+    expected_port: int | None = None,
+    required_metrics: tuple[str, ...] = (),
+) -> dict:
+    if not isinstance(snapshot, dict):
+        raise ValueError("Missing Prometheus /metrics snapshot")
+    url = snapshot.get("metrics_url")
+    digest = snapshot.get("metrics_sha256")
+    counters = snapshot.get("counters")
+    present_raw = snapshot.get("present_metrics")
+    if not isinstance(url, str) or not isinstance(digest, str) or not _HEX64_RE.fullmatch(digest):
+        raise ValueError("Invalid /metrics snapshot URL or digest")
+    parsed = urllib.parse.urlsplit(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    if port is None and parsed.scheme in {"http", "https"}:
+        port = 443 if parsed.scheme == "https" else 80
+    if parsed.path != "/metrics" or port is None:
+        raise ValueError("Metrics snapshot URL must target /metrics with a valid port")
+    if expected_port is not None and port != expected_port:
+        raise ValueError("Metrics snapshot port does not match service identity role port")
+    if not isinstance(counters, dict):
+        raise ValueError("Missing counters in /metrics snapshot")
+    if not isinstance(present_raw, list) or not all(isinstance(k, str) for k in present_raw):
+        raise ValueError("Missing present_metrics list in /metrics snapshot")
+    present_set = set(present_raw)
+    missing = [key for key in required_metrics if key not in present_set]
+    if missing:
+        raise ValueError(
+            "Missing required Prometheus counter(s) in /metrics snapshot: "
+            + ", ".join(f"vllm:{k}" for k in missing)
+        )
+    out: dict[str, float] = {}
+    for key in _TRACKED_METRIC_KEYS:
+        val = counters.get(key)
+        if not _nonnegative(val):
+            raise ValueError(f"Invalid counter {key} in /metrics snapshot")
+        out[key] = float(val)
+    return {
+        "metrics_url": url,
+        "metrics_sha256": digest,
+        "counters": out,
+        "present_metrics": sorted(present_set),
+    }
+
+
+def _recompute_and_verify_pd_metrics(
+    pd_metrics: object,
+    *,
+    records: list[dict],
+    min_external_kv_hit_ratio: float,
+    prefill_port: int | None = None,
+    decode_port: int | None = None,
+) -> dict:
+    if not isinstance(pd_metrics, dict):
+        raise ValueError("Missing pd_metrics evidence")
+    prefill = pd_metrics.get("prefill")
+    decode = pd_metrics.get("decode")
+    if not isinstance(prefill, dict) or not isinstance(decode, dict):
+        raise ValueError("Missing prefill/decode sections in pd_metrics")
+    p_before = _validate_metrics_snapshot(
+        prefill.get("before"),
+        expected_port=prefill_port,
+        required_metrics=_PREFILL_REQUIRED_METRICS,
+    )
+    p_after = _validate_metrics_snapshot(
+        prefill.get("after"),
+        expected_port=prefill_port,
+        required_metrics=_PREFILL_REQUIRED_METRICS,
+    )
+    d_before = _validate_metrics_snapshot(
+        decode.get("before"),
+        expected_port=decode_port,
+        required_metrics=_DECODE_REQUIRED_METRICS,
+    )
+    d_after = _validate_metrics_snapshot(
+        decode.get("after"),
+        expected_port=decode_port,
+        required_metrics=_DECODE_REQUIRED_METRICS,
+    )
+
+    def _delta(before: dict, after: dict, key: str) -> float:
+        diff = after["counters"][key] - before["counters"][key]
+        if diff < -1e-6:
+            raise ValueError(f"Negative /metrics delta for {key}")
+        return max(0.0, diff)
+
+    def _optional_decode_delta(key: str) -> float | None:
+        if key not in d_before["present_metrics"] or key not in d_after["present_metrics"]:
+            return None
+        return _delta(d_before, d_after, key)
+
+    p_prompt = _delta(p_before, p_after, "prompt_tokens_total")
+    p_gen = _delta(p_before, p_after, "generation_tokens_total")
+    d_prompt = _delta(d_before, d_after, "prompt_tokens_total")
+    d_gen = _delta(d_before, d_after, "generation_tokens_total")
+    d_ext_hits = _delta(d_before, d_after, "external_prefix_cache_hits_total")
+    d_ext_queries = _optional_decode_delta("external_prefix_cache_queries_total")
+    d_drafts = _optional_decode_delta("spec_decode_num_drafts_total")
+    d_accepted = _optional_decode_delta("spec_decode_num_accepted_tokens_total")
+    d_preempt = _optional_decode_delta("num_preemptions_total")
+
+    total_in = sum(int(r["usage"]["prompt_tokens"]) for r in records)
+    total_out = sum(int(r["usage"]["completion_tokens"]) for r in records)
+    n_reqs = len(records)
+
+    if p_prompt < max(1.0, 0.90 * total_in - n_reqs):
+        raise ValueError("1P1D diagnostic Prefill prompt_tokens delta below expected floor")
+    if p_gen > n_reqs * 4:
+        raise ValueError("1P1D diagnostic Prefill generation_tokens delta exceeds handoff limit")
+    if d_gen < max(1.0, 0.95 * total_out):
+        raise ValueError("1P1D diagnostic Decode generation_tokens delta below expected floor")
+    if d_prompt < max(1.0, 0.90 * total_in):
+        raise ValueError("1P1D diagnostic Decode prompt_tokens delta below expected floor")
+    ext_hit_ratio = d_ext_hits / max(1.0, d_prompt)
+    if ext_hit_ratio < min_external_kv_hit_ratio:
+        raise ValueError("1P1D diagnostic Decode external KV hit ratio below threshold")
+
+    return {
+        "prefill_prompt_tokens": p_prompt,
+        "prefill_generation_tokens": p_gen,
+        "decode_prompt_tokens": d_prompt,
+        "decode_generation_tokens": d_gen,
+        "decode_external_kv_hits": d_ext_hits,
+        "decode_external_kv_queries": d_ext_queries,
+        "external_kv_hit_ratio": ext_hit_ratio,
+        "decode_mtp_accepted_per_draft": (
+            d_accepted / d_drafts
+            if d_drafts is not None and d_drafts > 0 and d_accepted is not None
+            else None
+        ),
+        "decode_preemptions": d_preempt,
+    }
 
 
 def _extract_build_diagnostic(log_text: str) -> str:
@@ -829,13 +1045,28 @@ def _verify_diagnostic_profile(
     ):
         raise ValueError("Invalid Decode profile timing window")
     pd_summary = doc.get("pd_summary")
-    if (
-        not isinstance(pd_summary, dict)
-        or not isinstance(doc.get("pd_metrics"), dict)
-        or not _positive(pd_summary.get("external_kv_hit_ratio"))
-        or float(pd_summary["external_kv_hit_ratio"]) < float(policy["min_external_kv_hit_ratio"])
-    ):
-        raise ValueError("Decode diagnostic profile failed 1P1D external KV verification")
+    expected_pd = _recompute_and_verify_pd_metrics(
+        doc.get("pd_metrics"),
+        records=requests,
+        min_external_kv_hit_ratio=float(policy["min_external_kv_hit_ratio"]),
+        prefill_port=cand_ident.get("prefill_port"),
+        decode_port=cand_ident.get("decode_port"),
+    )
+    if not isinstance(pd_summary, dict) or set(pd_summary.keys()) != set(expected_pd.keys()):
+        raise ValueError("Decode diagnostic pd_summary disagrees with recomputed pd_metrics")
+    for key, expected_val in expected_pd.items():
+        observed_val = pd_summary.get(key)
+        if expected_val is None:
+            if observed_val is not None:
+                raise ValueError(f"Decode diagnostic pd_summary mismatch on {key}")
+        elif (
+            not isinstance(observed_val, (int, float))
+            or isinstance(observed_val, bool)
+            or not math.isclose(
+                float(observed_val), float(expected_val), rel_tol=1e-9, abs_tol=1e-9
+            )
+        ):
+            raise ValueError(f"Decode diagnostic pd_summary mismatch on {key}")
     return {
         "status": "profiled",
         "decode_devices": int(cand_ident["decode_devices"]),
@@ -900,16 +1131,19 @@ def evaluate_measurement(
     if expected_native:
         if (
             receipt.get("native_rebuild") is not True
-            or not isinstance(receipt.get("built_artifacts_sha256"), str)
-            or not _HEX64_RE.fullmatch(receipt["built_artifacts_sha256"])
             or not build_log_path.is_file()
             or build_log_path.is_symlink()
+            or build_log_path.stat().st_size > _MAX_BUILD_LOG_BYTES + 4096
             or receipt.get("build_log_sha256") != sha_file(build_log_path)
         ):
             raise ValueError("Native AscendC C++ patch lacks verified rebuild receipt")
+        _validate_built_artifacts_manifest(
+            receipt.get("built_artifacts"), receipt.get("built_artifacts_sha256")
+        )
     else:
         if (
             receipt.get("native_rebuild")
+            or "built_artifacts" in receipt
             or "built_artifacts_sha256" in receipt
             or "build_log_sha256" in receipt
             or build_log_path.exists()
@@ -1036,9 +1270,14 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
         rc = recorded.get("build_returncode")
         if type(rc) is not int or not 1 <= rc <= 125:
             raise ValueError("Invalid native build return code")
+        if build_log.stat().st_size > _MAX_BUILD_LOG_BYTES + 4096:
+            raise ValueError("Native build log exceeds bounded size limit")
         log_text = build_log.read_text(encoding="utf-8", errors="replace")
-        if _is_build_infrastructure_error(log_text):
-            raise ValueError("Infrastructure build error cannot be classified as candidate failure")
+        if not _is_attributable_native_build_failure(log_text):
+            raise ValueError(
+                "Build error is not attributable to candidate native source "
+                "and cannot be classified as candidate failure"
+            )
         expected_payload = {
             **candidate_failure_result(candidate, "native_build_failed"),
             "diagnostic": _extract_build_diagnostic(log_text),

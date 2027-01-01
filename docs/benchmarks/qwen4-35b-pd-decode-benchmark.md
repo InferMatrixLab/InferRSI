@@ -136,12 +136,13 @@ inferrsi session start benchmark qwen4-35b-pd-decode-npu \
 同时禁止构建输出目录、符号链接、子模块及预编译二进制产物）。
 每轮 `session round` 与 `session final` 会在隔离临时克隆（`git clone --shared`）中打补丁、暂存 `vllm_ascend/`
 下被 gitignore 的预编译产物并记录 `staged_artifacts_sha256`；纯 Python/Triton 改动零重编译直通，
-触及 `csrc/`、`CMakeLists.txt` 或 `cmake/` 的改动则在隔离克隆内以 `GIT_CONFIG_GLOBAL=/dev/null` 与
-`COMPILE_CUSTOM_KERNELS=1` 执行 `python setup.py build_ext --inplace` 重编译（脱敏日志落盘至 `build.log`，
-清理临时构建目录并核验重编译产物摘要 `built_artifacts_sha256` 与 Git 树不变；`evaluate` 退出码约定为
-`0` 正常、`1` 基础设施故障、`2` 静态补丁违规、`3`（`NATIVE_BUILD_FAILED_EXIT_CODE`，可归因编译错误，
-由离线 `optimization.py:assess` 依据冻结 `build.log`/`build_returncode`/`build_log_sha256` 与补丁重放
-核验为不中断会话的 `candidate_failure`/`native_build_failed`）与 `86`（`CLEANUP_FAILURE_EXIT_CODE`））。
+触及 `csrc/`、`CMakeLists.txt` 或 `cmake/` 的改动则在不含旧 `.so` 的干净临时克隆内以 `GIT_CONFIG_GLOBAL=/dev/null` 与
+`COMPILE_CUSTOM_KERNELS=1` 执行 `python setup.py build_ext --inplace` 重编译（正常与超时路径均采用
+256 KiB 流式头尾限量留存并带截断标记写入脱敏 `build.log`，清理临时构建目录并核验本轮实际产出原生扩展、
+在回执中留存逐文件 `built_artifacts` 清单与可离线重算的 `built_artifacts_sha256` 且 Git 树不变；`evaluate` 退出码约定为
+`0` 正常、`1` 基础设施或工具链缺失/未归因故障、`2` 静态补丁违规、`3`（`NATIVE_BUILD_FAILED_EXIT_CODE`，仅限明确指向
+候选原生源码/CMake/链接的编译错误，由离线 `optimization.py:assess` 依据冻结限量 `build.log`/`build_returncode`/`build_log_sha256`
+与补丁重放核验为不中断会话的 `candidate_failure`/`native_build_failed`）与 `86`（`CLEANUP_FAILURE_EXIT_CODE`））。
 随后启动全新三进程 1P1D 栈（清除环境中的 `VLLM_TORCH_PROFILER_DIR` 并禁止 Prefill/Decode 额外参数覆盖
 `--profiler-config`）、确认正式计分期间空闲 profiler 目录无输出、采集质量探针/吞吐队列/双端
 `/metrics` 并确认 launcher 以退出码 `0` 有序退出且 launcher 与三组服务进程组均已清空，再由 `optimization.py:assess`

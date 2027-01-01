@@ -3472,6 +3472,30 @@ assert header.is_file(), "missing staged third_party catlass header"
 if "INFRA_DISK_FULL" in src:
     print("fatal error: No space left on device", file=sys.stderr)
     raise SystemExit(1)
+if "MISSING_TOOLCHAIN" in src:
+    raise FileNotFoundError(2, "No such file or directory", "bisheng")
+if "OPAQUE_BUILD_ERROR" in src:
+    print("unexpected setup.py internal failure without compiler location", file=sys.stderr)
+    raise SystemExit(1)
+if "NOOP_EXIT_ZERO" in src:
+    print("no-op build exited 0 without producing extensions")
+    raise SystemExit(0)
+if "HUGE_COMPILE_LOG" in src:
+    chunk = ("compiling AscendC kernel translation unit " + ("x" * 200) + "\\n") * 200
+    for _ in range(45):
+        sys.stdout.write(chunk)
+    sys.stdout.flush()
+    print(f"{root}/csrc/kernels/decode_fast.cpp:9:1: error: expected ';' before '}}'",
+          file=sys.stderr)
+    raise SystemExit(1)
+if "HUGE_TIMEOUT_LOG" in src:
+    import time
+    chunk = ("slow build progress " + ("y" * 200) + "\\n") * 200
+    for _ in range(20):
+        sys.stdout.write(chunk)
+    sys.stdout.flush()
+    time.sleep(10)
+    raise SystemExit(0)
 if "BROKEN_CPP_SYNTAX" in src:
     print(f"{root}/csrc/kernels/decode_fast.cpp:4:1: error: expected ';' before '}}'",
           file=sys.stderr)
@@ -3759,10 +3783,52 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
     assert assessed["eligible"] is True
     assert assessed["speedup"] > 1.5
 
-    # Tampering native rebuild receipt fails offline replay.
+    # Tampering native rebuild receipt (including built_artifacts_sha256 -> 64 zeros) fails replay.
     _write_json(ok_out / "checkout-receipt.json", {**receipt, "native_rebuild": False})
     with pytest.raises(ValueError, match="Native AscendC C\\+\\+ patch lacks verified rebuild"):
         mod["evaluate_measurement"](ok_out, ok_cand, settings)
+    _write_json(ok_out / "checkout-receipt.json", {**receipt, "built_artifacts_sha256": "0" * 64})
+    with pytest.raises(ValueError, match="built_artifacts_sha256 disagrees"):
+        mod["evaluate_measurement"](ok_out, ok_cand, settings)
+    _write_json(ok_out / "checkout-receipt.json", receipt)
+
+    # No-op build_ext exiting 0 must NOT reuse pre-staged .so from --repo.
+    noop_patch = _make_patch_from_repo(
+        fx["repo"], fx["commit"],
+        {"csrc/kernels/decode_fast.cpp": "// NOOP_EXIT_ZERO\n"},
+    )
+    noop_attempt = tmp_path / "cpp-noop"
+    noop_attempt.mkdir()
+    noop_cand = noop_attempt / "candidate.py"
+    noop_cand.write_text(repr(noop_patch), encoding="utf-8")
+    noop_proc = subprocess.run(
+        [sys.executable, str(fx["task_dir"] / "benchmark.py"),
+         *mod["arguments"](noop_cand, noop_attempt / "measurement", settings)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert noop_proc.returncode == 1
+    assert "produced no compiled extensions" in noop_proc.stderr
+
+    # Byte-identical fresh rebuild (same .so content as pre-staged) still succeeds.
+    same_patch = _make_patch_from_repo(
+        fx["repo"], fx["commit"],
+        {"csrc/kernels/decode_fast.cpp": "constexpr double DECODE_DELAY_MS = 150.0; // same\n"},
+    )
+    same_attempt = tmp_path / "cpp-same-bytes"
+    same_attempt.mkdir()
+    same_cand = same_attempt / "candidate.py"
+    same_cand.write_text(repr(same_patch), encoding="utf-8")
+    same_out = same_attempt / "measurement"
+    same_proc = subprocess.run(
+        [sys.executable, str(fx["task_dir"] / "benchmark.py"),
+         *mod["arguments"](same_cand, same_out, settings)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert same_proc.returncode == 0, (same_proc.stdout, same_proc.stderr)
+    same_receipt = json.loads((same_out / "checkout-receipt.json").read_bytes())
+    assert same_receipt["native_rebuild"] is True
+    assert same_receipt["built_artifacts_sha256"] == same_receipt["staged_artifacts_sha256"]
+    assert "vllm_ascend/_C_decode_speed.so" in same_receipt["built_artifacts"]
 
     # Candidate C++ compile failure yields exit 3 / native_build_failed with sanitized diagnostic.
     broken_patch = _make_patch_from_repo(
@@ -3791,28 +3857,100 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
     assert "expected ';'" in fail_assessed["diagnostic"]
     assert str(tmp_path) not in fail_assessed["diagnostic"]
 
-    # Infrastructure failure (e.g. disk full) must NOT be misclassified as candidate_failure.
-    infra_patch = _make_patch_from_repo(
+    # Streaming bounded build.log caps >2MB failure output & timeout output with truncation marker.
+    huge_patch = _make_patch_from_repo(
         fx["repo"], fx["commit"],
-        {"csrc/kernels/decode_fast.cpp": "INFRA_DISK_FULL\n"},
+        {"csrc/kernels/decode_fast.cpp": "HUGE_COMPILE_LOG\n"},
     )
-    infra_attempt = tmp_path / "cpp-infra-fail"
-    infra_attempt.mkdir()
-    infra_cand = infra_attempt / "candidate.py"
-    infra_cand.write_text(repr(infra_patch), encoding="utf-8")
-    infra_proc = subprocess.run(
+    huge_attempt = tmp_path / "cpp-huge-log"
+    huge_attempt.mkdir()
+    huge_cand = huge_attempt / "candidate.py"
+    huge_cand.write_text(repr(huge_patch), encoding="utf-8")
+    huge_out = huge_attempt / "measurement"
+    huge_proc = subprocess.run(
         [sys.executable, str(fx["task_dir"] / "benchmark.py"),
-         *mod["arguments"](infra_cand, infra_attempt / "measurement", settings)],
+         *mod["arguments"](huge_cand, huge_out, settings)],
         capture_output=True, text=True, timeout=60,
     )
-    assert infra_proc.returncode == 1
-    infra_assessed = run_task_protocol(
+    assert huge_proc.returncode == 3, (huge_proc.stdout, huge_proc.stderr)
+    huge_log_path = huge_out / "build.log"
+    assert huge_log_path.stat().st_size <= 256 * 1024 + 4096
+    huge_log_text = huge_log_path.read_text(encoding="utf-8")
+    assert "build output truncated: omitted" in huge_log_text
+    assert "expected ';'" in huge_log_text
+    huge_assessed = run_task_protocol(
         fx["task_dir"], _sha256(fx["task_dir"] / "optimization.py"), "assess",
-        directory=infra_attempt, settings=settings,
-        execution={"status": "failed", "returncode": 1},
+        directory=huge_attempt, settings=settings,
+        execution={"status": "failed", "returncode": 3},
     )
-    assert infra_assessed["status"] == "infrastructure_failure"
-    assert infra_assessed["verdict"] == "INCONCLUSIVE"
+    assert huge_assessed["reason"] == "native_build_failed"
+
+    timeout_settings = {**settings, "build_timeout_seconds": 1.0}
+    timeout_patch = _make_patch_from_repo(
+        fx["repo"], fx["commit"],
+        {"csrc/kernels/decode_fast.cpp": "HUGE_TIMEOUT_LOG\n"},
+    )
+    timeout_attempt = tmp_path / "cpp-timeout-log"
+    timeout_attempt.mkdir()
+    timeout_cand = timeout_attempt / "candidate.py"
+    timeout_cand.write_text(repr(timeout_patch), encoding="utf-8")
+    timeout_out = timeout_attempt / "measurement"
+    timeout_proc = subprocess.run(
+        [sys.executable, str(fx["task_dir"] / "benchmark.py"),
+         *mod["arguments"](timeout_cand, timeout_out, timeout_settings)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert timeout_proc.returncode == 1
+    assert (timeout_out / "build.log").is_file()
+    assert (timeout_out / "build.log").stat().st_size <= 256 * 1024 + 4096
+    assert "build output truncated: omitted" in (timeout_out / "build.log").read_text()
+
+    # Infrastructure / missing toolchain / opaque errors must stay exit 1 (infrastructure_failure).
+    for case_name, marker in (
+        ("disk-full", "INFRA_DISK_FULL"),
+        ("missing-compiler", "MISSING_TOOLCHAIN"),
+        ("opaque-crash", "OPAQUE_BUILD_ERROR"),
+    ):
+        infra_patch = _make_patch_from_repo(
+            fx["repo"], fx["commit"],
+            {"csrc/kernels/decode_fast.cpp": f"{marker}\n"},
+        )
+        infra_attempt = tmp_path / f"cpp-infra-{case_name}"
+        infra_attempt.mkdir()
+        infra_cand = infra_attempt / "candidate.py"
+        infra_cand.write_text(repr(infra_patch), encoding="utf-8")
+        infra_out = infra_attempt / "measurement"
+        infra_proc = subprocess.run(
+            [sys.executable, str(fx["task_dir"] / "benchmark.py"),
+             *mod["arguments"](infra_cand, infra_out, settings)],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert infra_proc.returncode == 1, (case_name, infra_proc.stdout, infra_proc.stderr)
+        infra_assessed = run_task_protocol(
+            fx["task_dir"], _sha256(fx["task_dir"] / "optimization.py"), "assess",
+            directory=infra_attempt, settings=settings,
+            execution={"status": "failed", "returncode": 1},
+        )
+        assert infra_assessed["status"] == "infrastructure_failure"
+        assert infra_assessed["verdict"] == "INCONCLUSIVE"
+        # Forging exit 3 + result.json against a non-attributable build.log must also be rejected.
+        forged_log = (infra_out / "build.log").read_text(encoding="utf-8")
+        _write_json(
+            infra_out / "result.json",
+            {
+                **mod["candidate_failure_result"](infra_cand, "native_build_failed"),
+                "diagnostic": mod["_extract_build_diagnostic"](forged_log),
+                "build_returncode": 1,
+                "build_log_sha256": _sha256(infra_out / "build.log"),
+                "patch_sha256": _sha256(infra_out / "engine.patch"),
+                "commit": fx["commit"],
+                "tree": receipt["tree"],
+            },
+        )
+        with pytest.raises(ValueError, match="not attributable to candidate native source"):
+            mod["assess"](
+                infra_attempt, settings, {"status": "failed", "returncode": 3}
+            )
 
 
 def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
@@ -3944,6 +4082,33 @@ def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
         protocol["evaluate_measurement"](
             cap_dir / "measurement", cap_dir / "candidate.py", settings
         )
+    # Restore receipt and verify emptying pd_metrics while retaining pd_summary is rejected.
+    receipt_copy["diagnostic"] = True
+    (cap_dir / "measurement/checkout-receipt.json").write_text(
+        json.dumps(receipt_copy), encoding="utf-8"
+    )
+    prof_path = cap_dir / "measurement/candidate/profile.json"
+    prof_orig = json.loads(prof_path.read_bytes())
+    assert protocol["evaluate_measurement"](
+        cap_dir / "measurement", cap_dir / "candidate.py", settings, diagnostic=True
+    )["status"] == "profiled"
+    prof_path.write_text(json.dumps({**prof_orig, "pd_metrics": {}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Missing prefill/decode sections in pd_metrics"):
+        protocol["evaluate_measurement"](
+            cap_dir / "measurement", cap_dir / "candidate.py", settings, diagnostic=True
+        )
+    prof_path.write_text(
+        json.dumps({
+            **prof_orig,
+            "pd_summary": {**prof_orig["pd_summary"], "external_kv_hit_ratio": 0.99999},
+        }),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="pd_summary mismatch"):
+        protocol["evaluate_measurement"](
+            cap_dir / "measurement", cap_dir / "candidate.py", settings, diagnostic=True
+        )
+    prof_path.write_text(json.dumps(prof_orig), encoding="utf-8")
 
     # Missing second Decode rank withholds operator ranking cleanly.
     monkeypatch.setenv("INFERRSI_TEST_DECODE_TRACE_RANKS", "1")
