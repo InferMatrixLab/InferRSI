@@ -333,6 +333,64 @@ may appear in run metadata or logs. The report omits submitted URLs.
 Inspect the temporary artifacts and
 link decisions to the owning change. Keep generated reports out of Git.
 
+## Check staged Record and route sources
+
+Use this offline check for one proposed edit to an existing Record and one
+task-router card. It makes no release decision. The input is a dedicated,
+single-parent commit adding only these two files, with the same relative
+paths as their counterparts under `src/inferrsi/knowledge/data/skill_library/`.
+
+- `knowledge-candidates/records/<record-id>.json`
+- `knowledge-candidates/tasks/inference-task-router/references/routes/<task>.json`
+
+Keep the published originals and grant intact. In a disposable repository
+you can simulate a squash and compare it with a topic commit containing the
+same tree. For a real review, obtain full IDs from verified main history.
+The tool checks ancestry against the main commit you supply. It cannot
+authenticate a remote branch or decide who approved an edit.
+
+Prepare an independent review file outside the checkout. Use the generation
+from the published grant and lowercase SHA-256 digests of the exact Git blobs
+before and after each edit. Replace each file key below with its full active
+repository path. For every rolling route excerpt, supply the reviewed
+half-open byte range in the candidate, excluding JSON quotes. The original
+condition must still match at that position inside `choose_when`.
+
+```json
+{
+  "generation": "sha256:<published-generation-digest>",
+  "files": {
+    "<active-record-path>": {"before": "<digest>", "after": "<digest>"},
+    "<active-card-path>": {"before": "<digest>", "after": "<digest>"}
+  },
+  "excerpts": {"<condition-atom-ref>": [90, 174]}
+}
+```
+
+```sh
+PYTHONPATH=src python -m tools.knowledge.check_staged_sources \
+  --main "$main" --landed "$landed" --review "$review" --preview-parent "$scratch"
+```
+
+Omit `--preview-parent` for a receipt only. A successful check reports both
+logical targets, the committed staging paths, digests, excerpt ranges and
+Record impact. The optional fresh directory contains data and minimal
+checkout markers. Use its returned `checkout` path for standalone checks.
+
+```sh
+inferrsi skills --root "$checkout/src/inferrsi/knowledge/data/skill_library/tasks" \
+  resource inference-task-router "references/routes/$task.json"
+inferrsi find "$question" --purpose action --conditions "$facts" \
+  --no-external --checkout "$checkout" --json
+```
+
+Follow each hit's `read_args` unchanged and compare the checkout generation
+and items. Repeat without the preview using the installed CLI to verify
+the published snapshot separately. Remove the temporary directory after
+review. Copying staged files directly onto live sources can still block the
+pin plan. Promotion requires separate release review, including the mapping
+from landed bytes to their logical paths and historical replay.
+
 ## Mechanical re-pins
 
 After a source edit lands, run
