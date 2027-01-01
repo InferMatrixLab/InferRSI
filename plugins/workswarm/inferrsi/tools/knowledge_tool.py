@@ -22,6 +22,14 @@ READ_OPTIONS = READ_SWITCHES | {
 TARGET_LIMIT = 8192
 INVALID_TARGET = "Copy the target returned by InferRSI exactly."
 PURPOSES = ("observation", "mechanism", "effect", "quality", "procedure", "action")
+CONDITION_FIELDS = (
+    "backend", "hardware", "os", "model", "phase", "engine", "engine_version",
+    "dependency_version", "dtype", "workload", "quality", "measurement",
+)
+
+
+class _InvalidFind(ValueError):
+    pass
 
 
 class _TargetTooLong(ValueError):
@@ -118,21 +126,50 @@ def _lookup_args(args: list[str]) -> list[str]:
     return args
 
 
+def _field_name(key) -> str:
+    return key if isinstance(key, str) and re.fullmatch(r"[\w.-]{1,64}", key) else "<invalid key>"
+
+
+def _check_utf8(value: str, field: str) -> None:
+    try:
+        value.encode()
+    except UnicodeEncodeError as exc:
+        raise _InvalidFind(f"Use valid UTF-8 text for {field}.") from exc
+
+
+def _encoded_conditions(scope: dict) -> bytes:
+    if "purpose" not in scope:
+        raise _InvalidFind("'conditions' requires 'purpose', e.g. 'mechanism' for explanations.")
+    if scope["purpose"] not in PURPOSES:
+        raise _InvalidFind(f"Choose one purpose: {', '.join(PURPOSES)}.")
+    facts = scope.get("conditions", {})
+    if not isinstance(facts, dict):
+        raise _InvalidFind("Pass conditions as an object of target facts, never a file path.")
+    for field, value in facts.items():
+        if field not in CONDITION_FIELDS:
+            raise _InvalidFind(
+                f"Unsupported conditions.{_field_name(field)}. "
+                f"Choose a documented field from {', '.join(CONDITION_FIELDS)}."
+            )
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise _InvalidFind(f"Supply a nonblank string or null for conditions.{field}.")
+        _check_utf8(value, f"conditions.{field}")
+    raw = json.dumps(facts, ensure_ascii=False, allow_nan=False).encode()
+    if len(raw) > TARGET_LIMIT:
+        raise _InvalidFind(
+            f"Keep conditions within {TARGET_LIMIT} UTF-8 JSON bytes, preserving the same facts."
+        )
+    return raw
+
+
 def _find(query: str, **scope) -> dict:
+    _check_utf8(query, "query")
     args = _lookup_args(["find", "--no-external", "--limit", "3", "--json"])
     purpose, facts = scope.get("purpose"), scope.get("conditions", {})
     if scope:
-        if "purpose" not in scope:
-            raise ValueError("'conditions' requires 'purpose', e.g. 'mechanism' for explanations.")
-        if purpose not in PURPOSES:
-            raise ValueError(f"Choose one purpose: {', '.join(PURPOSES)}.")
-        if (not isinstance(facts, dict)
-                or any(not isinstance(k, str) or v is not None and not isinstance(v, str)
-                       for k, v in facts.items())):
-            raise ValueError("Pass conditions as an object of target facts, never a file path.")
-        raw = json.dumps(facts, ensure_ascii=False, allow_nan=False).encode()
-        if len(raw) > TARGET_LIMIT:
-            raise ValueError("Target conditions exceed the available budget.")
+        raw = _encoded_conditions(scope)
         with TemporaryDirectory() as folder:
             path = Path(folder) / "conditions.json"
             path.write_bytes(raw)
@@ -196,17 +233,21 @@ def _read(target: str) -> dict:
 
 
 class _KnowledgeTool(Tool):
+    def _input_error(self, inputs, message):
+        return {"error": message}
+
     async def _lookup(self, inputs, operation):
         params = self.card.input_params
         argument, = params["required"]
         properties = params["properties"]
         if (not isinstance(inputs, dict) or argument not in inputs
                 or inputs.keys() - properties.keys()):
-            return {"error": f"Check the {argument} and supported InferRSI arguments."}
+            message = f"Check the {argument} and supported InferRSI arguments."
+            return self._input_error(inputs, message)
         value = inputs[argument]
         if (not isinstance(value, str) or not value.strip()
                 or "\0" in value or len(value) > properties[argument]["maxLength"]):
-            return {"error": f"Invalid {argument} in InferRSI tool arguments."}
+            return self._input_error(inputs, f"Invalid {argument} in InferRSI tool arguments.")
         try:
             return await asyncio.to_thread(operation, **inputs)
         except (KeyError, StopIteration, TypeError, json.JSONDecodeError):
@@ -215,6 +256,8 @@ class _KnowledgeTool(Tool):
             return {"error": "InferRSI knowledge lookup timed out."}
         except OSError:
             return {"error": "Could not start the installed InferRSI launcher."}
+        except _InvalidFind as exc:
+            return self._input_error(inputs, str(exc))
         except ValueError as exc:
             return {"error": str(exc)}
 
@@ -254,13 +297,31 @@ class InferRSIFindTool(_KnowledgeTool):
                     },
                     "conditions": {
                         "type": "object",
-                        "description": "Requires purpose. Supply facts such as backend, hardware "
-                                       "and engine_version. Omit unknown values.",
+                        "additionalProperties": False,
+                        "properties": {
+                            field: {"type": ["string", "null"], "pattern": r"\S"}
+                            for field in CONDITION_FIELDS
+                        },
+                        "description": "Requires purpose. Use nonblank strings for known facts. "
+                                       "Omit unknown facts or supply null. Never pass a file path.",
                     },
                 },
             },
             exposure=ToolExposure.DIRECT, idempotent=True, parallel_safe=True,
         ))
+
+    def _input_error(self, inputs, message):
+        example = {"query": "Diffusers group offloading"}
+        if isinstance(inputs, dict):
+            if "purpose" in inputs or "conditions" in inputs:
+                example.update(purpose="mechanism", conditions={"backend": None})
+            for key in inputs:
+                if key not in self.card.input_params["properties"]:
+                    message = (
+                        f"Unsupported {_field_name(key)}. Use query, purpose and conditions only."
+                    )
+                    break
+        return {"error": message, "code": "invalid_find_arguments", "example": example}
 
     async def invoke(self, inputs, **kwargs):
         return await self._lookup(inputs, _find)
