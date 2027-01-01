@@ -377,7 +377,6 @@ def test_pd_decode_device_allocation_matching_and_manager_exit_86_blocks_reuse(
     from inferrsi.harness.profiler import search as search_policy
     from inferrsi.harness.records.artifact_primitives import digest, sha256
 
-    # Device attribution accepts rank-local, allocated RT, or verified physical IDs only.
     env_vis = {"ASCEND_VISIBLE_DEVICES": "4,5,6,7"}
     assert ascend._matches_pd_decode_devices({0, 1}, [2, 3], env_vis)
     assert ascend._matches_pd_decode_devices({2, 3}, [2, 3], env_vis)
@@ -385,8 +384,6 @@ def test_pd_decode_device_allocation_matching_and_manager_exit_86_blocks_reuse(
     assert not ascend._matches_pd_decode_devices({40, 41}, [2, 3], env_vis)
     assert not ascend._matches_pd_decode_devices({4, 5}, [2, 3], env_vis)
 
-    # Manager-level regression: exit 86 across the real profile child preserves inflight.json
-    # and blocks subsequent allocation reuse via check().
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     msprof = bin_dir / "msprof"

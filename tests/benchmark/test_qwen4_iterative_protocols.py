@@ -3726,7 +3726,6 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
     assert settings["decode_profile"] == "pd-decode-span-v1"
     assert settings["decode_device_count"] == 2
 
-    # Disallowed paths (setup.py, csrc/build/, .run, examples/) stay rejected.
     csrc_build_patch = (
         "diff --git a/csrc/build/generated.cpp b/csrc/build/generated.cpp\n"
         "new file mode 100644\n"
@@ -3767,7 +3766,6 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
         )
         assert res["reason"] == "patch_scope_violation"
 
-    # Valid AscendC C++ + CMake edit rebuilds in isolation and passes >1.5x (+50%) gain.
     cpp_patch = _make_patch_from_repo(
         fx["repo"], fx["commit"],
         {
@@ -3804,7 +3802,6 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
     assert assessed["eligible"] is True
     assert assessed["speedup"] > 1.5
 
-    # Tampering native rebuild receipt (including built_artifacts_sha256 -> 64 zeros) fails replay.
     _write_json(ok_out / "checkout-receipt.json", {**receipt, "native_rebuild": False})
     with pytest.raises(ValueError, match="Native AscendC C\\+\\+ patch lacks verified rebuild"):
         mod["evaluate_measurement"](ok_out, ok_cand, settings)
@@ -3813,7 +3810,6 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
         mod["evaluate_measurement"](ok_out, ok_cand, settings)
     _write_json(ok_out / "checkout-receipt.json", receipt)
 
-    # No-op build_ext and metadata-only cann_ops_custom/version.info must both fail closed.
     for empty_case, empty_marker in (
         ("noop", "NOOP_EXIT_ZERO"),
         ("version-info-only", "VERSION_INFO_ONLY"),
@@ -3833,7 +3829,6 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
         )
         assert noop_proc.returncode == 1, (empty_case, noop_proc.stdout, noop_proc.stderr)
         assert "produced no compiled extensions" in noop_proc.stderr
-    # Offline replay also rejects a manifest containing only version.info.
     meta_only = {"vllm_ascend/cann_ops_custom/version.info": "a" * 64}
     meta_sha = mod["sha_bytes"](
         json.dumps(meta_only, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -3846,7 +3841,6 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
         mod["evaluate_measurement"](ok_out, ok_cand, settings)
     _write_json(ok_out / "checkout-receipt.json", receipt)
 
-    # Byte-identical fresh rebuild (same .so content as pre-staged) still succeeds.
     same_patch = _make_patch_from_repo(
         fx["repo"], fx["commit"],
         {"csrc/kernels/decode_fast.cpp": "constexpr double DECODE_DELAY_MS = 150.0; // same\n"},
@@ -3867,7 +3861,6 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
     assert same_receipt["built_artifacts_sha256"] == same_receipt["staged_artifacts_sha256"]
     assert "vllm_ascend/_C_decode_speed.so" in same_receipt["built_artifacts"]
 
-    # Candidate C++ compile failure yields exit 3 / native_build_failed with sanitized diagnostic.
     broken_patch = _make_patch_from_repo(
         fx["repo"], fx["commit"],
         {"csrc/kernels/decode_fast.cpp": "BROKEN_CPP_SYNTAX\n"},
@@ -3894,7 +3887,6 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
     assert "expected ';'" in fail_assessed["diagnostic"]
     assert str(tmp_path) not in fail_assessed["diagnostic"]
 
-    # Mutating frozen csrc/third_party headers after validate_arguments must fail live and replay.
     catlass = fx["repo"] / "csrc/third_party/catlass/include/catlass.h"
     orig_catlass = catlass.read_text(encoding="utf-8")
     catlass.write_text("#pragma once\n#define DRIFTED 1\n", encoding="utf-8")
@@ -3922,7 +3914,6 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
     fail_res_doc = json.loads((fail_out / "result.json").read_bytes())
     assert fail_res_doc["third_party_sha256"] == settings["third_party_sha256"]
 
-    # Streaming bounded build.log caps >2MB failure output & timeout output with truncation marker.
     huge_patch = _make_patch_from_repo(
         fx["repo"], fx["commit"],
         {"csrc/kernels/decode_fast.cpp": "HUGE_COMPILE_LOG\n"},
@@ -3970,7 +3961,6 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
     assert (timeout_out / "build.log").stat().st_size <= 256 * 1024 + 4096
     assert "build output truncated: omitted" in (timeout_out / "build.log").read_text()
 
-    # Infrastructure / missing toolchain / opaque errors must stay exit 1 (infrastructure_failure).
     for case_name, marker in (
         ("disk-full", "INFRA_DISK_FULL"),
         ("missing-compiler", "MISSING_TOOLCHAIN"),
@@ -3999,7 +3989,6 @@ def test_pd_decode_ascendc_cpp_rebuild_failure_and_tamper_guards(tmp_path, monke
         )
         assert infra_assessed["status"] == "infrastructure_failure"
         assert infra_assessed["verdict"] == "INCONCLUSIVE"
-        # Forging exit 3 + result.json against a non-attributable build.log must also be rejected.
         forged_log = (infra_out / "build.log").read_text(encoding="utf-8")
         _write_json(
             infra_out / "result.json",
@@ -4029,8 +4018,6 @@ def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
     from inferrsi.harness.records.artifact_primitives import digest, sha256
 
     fx = _build_native_pd_fixture(tmp_path, monkeypatch)
-    # Fake msprof CLI reads the real profile.json window from the parent diagnostic dir
-    # and exports aligned per-device CANN CSVs for each PROF_<rank> directory.
     msprof_path = tmp_path / "bin-pd/msprof"
     msprof_path.write_text(
         f"#!{sys.executable}\n"
@@ -4131,7 +4118,6 @@ def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
     assert not (cap_dir / "measurement/result.json").exists()
     assert not (cap_dir / "measurement/candidate/result.json").exists()
     assert (cap_dir / "measurement/candidate/profile.json").is_file()
-    # Diagnostic measurement cannot be accepted as a scored round.
     protocol = runpy.run_path(str(frozen / "optimization.py"))
     assert protocol["assess"](
         cap_dir, settings, {"status": "completed", "returncode": 0}
@@ -4149,7 +4135,6 @@ def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
         protocol["evaluate_measurement"](
             cap_dir / "measurement", cap_dir / "candidate.py", settings
         )
-    # Restore receipt and verify emptying pd_metrics while retaining pd_summary is rejected.
     receipt_copy["diagnostic"] = True
     (cap_dir / "measurement/checkout-receipt.json").write_text(
         json.dumps(receipt_copy), encoding="utf-8"
@@ -4176,7 +4161,6 @@ def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
             cap_dir / "measurement", cap_dir / "candidate.py", settings, diagnostic=True
         )
     prof_path.write_text(json.dumps(prof_orig), encoding="utf-8")
-    # Removing any single required session_continuity attestation field must be rejected.
     for field in ("challenge", "launch_pids", "attestation_sha256"):
         mutated_before = dict(prof_orig["session_continuity"]["before"])
         mutated_before.pop(field)
@@ -4196,8 +4180,6 @@ def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
             )
     prof_path.write_text(json.dumps(prof_orig), encoding="utf-8")
 
-    # Same-count unrelated Decode device IDs (40,41 under ASCEND_VISIBLE_DEVICES=4,5,6,7)
-    # must withhold operator rankings instead of publishing available=True.
     monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "4,5,6,7")
     monkeypatch.setenv("INFERRSI_TEST_DECODE_TRACE_DEVICES", "40,41")
     state_wrong_dev = {
@@ -4213,7 +4195,6 @@ def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
     assert wrong_dev_receipt["reason"] == "incomplete_device_coverage"
     monkeypatch.delenv("INFERRSI_TEST_DECODE_TRACE_DEVICES", raising=False)
 
-    # Missing second Decode rank withholds operator ranking cleanly.
     monkeypatch.setenv("INFERRSI_TEST_DECODE_TRACE_RANKS", "1")
     state_miss = {
         **state,

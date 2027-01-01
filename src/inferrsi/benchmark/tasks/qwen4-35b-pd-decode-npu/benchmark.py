@@ -2700,7 +2700,6 @@ def collect(
     if diagnostic_profile:
         if "--profiler-config" not in verified_ident["decode_serve_args"]:
             raise ValueError("Decode profile requires --profiler-config in decode_serve_args")
-        # Run one tiny warmup outside /start_profile so lazy graph/KV setup stays excluded.
         warm_row = workload[0]
         warm_tokens = max(2, min(16, int(policy["warmup_output_tokens"])))
         warm_payload, warm_meta = _build_payload(
