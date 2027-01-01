@@ -436,6 +436,9 @@ def test_pd_graph_profile_validation_and_resident_roundtrip(pd_target):
     assert spec.native_serve["pd"]["prefill"]["prefix_caching"] is True
     assert spec.native_serve["pd"]["decode"]["prefix_caching"] is False
     assert spec.native_serve["pd"]["decode"]["enforce_eager"] is False
+    assert spec.native_serve["pd"]["idle_hbm_tolerance_mb"] == int(
+        native.DEFAULT_HBM_TOLERANCE_MB
+    )
     assert len(spec.workload_input["prompt"].split()) > 1024
     assert resident._reconstruct_spec("packaged_pd_graph", asdict(spec)) == spec
 

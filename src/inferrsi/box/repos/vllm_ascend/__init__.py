@@ -15,6 +15,7 @@ from .graphs import detect_graph_mode, validate_eager_worker
 from .runtime import VllmAscendFrontend
 from .worker import AscendWorkerExtension
 from .zygote_campaign import (
+    DEFAULT_HBM_TOLERANCE_MB,
     CampaignCleanupReceipt,
     ZygoteCampaign,
     ZygoteCampaignConfig,
@@ -42,6 +43,7 @@ __all__ = [
     "AscendWorkerExtension",
     "CampaignCleanupReceipt",
     "DEFAULT_FROZEN_BASE_MODULES",
+    "DEFAULT_HBM_TOLERANCE_MB",
     "DEFAULT_HOT_ZONE_PREFIXES",
     "ForksafeGuardHandle",
     "NpuProbeResult",

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import importlib.abc
+import inspect
 import json
 import os
 import stat
@@ -320,6 +321,16 @@ class PullReceipts:
         return status["clean"]
 
 
+def _invoke_class_hook(
+    raw_attr: Any, cls: type, instance: Any, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Any:
+    if isinstance(raw_attr, staticmethod):
+        return raw_attr.__func__(*args, **kwargs)
+    if isinstance(raw_attr, classmethod):
+        return raw_attr.__func__(cls, *args, **kwargs)
+    return raw_attr(instance, *args, **kwargs)
+
+
 def patch_heartbeat_module(module: Any) -> bool:
     if _has_native_connector_quiescence(module):
         return False
@@ -327,6 +338,14 @@ def patch_heartbeat_module(module: Any) -> bool:
     if cls is None or getattr(cls, _SHIM_TAG, False):
         return False
     orig_init = cls.__init__
+    try:
+        raw_connect = inspect.getattr_static(cls, "_connect_peer")
+    except AttributeError:
+        raw_connect = getattr(cls, "_connect_peer", None)
+    try:
+        raw_close = inspect.getattr_static(cls, "_close_peer")
+    except AttributeError:
+        raw_close = getattr(cls, "_close_peer", None)
     orig_connect = getattr(cls, "_connect_peer", None)
     orig_close = getattr(cls, "_close_peer", None)
 
@@ -334,23 +353,42 @@ def patch_heartbeat_module(module: Any) -> bool:
         orig_init(self, *args, **kwargs)
         if not hasattr(self, "sending"):
             self.sending = False
+        if not hasattr(self, "_open_peer_ids"):
+            self._open_peer_ids = set()
 
     cls.__init__ = patched_init
-    if callable(orig_connect) and callable(orig_close):
+    if (
+        callable(orig_connect)
+        and callable(orig_close)
+        and raw_connect is not None
+        and raw_close is not None
+    ):
 
         def patched_connect(self, *args, **kwargs):
-            peer = orig_connect(self, *args, **kwargs)
+            peer = _invoke_class_hook(raw_connect, type(self), self, args, kwargs)
             if peer is not None:
                 with self.state_lock:
+                    peer_ids = getattr(self, "_open_peer_ids", None)
+                    if peer_ids is None:
+                        peer_ids = set()
+                        self._open_peer_ids = peer_ids
+                    peer_ids.add(id(peer))
                     self.sending = True
             return peer
 
         def patched_close(self, *args, **kwargs):
+            peer = kwargs.get("peer", args[0] if args else None)
             try:
-                return orig_close(self, *args, **kwargs)
+                return _invoke_class_hook(raw_close, type(self), self, args, kwargs)
             finally:
                 with self.state_lock:
-                    self.sending = bool(self.requests)
+                    peer_ids = getattr(self, "_open_peer_ids", None)
+                    if peer_ids is not None:
+                        if peer is not None:
+                            peer_ids.discard(id(peer))
+                        self.sending = bool(peer_ids)
+                    else:
+                        self.sending = False
 
         cls._connect_peer = patched_connect
         cls._close_peer = patched_close
@@ -390,10 +428,26 @@ def patch_pull_scheduler_module(module: Any) -> bool:
 
             send_cls._retrieve_expired_requests_locked = retrieve_expired
         if callable(orig_log_expire):
+            try:
+                log_expire_sig = inspect.signature(orig_log_expire)
+            except (TypeError, ValueError):
+                log_expire_sig = None
+            has_expired_by = (
+                log_expire_sig is not None and "expired_by" in log_expire_sig.parameters
+            )
 
             def log_lease_finish(self, *args, **kwargs):
-                with self.state_lock:
-                    self.lease_expired = True
+                expired = True
+                if has_expired_by and log_expire_sig is not None:
+                    try:
+                        bound = log_expire_sig.bind(self, *args, **kwargs)
+                        bound.apply_defaults()
+                        expired = bound.arguments.get("expired_by") is not None
+                    except TypeError:
+                        expired = True
+                if expired:
+                    with self.state_lock:
+                        self.lease_expired = True
                 return orig_log_expire(self, *args, **kwargs)
 
             send_cls._log_lease_finish = log_lease_finish
