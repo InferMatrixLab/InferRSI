@@ -1596,3 +1596,21 @@ def test_pd_http_side_argv_rejects_non_0700_receipt_dir(tmp_path):
     side = PDHttpSide(cfg, "lease-p", lambda argv, n: None)
     with pytest.raises(BoxError, match="private 0700"):
         side._argv(bad_dir / "env.json", bad_dir / "serve.sock")
+
+
+def test_pd_decode_hash_source_tree_ignores_egg_info_directories(tmp_path):
+    launcher = runpy.run_path(str(TASK_DIR / "baseline.py"))
+    repo = tmp_path / "engine"
+    (repo / "vllm_ascend").mkdir(parents=True)
+    (repo / "vllm_ascend/__init__.py").write_text("x = 1\n", encoding="utf-8")
+    clean = launcher["hash_source_tree"](repo)
+
+    egg_info = repo / "vllm_ascend.egg-info"
+    egg_info.mkdir()
+    (egg_info / "PKG-INFO").write_text("Name: vllm-ascend\n", encoding="utf-8")
+    (egg_info / "SOURCES.txt").write_text("vllm_ascend/__init__.py\n", encoding="utf-8")
+    with_egg = launcher["hash_source_tree"](repo)
+
+    assert with_egg["source_tree_sha256"] == clean["source_tree_sha256"]
+    assert with_egg["file_count"] == clean["file_count"]
+    assert with_egg["total_bytes"] == clean["total_bytes"]

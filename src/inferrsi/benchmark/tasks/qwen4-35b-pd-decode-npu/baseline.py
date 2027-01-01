@@ -239,7 +239,7 @@ def hash_source_tree(source_dir: Path) -> dict:
         rel_dir = Path(dirpath).relative_to(root).as_posix()
         kept_dirs: list[str] = []
         for dirname in sorted(dirnames):
-            if dirname in IGNORED_DIRS:
+            if dirname in IGNORED_DIRS or dirname.endswith(".egg-info"):
                 continue
             child_rel = dirname if rel_dir == "." else f"{rel_dir}/{dirname}"
             if child_rel in IGNORED_REL_DIRS:
