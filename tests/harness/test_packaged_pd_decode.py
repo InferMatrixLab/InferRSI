@@ -1131,11 +1131,14 @@ def test_measure_pd_box_baseline_cli_lifecycle_and_lease_cleanup(
             assert lease._marker(dev).exists()
 
 
-@pytest.mark.parametrize("conflict", ["both_published", "shared_identity", "shared_trial"])
+@pytest.mark.parametrize(
+    "conflict", ["both_published", "shared_identity", "shared_trial", "lock_held"]
+)
 def test_measure_pd_box_baseline_publish_conflict_preserves_existing_baseline(
     pd_target, tmp_path, monkeypatch, conflict
 ):
     from inferrsi.harness.executor.serving import pd_search as pd_search_mod
+    from inferrsi.harness.records.artifact_primitives import file_lock
 
     prepared = tmp_path / f"prep-conflict-{conflict}"
     prepared.mkdir()
@@ -1270,14 +1273,17 @@ def test_measure_pd_box_baseline_publish_conflict_preserves_existing_baseline(
             return True
 
     monkeypatch.setattr(pd_search_mod, "ManagedPDSearch", FakeManagedPD)
-    with pytest.raises(FileExistsError, match="already exist"):
-        native.measure_pd_box_baseline(
-            prepared=prepared,
-            repo=repo,
-            model_path=model,
-            output_trial=out_trial,
-            output_identity=out_ident,
-        )
+    with ExitStack() as held:
+        if conflict == "lock_held":
+            held.enter_context(file_lock(out_ident.parent / f".{out_ident.name}.publish.lock"))
+        with pytest.raises(FileExistsError):
+            native.measure_pd_box_baseline(
+                prepared=prepared,
+                repo=repo,
+                model_path=model,
+                output_trial=out_trial,
+                output_identity=out_ident,
+            )
 
     if conflict in ("both_published", "shared_trial"):
         assert (out_trial / "result.json").read_text(encoding="utf-8") == "winner-trial"

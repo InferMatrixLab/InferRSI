@@ -1261,7 +1261,12 @@ def measure_pd_box_baseline(
         )
         with ExitStack() as publish_locks:
             for lock_path in lock_paths:
-                publish_locks.enter_context(file_lock(lock_path))
+                try:
+                    publish_locks.enter_context(file_lock(lock_path))
+                except BlockingIOError as exc:
+                    raise FileExistsError(
+                        f"Concurrent publish holds lock for Box baseline output: {lock_path}"
+                    ) from exc
             if (
                 output_trial.exists()
                 or output_trial.is_symlink()
@@ -1269,11 +1274,22 @@ def measure_pd_box_baseline(
                 or output_identity.is_symlink()
             ):
                 raise FileExistsError("Box baseline output trial and identity paths already exist")
+            tmp_trial = output_trial.parent / f".{output_trial.name}.{uuid4().hex}.tmp"
             tmp_ident = output_identity.parent / f".{output_identity.name}.{uuid4().hex}.tmp"
             published_trial_ino: int | None = None
             published_ident_ino: int | None = None
             try:
+                shutil.copytree(staged_trial, tmp_trial)
                 shutil.copyfile(staged_identity, tmp_ident)
+                try:
+                    os.rename(tmp_trial, output_trial)
+                except OSError as exc:
+                    if exc.errno in (errno.EEXIST, errno.ENOTEMPTY):
+                        raise FileExistsError(
+                            f"Refusing to overwrite existing path: {output_trial}"
+                        ) from exc
+                    raise
+                published_trial_ino = output_trial.lstat().st_ino
                 try:
                     os.link(tmp_ident, output_identity)
                 except OSError as exc:
@@ -1285,27 +1301,19 @@ def measure_pd_box_baseline(
                         dst.write(tmp_ident.read_bytes())
                 published_ident_ino = output_identity.lstat().st_ino
                 tmp_ident.unlink(missing_ok=True)
-
-                output_trial.mkdir(exist_ok=False)
-                published_trial_ino = output_trial.lstat().st_ino
-                for entry in sorted(staged_trial.iterdir()):
-                    dest = output_trial / entry.name
-                    if entry.is_dir():
-                        shutil.copytree(entry, dest)
-                    else:
-                        shutil.copyfile(entry, dest)
             except BaseException:
+                shutil.rmtree(tmp_trial, ignore_errors=True)
                 tmp_ident.unlink(missing_ok=True)
-                if published_trial_ino is not None:
-                    try:
-                        if output_trial.lstat().st_ino == published_trial_ino:
-                            shutil.rmtree(output_trial, ignore_errors=True)
-                    except OSError:
-                        pass
                 if published_ident_ino is not None:
                     try:
                         if output_identity.lstat().st_ino == published_ident_ino:
                             output_identity.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                if published_trial_ino is not None:
+                    try:
+                        if output_trial.lstat().st_ino == published_trial_ino:
+                            shutil.rmtree(output_trial, ignore_errors=True)
                     except OSError:
                         pass
                 raise
