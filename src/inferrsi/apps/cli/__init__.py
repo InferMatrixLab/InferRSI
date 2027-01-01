@@ -380,8 +380,11 @@ def _session_request(args):
         values = {**values, "analysis_policy": _policy_configuration(
             args.analysis_policy_file, flag="--analysis-policy-file",
         )}
-    return operation(**{field.name: values[field.name] for field in fields(operation)
-                        if field.name in values})
+    request_values = {field.name: values[field.name] for field in fields(operation)
+                      if field.name in values}
+    if args.session_action == "wait":
+        request_values["for_guidance"] = True
+    return operation(**request_values)
 
 
 def _policy_configuration(path: Path, *, flag: str) -> dict:
