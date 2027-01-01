@@ -55,11 +55,14 @@ Reconstruct state on every run; never carry it in memory.
 | Can it merge? | [merge-pr](../merge-pr/SKILL.md) checks 1–10 |
 | Is something blocking? | progress word `blocked`, `bot:stop`, an open decision comment |
 
-For an ordinary Issue, read the `Evaluation` metric block with the Scope,
-Design and Acceptance sections before selecting implementation or review. A
-missing metric, baseline/comparator, pass rule, sampling plan, validation entry
-or evidence path is a scope gate. Campaign acceptance uses its specialized
-metric and evidence fields.
+For a new ordinary Issue, or an old Issue whose author has recorded agreement
+to migrate, read the `Evaluation` metric block with the Scope, Design and
+Acceptance sections before selecting implementation or review. A missing
+metric, baseline/comparator, pass rule, sampling plan, validation entry or
+evidence path is a scope gate for that protocol. A legacy Issue without a
+recorded migration decision continues to use its existing accepted criteria
+and validation evidence. Campaign acceptance uses its specialized metric and
+evidence fields.
 
 `status:proposed` corroborates a pending decision but is not a gate by itself. The
 progress word is your only state signal and your only status write. A disposable

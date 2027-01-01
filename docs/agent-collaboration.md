@@ -565,6 +565,10 @@ actions.
 the metric block by themselves. Thresholds stay in the Issue and frozen
 evaluation plan. Shared CI defaults do not inherit Issue-specific gates.
 
+Existing Issues keep their accepted criteria and validation evidence during the
+rollout. The metric block becomes mandatory for an existing Issue only after its
+author records agreement to migrate.
+
 Campaign acceptance Issues keep their specialized RunSpec, criteria, gate,
 evidence and verdict fields. Those fields provide the metric block without
 duplicating the ordinary four sections.

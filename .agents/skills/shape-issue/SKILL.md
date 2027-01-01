@@ -61,8 +61,10 @@ and the [working rules](../../../docs/agent-collaboration.md#working-rules).
    `Acceptance`. `Evaluation` must contain a named metric with a formula or
    unit, a baseline or comparator, a target or pass rule, sampling and
    repetition, a validation entry and an evidence path. Reject activity-only
-   text such as `run tests` until it is tied to a countable signal. Campaign
-   acceptance uses its specialized metric and evidence fields.
+   text such as `run tests` until it is tied to a countable signal. An old Issue
+   keeps its accepted criteria unless its author records agreement to migrate,
+   after which the same metric block is required. Campaign acceptance uses its
+   specialized metric and evidence fields.
    Keep `Architecture anchor: none` or an existing `A1`–`A9` in `Design`, with
    a reason when an anchor is named. A governance-only change may use `none`
    while following the high-risk path.
