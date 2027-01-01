@@ -55,6 +55,15 @@ class _WaitReceipt(dict):
 
     __slots__ = ("_wait_runtime_identity",)
 
+    def __copy__(self):
+        # Independent previews must not inherit the same-command validation.
+        return dict(self)
+
+    def __deepcopy__(self, memo):
+        from copy import deepcopy
+
+        return deepcopy(dict(self), memo)
+
 
 def progress_file_path(root: Path, relative_path: str) -> Path:
     return service_io.safe_path(root, relative_path) / PROGRESS_FILE
