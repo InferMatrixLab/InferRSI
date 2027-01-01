@@ -180,9 +180,11 @@ candidate and campaign association applies when the task includes that work.
 
 ### Supported versions
 
-The project reader supports Python 3.10+ and a synced local catalog from
-`mindie-knowledge 0.13.13`. The query and explain results follow the graded
-[MindIE Codex v0.1.21 contract](https://github.com/mindie-agent/mindie-agent-codex/blob/v0.1.21/plugins/mindie-agent/skills/mindie-agent/references/domain-skills.md).
+The default `legacy` reader uses Python 3.10+ and the graded SQLite catalog
+from `mindie-knowledge 0.13.13` (MindIE Codex v0.1.21). Existing grants without
+`reader_backend` keep using it. The optional `unified` reader uses the public
+`mindie_agent.knowledge` API of a separate MindIE-Agent installation. Both
+readers require an already synced catalog.
 
 The reader leaves catalog content and delivery/feedback counters unchanged and
 rebuilds a missing derived index only in memory. Read-only does not mean zero
@@ -205,6 +207,39 @@ inferrsi mindie describe
 New sessions in that checkout reuse the grant. Use `--adapter-config <path>`
 when the MindIE adapter is installed outside its default location. Run
 `inferrsi mindie disable` from the same checkout to revoke the grant.
+
+### Use a unified MindIE-Agent snapshot
+
+Choose a trusted interpreter where MindIE-Agent is installed. After syncing
+with MindIE-Agent, save a private adapter file outside the checkout. Use the
+absolute interpreter path and the KB root passed to `mindie kb sync`.
+
+```json
+{"python": "/path/to/mindie-env/bin/python", "kb_root": "/path/to/synced/kb"}
+```
+
+```sh
+inferrsi mindie enable --reader-backend unified --domain operators --adapter-config "$ADAPTER"
+inferrsi mindie describe
+```
+
+Set `ADAPTER` to the file above. Here `describe` checks the loaded read-only
+snapshot for the granted top-level domain and reports its digest and installed
+component version. The worker ignores `MINDIE_KB_FEEDS_ROOT`. Only synced
+feed units with all prerequisites inside that domain are eligible. Local
+private units, shorthand IDs and cross-domain redirects are excluded.
+
+The grant pins the snapshot. If it changes, inspect the new source and rerun
+the same enable command to approve it. **Repeat Find after changing a grant.**
+A standalone Read uses the current grant. If the same unit revision exists in
+both snapshots, old `read_args` can return a body from the new snapshot.
+Evidence import rejects that body paired with the old query. Managed sessions
+remain bound to their original grant and reject the change.
+
+To return to SQLite, use `inferrsi mindie enable --reader-backend legacy`
+with the original domain and legacy adapter configuration. A failed enable
+leaves the previous grant intact. Use `inferrsi mindie disable` to revoke
+access if neither catalog is usable.
 
 ### Find navigation
 
@@ -240,8 +275,10 @@ An explicit `--backend` takes precedence. Conflicting project defaults require a
 explicit `--backend`. `--platform` applies to CANNBot in ordinary Find.
 
 The MindIE section shows matched references and `withheld` counts for
-`condition_unknown` and `mismatched`. The native condition gate counts exclusions
-in the approved domain before ranking, so these counts describe domain filtering.
+`condition_unknown` and `mismatched`. Legacy counts exclusions before ranking.
+Unified counts only the cards returned by the native navigation request.
+For condition-dependent units, supply observed conditions through
+`find --input`. Use `include_unknown` to inspect unverified cards separately.
 Run a hit's `read_args` with `inferrsi` to open the exact version. Use
 `--no-external` for local results alone.
 
@@ -284,6 +321,9 @@ The reader automatically stores receipts under
 `receipt.json`, plus `result.json` when a response was received. Keep these
 receipts outside the source checkout; the caller does not select their location.
 Recorded read failures report their receipt path in the error message.
+Unified results preserve the hierarchical `native_ref` alongside the existing
+project reference. Evidence import requires query and explain results from
+the same reader, domain and snapshot for unified reads.
 
 When importing a Codex rollout with `evidence import-search`, select the lines
 containing the native Find and its tool return. The importer reads that return

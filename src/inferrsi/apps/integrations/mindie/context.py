@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 MAX_BYTES = 2 * 1024 * 1024
+SNAPSHOT_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _REF = re.compile(r"mindie://([A-Za-z0-9_.-]+)/units/([A-Za-z0-9_.-]+)@([1-9][0-9]*)")
 UNIT_REFERENCE = re.compile(
@@ -141,7 +142,18 @@ def export_context(root: Path, *, context_id: str, query_input: Path, query_resu
     if len(domains) != 1:
         raise ValueError("MindIE explain refs must share one domain")
     domain = next(iter(domains))
-    rows, unresolved, pointer = delivered_units(documents["explain-result"], domain, requested)
+    explained, pointer = _payload(documents["explain-result"], {"units", "requires", "unresolved"})
+    rows, unresolved, _ = delivered_units(explained, domain, requested)
+    # Legacy and unified installations can expose the same project ref. Do
+    # not join observations from different readers or snapshot generations.
+    origin = {}
+    if "unified" in (found.get("reader_backend"), explained.get("reader_backend")):
+        digest = found.get("snapshot_digest")
+        if (not isinstance(digest, str) or not SNAPSHOT_DIGEST.fullmatch(digest)
+                or any(page.get("reader_backend") != "unified" or page.get("domain") != domain
+                       or page.get("snapshot_digest") != digest for page in (found, explained))):
+            raise ValueError("MindIE query and explain must use the same approved snapshot")
+        origin = {"reader_backend": "unified", "snapshot_digest": digest}
     sources, sections = [], []
     response_hash = hashlib.sha256(originals["explain-result.json"]).hexdigest()
     for key, index, ref, revision, content in rows:
@@ -171,7 +183,7 @@ def export_context(root: Path, *, context_id: str, query_input: Path, query_resu
                "context_id": context_id, "query_exit_code": query_exit_code,
                "explain_exit_code": explain_exit_code, "requested_refs": requested,
                "delivered_refs": [source["ref"] for source in sources],
-               "unresolved": unresolved,
+               "unresolved": unresolved, **origin,
                "attribution": "caller_supplied_tool_responses_not_authenticated",
                "sha256": {name: hashlib.sha256(raw).hexdigest()
                           for name, raw in originals.items()}}

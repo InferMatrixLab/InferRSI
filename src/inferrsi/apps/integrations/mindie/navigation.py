@@ -33,6 +33,12 @@ _WORKER_ERRORS = {
     "The approved MindIE domain has no synced graded catalog": ChannelStatus(
         "unreachable", detail="The approved MindIE domain has no synced graded catalog.",
     ),
+    "The MindIE snapshot changed. Re-enable the project reader": ChannelStatus(
+        "rejected", detail="The MindIE snapshot changed. Re-enable the project reader.",
+    ),
+    "MindIE requires an exact reference in the approved snapshot": ChannelStatus(
+        "rejected", detail="MindIE requires an exact reference in the approved snapshot.",
+    ),
 }
 _UNREACHABLE = ChannelStatus("unreachable", detail="The approved MindIE reader is unavailable.")
 _BAD_RESPONSE = ChannelStatus("rejected", detail="MindIE returned invalid navigation data.")

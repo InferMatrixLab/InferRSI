@@ -55,6 +55,23 @@ def rewrite(evidence, key):
     paths[key].write_text(json.dumps(documents[key]), encoding="utf-8")
 
 
+@pytest.mark.parametrize("different", [
+    {"reader_backend": "legacy"}, {"domain": "other"}, {"snapshot_digest": "sha256:" + "b" * 64},
+])
+def test_flat_ref_cannot_join_different_mindie_sources(evidence, different):
+    campaign, _, docs = evidence
+    for key in ("query_result", "explain_result"):
+        docs[key]["structuredContent"].update(
+            reader_backend="unified", domain="vllm-ascend", snapshot_digest="sha256:" + "a" * 64,
+        )
+        rewrite(evidence, key)
+    docs["explain_result"]["structuredContent"].update(different)
+    rewrite(evidence, "explain_result")
+    with pytest.raises(ValueError, match="same approved snapshot"):
+        export(evidence)
+    assert not (campaign / "mindie/read-r1").exists()
+
+
 def trace_template(context, *, run_id="run-a", candidate="candidate-v1", round_number=1):
     return {"schema_version": 1, "reviewed_by_caller": True,
             "campaign_id": "example", "candidate_id": candidate, "round": round_number,

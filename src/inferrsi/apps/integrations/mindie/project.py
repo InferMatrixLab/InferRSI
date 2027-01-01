@@ -12,12 +12,13 @@ from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
-from .context import MAX_BYTES, _parse, delivered_units
+from .context import MAX_BYTES, SNAPSHOT_DIGEST, _parse, delivered_units
 
 _SCHEMA = "inferrsi-mindie-project/1"
 FIND_BACKEND = "ascend"
 _DOMAIN = re.compile(r"[a-z][a-z0-9-]{0,63}")
 _WORKER = Path(__file__).with_name("read_worker.py")
+_READERS = {"legacy": "engine", "unified": "kb_root"}
 _REF_ID = r"[A-Za-z0-9_.-]+@[1-9][0-9]*"
 _SEARCH_FIELDS = {"query", "conditions", "limit", "token_budget", "include_unknown"}
 _EXPLAIN_FIELDS = {"refs", "conditions", "known_refs", "token_budget"}
@@ -85,27 +86,37 @@ def _load_grant(root: Path) -> dict:
         raise ValueError("MindIE is not enabled for this project") from None
     except OSError:
         raise ValueError("The MindIE project grant could not be read") from None
+    reader = grant.get("reader_backend", "legacy")
     if (grant.get("schema") != _SCHEMA or grant.get("project_root") != str(root)
             or grant.get("checkout") != checkout
+            or not isinstance(reader, str) or reader not in _READERS
+            or reader == "unified" and not _valid_digest(grant.get("snapshot_digest"))
             or not isinstance(grant.get("domain"), str) or not _DOMAIN.fullmatch(grant["domain"])
             or grant.get("default_find_backend", FIND_BACKEND) != FIND_BACKEND
             or any(not isinstance(grant.get(key), str) or not Path(grant[key]).is_absolute()
-                   for key in ("python", "engine"))):
+                   for key in ("python", _READERS[reader]))):
         raise ValueError("The MindIE grant does not match this project")
     return grant
+
+
+def _valid_digest(value):
+    return isinstance(value, str) and SNAPSHOT_DIGEST.fullmatch(value) is not None
 
 
 @contextmanager
 def _worker_context(grant: dict, action: str):
     environment = os.environ.copy()
     environment.pop("MINDIE_BENCH_WORKSPACE", None)
+    # An ambient feed overrides even an explicitly supplied unified KB root.
+    environment.pop("MINDIE_KB_FEEDS_ROOT", None)
+    reader = grant.get("reader_backend", "legacy")
     with tempfile.TemporaryDirectory(prefix="inferrsi-mindie-read-") as temporary:
         # Upstream also probes cwd.parent/workspace and cwd.parent/work.
         # Keep that parent private and empty, not the shared temp directory.
         cwd = Path(temporary) / "reader"
         cwd.mkdir(mode=0o700)
-        argv = [grant["python"], "-I", "-B", str(_WORKER),
-                grant["engine"], grant["domain"], action]
+        argv = [grant["python"], "-I", "-B", str(_WORKER), reader,
+                grant[_READERS[reader]], grant.get("snapshot_digest", ""), grant["domain"], action]
         yield argv, cwd, environment
 
 
@@ -134,6 +145,7 @@ def _worker(grant: dict, action: str, arguments: bytes) -> bytes:
 
 def enable(
     adapter: Path, domain: str, *, default_find: bool = False, backend: str | None = None,
+    reader_backend: str = "legacy",
 ) -> dict:
     """Approve this checkout for one installed, already synced MindIE domain."""
     if default_find and backend != FIND_BACKEND:
@@ -144,20 +156,32 @@ def enable(
     if not _DOMAIN.fullmatch(domain):
         raise ValueError("Invalid MindIE domain")
     config = _read_object(adapter.expanduser())
-    domains = config.get("domain_configs", {})
-    engine = domains.get(domain) if isinstance(domains, dict) else None
-    engine = engine or config.get("engine_config")
+    if reader_backend == "unified":
+        source = config.get("kb_root")
+    elif reader_backend == "legacy":
+        domains = config.get("domain_configs", {})
+        engine = domains.get(domain) if isinstance(domains, dict) else None
+        source = engine or config.get("engine_config")
+    else:
+        raise ValueError("Unknown MindIE reader backend")
     python = config.get("python")
     if any(not isinstance(value, str) or not Path(value).is_absolute()
-           for value in (python, engine)):
+           for value in (python, source)):
+        if reader_backend == "unified":
+            raise ValueError("The unified MindIE adapter needs absolute python and kb_root paths")
         raise ValueError("The MindIE adapter has no installed runtime or engine for this domain")
     grant = dict(
         schema=_SCHEMA, project_root=str(root), checkout=_checkout_identity(root),
-        python=python, engine=str(Path(engine).resolve(strict=True)), domain=domain,
+        python=python, reader_backend=reader_backend, domain=domain,
     )
+    grant[_READERS[reader_backend]] = str(Path(source).resolve(strict=True))
     if default_find:
         grant["default_find_backend"] = backend
     info = _parse(_worker(grant, "describe", b"{}"))
+    if reader_backend == "unified":
+        if info.get("domain") != domain or not _valid_digest(info.get("snapshot_digest")):
+            raise ValueError("MindIE did not identify the approved snapshot")
+        grant["snapshot_digest"] = info["snapshot_digest"]
     path = _grant_path(root)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as output:
@@ -168,7 +192,7 @@ def enable(
             pending.replace(path)
         finally:
             pending.unlink(missing_ok=True)
-    return {"available": True, **info, **_find_setting(grant)}
+    return {"available": True, **info, **_grant_settings(grant)}
 
 
 def disable() -> dict:
@@ -183,12 +207,14 @@ def describe() -> dict:
     except ValueError as exc:
         return {"available": False, "reason": str(exc)}
     return {"available": True, "tools": ["knowledge_query", "knowledge_explain"],
-            **info, **_find_setting(grant)}
+            **info, **_grant_settings(grant)}
 
 
-def _find_setting(grant: dict) -> dict:
-    backend = grant.get("default_find_backend")
-    return {"default_find_backend": backend} if backend is not None else {}
+def _grant_settings(grant: dict) -> dict:
+    settings = {"reader_backend": grant.get("reader_backend", "legacy")}
+    if "default_find_backend" in grant:
+        settings["default_find_backend"] = grant["default_find_backend"]
+    return settings
 
 
 def _check_arguments(action: str, arguments: dict, domain: str) -> None:
@@ -217,7 +243,7 @@ def _check_arguments(action: str, arguments: dict, domain: str) -> None:
             raise ValueError("Explain requires exact revision-bound refs in the approved domain")
 
 
-def _record_read(root, action, domain, request, response, session, *, exit_code, error=None):
+def _record_read(root, action, grant, request, response, session, *, exit_code, error=None):
     folder = _grant_path(root)
     reads = folder.parent / "reads" / folder.stem
     reads.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -229,10 +255,12 @@ def _record_read(root, action, domain, request, response, session, *, exit_code,
         (receipt / name).write_bytes(content)
     record = {
         "authorization": "project", "operation": "knowledge_" + action, "exit_code": exit_code,
-        "domain": domain,
+        "domain": grant["domain"], "reader_backend": grant.get("reader_backend", "legacy"),
         "session_sha256": hashlib.sha256(session.encode()).hexdigest() if session else None,
         "sha256": {name: hashlib.sha256(content).hexdigest() for name, content in files.items()},
     }
+    if "snapshot_digest" in grant:
+        record["snapshot_digest"] = grant["snapshot_digest"]
     if error is not None:
         record["error"] = error
     (receipt / "receipt.json").write_bytes(_json(record))
@@ -258,10 +286,10 @@ def call(action: str, arguments: dict, *, session: str | None = None,
             rows, _, _ = delivered_units(result, domain, arguments["refs"])
             delivery["delivered_refs"] = [row[2] for row in rows]
     except ReadFailure as exc:
-        receipt = _record_read(root, action, domain, request, exc.response, session,
+        receipt = _record_read(root, action, grant, request, exc.response, session,
                                exit_code=exc.exit_code, error=str(exc))
         raise ValueError(f"{exc}. Local attempt receipt is in {receipt}") from None
-    receipt = _record_read(root, action, domain, request, response, session, exit_code=0)
+    receipt = _record_read(root, action, grant, request, response, session, exit_code=0)
     return {"receipt_directory": str(receipt), "result": result, **delivery}
 
 
@@ -302,7 +330,7 @@ def read_input(path: Path) -> dict:
 
 def dispatch(args) -> dict | None:
     if args.mindie_action == "enable":
-        return enable(args.adapter_config, args.domain,
+        return enable(args.adapter_config, args.domain, reader_backend=args.reader_backend,
                       default_find=args.default_find, backend=args.backend)
     if args.mindie_action == "disable":
         return disable()
