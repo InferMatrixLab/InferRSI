@@ -458,8 +458,22 @@ def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
     retained = _WaitReceipt(result)
     retained._wait_runtime_identity = plan["runtime_identity"]
     with monkeypatch.context() as changed:
-        changed.setattr(manager, "session_runtime_identity", lambda: {"changed": "runtime"})
+        scans = []
+
+        def count_identity():
+            scans.append(True)
+            return {"changed": "runtime"}
+
+        changed.setattr(manager, "session_runtime_identity", count_identity)
         assert current_settlement(root, plan, "wait", retained, stamp) is None
+        assert len(scans) == 1
+        # The same-command handoff is an explicit private argument, never a
+        # marker read from a Python receipt that a caller may retain.
+        assert current_settlement(
+            root, plan, "wait", retained, stamp, offering=True,
+            checked_runtime_identity=plan["runtime_identity"],
+        ) is not None
+        assert len(scans) == 1
 
 
 @pytest.mark.parametrize("failure", ["import", "presentation"])

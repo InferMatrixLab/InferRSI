@@ -224,7 +224,8 @@ def _same_progress(state, receipt):
 
 def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
                        expected: str | None = None, *, offering: bool = False,
-                       window: SearchWindow | None = None) -> dict | None:
+                       window: SearchWindow | None = None,
+                       checked_runtime_identity=None) -> dict | None:
     if (plan.get("schema_version") not in {2, 4, service_io.ATTEMPT_PLAN_SCHEMA}
             or plan.get("task_source") not in {"benchmark", "project"}
             or plan.get("condition") == "plain" or receipt.get("state") != "active"
@@ -250,10 +251,12 @@ def current_settlement(root: Path, plan: dict, action: str, receipt: dict,
     attempt = _current(root, action, expected, receipt, state)
     if not attempt:
         return None
-    return _assess_attempt(root, plan, receipt, state, attempt, offering)
+    return _assess_attempt(root, plan, receipt, state, attempt, offering,
+                           checked_runtime_identity=checked_runtime_identity)
 
 
-def _assess_attempt(root, plan, receipt, state, attempt, offering):
+def _assess_attempt(root, plan, receipt, state, attempt, offering,
+                    *, checked_runtime_identity=None):
     if plan["task_source"] == "benchmark" and receipt.get("authoritative") is True:
         # Wait can read a retained benchmark without checking the installed runtime.
         # The verdict remains visible. Only a matching runtime may offer a next step.
@@ -266,11 +269,10 @@ def _assess_attempt(root, plan, receipt, state, attempt, offering):
             keys = _offer_keys(state.get("reference_epoch"), attempt, available)
             if agent_trace.guidance_already_offered(root, *keys):
                 return None
-        # The handoff is valid only for this command's bounded offer. Independent
-        # previews must always verify the reader, even when they retain the object.
-        checked = getattr(receipt, "_wait_runtime_identity", None) if offering else None
-        if checked is not None:
-            if checked != plan.get("runtime_identity"):
+        # Only the CLI presentation that owns this bounded offer may pass the
+        # private handoff. Independent previews always verify the current reader.
+        if offering and checked_runtime_identity is not None:
+            if checked_runtime_identity != plan.get("runtime_identity"):
                 return None
         elif plan.get("runtime_identity") != session_runtime_identity():
             return None
@@ -329,12 +331,15 @@ def retired(payload, hint_for=None):
         return _payload(review, None)
 
 
-def offer(root, plan, action, receipt, expected=None, hint_for=None, *, window=None):
+def offer(root, plan, action, receipt, expected=None, hint_for=None, *, window=None,
+          checked_runtime_identity=None):
     """When recording is enabled, reserve the first offer without an extra state write."""
     try:
         window = window or SearchWindow()
-        review = current_settlement(root, plan, action, receipt, expected,
-                                    offering=True, window=window)
+        review = current_settlement(
+            root, plan, action, receipt, expected, offering=True, window=window,
+            checked_runtime_identity=checked_runtime_identity,
+        )
         if not review:
             return None
         payload = _payload(review, hint_for)

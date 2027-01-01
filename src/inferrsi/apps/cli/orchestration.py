@@ -198,7 +198,8 @@ def present_work_end(root: Path, event: dict, receipt: dict) -> dict:
         return receipt
 
 
-def _round_or_wait(root, action, receipt, plan, expected, hint):
+def _round_or_wait(root, action, receipt, plan, expected, hint,
+                   checked_runtime_identity=None):
     from .settlement import SearchWindow, offer, retired
 
     window = SearchWindow()
@@ -210,7 +211,10 @@ def _round_or_wait(root, action, receipt, plan, expected, hint):
         return guidance(root, action, closed, plan, expected)
 
     try:
-        update = offer(root, plan, action, receipt, expected, current_hint, window=window)
+        update = offer(
+            root, plan, action, receipt, expected, current_hint, window=window,
+            checked_runtime_identity=checked_runtime_identity,
+        )
         if window.changed():
             return retired(update) if update else None
         if update:
@@ -229,7 +233,7 @@ def _round_or_wait(root, action, receipt, plan, expected, hint):
                 return current_hint(False)
         return ordinary
     finally:
-        # This marker is only an in-process handoff from wait to settlement.
+        # Keep the handoff out of any caller-visible receipt even on a fallback path.
         try:
             delattr(receipt, "_wait_runtime_identity")
         except AttributeError:
@@ -238,6 +242,11 @@ def _round_or_wait(root, action, receipt, plan, expected, hint):
 
 def present(args, receipt: dict) -> dict:
     """Opt-in only at the CLI boundary, after normal validation and final handling."""
+    checked_runtime_identity = getattr(receipt, "_wait_runtime_identity", None)
+    try:
+        delattr(receipt, "_wait_runtime_identity")
+    except AttributeError:
+        pass
     try:
         if not agent_trace.enabled() or getattr(args, "round_receipt", None) is not None:
             return receipt
@@ -260,7 +269,8 @@ def present(args, receipt: dict) -> dict:
             if args.session_action in {"round", "wait"}:
                 try:
                     update = _round_or_wait(root, args.session_action, receipt, plan,
-                                            getattr(args, "attempt", None), hint)
+                                            getattr(args, "attempt", None), hint,
+                                            checked_runtime_identity)
                 except Exception:
                     # A missing optional module must preserve existing progress guidance.
                     pass
