@@ -9,7 +9,7 @@
   "model_revision": "2b3c63170839dd188025a5aaf96d73336fde2e49",
   "default_profile": "a2",
   "baseline_role": "Unmodified vllm-ascend source checkout serving Eco-Tech/Qwen4-35B-A3B-w4a8 in 1P1D Prefill/Decode disaggregation with MooncakeConnectorV2 and PD proxy under the frozen hardware profile",
-  "candidate": "vllm_ascend/ source changes (cumulative vllm_ascend/ Git patch encoded as one Python string literal in candidate.py for native iterative benchmark sessions, or editable vllm-ascend source directory for project sessions); model weights, tokenizer, quantization, PD topology, and OpenAI SSE contract fixed",
+  "candidate": "vllm-ascend source changes under vllm_ascend/, csrc/, CMakeLists.txt, and cmake/ (cumulative Git patch encoded as one Python string literal in candidate.py for native iterative benchmark sessions, with isolated AscendC C++ rebuild when native sources change, or editable vllm-ascend source directory for project sessions); model weights, tokenizer, quantization, PD proxy script, PD topology, and OpenAI SSE contract fixed",
   "precision": "w4a8 (experts W4A8, QSA W8A8, O-proj FP, PLE INT8, activations BF16)",
   "response": "OpenAI-compatible /v1/chat/completions SSE stream through the 1P1D proxy with stream_options.include_usage=true",
   "measurement": {
@@ -206,7 +206,9 @@
           "--engram-config",
           "{\"cpu_offload\":true,\"dp_shared_memory\":false}",
           "--additional-config",
-          "{\"multistream_overlap_shared_expert\":false,\"enable_fused_mc2\":0,\"ascend_compilation_config\":{\"enable_static_kernel\":false,\"enable_super_kernel\":false}}"
+          "{\"multistream_overlap_shared_expert\":false,\"enable_fused_mc2\":0,\"ascend_compilation_config\":{\"enable_static_kernel\":false,\"enable_super_kernel\":false}}",
+          "--profiler-config",
+          "{\"profiler\":\"torch\",\"torch_profiler_dir\":\"{trace_dir}\",\"torch_profiler_with_stack\":false,\"torch_profiler_with_memory\":false,\"torch_profiler_record_shapes\":false,\"torch_profiler_dump_cuda_time_total\":false,\"ignore_frontend\":true}"
         ]
       }
     },

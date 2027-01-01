@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import runpy
+import shutil
 import subprocess
 import time
 from contextlib import contextmanager
@@ -12,9 +14,9 @@ from functools import partial
 from pathlib import Path
 
 from ...profiler.capture import validate_trace_directory
-from ...profiler.search_evidence import worker_statistics
+from ...profiler.search_evidence import MSPROF_PD_DECODE, worker_statistics
 from ...records.artifact_primitives import sha256
-from ...records.atomic_json import atomic_write_json
+from ...records.atomic_json import atomic_write_json, durable_write_json
 from ...records.optimization_log import read_regular
 from ...records.service_io import safe_path
 from .._ordinary import validate_frozen_files
@@ -146,6 +148,113 @@ def run(directory, plan, binding, command, traces, tool):
         result, details = worker_statistics(traces, devices, window)
         if details is not None:
             atomic_write_json(directory / "ttft-operators.json", details)
+        return result
+    except subprocess.CalledProcessError:
+        return {"available": False, "reason": "profile_export_failed"}
+    except (ValueError, OSError, csv.Error):
+        return {"available": False, "reason": "operator_timing_unavailable"}
+
+
+def _matches_pd_decode_devices(observed_devices, decode_rt_devices, env=None):
+    """Accept rank-local, allocated RT, or verified physical Decode device IDs only."""
+    if not decode_rt_devices or len(observed_devices) != len(decode_rt_devices):
+        return False
+    allowed = [set(range(len(decode_rt_devices))), set(decode_rt_devices)]
+    env_map = os.environ if env is None else env
+    vis_raw = (env_map.get("ASCEND_VISIBLE_DEVICES") or "").strip()
+    if vis_raw:
+        tokens = [tok.strip() for tok in vis_raw.split(",") if tok.strip()]
+        if tokens and all(tok.isdigit() for tok in tokens):
+            visible = [int(tok) for tok in tokens]
+            if all(0 <= idx < len(visible) for idx in decode_rt_devices):
+                allowed.append({visible[idx] for idx in decode_rt_devices})
+    return observed_devices in allowed
+
+
+def run_pd_decode(directory, plan, binding, command, traces, tool):
+    """Run one unscored 1P1D Decode diagnostic cohort and export Decode-span CANN timings."""
+    root = directory.parents[1]
+    frozen = root / "frozen"
+    settings = plan["evaluation_settings"]
+    validate_frozen_files(frozen, plan["frozen_files"])
+    validate_frozen_files(Path(settings["prepared"]), settings["prepared_files"])
+    candidate = directory / plan["candidate_name"]
+    if sha256(candidate) != binding["source_sha256"]:
+        raise ValueError("Profile candidate differs from the retained input")
+    raw_traces = directory / "raw-traces"
+    if raw_traces.exists() or raw_traces.is_symlink():
+        raise ValueError("Diagnostic raw trace directory already exists")
+    cleanup_marker = directory / "pd-cleanup-inflight.json"
+    if cleanup_marker.exists() or cleanup_marker.is_symlink():
+        raise ValueError("Unconfirmed prior 1P1D diagnostic cleanup")
+    durable_write_json(
+        cleanup_marker,
+        {"mode": "diagnostic", "candidate_sha256": binding["source_sha256"]},
+        exclusive=True,
+    )
+    task = runpy.run_path(str(frozen / "benchmark.py"))
+    try:
+        rc = task["main"]([
+            *command, "--diagnostic-profile", "--profile-trace-dir", str(raw_traces),
+        ])
+    except Exception:
+        cleanup_marker.unlink()
+        if raw_traces.is_dir() and not raw_traces.is_symlink():
+            shutil.rmtree(raw_traces, ignore_errors=True)
+        return {"available": False, "reason": "replay_failed"}
+    if rc == 86:
+        raise RuntimeError("Unconfirmed 1P1D diagnostic cleanup")
+    output = directory / "measurement"
+    if rc == 0:
+        receipt_path = output / "checkout-receipt.json"
+        if receipt_path.is_symlink() or not receipt_path.is_file():
+            raise RuntimeError("Missing checkout receipt to confirm 1P1D diagnostic cleanup")
+        receipt = json.loads(read_regular(receipt_path, 1 << 20))
+        if receipt.get("cleanup_confirmed") is not True or receipt.get("launcher_exit_code") != 0:
+            raise RuntimeError("Unconfirmed 1P1D diagnostic cleanup in checkout receipt")
+        cleanup_marker.unlink()
+    elif rc in (2, 3):
+        cleanup_marker.unlink()
+        if raw_traces.is_dir() and not raw_traces.is_symlink():
+            shutil.rmtree(raw_traces, ignore_errors=True)
+        return {"available": False, "reason": "replay_failed"}
+    else:
+        raise RuntimeError(f"Unconfirmed 1P1D diagnostic cleanup after exit {rc}")
+    protocol = runpy.run_path(str(frozen / "optimization.py"))
+    verified = protocol["evaluate_measurement"](output, candidate, settings, diagnostic=True)
+    if verified.get("status") != "profiled":
+        raise ValueError("Unverified PD Decode diagnostic")
+    if raw_traces.is_symlink() or not raw_traces.is_dir():
+        return {"available": False, "reason": "incomplete_device_coverage"}
+    try:
+        workers = _take_traces(raw_traces, traces)
+    except (ValueError, OSError):
+        return {"available": False, "reason": "incomplete_device_coverage"}
+    finally:
+        if raw_traces.is_dir() and not raw_traces.is_symlink():
+            shutil.rmtree(raw_traces, ignore_errors=True)
+    expected_devices = verified["decode_devices"]
+    decode_rt_devices = verified.get("decode_rt_devices") or []
+    pids = [pid for _, pid in workers.values()]
+    observed_devices = {device for device, _ in workers.values()}
+    if (len(workers) != expected_devices
+            or len(set(pids)) != len(workers)
+            or any(pid <= 0 for pid in pids)
+            or not _matches_pd_decode_devices(observed_devices, decode_rt_devices)):
+        return {"available": False, "reason": "incomplete_device_coverage"}
+    devices = {path: device for path, (device, _) in workers.items()}
+    window = verified["window"]
+    try:
+        subprocess.run([tool, "--export=on", "--type=all", f"--output={traces}"], check=True)
+        result, details = worker_statistics(
+            traces,
+            devices,
+            window,
+            decoder=MSPROF_PD_DECODE,
+            require_communication=expected_devices > 1,
+        )
+        if details is not None:
+            atomic_write_json(directory / "decode-operators.json", details)
         return result
     except subprocess.CalledProcessError:
         return {"available": False, "reason": "profile_export_failed"}

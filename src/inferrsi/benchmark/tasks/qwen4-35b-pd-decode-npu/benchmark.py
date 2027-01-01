@@ -7,6 +7,7 @@ at module load time; the HuggingFace tokenizer is imported lazily inside ``colle
 
 import argparse
 import ast
+import collections
 import concurrent.futures
 import hashlib
 import http.client
@@ -53,8 +54,58 @@ TASK_FILES = (
     "benchmark.py",
     "optimization.py",
 )
-_PATCH_ALLOWED_SCOPE = "vllm_ascend/"
-_PATCH_DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info")
+_STAGED_ARTIFACTS_SCOPE = "vllm_ascend/"
+_PATCH_ALLOWED_PREFIXES = ("vllm_ascend/", "csrc/", "cmake/")
+_PATCH_ALLOWED_FILES = frozenset({"CMakeLists.txt"})
+_NATIVE_BUILD_PREFIXES = ("csrc/", "cmake/")
+_NATIVE_BUILD_FILES = frozenset({"CMakeLists.txt"})
+_PATCH_DISALLOWED_PREFIXES = (
+    "csrc/build/",
+    "csrc/build_cache/",
+    "csrc/build_out/",
+    "csrc/output/",
+    "csrc/third_party/",
+)
+_PATCH_DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info", ".run")
+_BUILD_SCRATCH_REL_DIRS = (
+    "build",
+    "csrc/build",
+    "csrc/build_cache",
+    "csrc/build_out",
+    "csrc/output",
+    "csrc/third_party",
+    ".deps",
+)
+_BUILD_INFRA_ERROR_RE = re.compile(
+    r"No space left on device|Cannot find CMake executable|Permission denied|"
+    r"PermissionError|FileNotFoundError|ModuleNotFoundError|ImportError|"
+    r"Could not determine chip type automatically|ascendc_kernel_cmake does not exist|"
+    r"Failed to locate torch path|Retrieve torch version.*failed|"
+    r"No CMAKE_[A-Z0-9_]*COMPILER could be found|"
+    r"The CMAKE_[A-Z0-9_]*COMPILER:|is not a full path to an existing compiler tool|"
+    r"is not able to compile a simple test program|Tell CMake where to find the compiler|"
+    r"CMAKE_MAKE_PROGRAM is not set|"
+    r"Could not find (?:CMAKE_|Ninja|Make|Python|Torch|CANN|Ascend)|"
+    r"fatal: unable to access|Could not resolve host|"
+    r"No such file or directory:\s*['\"][^'\"]+['\"]|"
+    r":\s*(?:cmake|ninja|make|g\+\+|gcc|clang\+\+|clang|bisheng|ccec|ld):"
+    r"\s*(?:command )?not found|"
+    r"MemoryError|OutOfMemoryError|Cannot allocate memory|std::bad_alloc|\bKilled\b",
+    re.IGNORECASE,
+)
+_BUILD_CPP_OR_LINK_ERROR_RE = re.compile(
+    r"(?:^|[\s'\"])(?:<vllm-ascend>/)?csrc/[^\s:]+:\d+(?::\d+)?:\s*(?:fatal\s+)?error:|"
+    r"(?:undefined reference to|multiple definition of|ld(?:\.[a-z0-9_+-]+)?:\s*error:)",
+    re.MULTILINE,
+)
+_BUILD_CMAKE_ERROR_RE = re.compile(
+    r"CMake Error at (?:<vllm-ascend>/)?(CMakeLists\.txt|cmake/[^\s:]+|csrc/[^\s:]+):\d+",
+    re.MULTILINE,
+)
+_MAX_BUILD_LOG_BYTES = 256 * 1024
+_BUILD_LOG_HEAD_BYTES = 64 * 1024
+_BUILD_LOG_TAIL_BYTES = _MAX_BUILD_LOG_BYTES - _BUILD_LOG_HEAD_BYTES
+NATIVE_BUILD_FAILED_EXIT_CODE = 3
 CLEANUP_FAILURE_EXIT_CODE = 86
 
 
@@ -2506,6 +2557,24 @@ def _verify_identity(
     }
 
 
+def _clock_offset() -> tuple[int, int]:
+    """Bracket the epoch offset of the process-wide monotonic clock."""
+    left = time.perf_counter_ns()
+    epoch = time.time_ns()
+    right = time.perf_counter_ns()
+    return epoch - right, epoch - left
+
+
+def _post_profile_control(url: str, timeout: float) -> None:
+    deadline = time.perf_counter() + timeout
+    req = urllib.request.Request(url, data=b"", method="POST")
+    opener = _opener_for_url(url, deadline)
+    with opener.open(req, timeout=_remaining(deadline)) as response:
+        if not 200 <= response.status < 300:
+            raise ValueError(f"Profiler endpoint {url} returned HTTP {response.status}")
+        response.read()
+
+
 def collect(
     prepared: Path,
     output: Path,
@@ -2518,6 +2587,7 @@ def collect(
     trial_nonce: str | None = None,
     sample_npu_power: bool = False,
     power_npu_ids: list[int] | None = None,
+    diagnostic_profile: bool = False,
 ) -> dict:
     """Collect 1P1D Decode throughput, quality probe, and P/D /metrics from a live 1P1D stack."""
     if not positive(timeout):
@@ -2593,7 +2663,6 @@ def collect(
         "cohorts": [],
         "status": "running",
     }
-    write(output / "result.json", document)
 
     def _build_payload(
         row: dict,
@@ -2627,6 +2696,160 @@ def collect(
             "chat_template_kwargs": {"enable_thinking": bool(row.get("enable_thinking", False))},
         }
         return payload, meta
+
+    if diagnostic_profile:
+        if "--profiler-config" not in verified_ident["decode_serve_args"]:
+            raise ValueError("Decode profile requires --profiler-config in decode_serve_args")
+        warm_row = workload[0]
+        warm_tokens = max(2, min(16, int(policy["warmup_output_tokens"])))
+        warm_payload, warm_meta = _build_payload(
+            warm_row,
+            "pw0",
+            include_needle=False,
+            max_tokens=warm_tokens,
+            ignore_eos=True,
+        )
+        warm_rec = _request(
+            endpoint,
+            warm_payload,
+            output=None,
+            request_id="pw0",
+            case_row=warm_row,
+            phase="warmup",
+            prompt_meta=warm_meta,
+            policy=policy,
+            timeout=timeout,
+            expect_needle=False,
+            target_output_tokens=warm_tokens,
+            output_token_tolerance=policy["output_token_tolerance"],
+        )
+        if not warm_rec["success"]:
+            return {"status": "request_failure", "error": warm_rec.get("error_detail")}
+
+        diag_concurrency = min(int(policy["concurrencies"][0]), 16)
+        diag_output_tokens = max(2, min(32, int(policy["target_output_tokens"])))
+        diag_specs = []
+        for index in range(diag_concurrency):
+            row = workload[index % len(workload)]
+            request_id = f"p-c{diag_concurrency}-r{index}"
+            payload, meta = _build_payload(
+                row,
+                request_id,
+                include_needle=False,
+                max_tokens=diag_output_tokens,
+                ignore_eos=True,
+            )
+            diag_specs.append((request_id, row, payload, meta))
+
+        p_before = _scrape_role_metrics(prefill_metrics_url, timeout)
+        d_before = _scrape_role_metrics(decode_metrics_url, timeout)
+        decode_base = f"http://{probe}:{verified_ident['decode_port']}"
+        _post_profile_control(f"{decode_base}/start_profile", timeout)
+        primary_exc = None
+        diag_records: list[dict] = []
+        try:
+            started_ns = time.perf_counter_ns()
+            before_offset = _clock_offset()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=diag_concurrency) as pool:
+                futures = [
+                    pool.submit(
+                        _request,
+                        endpoint,
+                        payload,
+                        output=None,
+                        request_id=request_id,
+                        case_row=row,
+                        phase="profile",
+                        prompt_meta=meta,
+                        policy=policy,
+                        timeout=timeout,
+                        expect_needle=False,
+                        target_output_tokens=diag_output_tokens,
+                        output_token_tolerance=policy["output_token_tolerance"],
+                    )
+                    for request_id, row, payload, meta in diag_specs
+                ]
+                diag_records = [f.result() for f in futures]
+            after_offset = _clock_offset()
+            stopped_ns = time.perf_counter_ns()
+        except BaseException as exc:
+            primary_exc = exc
+            raise
+        finally:
+            try:
+                _post_profile_control(f"{decode_base}/stop_profile", timeout)
+            except Exception:
+                if primary_exc is None:
+                    raise
+
+        if not all(r["success"] for r in diag_records):
+            return {"status": "request_failure"}
+        p_after = _scrape_role_metrics(prefill_metrics_url, timeout)
+        d_after = _scrape_role_metrics(decode_metrics_url, timeout)
+        pd_raw = {
+            "prefill": {"before": p_before, "after": p_after},
+            "decode": {"before": d_before, "after": d_after},
+        }
+        pd_summary = _compute_and_verify_pd_metrics(
+            pd_raw,
+            records=diag_records,
+            min_external_kv_hit_ratio=policy["min_external_kv_hit_ratio"],
+            prefill_port=verified_ident["prefill_port"],
+            decode_port=verified_ident["decode_port"],
+        )
+        before_mid = (before_offset[0] + before_offset[1]) // 2
+        after_mid = (after_offset[0] + after_offset[1]) // 2
+        drift_ns = abs(after_mid - before_mid)
+        offset_range_ns = max(before_offset[1], after_offset[1]) - min(
+            before_offset[0], after_offset[0]
+        )
+        dispatch_ns = min(r["dispatch_ns"] for r in diag_records)
+        decode_start_ns = min(r["first_token_ns"] for r in diag_records)
+        decode_end_ns = max(r["last_token_ns"] for r in diag_records)
+        if (
+            drift_ns > 10_000_000
+            or not 0 <= offset_range_ns <= 20_000_000
+            or any(type(v) is not int for v in (dispatch_ns, decode_start_ns, decode_end_ns))
+            or not started_ns <= dispatch_ns < decode_start_ns < decode_end_ns <= stopped_ns
+        ):
+            raise ValueError("Missing or unaligned Decode profile window")
+        session_after = _attest_live_session(
+            verified_ident,
+            timeout=timeout,
+            not_before_utc=session_before["observed_utc"],
+        )
+        if session_after["challenge"] == session_before["challenge"]:
+            raise ValueError("Duplicate profile session continuity challenge")
+        profile_doc = {
+            "schema_version": 1,
+            "phase": "profile",
+            "formal_evidence": False,
+            "policy_sha256": policy_hash,
+            "service_identity_sha256": verified_ident["identity_sha256"],
+            "endpoint_readiness": endpoint_readiness,
+            "session_continuity": {"before": session_before, "after": session_after},
+            "profile": policy["profile"],
+            "decode_devices": verified_ident["decode_devices"],
+            "concurrency": diag_concurrency,
+            "target_output_tokens": diag_output_tokens,
+            "dispatch_ns": dispatch_ns,
+            "decode_start_ns": decode_start_ns,
+            "decode_end_ns": decode_end_ns,
+            "window": {
+                "start_ns": decode_start_ns,
+                "end_ns": decode_end_ns,
+                "epoch_offset_ns": (before_mid + after_mid) // 2,
+                "offset_range_ns": offset_range_ns,
+            },
+            "requests": diag_records,
+            "pd_metrics": pd_raw,
+            "pd_summary": pd_summary,
+            "status": "profiled",
+        }
+        write(output / "profile.json", profile_doc)
+        return {"status": "profiled"}
+
+    write(output / "result.json", document)
 
     warmup_specs = []
     for index in range(policy["warmup_requests"]):
@@ -3933,11 +4156,34 @@ def _candidate_failure_payload(candidate: Path, reason: str) -> dict:
     }
 
 
+def _is_allowed_patch_path(rel: str) -> bool:
+    return rel in _PATCH_ALLOWED_FILES or rel.startswith(_PATCH_ALLOWED_PREFIXES)
+
+
+def _is_native_build_path(rel: str) -> bool:
+    return rel in _NATIVE_BUILD_FILES or rel.startswith(_NATIVE_BUILD_PREFIXES)
+
+
 def _has_disallowed_patch_path(rel: str) -> bool:
     parts = Path(rel).parts
     if any(part == ".." or part.endswith(".egg-info") for part in parts):
         return True
+    if any(rel.startswith(prefix) for prefix in _PATCH_DISALLOWED_PREFIXES):
+        return True
     return rel.endswith(_PATCH_DISALLOWED_SUFFIXES)
+
+
+def _changed_patch_files(engine: Path) -> tuple[str, ...]:
+    raw_names = subprocess.run(
+        ["git", "diff", "--cached", "--no-renames", "--name-only", "-z"],
+        cwd=engine,
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    if raw_names.returncode != 0:
+        raise RuntimeError("git diff --cached failed")
+    return tuple(os.fsdecode(item) for item in raw_names.stdout.split(b"\0") if item)
 
 
 def _checkout_and_patch(repo: Path, commit: str, patch: bytes, engine: Path) -> tuple[str, str]:
@@ -3979,8 +4225,11 @@ def _checkout_and_patch(repo: Path, commit: str, patch: bytes, engine: Path) -> 
         if not names:
             raise _PatchApplyError("Non-empty patch produced no staged file changes")
         for rel in names:
-            if not rel.startswith(_PATCH_ALLOWED_SCOPE) or _has_disallowed_patch_path(rel):
-                raise _PatchScopeError(f"Patch modifies path outside {_PATCH_ALLOWED_SCOPE}: {rel}")
+            if not _is_allowed_patch_path(rel) or _has_disallowed_patch_path(rel):
+                raise _PatchScopeError(
+                    "Patch modifies path outside allowed scope "
+                    f"(vllm_ascend/, csrc/, cmake/, CMakeLists.txt): {rel}"
+                )
         staged = git("diff", "--cached", "--no-renames", "--raw", "-z")
         if staged.returncode != 0:
             raise RuntimeError("git diff --cached --raw failed")
@@ -4054,7 +4303,7 @@ def _discover_gitignored_build_files(repo: Path) -> dict[str, Path]:
         if not raw_entry.startswith(b"!! "):
             continue
         rel = os.fsdecode(raw_entry[3:]).rstrip("/")
-        if not rel.startswith(_PATCH_ALLOWED_SCOPE):
+        if not rel.startswith(_STAGED_ARTIFACTS_SCOPE):
             continue
         if any(_is_skipped_build_part(part) for part in Path(rel).parts):
             continue
@@ -4127,14 +4376,413 @@ def _stage_gitignored_build_artifacts(repo: Path, engine: Path) -> tuple[str, tu
         shutil.copy2(src, dst)
         manifest[rel] = _sha_file(dst)
     if staged_rels:
-        exclude_path = engine / ".git" / "info" / "exclude"
-        exclude_path.parent.mkdir(parents=True, exist_ok=True)
-        existing = exclude_path.read_text(encoding="utf-8") if exclude_path.is_file() else ""
-        prefix = "" if (not existing or existing.endswith("\n")) else "\n"
-        lines = "".join(f"{_escape_gitignore_literal(rel)}\n" for rel in staged_rels)
-        exclude_path.write_text(existing + prefix + lines, encoding="utf-8")
+        _append_git_excludes(engine, staged_rels)
     digest = sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
     return digest, staged_rels
+
+
+def _append_git_excludes(engine: Path, rels: tuple[str, ...]) -> None:
+    exclude_path = engine / ".git" / "info" / "exclude"
+    exclude_path.parent.mkdir(parents=True, exist_ok=True)
+    existing = exclude_path.read_text(encoding="utf-8") if exclude_path.is_file() else ""
+    existing_lines = set(existing.splitlines())
+    new_lines = [
+        _escape_gitignore_literal(rel)
+        for rel in rels
+        if _escape_gitignore_literal(rel) not in existing_lines
+    ]
+    if not new_lines:
+        return
+    prefix = "" if (not existing or existing.endswith("\n")) else "\n"
+    exclude_path.write_text(
+        existing + prefix + "".join(f"{line}\n" for line in new_lines),
+        encoding="utf-8",
+    )
+
+
+def _stage_optional_third_party(
+    repo: Path, engine: Path, *, expected_sha256: str | None = None
+) -> str:
+    src_root = Path(repo).resolve() / "csrc" / "third_party"
+    manifest: dict[str, str] = {}
+    if src_root.exists() or src_root.is_symlink():
+        if src_root.is_symlink() or not src_root.is_dir():
+            raise ValueError("csrc/third_party in --repo must be a regular directory")
+        resolved_src = src_root.resolve()
+        dst_root = engine / "csrc" / "third_party"
+        for current, dirs, files in os.walk(resolved_src, followlinks=False):
+            dirs.sort()
+            cur_path = Path(current)
+            for dname in dirs:
+                dpath = cur_path / dname
+                if dpath.is_symlink():
+                    raise ValueError(
+                        f"Directory symlink not permitted in csrc/third_party: "
+                        f"{dpath.relative_to(resolved_src).as_posix()}"
+                    )
+            for fname in sorted(files):
+                fpath = cur_path / fname
+                rel = fpath.relative_to(resolved_src).as_posix()
+                real_file = _resolve_in_scope_build_file(
+                    fpath, resolved_src, f"csrc/third_party/{rel}"
+                )
+                target = dst_root / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(real_file, target)
+                manifest[f"csrc/third_party/{rel}"] = _sha_file(target)
+    digest = sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    if expected_sha256 is not None and digest != expected_sha256:
+        raise RuntimeError(
+            "Staged csrc/third_party native headers drifted from frozen third_party_sha256"
+        )
+    return digest
+
+
+def _rmtree_writable(path: Path) -> None:
+    if not (path.exists() or path.is_symlink()):
+        return
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+        return
+
+    def _on_exc(func, target, _exc):
+        try:
+            os.chmod(target, 0o700)
+            os.chmod(os.path.dirname(target), 0o700)
+        except OSError:
+            pass
+        func(target)
+
+    shutil.rmtree(path, onerror=_on_exc)
+
+
+def _is_native_artifact_rel(rel: str) -> bool:
+    return rel.endswith(".so") or (
+        "/cann_ops_custom/" in f"/{rel}" and rel.endswith((".o", ".om"))
+    )
+
+
+def _is_build_infrastructure_error(log_text: str) -> bool:
+    return bool(_BUILD_INFRA_ERROR_RE.search(log_text))
+
+
+def _is_attributable_native_build_failure(
+    log_text: str, *, changed_files: tuple[str, ...] = ()
+) -> bool:
+    if _BUILD_INFRA_ERROR_RE.search(log_text):
+        return False
+    if _BUILD_CPP_OR_LINK_ERROR_RE.search(log_text):
+        return True
+    cmake_edited = any(
+        rel == "CMakeLists.txt" or rel.startswith("cmake/") for rel in changed_files
+    )
+    csrc_edited = any(rel.startswith("csrc/") for rel in changed_files)
+    for match in _BUILD_CMAKE_ERROR_RE.finditer(log_text):
+        rel = match.group(1)
+        if rel.startswith("csrc/") and (csrc_edited or not changed_files):
+            return True
+        if (rel == "CMakeLists.txt" or rel.startswith("cmake/")) and (
+            cmake_edited or not changed_files
+        ):
+            return True
+    return False
+
+
+class _BoundedLogCapture:
+    """Streaming head+tail byte cap so runaway builds never exhaust RAM or disk."""
+
+    def __init__(
+        self,
+        *,
+        head_limit: int = _BUILD_LOG_HEAD_BYTES,
+        tail_limit: int = _BUILD_LOG_TAIL_BYTES,
+    ) -> None:
+        self._head_limit = head_limit
+        self._tail_limit = tail_limit
+        self._head = bytearray()
+        self._tail: collections.deque[bytes] = collections.deque()
+        self._tail_size = 0
+        self.omitted_bytes = 0
+
+    def feed(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        if len(self._head) < self._head_limit:
+            take = min(len(chunk), self._head_limit - len(self._head))
+            self._head.extend(chunk[:take])
+            chunk = chunk[take:]
+        if not chunk:
+            return
+        if len(chunk) >= self._tail_limit:
+            self.omitted_bytes += self._tail_size + (len(chunk) - self._tail_limit)
+            self._tail.clear()
+            self._tail.append(chunk[-self._tail_limit :])
+            self._tail_size = self._tail_limit
+            return
+        self._tail.append(chunk)
+        self._tail_size += len(chunk)
+        while self._tail_size > self._tail_limit:
+            overflow = self._tail_size - self._tail_limit
+            oldest = self._tail[0]
+            if len(oldest) <= overflow:
+                self._tail.popleft()
+                self._tail_size -= len(oldest)
+                self.omitted_bytes += len(oldest)
+            else:
+                self._tail[0] = oldest[overflow:]
+                self._tail_size -= overflow
+                self.omitted_bytes += overflow
+
+    def render_text(self) -> str:
+        head_text = bytes(self._head).decode("utf-8", errors="replace")
+        if not self._tail and self.omitted_bytes == 0:
+            return head_text
+        tail_text = b"".join(self._tail).decode("utf-8", errors="replace")
+        if self.omitted_bytes == 0:
+            return head_text + tail_text
+        marker = f"\n[... build output truncated: omitted {self.omitted_bytes} bytes ...]\n"
+        return head_text + marker + tail_text
+
+
+def _stage_non_native_helper_artifacts(
+    repo: Path, engine: Path, *, existing_rels: set[str]
+) -> None:
+    discovered = _discover_gitignored_build_files(repo)
+    added: list[str] = []
+    for rel, src in discovered.items():
+        if rel in existing_rels or _is_native_artifact_rel(rel):
+            continue
+        dst = engine / rel
+        if dst.exists() or dst.is_symlink():
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        added.append(rel)
+    if added:
+        _append_git_excludes(engine, tuple(sorted(added)))
+
+
+def _sanitize_build_log(raw_text: str, *, engine: Path, scratch: Path, repo: Path) -> str:
+    sanitized = raw_text
+    for root, token in (
+        (str(engine.resolve()), "<vllm-ascend>"),
+        (str(engine), "<vllm-ascend>"),
+        (str(scratch.resolve()), "<scratch>"),
+        (str(scratch), "<scratch>"),
+        (str(repo.resolve()), "<repo>"),
+        (str(repo), "<repo>"),
+    ):
+        if root:
+            sanitized = sanitized.replace(root, token)
+    return sanitized
+
+
+def _extract_build_diagnostic(log_text: str) -> str:
+    lines = [line.strip() for line in log_text.splitlines() if line.strip()]
+    error_lines = [
+        line
+        for line in lines
+        if re.search(
+            r"\berror:|\bfatal error:|CMake Error|undefined reference|FAILED:|"
+            r"CalledProcessError|RuntimeError|SyntaxError",
+            line,
+            re.IGNORECASE,
+        )
+    ]
+    selected = error_lines[-6:] if error_lines else lines[-6:]
+    summary = " | ".join(selected) if selected else "Native AscendC C++ build failed"
+    return summary[:512]
+
+
+def _ascend_hal_devlib_dir(env: dict[str, str]) -> str | None:
+    roots = []
+    for key in ("ASCEND_HOME_PATH", "ASCEND_TOOLKIT_HOME"):
+        val = env.get(key)
+        if val:
+            roots.append(Path(val))
+    roots.append(Path("/usr/local/Ascend"))
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for candidate in root.glob("**/devlib/libascend_hal.so"):
+            if candidate.is_file():
+                return str(candidate.parent)
+    return None
+
+
+def _reap_build_process(proc: subprocess.Popen) -> None:
+    pgid = proc.pid
+    use_pgroup = os.name == "posix" and pgid != os.getpgrp()
+    if proc.poll() is None:
+        if use_pgroup:
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except OSError:
+                pass
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            pass
+    if proc.poll() is None or (use_pgroup and _pgroup_exists(pgid)):
+        if use_pgroup:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except OSError:
+                pass
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                pass
+        deadline = time.monotonic() + 5.0
+        while use_pgroup and _pgroup_exists(pgid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+
+def _materialize_built_artifacts(engine: Path) -> tuple[str, dict[str, str]]:
+    discovered = _discover_gitignored_build_files(engine)
+    rels = tuple(sorted(discovered.keys()))
+    manifest: dict[str, str] = {}
+    for rel in rels:
+        path = engine / rel
+        resolved = discovered[rel]
+        if path.is_symlink():
+            tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            shutil.copy2(resolved, tmp)
+            path.unlink()
+            tmp.rename(path)
+        manifest[rel] = _sha_file(path)
+    if rels:
+        _append_git_excludes(engine, rels)
+    digest = sha(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8"))
+    return digest, manifest
+
+
+def _build_native_extensions(
+    repo: Path,
+    engine: Path,
+    *,
+    scratch: Path,
+    build_log_path: Path,
+    timeout_seconds: float,
+    expected_third_party_sha256: str | None = None,
+    changed_files: tuple[str, ...] = (),
+) -> tuple[int, str | None, dict[str, str] | None, str | None, str]:
+    setup_py = engine / "setup.py"
+    if setup_py.is_symlink() or not setup_py.is_file():
+        raise RuntimeError("Native AscendC C++ rebuild requires a regular setup.py in --repo")
+    if _discover_gitignored_build_files(engine):
+        raise RuntimeError(
+            "Clean native build checkout unexpectedly contains pre-existing build artifacts"
+        )
+    third_party_sha = _stage_optional_third_party(
+        repo, engine, expected_sha256=expected_third_party_sha256
+    )
+    gitconfig = scratch / "build-gitconfig"
+    gitconfig.write_text("", encoding="utf-8")
+    build_env = {
+        **os.environ,
+        "COMPILE_CUSTOM_KERNELS": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "GIT_CONFIG_GLOBAL": str(gitconfig),
+    }
+    hal_dir = _ascend_hal_devlib_dir(build_env)
+    if hal_dir:
+        existing_ld = build_env.get("LD_LIBRARY_PATH", "")
+        if hal_dir not in existing_ld.split(os.pathsep):
+            build_env["LD_LIBRARY_PATH"] = (
+                f"{existing_ld}{os.pathsep}{hal_dir}" if existing_ld else hal_dir
+            )
+
+    capture = _BoundedLogCapture()
+    popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
+    proc = subprocess.Popen(
+        [sys.executable, "setup.py", "build_ext", "--inplace"],
+        cwd=engine,
+        env=build_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        **popen_kwargs,
+    )
+
+    def _drain_stdout() -> None:
+        stream = proc.stdout
+        if stream is None:
+            return
+        try:
+            while True:
+                chunk = stream.read(8192)
+                if not chunk:
+                    break
+                capture.feed(chunk)
+        except OSError:
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    reader = threading.Thread(target=_drain_stdout, daemon=True)
+    reader.start()
+    try:
+        rc = proc.wait(timeout=timeout_seconds)
+    except subprocess.TimeoutExpired as exc:
+        _reap_build_process(proc)
+        reader.join(timeout=5.0)
+        sanitized = _sanitize_build_log(
+            capture.render_text(), engine=engine, scratch=scratch, repo=repo
+        )
+        build_log_path.write_text(sanitized, encoding="utf-8")
+        raise TimeoutError(
+            f"Native AscendC C++ build timed out after {timeout_seconds}s"
+        ) from exc
+    except BaseException:
+        _reap_build_process(proc)
+        reader.join(timeout=5.0)
+        raise
+    finally:
+        _reap_build_process(proc)
+        reader.join(timeout=5.0)
+
+    sanitized = _sanitize_build_log(
+        capture.render_text(), engine=engine, scratch=scratch, repo=repo
+    )
+    build_log_path.write_text(sanitized, encoding="utf-8")
+
+    for rel_dir in _BUILD_SCRATCH_REL_DIRS:
+        _rmtree_writable(engine / rel_dir)
+
+    if rc != 0:
+        if rc < 0 or rc > 125:
+            raise RuntimeError(
+                f"Native AscendC C++ build terminated abnormally (rc={rc}); see {build_log_path}"
+            )
+        if not _is_attributable_native_build_failure(sanitized, changed_files=changed_files):
+            raise RuntimeError(
+                f"Native AscendC C++ build failed due to infrastructure or unattributed "
+                f"toolchain error (rc={rc}); see {build_log_path}"
+            )
+        return rc, None, None, _extract_build_diagnostic(sanitized), third_party_sha
+
+    built_sha, built_manifest = _materialize_built_artifacts(engine)
+    if not built_manifest or not any(
+        _is_native_artifact_rel(rel) for rel in built_manifest
+    ):
+        raise RuntimeError(
+            "Native AscendC C++ build succeeded but produced no compiled extensions "
+            "under vllm_ascend/"
+        )
+    return 0, built_sha, built_manifest, None, third_party_sha
 
 
 def _copy_regular_tree(src: Path, dst: Path) -> None:
@@ -4498,8 +5146,20 @@ def evaluate(
     decode_extra_serve_args: list[str] | None = None,
     ready_timeout_seconds: float = 1800.0,
     collect_timeout_seconds: float = 600.0,
+    build_timeout_seconds: float = 1800.0,
+    expected_third_party_sha256: str | None = None,
+    diagnostic_profile: bool = False,
+    profile_trace_dir: Path | None = None,
 ) -> tuple[int, dict]:
-    """Evaluate one encoded cumulative vllm_ascend patch against a 1P1D baseline."""
+    """Evaluate one encoded cumulative vllm-ascend patch against a 1P1D baseline."""
+    if diagnostic_profile != (profile_trace_dir is not None):
+        raise ValueError("--diagnostic-profile and --profile-trace-dir must be provided together")
+    if not positive(build_timeout_seconds):
+        raise ValueError("build_timeout_seconds must be positive and finite")
+    if expected_third_party_sha256 is not None and not _HEX64_RE.fullmatch(
+        expected_third_party_sha256
+    ):
+        raise ValueError("expected_third_party_sha256 must be a 64-hex SHA-256 digest")
     prepared = Path(prepared).resolve(strict=True)
     repo = Path(repo).resolve(strict=True)
     model_path = Path(model_path).resolve(strict=True)
@@ -4521,7 +5181,8 @@ def evaluate(
 
     def _reject(reason: str, message: str) -> tuple[int, dict]:
         payload = _candidate_failure_payload(candidate, reason)
-        write(output / "result.json", payload)
+        if not diagnostic_profile:
+            write(output / "result.json", payload)
         print(message, file=sys.stderr)
         return 2, payload
 
@@ -4532,7 +5193,8 @@ def evaluate(
 
     commit = policy["baseline_vllm_ascend_commit"]
     with tempfile.TemporaryDirectory(prefix="qwen4-pd-eval-") as scratch:
-        engine = Path(scratch) / "vllm-ascend"
+        scratch_path = Path(scratch)
+        engine = scratch_path / "vllm-ascend"
         try:
             tree, status = _checkout_and_patch(repo, commit, patch, engine)
         except _PatchScopeError as exc:
@@ -4542,12 +5204,78 @@ def evaluate(
         except _PatchSyntaxError as exc:
             return _reject("patch_syntax_error", str(exc))
 
-        staged_artifacts_sha, staged_rels = _stage_gitignored_build_artifacts(repo, engine)
-        initial_ignored_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
+        changed_files = _changed_patch_files(engine) if patch else ()
+        needs_native_rebuild = any(_is_native_build_path(rel) for rel in changed_files)
 
         _copy_regular_tree(reference_trial, output / "baseline")
         shutil.copyfile(reference_identity, output / "baseline-identity.json")
         (output / "engine.patch").write_bytes(patch)
+
+        built_artifacts_sha: str | None = None
+        built_artifacts_manifest: dict[str, str] | None = None
+        third_party_sha: str | None = None
+        build_log_path = output / "build.log"
+        if needs_native_rebuild:
+            staged_artifacts_sha = _hash_gitignored_build_artifacts(repo)
+            build_rc, rebuilt_sha, rebuilt_manifest, build_diag, tp_sha = _build_native_extensions(
+                repo,
+                engine,
+                scratch=scratch_path,
+                build_log_path=build_log_path,
+                timeout_seconds=build_timeout_seconds,
+                expected_third_party_sha256=expected_third_party_sha256,
+                changed_files=changed_files,
+            )
+            third_party_sha = tp_sha
+            if build_rc != 0:
+                payload = {
+                    **_candidate_failure_payload(candidate, "native_build_failed"),
+                    "diagnostic": build_diag,
+                    "build_returncode": build_rc,
+                    "build_log_sha256": _sha_file(build_log_path),
+                    "third_party_sha256": third_party_sha,
+                    "patch_sha256": sha(patch),
+                    "commit": commit,
+                    "tree": tree,
+                }
+                if not diagnostic_profile:
+                    write(output / "result.json", payload)
+                print(
+                    f"Native AscendC C++ build failed (rc={build_rc}): {build_diag}",
+                    file=sys.stderr,
+                )
+                return NATIVE_BUILD_FAILED_EXIT_CODE, payload
+            assert rebuilt_sha is not None and rebuilt_manifest is not None
+            built_artifacts_sha = rebuilt_sha
+            built_artifacts_manifest = rebuilt_manifest
+            _stage_non_native_helper_artifacts(
+                repo, engine, existing_rels=set(rebuilt_manifest.keys())
+            )
+            active_artifact_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
+            active_artifacts_sha = _hash_staged_paths(engine, active_artifact_rels)
+
+            pre_tree = subprocess.check_output(
+                ["git", "write-tree"], cwd=engine, timeout=30
+            ).decode("utf-8").strip()
+            if pre_tree != tree:
+                raise RuntimeError("Native build modified candidate vllm-ascend git index")
+            pre_diff = subprocess.run(
+                ["git", "diff", "--quiet"], cwd=engine, timeout=30, check=False
+            )
+            if pre_diff.returncode != 0:
+                raise RuntimeError("Native build modified candidate vllm-ascend tracked files")
+            pre_status = subprocess.check_output(
+                ["git", "status", "--short"], cwd=engine, timeout=30
+            ).decode("utf-8").strip()
+            if pre_status != status:
+                raise RuntimeError("Native build modified candidate vllm-ascend git status")
+        else:
+            staged_artifacts_sha, active_artifact_rels = _stage_gitignored_build_artifacts(
+                repo, engine
+            )
+            active_artifacts_sha = staged_artifacts_sha
+
+        initial_ignored_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
 
         ports = _pick_distinct_ports(
             host,
@@ -4560,6 +5288,12 @@ def evaluate(
             },
         )
         cand_identity_path = output / "candidate-identity.json"
+        has_decode_profiler = "--profiler-config" in profile_spec["decode"]["serve_args"]
+        dormant_trace_dir = (
+            scratch_path / "decode-traces"
+            if (not diagnostic_profile and has_decode_profiler)
+            else None
+        )
         launch_cmd = [
             sys.executable,
             str((prepared / "baseline.py").resolve()),
@@ -4595,6 +5329,10 @@ def evaluate(
             str(ready_timeout_seconds),
             "--watch-parent-stdin",
         ]
+        if diagnostic_profile and profile_trace_dir is not None:
+            launch_cmd.extend(["--decode-trace-dir", str(profile_trace_dir)])
+        elif dormant_trace_dir is not None:
+            launch_cmd.extend(["--decode-trace-dir", str(dormant_trace_dir)])
         if nic_name:
             launch_cmd.extend(["--nic-name", nic_name])
         if comm_res_path:
@@ -4611,7 +5349,7 @@ def evaluate(
             launch_cmd.append(f"--decode-extra-serve-arg={extra}")
 
         popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
-        vllm_cache = Path(scratch) / "vllm-cache"
+        vllm_cache = scratch_path / "vllm-cache"
         vllm_cache.mkdir(parents=True, exist_ok=True)
         launch_env = {
             **os.environ,
@@ -4668,8 +5406,10 @@ def evaluate(
                     timeout=collect_timeout_seconds,
                     service_identity=cand_identity_path,
                     tokenizer_path=tokenizer_path or model_path,
+                    diagnostic_profile=diagnostic_profile,
                 )
-                if collected.get("status") != "collected":
+                expected_status = "profiled" if diagnostic_profile else "collected"
+                if collected.get("status") != expected_status:
                     raise RuntimeError(
                         "Candidate 1P1D collection failed: "
                         + str(collected.get("error") or collected.get("status"))
@@ -4689,6 +5429,10 @@ def evaluate(
                         except OSError:
                             pass
 
+        if dormant_trace_dir is not None and dormant_trace_dir.is_dir():
+            if any(dormant_trace_dir.iterdir()):
+                raise RuntimeError("Dormant Decode profiler wrote traces during scored evaluation")
+
         post_tree = subprocess.check_output(
             ["git", "write-tree"], cwd=engine, timeout=30
         ).decode("utf-8").strip()
@@ -4704,7 +5448,7 @@ def evaluate(
         ).decode("utf-8").strip()
         if post_status != status:
             raise RuntimeError("Candidate vllm-ascend git status changed during measurement")
-        if _hash_staged_paths(engine, staged_rels) != staged_artifacts_sha:
+        if _hash_staged_paths(engine, active_artifact_rels) != active_artifacts_sha:
             raise RuntimeError("Staged vllm-ascend build artifacts changed during measurement")
         final_ignored_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
         if final_ignored_rels != initial_ignored_rels:
@@ -4725,7 +5469,23 @@ def evaluate(
             "cleanup_confirmed": True,
             "launcher_exit_code": launcher_rc,
         }
+        if needs_native_rebuild:
+            assert (
+                built_artifacts_sha is not None
+                and built_artifacts_manifest is not None
+                and third_party_sha is not None
+            )
+            receipt["native_rebuild"] = True
+            receipt["built_artifacts"] = built_artifacts_manifest
+            receipt["built_artifacts_sha256"] = built_artifacts_sha
+            receipt["build_log_sha256"] = _sha_file(build_log_path)
+            receipt["third_party_sha256"] = third_party_sha
+        if diagnostic_profile:
+            receipt["diagnostic"] = True
         write(output / "checkout-receipt.json", receipt)
+
+        if diagnostic_profile:
+            return 0, {"status": "profiled", "formal_evidence": False}
 
         assess_report = assess(
             prepared,
@@ -4893,6 +5653,10 @@ def main(argv=None) -> int:
     eval_cmd.add_argument("--decode-extra-serve-arg", action="append", default=[])
     eval_cmd.add_argument("--ready-timeout-seconds", type=float, default=1800.0)
     eval_cmd.add_argument("--collect-timeout-seconds", type=float, default=600.0)
+    eval_cmd.add_argument("--build-timeout-seconds", type=float, default=1800.0)
+    eval_cmd.add_argument("--expected-third-party-sha256", default=None)
+    eval_cmd.add_argument("--diagnostic-profile", action="store_true")
+    eval_cmd.add_argument("--profile-trace-dir", type=Path, default=None)
 
     args = parser.parse_args(argv)
     if args.action == "prepare":
@@ -5028,6 +5792,10 @@ def main(argv=None) -> int:
                 decode_extra_serve_args=args.decode_extra_serve_arg,
                 ready_timeout_seconds=args.ready_timeout_seconds,
                 collect_timeout_seconds=args.collect_timeout_seconds,
+                build_timeout_seconds=args.build_timeout_seconds,
+                expected_third_party_sha256=args.expected_third_party_sha256,
+                diagnostic_profile=args.diagnostic_profile,
+                profile_trace_dir=args.profile_trace_dir,
             )
         except _CleanupFailureError as exc:
             print(str(exc), file=sys.stderr)

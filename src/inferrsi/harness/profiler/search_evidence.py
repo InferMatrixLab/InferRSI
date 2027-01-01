@@ -19,6 +19,7 @@ from .decoders import decode_bytes
 from .decoders.archive import MAX_TRACES, accumulate_msprof_devices
 
 MSPROF_TTFT = "torch-npu-ttft-op-summary-v1"
+MSPROF_PD_DECODE = "torch-npu-decode-op-summary-v1"
 _MSPROF_SEARCH = "msprof-search-v2"
 _MAX_NAMES = 65_536
 _TOP = 16
@@ -26,7 +27,7 @@ _TOP = 16
 
 class _Operators:
     def __init__(self, decoder):
-        self.global_ranking = decoder in (_MSPROF_SEARCH, MSPROF_TTFT)
+        self.global_ranking = decoder in (_MSPROF_SEARCH, MSPROF_TTFT, MSPROF_PD_DECODE)
         self.totals = Counter()
         self.calls = Counter()
 
@@ -183,15 +184,32 @@ def _device_rows(report, devices):
         yield row
 
 
-def worker_statistics(directory, capture_devices, window):
-    """Intersect device activities with [dispatch, first token) before ranking."""
-    start = window["dispatch_ns"] + window["epoch_offset_ns"]
-    end = window["first_token_ns"] + window["epoch_offset_ns"]
+def worker_statistics(
+    directory,
+    capture_devices,
+    window,
+    *,
+    decoder=MSPROF_TTFT,
+    require_communication=True,
+):
+    """Intersect device activities with the target window before ranking."""
+    if decoder == MSPROF_TTFT:
+        start_key, end_key, span_field = "dispatch_ns", "first_token_ns", "ttft_ns"
+    elif decoder == MSPROF_PD_DECODE:
+        start_key, end_key, span_field = "start_ns", "end_ns", "decode_span_ns"
+    else:
+        raise ValueError(f"Unsupported worker statistics decoder: {decoder!r}")
+    start = window[start_key] + window["epoch_offset_ns"]
+    end = window[end_key] + window["epoch_offset_ns"]
     if end <= start:
-        raise ValueError("Invalid TTFT window")
+        raise ValueError("Invalid diagnostic window")
     checksum = hashlib.sha256(json.dumps(window, sort_keys=True).encode())
     expected, observed, details, sources = {}, {}, {}, {}
-    patterns = ("op_statistic*.csv", "communication_statistic*.csv", "op_summary*.csv")
+    patterns = (
+        ("op_statistic*.csv", "communication_statistic*.csv", "op_summary*.csv")
+        if require_communication
+        else ("op_statistic*.csv", "op_summary*.csv")
+    )
     missing = {"available": False, "reason": "incomplete_device_coverage"}
     for worker, family, report in _csv_files(directory, patterns, checksum):
         devices = set()
@@ -214,23 +232,29 @@ def worker_statistics(directory, capture_devices, window):
 
     devices = sorted(d for d, _ in sources.values())
     families = {frozenset(group) for _, group in sources.values()}
+    expected_comm = {True, False} if require_communication else {False}
     if (len(sources) != len(capture_devices) or len(set(devices)) != len(capture_devices)
             or families != {frozenset(patterns)}
             or set(details) != set(sources)
             or any(not _consistent_totals(observed[w], expected[w]) for w in sources)
-            or any({op["communication"] for op in d["operators"]} != {True, False}
-                   for d in details.values())):
+            or any(
+                ({op["communication"] for op in d["operators"]} != expected_comm)
+                if require_communication
+                else (False not in {op["communication"] for op in d["operators"]})
+                for d in details.values()
+            )):
         return missing, None
     by_device = [{"device": sources[w][0], **detail} for w, detail in details.items()]
     by_device.sort(key=lambda item: item["device"])
     all_ops = [op for rank in by_device for op in rank["operators"]]
-    totals = _Operators(MSPROF_TTFT)
+    totals = _Operators(decoder)
     for op in all_ops:
         totals.add(op["name"], op["total_ns"] / 1000, op["calls"])
     operators = totals.ranked()
-    return ({"available": True, "backend": "torch_npu", "decoder": MSPROF_TTFT,
+    has_comm = any(op["communication"] for op in all_ops)
+    return ({"available": True, "backend": "torch_npu", "decoder": decoder,
              "raw_sha256": checksum.hexdigest(), "operators": operators, "devices": devices,
-             "ttft_ns": end - start, "communication": True},
+             span_field: end - start, "communication": has_comm},
             {"window": window, "devices": by_device})
 
 
@@ -249,7 +273,7 @@ def read_capture(path):
         if (item["available"] is not True or (item["backend"], item["decoder"]) not in (
                 ("msprof", DecoderVersion.MSPROF), ("msprof", "msprof-op-summary-csv-v1"),
                 ("msprof", _MSPROF_SEARCH), ("nsys", DecoderVersion.NSYS_V2),
-                ("torch_npu", MSPROF_TTFT))
+                ("torch_npu", MSPROF_TTFT), ("torch_npu", MSPROF_PD_DECODE))
                 or not re.fullmatch(r"[0-9a-f]{64}", item["raw_sha256"])
                 or not 0 < len(item["operators"]) <= _TOP):
             return invalid
@@ -267,15 +291,22 @@ def read_capture(path):
                     or (omitted and len(item["operators"]) != _TOP)):
                 return invalid
             expected["omitted_operator_names"] = omitted
-        if item["decoder"] == MSPROF_TTFT:
+        if item["decoder"] in (MSPROF_TTFT, MSPROF_PD_DECODE):
+            span_field = "ttft_ns" if item["decoder"] == MSPROF_TTFT else "decode_span_ns"
             devices = item["devices"]
-            if (type(item["ttft_ns"]) is not int or item["ttft_ns"] <= 0
-                    or item["communication"] is not True or not isinstance(devices, list)
+            comm = item.get("communication")
+            valid_comm = (comm is True) if item["decoder"] == MSPROF_TTFT else (type(comm) is bool)
+            if (type(item.get(span_field)) is not int or item[span_field] <= 0
+                    or not valid_comm or not isinstance(devices, list)
                     or not 0 < len(devices) <= MAX_TRACES
                     or any(type(d) is not int or d < 0 for d in devices)
                     or devices != sorted(set(devices))):
                 return invalid
-            expected.update(devices=devices, ttft_ns=item["ttft_ns"], communication=True)
+            if item["decoder"] == MSPROF_PD_DECODE and len(devices) > 1 and comm is not True:
+                return invalid
+            expected.update(
+                devices=devices, **{span_field: item[span_field], "communication": comm},
+            )
         if item != expected:
             return invalid
         return item

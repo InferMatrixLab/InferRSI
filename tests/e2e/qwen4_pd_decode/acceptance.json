@@ -1,0 +1,8 @@
+{
+  "min_improvement_pct": 50,
+  "max_tpot_regression_pct": 5,
+  "max_ttft_regression_pct": 5,
+  "min_needle_recall": 1,
+  "max_repetition_ratio": 0.35,
+  "min_external_kv_hit_ratio": 0.9
+}

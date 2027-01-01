@@ -190,3 +190,254 @@ def test_duplicate_worker_directory_is_rejected(tmp_path):
         (path / "info.json.0").write_text('{"pid":"111","devices":"0"}')
     with pytest.raises(ValueError, match="Duplicate"):
         ascend._take_traces(source, target)
+
+
+def test_pd_decode_worker_statistics_and_read_capture(tmp_path):
+    for rank in (0, 1):
+        _worker(tmp_path, rank)
+    decode_window = {"start_ns": 100_001, "end_ns": 120_002, "epoch_offset_ns": 0}
+    capture, details = evidence.worker_statistics(
+        tmp_path,
+        _devices(tmp_path),
+        decode_window,
+        decoder=evidence.MSPROF_PD_DECODE,
+        require_communication=True,
+    )
+    assert capture["decoder"] == evidence.MSPROF_PD_DECODE
+    assert capture["devices"] == [0, 1]
+    assert capture["decode_span_ns"] == 20_001
+    assert capture["communication"] is True
+    assert details["window"] == decode_window
+    path = tmp_path / "capture.json"
+    path.write_text(json.dumps(capture))
+    assert evidence.read_capture(path) == capture
+    path.write_text(json.dumps({**capture, "communication": False}))
+    assert evidence.read_capture(path)["reason"] == "invalid_diagnostic_output"
+    path.write_text(json.dumps({**capture, "decode_span_ns": 0}))
+    assert evidence.read_capture(path)["reason"] == "invalid_diagnostic_output"
+
+
+def test_ascend_pd_decode_predicate_and_cleanup_failure_propagation(tmp_path, monkeypatch):
+    plan = {
+        "task_source": "benchmark",
+        "evaluation_settings": {"decode_profile": "pd-decode-span-v1", "decode_device_count": 2},
+    }
+    assert _profile_child.ascend_pd_decode(plan)
+    assert not _profile_child.ascend_pd_decode({**plan, "task_source": "project"})
+    assert not _profile_child.ascend_pd_decode({**plan, "evaluation_settings": {}})
+
+    root = tmp_path / "session"
+    frozen = root / "frozen"
+    prepared = tmp_path / "prepared"
+    frozen.mkdir(parents=True)
+    prepared.mkdir(parents=True)
+    (frozen / "benchmark.py").write_text("def main(args):\n    return 86\n", encoding="utf-8")
+    directory = root / "search-profiles/cap1"
+    directory.mkdir(parents=True)
+    cand = directory / "candidate.py"
+    cand.write_text("''\n", encoding="utf-8")
+    from inferrsi.harness.records.artifact_primitives import sha256
+
+    full_plan = {
+        "task_source": "benchmark",
+        "candidate_name": "candidate.py",
+        "frozen_files": {"benchmark.py": sha256(frozen / "benchmark.py")},
+        "evaluation_settings": {
+            "prepared": str(prepared),
+            "prepared_files": {},
+            "decode_profile": "pd-decode-span-v1",
+            "decode_device_count": 2,
+        },
+    }
+    binding = {"source_sha256": sha256(cand)}
+    traces = directory / "traces"
+    traces.mkdir()
+    with pytest.raises(RuntimeError, match="Unconfirmed 1P1D diagnostic cleanup"):
+        ascend.run_pd_decode(directory, full_plan, binding, ["evaluate"], traces, "msprof")
+
+
+def test_pd_decode_two_request_window_clipping_and_clock_misalignment(tmp_path):
+    """Match throughput decode_span [min(first_token), max(last_token)) and clip CANN events."""
+    import runpy
+
+    from inferrsi.benchmark import registry
+
+    pd_bench = registry.task_resources("qwen4-35b-pd-decode-npu") / "benchmark.py"
+    pd_mod = runpy.run_path(str(pd_bench))
+    ms = 1_000_000
+    epoch_offset_ns = 1_700_000_000_000_000_000
+    records = [
+        {
+            "success": True,
+            "dispatch_ns": 5 * ms,
+            "first_token_ns": 10 * ms,
+            "last_token_ns": 30 * ms,
+            "ttft_ms": 5.0,
+            "tpot_ms": 1.0,
+            "chunk_itl_median_ms": 1.0,
+            "e2e_ms": 25.0,
+            "usage": {"prompt_tokens": 1024, "completion_tokens": 21},
+            "repetition_ratio": 0.0,
+            "cached_tokens": 0,
+        },
+        {
+            "success": True,
+            "dispatch_ns": 6 * ms,
+            "first_token_ns": 20 * ms,
+            "last_token_ns": 50 * ms,
+            "ttft_ms": 14.0,
+            "tpot_ms": 1.5,
+            "chunk_itl_median_ms": 1.5,
+            "e2e_ms": 44.0,
+            "usage": {"prompt_tokens": 1024, "completion_tokens": 21},
+            "repetition_ratio": 0.0,
+            "cached_tokens": 0,
+        },
+    ]
+    cohort = pd_mod["summarize_throughput_cohort"](records, 0.06, 2, 4)
+    start_ns = min(r["first_token_ns"] for r in records)
+    end_ns = max(r["last_token_ns"] for r in records)
+    assert (start_ns, end_ns) == (10 * ms, 50 * ms)
+    assert cohort["decode_span_seconds"] == pytest.approx((end_ns - start_ns) / 1e9)
+
+    def _fmt_us(ns: int) -> str:
+        return f"{ns // 1000}.{ns % 1000:03d}"
+
+    for rank in (0, 1):
+        out = tmp_path / f"PROF_{rank}/mindstudio_profiler_output"
+        out.mkdir(parents=True)
+        t_comm = _fmt_us(epoch_offset_ns + 49 * ms)
+        (out / "op_summary.csv").write_text(
+            EVENTS
+            + f"{rank},MatMulV2,AI_CORE,1,{_fmt_us(epoch_offset_ns + 8 * ms)},4000\n"
+            + f"{rank},PostOp,AI_CORE,2,{_fmt_us(epoch_offset_ns + 50 * ms)},5000\n"
+            + f"{rank},hcom_allReduce_,COMMUNICATION,N/A,{t_comm},5000\n"
+            + f"{rank},hcom_allReduce_,COMMUNICATION,3,{t_comm},5000\n"
+        )
+        (out / "op_statistic.csv").write_text(
+            HEADER + f"{rank},MatMulV2,1,4000\n{rank},PostOp,1,5000\n"
+        )
+        (out / "communication_statistic.csv").write_text(
+            HEADER + f"{rank},hcom_allReduce_,1,5000\n"
+        )
+
+    aligned = {"start_ns": start_ns, "end_ns": end_ns, "epoch_offset_ns": epoch_offset_ns}
+    for arm_condition in ("current-agent-with-rsi", "software-control"):
+        plan = {
+            "task_source": "benchmark",
+            "condition": arm_condition,
+            "evaluation_settings": {
+                "decode_profile": "pd-decode-span-v1",
+                "decode_device_count": 2,
+            },
+        }
+        assert _profile_child.ascend_pd_decode(plan)
+        assert not _profile_child.resident_ttft(plan)
+        capture, details = evidence.worker_statistics(
+            tmp_path,
+            _devices(tmp_path),
+            aligned,
+            decoder=evidence.MSPROF_PD_DECODE,
+            require_communication=True,
+        )
+        assert capture["available"] is True
+        assert capture["decode_span_ns"] == 40 * ms
+        assert capture["operators"] == [
+            {"name": "MatMulV2", "calls": 2, "total_us": 4000.0},
+            {"name": "hcom_allReduce_", "calls": 2, "total_us": 2000.0},
+        ]
+        for dev in details["devices"]:
+            assert dev["excluded_after"] == 1
+            assert dev["clipped"] == 2
+            assert {op["name"]: op["total_ns"] for op in dev["operators"]} == {
+                "MatMulV2": 2 * ms,
+                "hcom_allReduce_": 1 * ms,
+            }
+
+    unaligned = {"start_ns": start_ns, "end_ns": end_ns, "epoch_offset_ns": 0}
+    miss_capture, miss_details = evidence.worker_statistics(
+        tmp_path,
+        _devices(tmp_path),
+        unaligned,
+        decoder=evidence.MSPROF_PD_DECODE,
+        require_communication=True,
+    )
+    assert miss_capture == {"available": False, "reason": "incomplete_device_coverage"}
+    assert miss_details is None
+
+
+def test_pd_decode_device_allocation_matching_and_manager_exit_86_blocks_reuse(
+    tmp_path, monkeypatch
+):
+    import stat
+    import sys
+    import time
+
+    from inferrsi.harness.manager import _search_profile as profile_manager
+    from inferrsi.harness.profiler import search as search_policy
+    from inferrsi.harness.records.artifact_primitives import digest, sha256
+
+    env_vis = {"ASCEND_VISIBLE_DEVICES": "4,5,6,7"}
+    assert ascend._matches_pd_decode_devices({0, 1}, [2, 3], env_vis)
+    assert ascend._matches_pd_decode_devices({2, 3}, [2, 3], env_vis)
+    assert ascend._matches_pd_decode_devices({6, 7}, [2, 3], env_vis)
+    assert not ascend._matches_pd_decode_devices({40, 41}, [2, 3], env_vis)
+    assert not ascend._matches_pd_decode_devices({4, 5}, [2, 3], env_vis)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    msprof = bin_dir / "msprof"
+    msprof.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    msprof.chmod(msprof.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{ascend.os.environ.get('PATH', '')}")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+
+    session = tmp_path / "session-exit86"
+    frozen = session / "frozen"
+    prepared = tmp_path / "prepared"
+    frozen.mkdir(parents=True)
+    prepared.mkdir(parents=True)
+    (frozen / "benchmark.py").write_text("def main(args):\n    return 86\n", encoding="utf-8")
+    (frozen / "optimization.py").write_text(
+        "def arguments(candidate, output, settings, **kw):\n"
+        "    return ['evaluate', '--candidate', str(candidate), '--output-dir', str(output)]\n",
+        encoding="utf-8",
+    )
+    best_rel = "baseline.py"
+    (session / best_rel).write_text("''\n", encoding="utf-8")
+    best_sha = sha256(session / best_rel)
+    frozen_files = {p.name: sha256(p) for p in frozen.iterdir() if p.is_file()}
+    plan = {
+        "schema_version": 2,
+        "task_source": "benchmark",
+        "candidate_name": "candidate.py",
+        "python": sys.executable,
+        "baseline_sha256": best_sha,
+        "round_limit": 2,
+        "evaluation_prefix": [],
+        "evaluation_timeout_seconds": 30,
+        "final_reserve_seconds": 5,
+        "evaluation_settings": {
+            "prepared": str(prepared),
+            "prepared_files": {},
+            "decode_profile": "pd-decode-span-v1",
+            "decode_device_count": 2,
+        },
+        "frozen_files": frozen_files,
+        **search_policy.freeze("auto"),
+    }
+    (session / "plan.json").write_text(json.dumps(plan), encoding="utf-8")
+    state = {
+        "plan_digest": digest(plan),
+        "state": "active",
+        "deadline": time.time() + 120,
+        "best": {"path": best_rel, "sha256": best_sha},
+        "rounds": [],
+    }
+    (session / "state.json").write_text(json.dumps(state), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Unconfirmed 1P1D diagnostic cleanup"):
+        profile_manager.capture(session, plan, state)
+    assert (session / "search-profiles/inflight.json").is_file()
+    with pytest.raises(ValueError, match="Diagnostic cleanup unconfirmed"):
+        profile_manager.check(session, plan, state)

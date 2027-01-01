@@ -148,7 +148,7 @@ def profile_retained(task, args, retained, index, destination, deadline):
     digest = sha256(retained)
     evidence_id = f"r{index}-{digest[:12]}"
     command = [sys.executable, "-m", "inferrsi", "benchmarks", "run", task]
-    if task == "qwen4-35b-ttft-npu":
+    if task in ("qwen4-35b-ttft-npu", "qwen4-35b-pd-decode-npu"):
         command.append("evaluate")
     command.extend([*shlex.split(args), "--candidate", str(retained)])
     if task == "minimax-h3-t2va":

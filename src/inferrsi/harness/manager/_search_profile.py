@@ -3,7 +3,7 @@
 import json
 import time
 
-from ..executor._profile_child import resident_ttft
+from ..executor._profile_child import ascend_pd_decode, resident_ttft
 from ..executor.search_profile import replay
 from ..profiler import search
 from ..records.artifact_primitives import digest
@@ -177,11 +177,15 @@ def capture(root, plan, state, *, requested=False, before_round=None):
         remaining = state["deadline"] - plan["final_reserve_seconds"] - time.time()
         deadline = started + min(remaining, plan["evaluation_timeout_seconds"])
         result = replay(root, directory, plan, source, key["source_sha256"], deadline)
+        coverage = (
+            "dispatch_to_first_token" if resident_ttft(plan)
+            else "decode_span_first_to_last_token" if ascend_pd_decode(plan)
+            else "full_replay_including_setup_and_overlapping_operators"
+        )
         item = {
             "binding": key, "capture_id": digest(key), "trigger": reason,
             "elapsed_seconds": time.monotonic() - started, "formal_evidence": False,
-            "coverage": ("dispatch_to_first_token" if resident_ttft(plan)
-                         else "full_replay_including_setup_and_overlapping_operators"),
+            "coverage": coverage,
             **result,
         }
         if requested and (attempts := _baseline_resubmissions(state, item)):
