@@ -323,7 +323,7 @@ def test_native_connector_prevents_patching_other_modules_in_both_import_orders(
         ]
 
 
-def test_patch_heartbeat_handles_staticmethod_classmethod_and_multi_peer_tracking():
+def test_patch_heartbeat_handles_staticmethod_classmethod_and_multi_peer_tracking(tmp_path):
     closed_calls: list[tuple[object, object]] = []
 
     class StaticHeartbeat:
@@ -331,6 +331,9 @@ def test_patch_heartbeat_handles_staticmethod_classmethod_and_multi_peer_trackin
             self.interval = interval
             self.requests: dict[str, tuple[str, int, str]] = {}
             self.state_lock = threading.Lock()
+
+        def is_alive(self) -> bool:
+            return True
 
         @staticmethod
         def _connect_peer(context, endpoint, poller):
@@ -362,6 +365,45 @@ def test_patch_heartbeat_handles_staticmethod_classmethod_and_multi_peer_trackin
     hb._close_peer(peer2, "poller")
     assert hb.sending is False
     assert closed_calls == [(peer1, "poller"), (peer2, "poller")]
+
+    hb.requests["req-timeout"] = ("127.0.0.1", 1001, "remote-1")
+    peer_timeout = hb._connect_peer("ctx", ("127.0.0.1", 1001), "poller")
+    assert hb.sending is True
+    hb._close_peer(peer_timeout, "poller")
+    assert hb.sending is False
+    if os.name == "posix":
+        r_dir = tmp_path / "hb-drain"
+        r_dir.mkdir(mode=0o700)
+        receipts = shim.PullReceipts(str(r_dir), dp_rank=0, dp_size=1)
+        pool = SimpleNamespace(num_gpu_blocks=4, get_num_free_blocks=lambda: 3)
+        manager = SimpleNamespace(block_pool=pool, get_block_ids=lambda _k: ())
+        d_sched = SimpleNamespace(
+            kv_transfer_config=SimpleNamespace(is_kv_producer=False, kv_role="kv_consumer"),
+            engine_id="eng-d",
+            _reqs_need_send={},
+            _reqs_need_recv={},
+            _reqs_in_batch={},
+            _reqs_recv_info={},
+            _sending_thread=None,
+            _recving_thread=SimpleNamespace(
+                is_alive=lambda: True,
+                request_queue=queue.Queue(),
+                notification_failed=False,
+            ),
+            _heartbeat_thread=hb,
+        )
+        assert receipts.publish(d_sched, manager) is False
+        busy_doc = json.loads((r_dir / "pull.json").read_text(encoding="utf-8"))
+        assert busy_doc["pending"]["renewals"] == 1
+        hb.requests.pop("req-timeout")
+        assert receipts.publish(d_sched, manager) is True
+        clean_doc = json.loads((r_dir / "pull.json").read_text(encoding="utf-8"))
+        assert clean_doc["pending"]["renewals"] == 0
+        assert clean_doc["clean"] is True
+    else:
+        hb.requests.pop("req-timeout")
+    assert hb.sending is False
+    assert len(hb.requests) + int(hb.sending) == 0
 
     class ClassMethodHeartbeat:
         def __init__(self):

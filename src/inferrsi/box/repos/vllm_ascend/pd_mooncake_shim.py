@@ -378,7 +378,7 @@ def patch_heartbeat_module(module: Any) -> bool:
             finally:
                 with self.state_lock:
                     self._open_peers = max(0, getattr(self, "_open_peers", 0) - 1)
-                    self.sending = self._open_peers > 0 or bool(self.requests)
+                    self.sending = self._open_peers > 0
 
         cls._connect_peer = patched_connect
         cls._close_peer = patched_close
