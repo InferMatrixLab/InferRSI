@@ -88,7 +88,6 @@ def _current(root, action, expected, receipt, state):
     if (not rounds or not records or records[-1].get("kind") != "round"
             or records[-1].get("best_after") != state.get("best")
             or latest != _public_attempt(root, view, state, records[-1])
-            or receipt["completed_rounds"] != len(rounds)
             or receipt.get("round_number", len(rounds)) != len(rounds)
             or receipt.get("verdict", verdict) != verdict
             or latest.get("round_number", len(rounds)) != len(rounds)

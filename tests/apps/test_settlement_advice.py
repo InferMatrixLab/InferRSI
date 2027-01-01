@@ -11,7 +11,7 @@ from inferrsi.harness.records import agent_trace
 from tests.apps.test_optimization_session import round_arguments, start_args
 from tests.apps.test_optimization_session import task as task
 from tests.apps.test_project_optimization import project as project
-from tests.apps.test_project_optimization import start_arguments
+from tests.apps.test_project_optimization import start_arguments, submit
 from tests.fixtures.campaign_intake import approved_start
 from tests.fixtures.diagnosis import diagnosis_args
 from tests.fixtures.search_profiler import fake_msprof as fake_msprof
@@ -1008,3 +1008,94 @@ def test_packaged_static_check_uses_the_public_settled_view(
     altered = deepcopy(receipt)
     altered["latest_observation"]["pre_check"]["status"] = "failed"
     assert current_settlement(root, plan, "round", altered) is None
+
+
+@pytest.mark.parametrize("resumed_metric, selected", [(14, True), (11, False)])
+def test_sequential_resume_keeps_latest_settled_assessment(
+    project, capsys, monkeypatch, resumed_metric, selected,
+):
+    """A nonterminal slot must not hide a later valid resumed round."""
+    repo, protocol, _, root = project
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_SETTLEMENT_ADVICE", "1")
+    guard = root.with_name("guard.json")
+    guard.write_text(json.dumps({"max_rounds_without_refresh": 5}), encoding="utf-8")
+    measure = protocol / "measure.py"
+    original = measure.read_text(encoding="utf-8")
+    measure.write_text(
+        original + (
+            "\nif config['metric'] == 13 and not any("
+            "item.is_dir() and item != Path(sys.argv[2]).parents[2] "
+            "for item in Path(sys.argv[2]).parents[2].parent.iterdir()): "
+            "Path(sys.argv[2]).write_text('{}')\n"
+        ),
+        encoding="utf-8",
+    )
+    args = start_arguments(project, comparison=None, extra=["--reference-guard", str(guard)])
+    assert main(approved_start(args)) == 0
+    capsys.readouterr()
+    assert main(["session", "baseline", "--session", str(root)]) == 0
+    capsys.readouterr()
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+
+    _, first = submit(project, capsys, 12)
+    _, incomplete = submit(project, capsys, 13)
+    assert first["completed_rounds"] == 1
+    assert incomplete["completed_rounds"] == 1
+    assert incomplete.get("agent_guidance") is None
+
+    assert main(["session", "resume", "--directory", str(root),
+                 "--reason", "Investigate missing metric"]) == 0
+    capsys.readouterr()
+    _, resumed = submit(project, capsys, resumed_metric)
+    state = json.loads((root / "state.json").read_bytes())
+    assert resumed["completed_rounds"] == 2
+    assert [row.get("terminal") for row in state["rounds"]] == [True, False, True]
+    assert resumed["agent_guidance"]["optimization"]["attempt_id"] == (
+        resumed["latest_observation"]["attempt_id"]
+    )
+    assert resumed["agent_guidance"]["optimization"]["measurement"]["value"] == resumed_metric
+    assert resumed["agent_guidance"]["optimization"]["selected"] is selected
+
+
+def test_sequential_retry_completes_the_open_slot(project, capsys, monkeypatch):
+    """A retry may close the missing-metric slot and still publish feedback."""
+    repo, protocol, _, root = project
+    monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
+    monkeypatch.setenv("INFERRSI_AGENT_SETTLEMENT_ADVICE", "1")
+    guard = root.with_name("guard.json")
+    guard.write_text(json.dumps({"max_rounds_without_refresh": 5}), encoding="utf-8")
+    measure = protocol / "measure.py"
+    original = measure.read_text(encoding="utf-8")
+    measure.write_text(
+        original + (
+            "\nif config['metric'] == 13 and not any("
+            "item.is_dir() and item != Path(sys.argv[2]).parents[2] "
+            "for item in Path(sys.argv[2]).parents[2].parent.iterdir()): "
+            "Path(sys.argv[2]).write_text('{}')\n"
+        ),
+        encoding="utf-8",
+    )
+    args = start_arguments(project, comparison=None, extra=["--reference-guard", str(guard)])
+    assert main(approved_start(args)) == 0
+    capsys.readouterr()
+    assert main(["session", "baseline", "--session", str(root)]) == 0
+    capsys.readouterr()
+    assert main(diagnosis_args(root, "session")) == 0
+    capsys.readouterr()
+    _, _ = submit(project, capsys, 12)
+    _, incomplete = submit(project, capsys, 13)
+    attempt_id = incomplete["latest_observation"]["attempt_id"]
+    retry_args = [
+        "session", "round", "--directory", str(root), "--candidate", str(repo),
+        "--hypothesis", "Retry the missing metric after investigation",
+        "--retry-of", attempt_id, "--repair-reason", "Restore the missing measurement",
+    ]
+    assert main(retry_args) == 0
+    retried = json.loads(capsys.readouterr().out)
+    state = json.loads((root / "state.json").read_bytes())
+    assert retried["completed_rounds"] == 2
+    assert [row.get("terminal") for row in state["rounds"]] == [True, True]
+    assert retried["latest_observation"]["retry_of"] == attempt_id
+    assert retried["agent_guidance"]["optimization"]["measurement"]["value"] == 13
