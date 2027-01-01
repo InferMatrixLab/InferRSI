@@ -9,11 +9,13 @@ body:
       value: |
         Pattern: acceptance issue **before** feature work. Verdicts: `PASS` / `FAIL` / `INCONCLUSIVE` only.
         Evidence tree: `trace/evidence/<campaign-id>/` with `plan/`, `results/`, `patch/`, `validator/`.
+        The Campaign fields below provide the metric, baseline/comparator, target or gate,
+        sampling context, validation entry and evidence path for this acceptance Issue.
   - type: textarea
     id: progress
     attributes:
       label: Issue progress
-      description: Keep these three lines current. Use proposed, active, blocked, delivered or done as the first word.
+      description: Keep these three lines current. Use proposed, active, blocked, delivered or done as the first word. Campaign metric fields are recorded below.
       value: |
         **Current state:** proposed —
         **Decision needed:**

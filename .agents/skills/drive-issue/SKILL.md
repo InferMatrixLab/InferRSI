@@ -21,6 +21,9 @@ Before the first write, establish:
    An unreadable Issue in the chain fails closed the same way. It is an early return,
    checked before the first write and again between steps: a stop or unverified chain
    observed at either point ends the run with zero GitHub writes, never as `blocked`.
+   Read the native GitHub state before selecting a step. A closed Issue is an early
+   zero-write return. Do not add a comment, edit progress, change labels or resume
+   work because its body contains stale `active`, `delivered` or `done` text.
 3. The Issue has an accountable owner. Without one, the run may only discuss through
    [shape-issue](../shape-issue/SKILL.md): one authorized question, no progress-block
    edit, and the existing progress word kept.
@@ -44,12 +47,19 @@ Reconstruct state on every run; never carry it in memory.
 | Question | Read from |
 | --- | --- |
 | Where is the Issue? | progress block (`Current state` word) |
+| Is the Issue still actionable? | native GitHub open/closed state, checked before every write |
 | Claimed, by whom, until when? | latest claim comment |
 | What has been delivered? | open and merged PRs referencing the Issue (`Refs #N`, branch) |
 | Is it green? | PR `statusCheckRollup` and check conclusions on the current head |
 | Is it reviewable? | formal reviews, their commit, and the invitation or recorded trigger |
 | Can it merge? | [merge-pr](../merge-pr/SKILL.md) checks 1–10 |
 | Is something blocking? | progress word `blocked`, `bot:stop`, an open decision comment |
+
+For an ordinary Issue, read the `Evaluation` metric block with the Scope,
+Design and Acceptance sections before selecting implementation or review. A
+missing metric, baseline/comparator, pass rule, sampling plan, validation entry
+or evidence path is a scope gate. Campaign acceptance uses its specialized
+metric and evidence fields.
 
 `status:proposed` corroborates a pending decision but is not a gate by itself. The
 progress word is your only state signal and your only status write. A disposable
@@ -134,6 +144,9 @@ either a merged delivery or one pending decision.
 | Two failed CI attempts | Bound on blind retries | a maintainer or a human decision |
 | Unreadable PR or run | State cannot be verified, while the stop chain itself is readable | whoever restores access |
 | Scope change needed | Not your decision | the accountable owner |
+
+The closed-Issue zero-write return runs before the Block row. A closed Issue is
+never converted to `blocked` and never resumes from stale progress.
 
 ## Retry and idempotency
 

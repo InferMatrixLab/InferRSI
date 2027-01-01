@@ -57,6 +57,15 @@ and the [working rules](../../../docs/agent-collaboration.md#working-rules).
    [progress words and their evidence](../../../docs/agent-collaboration.md#issue-progress-and-decisions)
    in the three-line block. Select the Issue kind by purpose and areas by
    responsibility. A missing owner decision stays visible in the block.
+   For a new ordinary Issue, require `Scope`, `Design`, `Evaluation` and
+   `Acceptance`. `Evaluation` must contain a named metric with a formula or
+   unit, a baseline or comparator, a target or pass rule, sampling and
+   repetition, a validation entry and an evidence path. Reject activity-only
+   text such as `run tests` until it is tied to a countable signal. Campaign
+   acceptance uses its specialized metric and evidence fields.
+   Keep `Architecture anchor: none` or an existing `A1`–`A9` in `Design`, with
+   a reason when an anchor is named. A governance-only change may use `none`
+   while following the high-risk path.
 3. Immediately before rewriting, changing a status label, creating a child, or
    attaching a child, re-read the exact current body, stop chain and recorded
    authority. If the body or authority changed, reconcile with the new version
