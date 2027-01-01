@@ -11,10 +11,12 @@ from ...records.artifact_primitives import digest, sha256
 from ...records.atomic_json import atomic_write_json
 from ..device_lease import DeviceLease, resolve_box_lease_dir
 
+_ASCEND_ADAPTERS = ("ascend_ttft", "ascend_pd_decode")
+
 
 def retire(root: Path, policy: dict) -> bool:
     """A cold run cannot race a resident service or an outstanding worker transaction."""
-    if policy["adapter"] != "ascend_ttft":
+    if policy["adapter"] not in _ASCEND_ADAPTERS:
         from . import packaged_python
 
         return packaged_python.retire(root)
@@ -22,6 +24,8 @@ def retire(root: Path, policy: dict) -> bool:
 
     if not retire_resident_box(root, timeout=90.0):
         return False
+    if policy["adapter"] == "ascend_pd_decode":
+        return True
     lease = None
     if (root / "zygote/campaign-owner.json").exists():
         lease = DeviceLease(resolve_box_lease_dir())
@@ -41,7 +45,7 @@ def record(directory, plan, pending, **fields):
 
 def recover_attempt(root, attempt, policy):
     """An absent launcher does not establish cleanup of a detached service."""
-    if policy["adapter"] == "ascend_ttft":
+    if policy["adapter"] in _ASCEND_ADAPTERS:
         from ...records.box_transactions import AttemptTransactions
 
         attempt_id = Path(attempt).name.removeprefix("attempt-")
@@ -153,7 +157,7 @@ def prepare_entry(entry, arguments, launch_directory, context):
         raise ValueError("No eligible benchmark search attempt")
     if final and not retire(root, policy):
         raise ValueError("Independent final requires verified resident and Zygote retirement")
-    if policy["adapter"] != "ascend_ttft":
+    if policy["adapter"] not in _ASCEND_ADAPTERS:
         if final:
             record(directory, plan, pending, mode="independent_final", cleanup_verified=True)
             yield False
@@ -166,7 +170,7 @@ def prepare_entry(entry, arguments, launch_directory, context):
         yield True
         return
 
-    from .packaged_ascend import NativeRound
+    from .packaged_ascend import NativePDRound, NativeRound
 
     reason = policy.get("ineligible_reason")
     if reason and (policy["box"] == "on" or policy.get("box_zygote") == "on"):
@@ -178,6 +182,7 @@ def prepare_entry(entry, arguments, launch_directory, context):
         with cold_service(directory, plan, pending, **fields):
             yield False
         return
+    round_cls = NativePDRound if policy["adapter"] == "ascend_pd_decode" else NativeRound
     with ExitStack() as stack:
-        context["task_box"] = NativeRound(root, directory, plan, pending, trial_stack=stack)
+        context["task_box"] = round_cls(root, directory, plan, pending, trial_stack=stack)
         yield False

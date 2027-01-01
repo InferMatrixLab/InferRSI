@@ -327,9 +327,16 @@ def test_all_packaged_tasks_freeze_independent_round_controls(name, tmp_path, mo
     manifest = registry.describe_task(name)["manifest"]
     default = resolve_round_execution(manifest)["round_execution"]
     is_ttft = name == "qwen4-35b-ttft-npu"
-    assert default["async_overlap"] is is_ttft
-    assert default["box"] == ("auto" if is_ttft else "off")
-    assert (default["adapter"] == "ascend_ttft") is is_ttft
+    is_pd_decode = name == "qwen4-35b-pd-decode-npu"
+    is_ascend_box = is_ttft or is_pd_decode
+    assert default["async_overlap"] is is_ascend_box
+    assert default["box"] == ("auto" if is_ascend_box else "off")
+    if is_ttft:
+        assert default["adapter"] == "ascend_ttft"
+    elif is_pd_decode:
+        assert default["adapter"] == "ascend_pd_decode"
+    else:
+        assert default["adapter"] not in ("ascend_ttft", "ascend_pd_decode")
     for box in ("on", "off"):
         for overlap in ("on", "off"):
             resolved = resolve_round_execution(
@@ -337,13 +344,13 @@ def test_all_packaged_tasks_freeze_independent_round_controls(name, tmp_path, mo
             )["round_execution"]
             assert resolved == {**default, "box": box, "async_overlap": overlap == "on"}
     assert resolve_round_execution(manifest)["round_execution"] == default
-    if is_ttft:
+    if is_ascend_box:
         settings = {"box_ineligible_reason": "legacy_launch"}
         auto = resolve_round_execution(manifest, settings=settings)
         assert auto["round_execution"]["ineligible_reason"] == "legacy_launch"
         with pytest.raises(ValueError, match="Required Box profile"):
             resolve_round_execution(manifest, box="on", settings=settings)
-    else:
+    if not is_ttft:
         with pytest.raises(ValueError, match="Zygote"):
             resolve_round_execution(manifest, box="on", box_zygote="on")
 

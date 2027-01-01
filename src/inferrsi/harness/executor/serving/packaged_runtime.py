@@ -20,6 +20,9 @@ def execute_ordinary(root, directory, plan, deadline, execute=None):
     return execute(root, directory, plan, deadline, boxed_child=_packaged_child)
 
 
+_ASCEND_ADAPTERS = ("ascend_ttft", "ascend_pd_decode")
+
+
 def resolve_round_execution(manifest, *, box=None, async_overlap=None, box_zygote=None,
                             settings=None, local_target=False):
     """Resolve one task at a time. Undeclared legacy tasks keep their old plan."""
@@ -33,7 +36,7 @@ def resolve_round_execution(manifest, *, box=None, async_overlap=None, box_zygot
             raise ValueError("Task has not declared a round execution adapter")
         return {}
     if (not isinstance(policy, dict) or set(policy) != {"adapter", "box", "async_overlap"}
-            or policy["adapter"] not in ("ascend_ttft", "python_worker", "python_sources")
+            or policy["adapter"] not in (*_ASCEND_ADAPTERS, "python_worker", "python_sources")
             or policy["box"] not in ("auto", "on", "off")
             or type(policy["async_overlap"]) is not bool):
         raise ValueError("Invalid task round_execution declaration")
@@ -44,7 +47,7 @@ def resolve_round_execution(manifest, *, box=None, async_overlap=None, box_zygot
         raise ValueError("Required Box Zygote needs an enabled Ascend serving adapter")
     if box_zygote is not None:
         resolved["box_zygote"] = box_zygote
-    if policy["adapter"] == "ascend_ttft" and resolved["box"] != "off":
+    if policy["adapter"] in _ASCEND_ADAPTERS and resolved["box"] != "off":
         reason = (settings or {}).get("box_ineligible_reason")
         if local_target and not reason:
             from ..device_lease import resolve_box_lease_dir
@@ -57,7 +60,7 @@ def resolve_round_execution(manifest, *, box=None, async_overlap=None, box_zygot
             if resolved["box"] == "on" or box_zygote == "on":
                 raise ValueError(f"Required Box profile unavailable: {reason}")
             resolved["ineligible_reason"] = reason
-    elif (local_target and policy["adapter"] != "ascend_ttft"
+    elif (local_target and policy["adapter"] not in _ASCEND_ADAPTERS
           and resolved["box"] != "off" and os.name != "posix"):
         if resolved["box"] == "on":
             raise ValueError("Required Box source worker needs a private Unix socket")
@@ -87,7 +90,7 @@ def assess_packaged_task(root, directory, plan, execution):
                 or (directory.parent == root / "final")
                 != (receipt["mode"] == "independent_final")):
             raise ValueError("Box receipt does not prove the submitted attempt and cleanup")
-        if policy["adapter"] == "ascend_ttft":
+        if policy["adapter"] in _ASCEND_ADAPTERS:
             from .packaged import verify_transactions
 
             transaction_files = verify_transactions(root, directory, receipt)

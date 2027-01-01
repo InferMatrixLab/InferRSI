@@ -663,6 +663,7 @@ def _build_pd_fixture(
     *,
     extra_repo_files: dict[str, str] | None = None,
     max_latency_regression_pct: int = 400,
+    profile: str = "a2",
 ) -> dict:
     model, manifest = _make_local_model(tmp_path)
     task_dir = _stage_task_copy(PD_TASK_DIR, tmp_path / "task-pd", manifest)
@@ -692,7 +693,7 @@ def _build_pd_fixture(
             "--output-dir",
             str(prepared),
             "--profile",
-            "a2",
+            profile,
             "--image-digest",
             TEST_IMAGE_DIGEST,
             "--baseline-vllm-ascend-commit",
@@ -752,7 +753,7 @@ def _build_pd_fixture(
             "--local-ip",
             "127.0.0.1",
             "--profile",
-            "a2",
+            profile,
             "--vllm-ascend-dir",
             str(repo),
             "--image-digest",
@@ -2179,7 +2180,7 @@ def test_pd_decode_full_managed_iterative_session_and_final(tmp_path, monkeypatc
         )
         == 0
     )
-    r1 = json.loads(capsys.readouterr().out)
+    r1 = _wait_ttft_round(session, capsys)
     assert r1["state"] == "active"
     assert r1["best"]["kind"] == "baseline"
 
@@ -2204,7 +2205,7 @@ def test_pd_decode_full_managed_iterative_session_and_final(tmp_path, monkeypatc
         )
         == 0
     )
-    r2 = json.loads(capsys.readouterr().out)
+    r2 = _wait_ttft_round(session, capsys)
     assert r2["best"]["candidate_id"] == "candidate-002"
     assert r2["best"]["score"] > 1.5
 
@@ -4212,3 +4213,132 @@ def test_pd_decode_search_profile_replays_decode_span_and_rejects_missing_rank(
     miss_receipt = state_miss["search_profiles"][0]
     assert miss_receipt["available"] is False
     assert miss_receipt["reason"] == "incomplete_device_coverage"
+
+
+def test_pd_decode_cross_proxy_assess_is_inconclusive_and_box_reference_enables_box(
+    tmp_path, monkeypatch
+):
+    fx = _build_pd_fixture(tmp_path, monkeypatch, profile="a2-box")
+    bench = load_task_module("qwen4-35b-pd-decode-npu", "benchmark")
+    opt = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+
+    def _clone_trial_as_box(src_trial: Path, src_ident: Path, dst_prefix: str, *, session_id: str):
+        dst_trial = tmp_path / f"{dst_prefix}-trial"
+        shutil.copytree(src_trial, dst_trial)
+        ident = json.loads(src_ident.read_bytes())
+        ident["launch_session_id"] = session_id
+        ident["service_lifetime"] = "box"
+        ident["proxy_mode"] = "box_pd_proxy"
+        ident["proxy_implementation"] = "inferrsi.box.repos.vllm_common.pd_proxy.PDProxy"
+        ident["box_proxy_sha256"] = "c" * 64
+        ident["proxy_concurrency_model"] = "threading_http_server_backlog_128"
+        ident["proxy_workers"] = None
+        dst_ident = tmp_path / f"{dst_prefix}-ident.json"
+        raw_ident = json.dumps(ident, indent=2).encode("utf-8")
+        dst_ident.write_bytes(raw_ident)
+        ident_sha = hashlib.sha256(raw_ident).hexdigest()
+
+        result_path = dst_trial / "result.json"
+        doc = json.loads(result_path.read_bytes())
+        doc["service_identity_sha256"] = ident_sha
+        doc["trial_nonce"] = f"nonce-{dst_prefix}"
+        for phase_rows in (
+            doc["warmups"],
+            doc["quality_probe"]["requests"],
+            *(c["requests"] for c in doc["cohorts"]),
+        ):
+            for row in phase_rows:
+                prefix_parts = row["prefix_nonce"].split(":")
+                new_nonce = f"{prefix_parts[0]}:{prefix_parts[1]}:{doc['trial_nonce']}"
+                row["prefix_nonce"] = new_nonce
+                row["prompt_head_preview"] = (
+                    f"PREFIX_NONCE::{new_nonce}\n"
+                    + row["prompt_head_preview"].split("\n", 1)[1]
+                )
+                row["prompt_head_sha256"] = hashlib.sha256(
+                    f"{dst_prefix}:{row['id']}".encode("utf-8")
+                ).hexdigest()
+                (dst_trial / f"{row['id']}.json").write_text(json.dumps(row), encoding="utf-8")
+        for att_key in ("before", "after"):
+            att = doc["session_continuity"][att_key]
+            att["launch_session_id"] = session_id
+            payload = (
+                f"{session_id}:{att['launch_pids']['prefill']}:{att['launch_pids']['decode']}:"
+                f"{att['launch_pids']['proxy']}:{att['proxy_port']}:{att['prefill_port']}:"
+                f"{att['decode_port']}:{att['challenge']}"
+            ).encode("utf-8")
+            att["attestation_sha256"] = hashlib.sha256(payload).hexdigest()
+        result_path.write_text(json.dumps(doc), encoding="utf-8")
+        return dst_trial, dst_ident
+
+    box_base_trial, box_base_ident = _clone_trial_as_box(
+        fx["base_trial"], fx["base_ident"], "box-base", session_id="1" * 32
+    )
+    box_cand_trial, box_cand_ident = _clone_trial_as_box(
+        fx["base_trial"], fx["base_ident"], "box-cand", session_id="2" * 32
+    )
+    _set_trial_timings(box_cand_trial, ttft_ms=100, tpot_ms=8, decode_span_s=0.3)
+
+    cross = bench.assess(
+        fx["prepared"],
+        [fx["base_trial"]],
+        [box_cand_trial],
+        baseline_identity=[fx["base_ident"]],
+        candidate_identity=[box_cand_ident],
+    )
+    assert cross["verdict"] == "INCONCLUSIVE"
+    assert cross["speedup"] is None
+    assert any("proxy_mode differ" in r for r in cross["reasons"])
+
+    same_box = bench.assess(
+        fx["prepared"],
+        [box_base_trial],
+        [box_cand_trial],
+        baseline_identity=[box_base_ident],
+        candidate_identity=[box_cand_ident],
+    )
+    assert same_box["verdict"] == "PASS"
+    assert same_box["speedup"] > 1.0
+
+    cold_only_settings = opt["validate_arguments"](
+        [
+            "--prepared", str(fx["prepared"]),
+            "--repo", str(fx["repo"]),
+            "--model-path", str(fx["model"]),
+            "--reference-trial", str(fx["base_trial"]),
+            "--reference-identity", str(fx["base_ident"]),
+            "--local-ip", "127.0.0.1",
+        ]
+    )
+    assert cold_only_settings["box_ineligible_reason"] == "missing_box_proxy_baseline"
+    assert "box_reference_files" not in cold_only_settings
+
+    box_settings = opt["validate_arguments"](
+        [
+            "--prepared", str(fx["prepared"]),
+            "--repo", str(fx["repo"]),
+            "--model-path", str(fx["model"]),
+            "--reference-trial", str(fx["base_trial"]),
+            "--reference-identity", str(fx["base_ident"]),
+            "--box-reference-trial", str(box_base_trial),
+            "--box-reference-identity", str(box_base_ident),
+            "--local-ip", "127.0.0.1",
+        ]
+    )
+    assert "box_ineligible_reason" not in box_settings
+    assert "box_reference_files" in box_settings
+    cli_args = opt["arguments"](tmp_path / "c.py", tmp_path / "out", box_settings)
+    assert "--box-reference-trial" in cli_args
+    assert "--box-reference-identity" in cli_args
+
+    with pytest.raises(ValueError, match="external_script proxy"):
+        opt["validate_arguments"](
+            [
+                "--prepared", str(fx["prepared"]),
+                "--repo", str(fx["repo"]),
+                "--model-path", str(fx["model"]),
+                "--reference-trial", str(box_base_trial),
+                "--reference-identity", str(box_base_ident),
+                "--local-ip", "127.0.0.1",
+            ]
+        )

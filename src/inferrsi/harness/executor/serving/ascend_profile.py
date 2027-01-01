@@ -9,7 +9,7 @@ import runpy
 import shutil
 import subprocess
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
 
@@ -20,7 +20,7 @@ from ...records.atomic_json import atomic_write_json, durable_write_json
 from ...records.optimization_log import read_regular
 from ...records.service_io import safe_path
 from .._ordinary import validate_frozen_files
-from .packaged_ascend import NativeRound, _lease_devices
+from .packaged_ascend import NativePDRound, NativeRound, _cold_devices, _lease_devices
 
 
 def _clock_offset():
@@ -171,6 +171,148 @@ def _matches_pd_decode_devices(observed_devices, decode_rt_devices, env=None):
     return observed_devices in allowed
 
 
+def _matches_pd_decode_workers(captures, workers, decode_rt_devices, env=None):
+    decode_workers = [w for w in workers if w.get("side") == "decode"]
+    if len(captures) != len(decode_workers) or not decode_workers:
+        return False
+    observed_by_pid = {pid: dev for dev, pid in captures.values()}
+    expected_by_pid = {w["pid"]: w for w in decode_workers}
+    if len(observed_by_pid) != len(decode_workers) or set(observed_by_pid) != set(expected_by_pid):
+        return False
+    if len(decode_rt_devices) != len(decode_workers) or any(
+        type(w.get("rank")) is not int or not 0 <= w["rank"] < len(decode_rt_devices)
+        for w in decode_workers
+    ):
+        return False
+    observed_devices = set(observed_by_pid.values())
+    if not _matches_pd_decode_devices(observed_devices, decode_rt_devices, env=env):
+        return False
+    logical_by_pid = {
+        w["pid"]: int(w["device"].removeprefix("npu:")) for w in decode_workers
+    }
+    if observed_devices == set(logical_by_pid.values()):
+        return observed_by_pid == logical_by_pid
+    rt_by_pid = {w["pid"]: decode_rt_devices[w["rank"]] for w in decode_workers}
+    if observed_devices == set(rt_by_pid.values()):
+        return observed_by_pid == rt_by_pid
+    env_map = os.environ if env is None else env
+    vis_raw = (env_map.get("ASCEND_VISIBLE_DEVICES") or "").strip()
+    if vis_raw:
+        tokens = [tok.strip() for tok in vis_raw.split(",") if tok.strip()]
+        if tokens and all(tok.isdigit() for tok in tokens):
+            visible = [int(tok) for tok in tokens]
+            if all(0 <= idx < len(visible) for idx in decode_rt_devices):
+                physical_by_pid = {
+                    w["pid"]: visible[decode_rt_devices[w["rank"]]]
+                    for w in decode_workers
+                }
+                if observed_devices == set(physical_by_pid.values()):
+                    return observed_by_pid == physical_by_pid
+    return False
+
+
+def run_pd_decode_box(directory, plan, binding, command, traces, tool):
+    """Run one unscored 1P1D Decode diagnostic cohort on the resident PD Box with cold fallback."""
+    root = directory.parents[1]
+    frozen = root / "frozen"
+    settings = plan["evaluation_settings"]
+    validate_frozen_files(frozen, plan["frozen_files"])
+    validate_frozen_files(Path(settings["prepared"]), settings["prepared_files"])
+    candidate = directory / plan["candidate_name"]
+    if sha256(candidate) != binding["source_sha256"]:
+        raise ValueError("Profile candidate differs from the retained input")
+    if (
+        os.environ.get("INFERRSI_BOX_LEASE_DIR")
+        and "task.json" in settings.get("prepared_files", {})
+        and "policy.json" in settings.get("prepared_files", {})
+    ):
+        _cold_devices(settings)
+    raw_traces = directory / "raw-traces"
+    if raw_traces.exists() or raw_traces.is_symlink():
+        raise ValueError("Diagnostic raw trace directory already exists")
+    deadline, *args = command
+    pending = {
+        "kind": "diagnostic",
+        "path": directory.relative_to(root).as_posix(),
+        "attempt_id": directory.name,
+        "candidate_sha256": binding["source_sha256"],
+        "async_round": False,
+        "evaluation_deadline": float(deadline),
+    }
+    bounds = {}
+    with ExitStack() as stack:
+        box = NativePDRound(
+            root, directory, plan, pending, trial_stack=stack,
+            capture=partial(_capture, traces, bounds),
+        )
+        task = runpy.run_path(str(frozen / "benchmark.py"), init_globals={"task_box": box})
+        rc = task["main"]([
+            *args, "--diagnostic-profile", "--profile-trace-dir", str(raw_traces),
+        ])
+    if rc == 86:
+        raise RuntimeError("Unconfirmed 1P1D diagnostic cleanup")
+    if rc != 0:
+        if raw_traces.is_dir() and not raw_traces.is_symlink():
+            shutil.rmtree(raw_traces, ignore_errors=True)
+        return {"available": False, "reason": "replay_failed"}
+
+    proof = json.loads(read_regular(directory / "box-execution.json", 4 << 20))
+    output = directory / "measurement"
+    protocol = runpy.run_path(str(frozen / "optimization.py"))
+    verified = protocol["evaluate_measurement"](
+        output, candidate, settings, proof=proof, diagnostic=True,
+    )
+    if verified.get("status") != "profiled":
+        raise ValueError("Unverified PD Decode diagnostic")
+    expected_devices = verified["decode_devices"]
+    decode_rt_devices = verified.get("decode_rt_devices") or []
+    if proof["mode"] in ("hot_patch", "reference", "cold_restart"):
+        if raw_traces.is_dir() and not raw_traces.is_symlink():
+            shutil.rmtree(raw_traces, ignore_errors=True)
+        workers = bounds.pop("workers", None)
+        if not workers or not _matches_pd_decode_workers(
+            workers, proof["routes"][-1]["workers"], decode_rt_devices,
+        ):
+            return {"available": False, "reason": "incomplete_device_coverage"}
+    else:
+        if raw_traces.is_symlink() or not raw_traces.is_dir():
+            return {"available": False, "reason": "incomplete_device_coverage"}
+        try:
+            workers = _take_traces(raw_traces, traces)
+        except (ValueError, OSError):
+            return {"available": False, "reason": "incomplete_device_coverage"}
+        finally:
+            if raw_traces.is_dir() and not raw_traces.is_symlink():
+                shutil.rmtree(raw_traces, ignore_errors=True)
+        pids = [pid for _, pid in workers.values()]
+        observed_devices = {device for device, _ in workers.values()}
+        if (
+            len(workers) != expected_devices
+            or len(set(pids)) != len(workers)
+            or any(pid <= 0 for pid in pids)
+            or not _matches_pd_decode_devices(observed_devices, decode_rt_devices)
+        ):
+            return {"available": False, "reason": "incomplete_device_coverage"}
+    devices = {path: device for path, (device, _) in workers.items()}
+    window = verified["window"]
+    try:
+        subprocess.run([tool, "--export=on", "--type=all", f"--output={traces}"], check=True)
+        result, details = worker_statistics(
+            traces,
+            devices,
+            window,
+            decoder=MSPROF_PD_DECODE,
+            require_communication=expected_devices > 1,
+        )
+        if details is not None:
+            atomic_write_json(directory / "decode-operators.json", details)
+        return result
+    except subprocess.CalledProcessError:
+        return {"available": False, "reason": "profile_export_failed"}
+    except (ValueError, OSError, csv.Error):
+        return {"available": False, "reason": "operator_timing_unavailable"}
+
+
 def run_pd_decode(directory, plan, binding, command, traces, tool):
     """Run one unscored 1P1D Decode diagnostic cohort and export Decode-span CANN timings."""
     root = directory.parents[1]
@@ -181,6 +323,12 @@ def run_pd_decode(directory, plan, binding, command, traces, tool):
     candidate = directory / plan["candidate_name"]
     if sha256(candidate) != binding["source_sha256"]:
         raise ValueError("Profile candidate differs from the retained input")
+    if (
+        os.environ.get("INFERRSI_BOX_LEASE_DIR")
+        and "task.json" in settings.get("prepared_files", {})
+        and "policy.json" in settings.get("prepared_files", {})
+    ):
+        _cold_devices(settings)
     raw_traces = directory / "raw-traces"
     if raw_traces.exists() or raw_traces.is_symlink():
         raise ValueError("Diagnostic raw trace directory already exists")

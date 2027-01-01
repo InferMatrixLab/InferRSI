@@ -353,7 +353,9 @@ class RuntimeBoxRoundAdapter(CompoundBoxSearchProfile):
         for package, directory in self.create_module_roots:
             if native["source_roots"].get(package) != "{candidate}/" + directory:
                 raise ValueError("New modules must use a qualified package root")
-        if "pd" in native:
+        if isinstance(self, PackagedPDGraphAdapter):
+            self.validate_pd_graph_profile()
+        elif "pd" in native:
             from .pd_search import validate_pd
 
             validate_pd(self)
@@ -438,6 +440,47 @@ class PackagedGraphAdapter(RuntimeBoxRoundAdapter):
                 or any(not dev.startswith("npu-") or not dev[4:].isdigit()
                        for dev in self.lease_devices)):
             raise ValueError("Invalid packaged decode graph or device lease")
+
+
+@dataclass(frozen=True)
+class PackagedPDGraphAdapter(RuntimeBoxRoundAdapter):
+    """Native 1P1D round lifecycle for a frozen task. Never a project profile registration."""
+
+    lease_devices: tuple[str, ...] = ()
+
+    def validate_pd_graph_profile(self):
+        from inferrsi.box.repos.vllm_ascend import VllmAscendConfig
+
+        from .pd_search import pd_lease_devices, validate_pd
+
+        validate_pd(self)
+        native = self.native_serve
+        plan = native["pd"]
+        expected = pd_lease_devices(plan)
+        decode = plan["decode"]
+        decode_engine = {
+            **native["engine_args"],
+            "enforce_eager": decode.get("enforce_eager", True),
+            "enable_prefix_caching": decode.get("prefix_caching", True),
+            "tensor_parallel_size": len(decode["devices"]),
+            "compilation_config": decode.get("compilation_config"),
+        }
+        config = VllmAscendConfig(
+            model=native["model"], engine_args=decode_engine, auto_bind_modules=True,
+        )
+        if (
+            not config.runtime_graph_binding
+            or self.rebuild != ("recapture",)
+            or self.sizes is not None
+            or not self.release_old
+            or not self.lease_devices
+            or self.lease_devices != expected
+            or self.device != self.lease_devices[0]
+        ):
+            raise ValueError("Invalid packaged PD decode graph or device lease")
+
+
+_PACKAGED_ADAPTERS = (PackagedGraphAdapter, PackagedPDGraphAdapter)
 
 
 @dataclass(frozen=True)
@@ -846,7 +889,9 @@ def protocol_digest(protocol, settings, *, python, prefix, configuration=None):
     return "sha256:" + source_hash(encode(document).decode("ascii"))
 
 
-def runtime_box_round_adapter(data, *, conditions=None, protocol=None, packaged=False):
+def runtime_box_round_adapter(
+    data, *, conditions=None, protocol=None, packaged=False, packaged_pd=False,
+):
     if not isinstance(data, dict) or data.get("modules", ()) not in ((), []):
         raise ValueError("A runtime Box adapter cannot enumerate modules")
     raw = {key: value for key, value in data.items()
@@ -879,6 +924,9 @@ def runtime_box_round_adapter(data, *, conditions=None, protocol=None, packaged=
         raw["sizes"] = tuple(sizes)
     raw["create_module_roots"] = tuple(tuple(pair) for pair in roots)
     try:
+        if packaged_pd:
+            raw["lease_devices"] = tuple(raw["lease_devices"])
+            return PackagedPDGraphAdapter(**raw)
         if packaged:
             raw["lease_devices"] = tuple(raw["lease_devices"])
             return PackagedGraphAdapter(**raw)
@@ -1429,7 +1477,7 @@ class ManagedBoxSearch:
 
     def _receipt(self, evidence, key, receipt):
         evidence[key] = receipt_evidence(receipt, formal=self.formal)
-        if (isinstance(self.profile, PackagedGraphAdapter) and receipt["code"] == "ok"
+        if (isinstance(self.profile, _PACKAGED_ADAPTERS) and receipt["code"] == "ok"
                 and receipt["operation"] != "source"):
             evidence[key]["response_sha256"] = response_digest(receipt)
         details = receipt["details"]
@@ -2105,7 +2153,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
 
     def _service_cwd(self, workspace):
         """Keep writes by server plugins outside the checkout bound by source hashes."""
-        if not isinstance(self.profile, PackagedGraphAdapter):
+        if not isinstance(self.profile, _PACKAGED_ADAPTERS):
             return Path(workspace).resolve()
         path = self.directory / "service-runtime"
         path.mkdir(mode=0o700, exist_ok=True)
@@ -2115,7 +2163,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
 
     def _service_env(self, workspace, env):
         """Let fresh model-inspection interpreters import the loaded checkout outside cwd."""
-        if not isinstance(self.profile, PackagedGraphAdapter):
+        if not isinstance(self.profile, _PACKAGED_ADAPTERS):
             return env
         root = str(Path(workspace).resolve())
         return {**env, "PYTHONPATH": os.pathsep.join(
@@ -2404,6 +2452,12 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         if self._lab is None or self._lab.isolated:
             raise BoxSearchError("native HTTP Box control plane is unavailable or isolated")
 
+    def _boot_workers(self):
+        return self._lab.startup["workers"]
+
+    def _extra_service_receipt(self):
+        return {}
+
     def open(
         self, workspace, argv, environment, expected, pending, end, close_external, evidence,
         *, on_launch_rejected, launch=None, attempt=None,
@@ -2411,6 +2465,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         self.end = end
         self._active_profile_stage_id = None
         started = time.monotonic()
+        packaged = isinstance(self.profile, _PACKAGED_ADAPTERS)
         if self.process is None:
             launch_root = Path(launch["workspace"]) if launch else workspace
             launch_expected = launch["expected"] if launch else expected
@@ -2433,8 +2488,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                     "loaded_root": str(self.loaded_root),
                     "loaded_revision": self.loaded_revision,
                     **({"workers": self._workers()} if self.formal else {}),
-                    **({"boot_workers": self._lab.startup["workers"]}
-                       if isinstance(self.profile, PackagedGraphAdapter) else {}),
+                    **({"boot_workers": self._boot_workers()} if packaged else {}),
+                    **self._extra_service_receipt(),
                     **(
                         {"zygote": dict(zygote_state)}
                         if isinstance(zygote_state, dict) and zygote_state.get("active")
@@ -2449,8 +2504,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             )
         self.require_owner()
         self.box.transaction_recorder = (
-            AttemptTransactions(*attempt, pending["attempt_id"],
-                                record_checks=isinstance(self.profile, PackagedGraphAdapter))
+            AttemptTransactions(*attempt, pending["attempt_id"], record_checks=packaged)
             if attempt is not None else None
         )
         self._assert_admission_open()
@@ -2462,12 +2516,12 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
                 drain_window_verification={"verified": False, "stages": []},
             )
             self._current_evidence = evidence
-            if isinstance(self.profile, PackagedGraphAdapter):
+            if packaged:
                 state = getattr(self, "_zygote_state", None) or {}
                 zygote = state if state.get("active") else {}
                 route = self.owner.get("zygote_route") or zygote.get("last_route", {})
                 self.box.transaction_recorder.retain_witness(
-                    self._lab.startup["workers"], evidence, restart={
+                    self._boot_workers(), evidence, restart={
                         "pid": self.process.pid, "tree": self.loaded_revision,
                         "launch_route": route, "zygote": zygote,
                     },
@@ -2482,8 +2536,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
             install_kwargs["sizes"] = list(self.profile.sizes)
         if self.profile.release_old:
             install_kwargs["release_old"] = True
-        reference = (self.formal and isinstance(self.profile, PackagedGraphAdapter)
-                     and pending["role"] == "reference")
+        reference = self.formal and packaged and pending["role"] == "reference"
         if reference:
             self._activate_reference(pending, evidence)
         else:
@@ -2493,8 +2546,8 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         self._stage_identity = self.box.identity
         if isinstance(self.profile, RuntimeBoxRoundAdapter):
             evidence["measurement_instrumentation"] = self._set_witness_instrumentation(False)
-        if isinstance(self.profile, PackagedGraphAdapter):
-            self.box.transaction_recorder.retain_witness(self._lab.startup["workers"], evidence)
+        if packaged:
+            self.box.transaction_recorder.retain_witness(self._boot_workers(), evidence)
         evidence["drain_window_verification"] = {
             "mode": "native_vllm_pause",
             "control_plane": "native_http",
@@ -2704,7 +2757,7 @@ class NativeVllmBoxSearch(ManagedBoxSearch):
         phase = name.split("-", 1)[0]
         profiling = (self.formal or self._search_profiling_enabled()) and phase == "profile"
         if (not profiling and self._current_evidence and self._current_evidence.get("cold_loaded")
-                and not isinstance(self.profile, PackagedGraphAdapter)):
+                and not isinstance(self.profile, _PACKAGED_ADAPTERS)):
             return None
         if phase not in ("warmup", "screening", "measure", "quality") and not profiling:
             return None

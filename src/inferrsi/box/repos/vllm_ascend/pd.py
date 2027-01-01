@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -14,6 +15,7 @@ from ..vllm_common.http_lab import NativeHttpVllmLab, _remaining
 from ..vllm_common.pd_lab import valid_decode_compilation_config
 from ..vllm_common.pd_proxy import require
 from .config import VllmAscendConfig
+from .pd_mooncake_shim import SHIM_ENV, write_bootstrap_dir
 from .worker import AscendWorkerExtension
 
 
@@ -145,12 +147,37 @@ class PDHttpSide(NativeHttpVllmLab):
                 raise BoxError("restart_required", "PD requires explicit pause and connector reset")
 
     def _argv(self, env_path, uds_path):
-        # The owner creates a fresh 0700 directory for each native launch.
+        receipt_dir = uds_path.parent
+        info = receipt_dir.lstat()
+        if (
+            not receipt_dir.is_absolute()
+            or not stat.S_ISDIR(info.st_mode)
+            or info.st_uid != os.geteuid()
+            or info.st_mode & 0o077
+        ):
+            raise BoxError(
+                "restart_required",
+                "PD launch directory must be an absolute private 0700 directory",
+            )
         transfer = dict(self.config.engine_args["kv_transfer_config"])
-        extra = dict(transfer["kv_connector_extra_config"], pull_receipt_dir=str(uds_path.parent))
+        extra = dict(transfer["kv_connector_extra_config"], pull_receipt_dir=str(receipt_dir))
         transfer["kv_connector_extra_config"] = extra
         args = dict(self.config.engine_args, kv_transfer_config=transfer)
         self.config = replace(self.config, engine_args=args)
+        if env_path.is_file():
+            bootstrap = write_bootstrap_dir(uds_path.parent)
+            launch_doc = json.loads(env_path.read_text(encoding="utf-8"))
+            launch_env = dict(launch_doc.get("env") or {})
+            existing_pp = launch_env.get("PYTHONPATH", "")
+            parts = [p for p in existing_pp.split(os.pathsep) if p] if existing_pp else []
+            if str(bootstrap) not in parts:
+                parts.insert(0, str(bootstrap))
+            launch_env["PYTHONPATH"] = os.pathsep.join(parts)
+            launch_env[SHIM_ENV] = "1"
+            env_path.write_text(
+                json.dumps({"env": launch_env}, separators=(",", ":")),
+                encoding="utf-8",
+            )
         argv = super()._argv(env_path, uds_path)
         if not self.config.prefix_caching_enabled:
             argv[argv.index("--disable-prefix-caching")] = "--no-enable-prefix-caching"

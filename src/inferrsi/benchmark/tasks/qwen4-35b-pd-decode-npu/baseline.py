@@ -152,6 +152,8 @@ def resolve_pd_visible_devices(
 ) -> dict:
     """Split caller-managed Ascend NPU allocation cleanly into disjoint P and D sets."""
     total_expected = prefill_count + decode_count
+    rt_raw = env.get("ASCEND_RT_VISIBLE_DEVICES", "").strip()
+    vis_raw = env.get("ASCEND_VISIBLE_DEVICES", "").strip()
     if prefill_devices is not None or decode_devices is not None:
         if not prefill_devices or not decode_devices:
             raise ValueError("Both --prefill-devices and --decode-devices must be provided")
@@ -167,6 +169,21 @@ def resolve_pd_visible_devices(
             )
         if set(p_devs) & set(d_devs):
             raise ValueError("Prefill and Decode Ascend device sets must be disjoint")
+        if rt_raw:
+            rt_devs = _parse_device_spec(rt_raw)
+            if len(rt_devs) != total_expected or (set(p_devs) | set(d_devs)) != set(rt_devs):
+                raise ValueError(
+                    "Explicit --prefill-devices and --decode-devices must partition "
+                    "ASCEND_RT_VISIBLE_DEVICES"
+                )
+        elif vis_raw:
+            vis_devs = _parse_device_spec(vis_raw)
+            logical = [str(i) for i in range(len(vis_devs))]
+            if len(vis_devs) != total_expected or (set(p_devs) | set(d_devs)) != set(logical):
+                raise ValueError(
+                    "Explicit --prefill-devices and --decode-devices must partition "
+                    "the logical devices exposed by ASCEND_VISIBLE_DEVICES"
+                )
         return {
             "source": "explicit_role_devices",
             "count": total_expected,
@@ -174,8 +191,6 @@ def resolve_pd_visible_devices(
             "decode_rt_devices": ",".join(d_devs),
         }
 
-    rt_raw = env.get("ASCEND_RT_VISIBLE_DEVICES", "").strip()
-    vis_raw = env.get("ASCEND_VISIBLE_DEVICES", "").strip()
     if rt_raw:
         all_devs = _parse_device_spec(rt_raw)
         if len(all_devs) != total_expected:
@@ -567,6 +582,8 @@ def _build_kv_transfer_json(
     }
     if profile.get("kv_lease_duration") is not None:
         extra["kv_lease_duration"] = int(profile["kv_lease_duration"])
+    if profile.get("pull_transfer_mode") is not None:
+        extra["pull_transfer_mode"] = str(profile["pull_transfer_mode"])
     if comm_res_path:
         extra["ascend_local_comm_res_path"] = comm_res_path
     payload = {
@@ -575,6 +592,8 @@ def _build_kv_transfer_json(
         "kv_port": int(kv_port),
         "kv_connector_extra_config": extra,
     }
+    if profile.get("kv_load_failure_policy") is not None:
+        payload["kv_load_failure_policy"] = str(profile["kv_load_failure_policy"])
     return json.dumps(payload, separators=(",", ":"), sort_keys=True)
 
 
@@ -852,6 +871,8 @@ def build_launch_spec(
             "hashed_files": assets["hashed_files"],
         },
         "vllm_ascend_source": source_identity,
+        "proxy_mode": "external_script",
+        "proxy_implementation": proxy_relpath,
         "proxy_script_relpath": proxy_relpath,
         "proxy_script_sha256": proxy_script_sha256,
         "proxy_workers": proxy_workers,

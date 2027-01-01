@@ -55,10 +55,16 @@ class _PDStream(_SSECompletionTracker):
         super()._consume_line(line)
 
 
+class _PDThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+    request_queue_size = 128
+
+
 class PDProxy:
     """Finish already admitted requests across both legs. Never replay a leg."""
 
-    def __init__(self, prefill, decode, producer, timeout, healthy):
+    def __init__(self, prefill, decode, producer, timeout, healthy, *, observe_sides=False):
         if isinstance(prefill, dict):
             require(bool(prefill), "PDProxy requires at least one prefill instance")
             self.prefills = dict(prefill)
@@ -91,6 +97,7 @@ class PDProxy:
         self.decode = self.decodes[self._decode_names[0]]
         self.producer = self.producers[self._prefill_names[0]]
         self.timeout, self.healthy = timeout, healthy
+        self._observe_sides = bool(observe_sides)
         self.epoch = uuid4().hex
         self.condition = Condition()
         self.generation = 0
@@ -102,6 +109,8 @@ class PDProxy:
         self._stage_handlers = set()
         self.records = []
         self.server = self.thread = None
+        self._side_servers: dict[str, tuple[_PDThreadingHTTPServer, Thread]] = {}
+        self.side_urls: dict[str, str] = {}
 
     def listen(self):
         proxy = self
@@ -124,7 +133,7 @@ class PDProxy:
                 pass
 
             def do_GET(self):
-                if self.path not in ("/health", "/v1/models"):
+                if self.path not in ("/health", "/healthcheck", "/v1/models"):
                     self.send_error(403)
                     return
                 if proxy.state != "SERVING" or not proxy.healthy():
@@ -132,11 +141,11 @@ class PDProxy:
                     return
                 try:
                     deadline = monotonic() + proxy.timeout
-                    if self.path == "/health":
+                    if self.path in ("/health", "/healthcheck"):
                         for side in proxy.prefills.values():
                             if side is None:
                                 continue
-                            side_status, _ = side._request_raw("GET", self.path, deadline=deadline)
+                            side_status, _ = side._request_raw("GET", "/health", deadline=deadline)
                             if side_status != 200:
                                 self.send_error(503)
                                 return
@@ -144,13 +153,22 @@ class PDProxy:
                         data = b""
                         for idx, side in enumerate(proxy.decodes.values()):
                             side_status, side_data = side._request_raw(
-                                "GET", self.path, deadline=deadline
+                                "GET", "/health", deadline=deadline
                             )
                             if side_status != 200:
                                 self.send_error(503)
                                 return
                             if idx == 0:
                                 status, data = side_status, side_data
+                        if self.path == "/healthcheck":
+                            data = json.dumps(
+                                {
+                                    "status": "ok",
+                                    "prefill_instances": len(proxy.prefills),
+                                    "decode_instances": len(proxy.decodes),
+                                },
+                                separators=(",", ":"),
+                            ).encode("utf-8")
                     else:
                         status, data = proxy.decode._request_raw(
                             "GET", self.path, deadline=deadline
@@ -160,6 +178,7 @@ class PDProxy:
                     return
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
 
@@ -216,10 +235,73 @@ class PDProxy:
                         with suppress(OSError):
                             self.send_error(503)
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server = _PDThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.thread = Thread(target=self.server.serve_forever, args=(0.05,), daemon=True)
         self.thread.start()
+        if self._observe_sides:
+            for side_name, side in (*self.prefills.items(), *self.decodes.items()):
+                self._start_side_observer(side_name, side)
         return f"http://127.0.0.1:{self.server.server_port}"
+
+    def _start_side_observer(self, side_name, side):
+        proxy = self
+
+        class ObserverHandler(BaseHTTPRequestHandler):
+            def handle(self):
+                with proxy.condition:
+                    proxy.handlers += 1
+                    self.connection.settimeout(proxy.timeout)
+                try:
+                    super().handle()
+                finally:
+                    with proxy.condition:
+                        proxy.handlers -= 1
+                        proxy.condition.notify_all()
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.path not in ("/v1/models", "/metrics"):
+                    self.send_error(403)
+                    return
+                if proxy.state != "SERVING" or not proxy.healthy():
+                    self.send_error(503)
+                    return
+                try:
+                    deadline = monotonic() + proxy.timeout
+                    status, data = side._request_raw("GET", self.path, deadline=deadline)
+                except (OSError, HTTPException, BoxError):
+                    self.send_error(503)
+                    return
+                content_type = (
+                    "text/plain; version=0.0.4; charset=utf-8"
+                    if self.path == "/metrics"
+                    else "application/json"
+                )
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_POST(self):
+                self.send_error(403)
+
+            def do_PUT(self):
+                self.send_error(403)
+
+            def do_DELETE(self):
+                self.send_error(403)
+
+            def do_PATCH(self):
+                self.send_error(403)
+
+        obs_server = _PDThreadingHTTPServer(("127.0.0.1", 0), ObserverHandler)
+        obs_thread = Thread(target=obs_server.serve_forever, args=(0.05,), daemon=True)
+        obs_thread.start()
+        self._side_servers[side_name] = (obs_server, obs_thread)
+        self.side_urls[side_name] = f"http://127.0.0.1:{obs_server.server_port}"
 
     def isolate(self):
         with self.condition:
@@ -232,6 +314,10 @@ class PDProxy:
             self.server.shutdown()
             self.server.server_close()
             self.thread.join(max(0, deadline - monotonic()))
+        for obs_server, obs_thread in self._side_servers.values():
+            obs_server.shutdown()
+            obs_server.server_close()
+            obs_thread.join(max(0, deadline - monotonic()))
         with self.condition:
             while self.handlers and monotonic() < deadline:
                 self.condition.wait(max(0, deadline - monotonic()))
@@ -239,6 +325,7 @@ class PDProxy:
                 not self.handlers
                 and not self.active
                 and (self.thread is None or not self.thread.is_alive())
+                and all(not t.is_alive() for _, t in self._side_servers.values())
             )
 
     def drain(self, deadline):
@@ -375,7 +462,9 @@ class PDProxy:
         )
         prefill.pop("stream_options", None)
         prefill.pop("max_completion_tokens", None)
-        status, reply = prefill_side._request_json("POST", path, payload=prefill, deadline=deadline)
+        status, reply = prefill_side._request_json(
+            "POST", path, payload=prefill, headers={"X-Request-Id": key}, deadline=deadline
+        )
         require(status == 200 and isinstance(reply, dict), "PD prefill failed")
         params = reply.get("kv_transfer_params") or {}
         blocks = params.get("remote_block_ids")
@@ -403,7 +492,12 @@ class PDProxy:
         )
         payload = json.dumps(dict(body, request_id=key, kv_transfer_params=params)).encode()
         with _uds_http_connection(decode_side._uds_path, deadline) as channel:
-            channel.request("POST", path, payload, {"Content-Type": "application/json"})
+            channel.request(
+                "POST",
+                path,
+                payload,
+                {"Content-Type": "application/json", "X-Request-Id": key},
+            )
             with channel.getresponse() as response:
                 require(response.status == 200, "PD decode failed")
                 expected = ("cmpl-" if path == COMPLETION else "chatcmpl-") + key

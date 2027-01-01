@@ -36,6 +36,36 @@ Prefill computes the prompt and transfers hybrid GDN + QSA cache blocks to Decod
   `<identity-output>.traces`) while keeping `{trace_dir}` in `decode_serve_args` for exact
   cross-arm parity, and rejects `--decode-extra-serve-arg` overrides of `--profiler-config`.
   Rebuild references prepared without this flag.
+- **`a2-box` (Box-eligible 1P1D profile; configured context ceiling `--max-model-len 524288`):**
+  Same 4-NPU 1P1D topology as `a2`, frozen for managed resident Box hot-patching and
+  `async_overlap` (`round_execution: {"adapter": "ascend_pd_decode", "box": "auto", "async_overlap": true}`):
+  Prefill remains eager with `--enable-prefix-caching`, Decode runs non-eager
+  `FULL_DECODE_ONLY` with `"mode": 0`, `"cudagraph_mm_encoder": false`,
+  `--no-enable-prefix-caching`, `"enable_npugraph_ex": false`, and
+  `VLLM_WORKER_MULTIPROC_METHOD=spawn` on both roles, with explicit Mooncake pull transfer
+  settings (`kv_lease_duration=60`, `pull_transfer_mode="request"`,
+  `kv_load_failure_policy="fail"`). Pure Python/Triton edits under `vllm_ascend/` (outside
+  `vllm_ascend/distributed/kv_transfer/`) hot-patch the resident 1P1D service with Decode
+  target+MTP graph recapture and read-only per-side `/v1/models` + `/metrics` observers, then
+  restore the clean parent; edits touching `csrc/`, `CMakeLists.txt`, `cmake/`, or
+  non-hot-patchable modules safely retire the resident Box and fall back to isolated native
+  rebuild / cold 3-process launch under the 4-NPU `DeviceLease` (`box: auto`), while
+  `session final` always retires the resident Box before an independent cold measurement.
+  Because Box serves requests through the in-process `PDProxy` (`proxy_mode="box_pd_proxy"`,
+  `proxy_workers=null`, with recorded `proxy_implementation`, `box_proxy_sha256`, and
+  `proxy_concurrency_model`) rather than the external proxy script (`proxy_mode="external_script"`),
+  `assess` rejects any cross-proxy comparison as `INCONCLUSIVE`. Eligible Box sessions supply
+  both the cold external-script reference (`--reference-trial` / `--reference-identity`, used for
+  cold fallbacks and `session final`) and a matching same-proxy Box reference
+  (`--box-reference-trial` / `--box-reference-identity`, collected via
+  `python -m inferrsi.harness.executor.serving.packaged_ascend measure-pd-box-baseline`); omitting
+  `--box-reference-*` marks Box ineligible (`missing_box_proxy_baseline`) so `box: auto` stays on
+  same-proxy cold rounds. For older `vllm-ascend` builds lacking native Mooncake quiescence
+  methods, Box-launched Prefill and Decode processes set `INFERRSI_BOX_PD_PULL_SHIM=1` and prepend
+  a private `0700` `bootstrap/sitecustomize.py` onto `PYTHONPATH`; that bootstrap chains to and
+  `exec`s the first other `sitecustomize.py` on `sys.path` before installing the opt-in shim
+  (and performs zero patching when native `MooncakePullConnector.get_kv_transfer_quiescence` is
+  present).
 - **`a3` (reserved, unverified; fails closed):** Ascend A3 series 1P1D on `4` dies — Prefill
   TP1 x PP2 x DP1 (`2` dies) + Decode TP1 x PP1 x DP2 (`2` dies) + PD Proxy,
   `Eco-Tech/Qwen4-35B-A3B-w4a8` (configured with A3 runtime guardrails: `GBSA_PAGE_SIZE=128`,

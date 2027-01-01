@@ -219,7 +219,9 @@ class DisaggregatedPDLab:
 
     reset_items = ("requests", "prefix_cache", "connector")
 
-    def __init__(self, prefill, decode_side, lease_id, *, timeout, cleanup_resources):
+    def __init__(
+        self, prefill, decode_side, lease_id, *, timeout, cleanup_resources, observe_sides=False
+    ):
         self.prefill_sides = dict(prefill) if isinstance(prefill, dict) else {P: prefill}
         self.decode_sides = dict(decode_side) if isinstance(decode_side, dict) else {D: decode_side}
         require(
@@ -238,6 +240,7 @@ class DisaggregatedPDLab:
         self.sides = {**self.prefill_sides, **self.decode_sides}
         self.lease_id, self.timeout = lease_id, timeout
         self.cleanup_resources = cleanup_resources
+        self._observe_sides = bool(observe_sides)
         self.cleanup_proof = self.proxy = self._identity = None
         self._isolated = False
         self._process = self._owner = None
@@ -374,9 +377,16 @@ class DisaggregatedPDLab:
             self._seed_sources(deadline)
             producers = {name: self.prefill_sides[name].engine_id for name in self.prefill_names}
             self.proxy = PDProxy(
-                self.prefill_sides, self.decode_sides, producers, self.timeout, self.healthy
+                self.prefill_sides,
+                self.decode_sides,
+                producers,
+                self.timeout,
+                self.healthy,
+                observe_sides=self._observe_sides,
             )
             self.base_url = self.proxy.listen()
+            if self._observe_sides:
+                self._verify_observer_isolation(deadline)
             self._resume(deadline)
             return self._identity
         except Exception as error:
@@ -445,16 +455,92 @@ class DisaggregatedPDLab:
             side.resume(deadline)
         self.proxy.resume(self._identity.generation, serving=serving)
 
+    def _verify_observer_isolation(self, deadline):
+        from urllib.parse import urlsplit
+
+        from .http_lab import _http_connection, _read_bounded
+
+        for url in self.proxy.side_urls.values():
+            port = urlsplit(url).port
+            require(type(port) is int and port > 0, "invalid PD observer port")
+            for method, path, body in (
+                ("GET", "/is_paused", None),
+                ("GET", "/openapi.json", None),
+                ("POST", "/v1/chat/completions", b"{}"),
+                ("POST", "/v1/completions", b"{}"),
+                ("POST", "/collective_rpc", b"{}"),
+                ("POST", "/pause?mode=wait", None),
+                ("POST", "/resume", None),
+                ("POST", "/reset_prefix_cache", None),
+                ("POST", "/start_profile", b"{}"),
+                ("POST", "/stop_profile", b"{}"),
+            ):
+                headers = {"Content-Type": "application/json"} if body is not None else {}
+                with _http_connection(port, deadline) as channel:
+                    channel.request(method, path, body=body, headers=headers)
+                    with channel.getresponse() as resp:
+                        _read_bounded(resp)
+                        require(
+                            resp.status == 403,
+                            f"PD side observer failed isolation on {method} {path}",
+                        )
+
+    @property
+    def profiler_active(self) -> bool:
+        return any(side.profiler_active for side in self.decode_sides.values())
+
+    def start_profile(self, deadline, cancellation=None) -> None:
+        if self.isolated:
+            raise BoxError("in_doubt", "PD control plane is isolated")
+        if self.profiler_active:
+            raise BoxError("invalid_request", "PD profiler session is already active")
+        started = []
+        try:
+            for side in self.decode_sides.values():
+                side.start_profile(deadline, cancellation=cancellation)
+                started.append(side)
+        except BaseException:
+            for side in started:
+                try:
+                    side.stop_profile(deadline, cancellation=cancellation)
+                except BaseException:
+                    pass
+            self.isolate()
+            raise
+
+    def stop_profile(self, deadline, cancellation=None) -> None:
+        if self.isolated:
+            raise BoxError("in_doubt", "PD control plane is isolated")
+        if not self.profiler_active:
+            raise BoxError("invalid_request", "PD profiler session is not active")
+        first_error = None
+        for side in self.decode_sides.values():
+            if not side.profiler_active:
+                continue
+            try:
+                side.stop_profile(deadline, cancellation=cancellation)
+            except BaseException as exc:
+                if first_error is None:
+                    first_error = exc
+        if first_error is not None:
+            self.isolate()
+            raise first_error
+
+    @property
+    def side_urls(self) -> dict[str, str]:
+        return dict(self.proxy.side_urls) if self.proxy is not None else {}
+
     def is_paused(self, deadline):
         return any(side.is_paused(deadline) for side in self.sides.values())
 
-    def open_cold_serving(self, deadline):
-        """Transition a freshly booted cold PD lab from PROBING to SERVING with a cold stage."""
+    def open_cold_serving(self, deadline, *, open_stage=True):
+        """Transition a freshly booted cold PD lab from PROBING to SERVING."""
         if self.isolated or self.proxy is None or self.active:
             raise BoxError("in_doubt", "PD cold serving requires a clean booted lab")
         self._drain(deadline)
         self._resume(deadline, serving=True)
-        require(self.proxy.begin("cold"), "PD cold serving could not open admission stage")
+        if open_stage:
+            require(self.proxy.begin("cold"), "PD cold serving could not open admission stage")
 
     def set_witness_instrumentation(self, enabled, identity, *, deadline, cancellation=None):
         if (

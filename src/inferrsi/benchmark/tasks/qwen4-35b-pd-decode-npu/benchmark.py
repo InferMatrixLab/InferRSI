@@ -17,6 +17,7 @@ import math
 import os
 import random
 import re
+import runpy
 import secrets
 import shutil
 import signal
@@ -111,6 +112,33 @@ CLEANUP_FAILURE_EXIT_CODE = 86
 
 class _CleanupFailureError(RuntimeError):
     pass
+
+
+class _ServiceFailure(RuntimeError):
+    pass
+
+
+class _PidHandle:
+    def __init__(self, pid: int):
+        self.pid = int(pid)
+
+    def poll(self):
+        try:
+            os.kill(self.pid, 0)
+        except ProcessLookupError:
+            return 1
+        except PermissionError:
+            return None
+        try:
+            stat_text = Path(f"/proc/{self.pid}/stat").read_text(encoding="utf-8", errors="ignore")
+            rparen = stat_text.rfind(")")
+            if rparen >= 0:
+                state = stat_text[rparen + 2 :].split()[0]
+                if state in ("Z", "X"):
+                    return 1
+        except (OSError, IndexError):
+            pass
+        return None
 
 _EN_SECTORS = (
     "north-relay",
@@ -2523,6 +2551,50 @@ def _verify_identity(
     if not isinstance(proxy_sha, str) or not _HEX64_RE.fullmatch(proxy_sha):
         raise ValueError("Service identity missing valid proxy_script_sha256")
 
+    service_lifetime = ident.get("service_lifetime")
+    proxy_mode = ident.get("proxy_mode")
+    if proxy_mode is None:
+        if service_lifetime == "box":
+            raise ValueError("Box service identity must declare proxy_mode='box_pd_proxy'")
+        proxy_mode = "external_script"
+    if proxy_mode not in {"external_script", "box_pd_proxy"}:
+        raise ValueError(f"Unsupported service identity proxy_mode: {proxy_mode!r}")
+    if proxy_mode == "external_script":
+        if service_lifetime == "box":
+            raise ValueError("Box service identity cannot declare proxy_mode='external_script'")
+        proxy_workers = ident.get("proxy_workers")
+        if type(proxy_workers) is not int or proxy_workers < 1:
+            raise ValueError("External proxy identity requires positive integer proxy_workers")
+        if (
+            ident.get("box_proxy_sha256") is not None
+            or ident.get("proxy_concurrency_model") is not None
+        ):
+            raise ValueError("External proxy identity cannot carry box_pd_proxy fields")
+        proxy_implementation = (
+            ident.get("proxy_implementation")
+            or ident.get("proxy_script_relpath")
+            or "external_script"
+        )
+        if not isinstance(proxy_implementation, str) or not proxy_implementation.strip():
+            raise ValueError("Service identity missing valid proxy_implementation")
+        box_proxy_sha256 = None
+        proxy_concurrency_model = None
+    else:
+        if service_lifetime != "box":
+            raise ValueError("box_pd_proxy identity requires service_lifetime='box'")
+        if ident.get("proxy_workers") is not None:
+            raise ValueError("box_pd_proxy identity must set proxy_workers to null")
+        proxy_workers = None
+        proxy_implementation = ident.get("proxy_implementation")
+        box_proxy_sha256 = ident.get("box_proxy_sha256")
+        proxy_concurrency_model = ident.get("proxy_concurrency_model")
+        if not isinstance(proxy_implementation, str) or not proxy_implementation.strip():
+            raise ValueError("box_pd_proxy identity missing valid proxy_implementation")
+        if not isinstance(box_proxy_sha256, str) or not _HEX64_RE.fullmatch(box_proxy_sha256):
+            raise ValueError("box_pd_proxy identity missing valid box_proxy_sha256")
+        if not isinstance(proxy_concurrency_model, str) or not proxy_concurrency_model.strip():
+            raise ValueError("box_pd_proxy identity missing valid proxy_concurrency_model")
+
     return {
         "identity_sha256": sha(raw_bytes),
         "launch_mode": ident["launch_mode"],
@@ -2543,8 +2615,13 @@ def _verify_identity(
         "served_model_name": ident["served_model_name"],
         "model_source": ident.get("model_source"),
         "vllm_ascend_source": source,
+        "service_lifetime": service_lifetime,
+        "proxy_mode": proxy_mode,
+        "proxy_implementation": proxy_implementation,
+        "box_proxy_sha256": box_proxy_sha256,
+        "proxy_concurrency_model": proxy_concurrency_model,
         "proxy_script_sha256": proxy_sha,
-        "proxy_workers": ident.get("proxy_workers"),
+        "proxy_workers": proxy_workers,
         "model_assets": ident.get("model_assets"),
         "prefill_serve_args": prefill_args,
         "decode_serve_args": decode_args,
@@ -2588,6 +2665,7 @@ def collect(
     sample_npu_power: bool = False,
     power_npu_ids: list[int] | None = None,
     diagnostic_profile: bool = False,
+    profile_capture=None,
 ) -> dict:
     """Collect 1P1D Decode throughput, quality probe, and P/D /metrics from a live 1P1D stack."""
     if not positive(timeout):
@@ -2743,44 +2821,71 @@ def collect(
 
         p_before = _scrape_role_metrics(prefill_metrics_url, timeout)
         d_before = _scrape_role_metrics(decode_metrics_url, timeout)
-        decode_base = f"http://{probe}:{verified_ident['decode_port']}"
-        _post_profile_control(f"{decode_base}/start_profile", timeout)
-        primary_exc = None
         diag_records: list[dict] = []
-        try:
-            started_ns = time.perf_counter_ns()
-            before_offset = _clock_offset()
-            with concurrent.futures.ThreadPoolExecutor(max_workers=diag_concurrency) as pool:
-                futures = [
-                    pool.submit(
-                        _request,
-                        endpoint,
-                        payload,
-                        output=None,
-                        request_id=request_id,
-                        case_row=row,
-                        phase="profile",
-                        prompt_meta=meta,
-                        policy=policy,
-                        timeout=timeout,
-                        expect_needle=False,
-                        target_output_tokens=diag_output_tokens,
-                        output_token_tolerance=policy["output_token_tolerance"],
-                    )
-                    for request_id, row, payload, meta in diag_specs
-                ]
-                diag_records = [f.result() for f in futures]
-            after_offset = _clock_offset()
-            stopped_ns = time.perf_counter_ns()
-        except BaseException as exc:
-            primary_exc = exc
-            raise
-        finally:
+        if profile_capture is not None:
+            with profile_capture:
+                started_ns = time.perf_counter_ns()
+                before_offset = _clock_offset()
+                with concurrent.futures.ThreadPoolExecutor(max_workers=diag_concurrency) as pool:
+                    futures = [
+                        pool.submit(
+                            _request,
+                            endpoint,
+                            payload,
+                            output=None,
+                            request_id=request_id,
+                            case_row=row,
+                            phase="profile",
+                            prompt_meta=meta,
+                            policy=policy,
+                            timeout=timeout,
+                            expect_needle=False,
+                            target_output_tokens=diag_output_tokens,
+                            output_token_tolerance=policy["output_token_tolerance"],
+                        )
+                        for request_id, row, payload, meta in diag_specs
+                    ]
+                    diag_records = [f.result() for f in futures]
+                after_offset = _clock_offset()
+                stopped_ns = time.perf_counter_ns()
+        else:
+            decode_base = f"http://{probe}:{verified_ident['decode_port']}"
+            _post_profile_control(f"{decode_base}/start_profile", timeout)
+            primary_exc = None
             try:
-                _post_profile_control(f"{decode_base}/stop_profile", timeout)
-            except Exception:
-                if primary_exc is None:
-                    raise
+                started_ns = time.perf_counter_ns()
+                before_offset = _clock_offset()
+                with concurrent.futures.ThreadPoolExecutor(max_workers=diag_concurrency) as pool:
+                    futures = [
+                        pool.submit(
+                            _request,
+                            endpoint,
+                            payload,
+                            output=None,
+                            request_id=request_id,
+                            case_row=row,
+                            phase="profile",
+                            prompt_meta=meta,
+                            policy=policy,
+                            timeout=timeout,
+                            expect_needle=False,
+                            target_output_tokens=diag_output_tokens,
+                            output_token_tolerance=policy["output_token_tolerance"],
+                        )
+                        for request_id, row, payload, meta in diag_specs
+                    ]
+                    diag_records = [f.result() for f in futures]
+                after_offset = _clock_offset()
+                stopped_ns = time.perf_counter_ns()
+            except BaseException as exc:
+                primary_exc = exc
+                raise
+            finally:
+                try:
+                    _post_profile_control(f"{decode_base}/stop_profile", timeout)
+                except Exception:
+                    if primary_exc is None:
+                        raise
 
         if not all(r["success"] for r in diag_records):
             return {"status": "request_failure"}
@@ -3939,10 +4044,29 @@ def assess(
                 raise ValueError(
                     "Baseline and candidate decode_env_overrides differ across launches"
                 )
+            if ident["proxy_mode"] != ref["proxy_mode"]:
+                raise ValueError(
+                    "Baseline and candidate proxy_mode differ across launches "
+                    "(cannot compare external_script against box_pd_proxy)"
+                )
+            if ident["proxy_implementation"] != ref["proxy_implementation"]:
+                raise ValueError(
+                    "Baseline and candidate proxy_implementation differ across launches"
+                )
             if ident["proxy_script_sha256"] != ref["proxy_script_sha256"]:
                 raise ValueError("Baseline and candidate PD proxy scripts differ across launches")
-            if ident["proxy_workers"] != ref["proxy_workers"]:
-                raise ValueError("Baseline and candidate proxy_workers differ across launches")
+            if ref["proxy_mode"] == "external_script":
+                if ident["proxy_workers"] != ref["proxy_workers"]:
+                    raise ValueError("Baseline and candidate proxy_workers differ across launches")
+            else:
+                if ident["box_proxy_sha256"] != ref["box_proxy_sha256"]:
+                    raise ValueError(
+                        "Baseline and candidate box_proxy_sha256 differ across launches"
+                    )
+                if ident["proxy_concurrency_model"] != ref["proxy_concurrency_model"]:
+                    raise ValueError(
+                        "Baseline and candidate proxy_concurrency_model differ across launches"
+                    )
 
         expected_manifest = read(Path(prepared) / "model-assets.json")
         expected_asset_count = len(expected_manifest["files"])
@@ -5074,6 +5198,11 @@ def verify_baseline(prepared: Path, trial: Path, identity: Path) -> dict:
         "task_id": policy["task_id"],
         "policy_sha256": policy_hash,
         "model": doc["model"],
+        "service_lifetime": ident["service_lifetime"],
+        "proxy_mode": ident["proxy_mode"],
+        "proxy_implementation": ident["proxy_implementation"],
+        "box_proxy_sha256": ident["box_proxy_sha256"],
+        "proxy_concurrency_model": ident["proxy_concurrency_model"],
         "proxy_workers": ident["proxy_workers"],
         "resolved_max_model_len": ident.get("resolved_max_model_len"),
         "source_tree_sha256": src["source_tree_sha256"],
@@ -5119,6 +5248,248 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
     return True
 
 
+def _rewrite_serve_args_kv_port(serve_args: list[str], kv_port: int) -> list[str]:
+    updated: list[str] = []
+    idx = 0
+    while idx < len(serve_args):
+        token = str(serve_args[idx])
+        if token == "--kv-transfer-config" and idx + 1 < len(serve_args):
+            payload = json.loads(str(serve_args[idx + 1]))
+            if isinstance(payload, dict):
+                payload = dict(payload, kv_port=int(kv_port))
+                canonical = json.dumps(payload, separators=(",", ":"), sort_keys=True)
+                updated.extend(["--kv-transfer-config", canonical])
+            else:
+                updated.extend([token, str(serve_args[idx + 1])])
+            idx += 2
+            continue
+        updated.append(token)
+        idx += 1
+    return updated
+
+
+def _measure_box(
+    box,
+    prepared: Path,
+    repo: Path,
+    engine: Path,
+    model_path: Path,
+    output: Path,
+    *,
+    reference_identity: Path,
+    tree: str,
+    proxy_workers: int,
+    prefill_devices: str | None,
+    decode_devices: str | None,
+    tokenizer_path: Path | None,
+    max_model_len: int | None,
+    collect_timeout_seconds: float,
+    diagnostic_profile: bool = False,
+) -> tuple[Path, None] | None:
+    """Run the same 1P1D SSE collector, P/D /metrics checks, and 3-PID attestation on Box."""
+    policy, workload, _ = load_prepared(prepared)
+    if policy["profile"] != "a2-box":
+        raise ValueError("1P1D Box requires the a2-box profile")
+    commit = policy["baseline_vllm_ascend_commit"]
+    launcher = runpy.run_path(str(prepared / "baseline.py"))
+    reference = read(reference_identity)
+
+    def prepare_parent(path: Path):
+        if path.is_symlink():
+            raise ValueError("Invalid Box base path")
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+                fresh = Path(scratch) / "clean"
+                _checkout_and_patch(repo, commit, b"", fresh)
+                _stage_gitignored_build_artifacts(repo, fresh)
+                fresh.rename(path)
+        if launcher["hash_source_tree"](path) != reference["vllm_ascend_source"]:
+            raise ValueError("Box parent differs from the measured clean source")
+        if _hash_gitignored_build_artifacts(path) != _hash_gitignored_build_artifacts(repo):
+            raise ValueError("Box parent build artifacts changed")
+
+    host = "127.0.0.1"
+    ports = _pick_distinct_ports(
+        host,
+        {
+            "proxy_port": 0,
+            "prefill_port": 0,
+            "decode_port": 0,
+            "prefill_kv_port": 0,
+            "decode_kv_port": 0,
+        },
+    )
+    commands, envs, identity = launcher["build_launch_spec"](
+        task_root=prepared,
+        model_path=str(model_path),
+        host=host,
+        proxy_port=ports["proxy_port"],
+        prefill_port=ports["prefill_port"],
+        decode_port=ports["decode_port"],
+        prefill_kv_port=ports["prefill_kv_port"],
+        decode_kv_port=ports["decode_kv_port"],
+        profile_name=policy["profile"],
+        vllm_ascend_dir=engine,
+        verify_mode="full",
+        allow_remote_model=False,
+        prefill_extra_serve_args=[],
+        decode_extra_serve_args=[],
+        base_env=dict(os.environ),
+        image_digest=policy["image_digest"],
+        proxy_workers=proxy_workers,
+        local_ip="127.0.0.1",
+        prefill_devices=prefill_devices,
+        decode_devices=decode_devices,
+        max_model_len=max_model_len,
+    )
+    if (
+        _normalize_serve_args_for_parity(identity["prefill_serve_args"])
+        != _normalize_serve_args_for_parity(reference["prefill_serve_args"])
+        or _normalize_serve_args_for_parity(identity["decode_serve_args"])
+        != _normalize_serve_args_for_parity(reference["decode_serve_args"])
+    ):
+        raise ValueError("1P1D Box serving arguments differ from the clean baseline")
+    cand_identity_path = output / "candidate-identity.json"
+    profiling = diagnostic_profile or getattr(box, "profiling", False)
+    if profiling:
+        requests = 1 + min(int(policy["concurrencies"][0]), 16)
+    else:
+        requests = (
+            int(policy["warmup_requests"])
+            + len(workload)
+            + sum(int(policy["requests_per_concurrency"] or c) for c in policy["concurrencies"])
+        )
+    with box.open(
+        commands=commands,
+        envs=envs,
+        identity=identity,
+        parent=prepare_parent,
+        engine=engine,
+        tree=tree,
+        commit=commit,
+        requests=requests,
+        service_failure=_ServiceFailure,
+    ) as live:
+        if live is None:
+            return None
+        proxy_url = live["endpoint"]
+        side_urls = live.get("pd_side_urls") or {}
+        pd_pids = live.get("pd_pids") or {}
+        pd_proxy = live.get("pd_proxy") or {}
+        pd_kv_ports = live.get("pd_kv_ports") or {}
+        prefill_url = side_urls.get("prefill")
+        decode_url = side_urls.get("decode")
+        if not prefill_url or not decode_url:
+            raise ValueError("1P1D Box missing read-only Prefill/Decode observer endpoints")
+        if (
+            not isinstance(pd_proxy, dict)
+            or pd_proxy.get("mode") != "box_pd_proxy"
+            or not isinstance(pd_proxy.get("implementation"), str)
+            or not pd_proxy["implementation"].strip()
+            or not isinstance(pd_proxy.get("sha256"), str)
+            or not _HEX64_RE.fullmatch(pd_proxy["sha256"])
+            or not isinstance(pd_proxy.get("concurrency_model"), str)
+            or not pd_proxy["concurrency_model"].strip()
+        ):
+            raise ValueError("1P1D Box missing verified box_pd_proxy provenance metadata")
+        if "prefill" in pd_kv_ports and "decode" in pd_kv_ports:
+            p_kv = int(pd_kv_ports["prefill"])
+            d_kv = int(pd_kv_ports["decode"])
+            identity["prefill_kv_port"] = p_kv
+            identity["decode_kv_port"] = d_kv
+            identity["prefill_serve_args"] = _rewrite_serve_args_kv_port(
+                identity["prefill_serve_args"], p_kv
+            )
+            identity["decode_serve_args"] = _rewrite_serve_args_kv_port(
+                identity["decode_serve_args"], d_kv
+            )
+        parsed_proxy = urllib.parse.urlsplit(proxy_url)
+        parsed_prefill = urllib.parse.urlsplit(prefill_url)
+        parsed_decode = urllib.parse.urlsplit(decode_url)
+        for parsed in (parsed_proxy, parsed_prefill, parsed_decode):
+            if parsed.hostname != host or not parsed.port or parsed.scheme != "http":
+                raise ValueError("Expected managed loopback 1P1D endpoints")
+        model = identity["served_model_name"]
+        prefill_ready = launcher["probe_models_endpoint"](
+            prefill_url + "/v1/models", model, timeout=10.0
+        )
+        decode_ready = launcher["probe_models_endpoint"](
+            decode_url + "/v1/models", model, timeout=10.0
+        )
+        proxy_models = launcher["probe_models_endpoint"](
+            proxy_url + "/v1/models", model, timeout=10.0
+        )
+        proxy_health = launcher["probe_proxy_healthcheck"](
+            proxy_url + "/healthcheck", timeout=10.0
+        )
+        procs = {role: _PidHandle(pd_pids[role]) for role in ("prefill", "decode", "proxy")}
+        if (
+            prefill_ready is None
+            or decode_ready is None
+            or proxy_models is None
+            or proxy_health is None
+            or any(proc.poll() is not None for proc in procs.values())
+        ):
+            raise _ServiceFailure("1P1D Box service left its verified inference window")
+        session_id = secrets.token_hex(16)
+        server, thread, attestation = launcher["_start_session_attestation_server"](
+            bind_host=host,
+            probe_host=host,
+            proxy_port=parsed_proxy.port,
+            prefill_port=parsed_prefill.port,
+            decode_port=parsed_decode.port,
+            launch_session_id=session_id,
+            procs=procs,
+        )
+        try:
+            identity.update(
+                launch_mode="live",
+                proxy_port=parsed_proxy.port,
+                prefill_port=parsed_prefill.port,
+                decode_port=parsed_decode.port,
+                launch_session_id=session_id,
+                launch_pids={role: procs[role].pid for role in ("prefill", "decode", "proxy")},
+                session_attestation_url=attestation,
+                launch_started_utc=live["started_utc"],
+                ready_at_utc=launcher["_utc_now"](),
+                readiness={
+                    "prefill": prefill_ready,
+                    "decode": decode_ready,
+                    "proxy": {**proxy_models, "healthcheck": proxy_health},
+                },
+                service_lifetime="box",
+                proxy_mode="box_pd_proxy",
+                proxy_implementation=pd_proxy["implementation"],
+                box_proxy_sha256=pd_proxy["sha256"],
+                proxy_concurrency_model=pd_proxy["concurrency_model"],
+                proxy_workers=None,
+            )
+            launcher["_write_json_atomic_new"](cand_identity_path, identity)
+            collected = collect(
+                prepared,
+                output / "candidate",
+                endpoint=proxy_url + "/v1/chat/completions",
+                model=model,
+                timeout=collect_timeout_seconds,
+                service_identity=cand_identity_path,
+                tokenizer_path=tokenizer_path or model_path,
+                diagnostic_profile=profiling,
+                profile_capture=live.get("profile_capture") if profiling else None,
+            )
+            expected_status = "profiled" if profiling else "collected"
+            if collected.get("status") != expected_status:
+                if collected.get("status") == "request_failure":
+                    raise _ServiceFailure("Candidate failed a managed 1P1D request")
+                raise RuntimeError("Managed 1P1D collection did not complete")
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5.0)
+    write(output / "box-receipt.json", live["receipt"])
+    return cand_identity_path, None
+
+
 def evaluate(
     *,
     candidate: Path,
@@ -5128,6 +5499,8 @@ def evaluate(
     model_path: Path,
     reference_trial: Path,
     reference_identity: Path,
+    box_reference_trial: Path | None = None,
+    box_reference_identity: Path | None = None,
     host: str = "127.0.0.1",
     proxy_port: int = 0,
     prefill_port: int = 0,
@@ -5152,7 +5525,11 @@ def evaluate(
     profile_trace_dir: Path | None = None,
 ) -> tuple[int, dict]:
     """Evaluate one encoded cumulative vllm-ascend patch against a 1P1D baseline."""
-    if diagnostic_profile != (profile_trace_dir is not None):
+    box = globals().get("task_box")
+    box_profiling = box is not None and bool(getattr(box, "profiling", False))
+    if diagnostic_profile != (profile_trace_dir is not None) and not (
+        diagnostic_profile and box_profiling
+    ):
         raise ValueError("--diagnostic-profile and --profile-trace-dir must be provided together")
     if not positive(build_timeout_seconds):
         raise ValueError("build_timeout_seconds must be positive and finite")
@@ -5165,11 +5542,29 @@ def evaluate(
     model_path = Path(model_path).resolve(strict=True)
     reference_trial = Path(reference_trial).resolve(strict=True)
     reference_identity = Path(reference_identity).resolve(strict=True)
+    if (box_reference_trial is None) != (box_reference_identity is None):
+        raise ValueError(
+            "--box-reference-trial and --box-reference-identity must be provided together"
+        )
+    if box_reference_trial is not None and box_reference_identity is not None:
+        box_reference_trial = Path(box_reference_trial).resolve(strict=True)
+        box_reference_identity = Path(box_reference_identity).resolve(strict=True)
     candidate = Path(candidate).resolve(strict=True)
     output = Path(output).resolve()
 
     policy, _, _ = load_prepared(prepared)
     verified = verify_baseline(prepared, reference_trial, reference_identity)
+    if verified.get("proxy_mode") != "external_script":
+        raise ValueError("--reference-identity must use external_script proxy")
+    if box_reference_trial is not None and box_reference_identity is not None:
+        box_verified = verify_baseline(prepared, box_reference_trial, box_reference_identity)
+        if (
+            box_verified.get("proxy_mode") != "box_pd_proxy"
+            or box_verified.get("service_lifetime") != "box"
+        ):
+            raise ValueError(
+                "--box-reference-identity must use box_pd_proxy with service_lifetime='box'"
+            )
     task_spec = read(prepared / "task.json")
     profile_spec = task_spec["hardware_profiles"][policy["profile"]]
     resolved_proxy_workers = (
@@ -5207,8 +5602,6 @@ def evaluate(
         changed_files = _changed_patch_files(engine) if patch else ()
         needs_native_rebuild = any(_is_native_build_path(rel) for rel in changed_files)
 
-        _copy_regular_tree(reference_trial, output / "baseline")
-        shutil.copyfile(reference_identity, output / "baseline-identity.json")
         (output / "engine.patch").write_bytes(patch)
 
         built_artifacts_sha: str | None = None
@@ -5216,6 +5609,8 @@ def evaluate(
         third_party_sha: str | None = None
         build_log_path = output / "build.log"
         if needs_native_rebuild:
+            _copy_regular_tree(reference_trial, output / "baseline")
+            shutil.copyfile(reference_identity, output / "baseline-identity.json")
             staged_artifacts_sha = _hash_gitignored_build_artifacts(repo)
             build_rc, rebuilt_sha, rebuilt_manifest, build_diag, tp_sha = _build_native_extensions(
                 repo,
@@ -5277,157 +5672,211 @@ def evaluate(
 
         initial_ignored_rels = tuple(sorted(_discover_gitignored_build_files(engine).keys()))
 
-        ports = _pick_distinct_ports(
-            host,
-            {
-                "proxy_port": proxy_port,
-                "prefill_port": prefill_port,
-                "decode_port": decode_port,
-                "prefill_kv_port": prefill_kv_port,
-                "decode_kv_port": decode_kv_port,
-            },
-        )
-        cand_identity_path = output / "candidate-identity.json"
-        has_decode_profiler = "--profiler-config" in profile_spec["decode"]["serve_args"]
-        dormant_trace_dir = (
-            scratch_path / "decode-traces"
-            if (not diagnostic_profile and has_decode_profiler)
-            else None
-        )
-        launch_cmd = [
-            sys.executable,
-            str((prepared / "baseline.py").resolve()),
-            "--model-path",
-            str(model_path),
-            "--host",
-            host,
-            "--proxy-port",
-            str(ports["proxy_port"]),
-            "--prefill-port",
-            str(ports["prefill_port"]),
-            "--decode-port",
-            str(ports["decode_port"]),
-            "--prefill-kv-port",
-            str(ports["prefill_kv_port"]),
-            "--decode-kv-port",
-            str(ports["decode_kv_port"]),
-            "--proxy-workers",
-            str(resolved_proxy_workers),
-            "--local-ip",
-            local_ip,
-            "--profile",
-            str(policy["profile"]),
-            "--vllm-ascend-dir",
-            str(engine),
-            "--image-digest",
-            str(policy["image_digest"]),
-            "--identity-output",
-            str(cand_identity_path),
-            "--verify-assets",
-            "full",
-            "--ready-timeout-seconds",
-            str(ready_timeout_seconds),
-            "--watch-parent-stdin",
-        ]
-        if diagnostic_profile and profile_trace_dir is not None:
-            launch_cmd.extend(["--decode-trace-dir", str(profile_trace_dir)])
-        elif dormant_trace_dir is not None:
-            launch_cmd.extend(["--decode-trace-dir", str(dormant_trace_dir)])
-        if nic_name:
-            launch_cmd.extend(["--nic-name", nic_name])
-        if comm_res_path:
-            launch_cmd.extend(["--comm-res-path", comm_res_path])
-        if prefill_devices:
-            launch_cmd.extend(["--prefill-devices", prefill_devices])
-        if decode_devices:
-            launch_cmd.extend(["--decode-devices", decode_devices])
-        if max_model_len is not None:
-            launch_cmd.extend(["--max-model-len", str(max_model_len)])
-        for extra in prefill_extra_serve_args or []:
-            launch_cmd.append(f"--prefill-extra-serve-arg={extra}")
-        for extra in decode_extra_serve_args or []:
-            launch_cmd.append(f"--decode-extra-serve-arg={extra}")
-
-        popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
-        vllm_cache = scratch_path / "vllm-cache"
-        vllm_cache.mkdir(parents=True, exist_ok=True)
-        launch_env = {
-            **os.environ,
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "VLLM_CACHE_ROOT": str(vllm_cache),
-        }
-        log_path = output / "server.log"
-        with log_path.open("wb") as log_stream:
-            proc = subprocess.Popen(
-                launch_cmd,
-                env=launch_env,
-                stdin=subprocess.PIPE,
-                stdout=log_stream,
-                stderr=subprocess.STDOUT,
-                **popen_kwargs,
-            )
-            serving_pgids: tuple[int, ...] = ()
-            collected_ok = False
-            try:
-                started = time.monotonic()
-                deadline = started + ready_timeout_seconds + 60.0
-                ready_ident = None
-                while time.monotonic() < deadline:
-                    if cand_identity_path.is_file():
-                        try:
-                            ready_ident = json.loads(cand_identity_path.read_bytes())
-                            break
-                        except ValueError:
-                            pass
-                    if proc.poll() is not None:
-                        raise RuntimeError(
-                            f"Candidate 1P1D launcher exited before ready (rc={proc.returncode}); "
-                            f"see {log_path}"
-                        )
-                    elapsed = time.monotonic() - started
-                    time.sleep(0.1 if elapsed < 5.0 else 0.5)
-                if ready_ident is None:
-                    raise TimeoutError("Timed out waiting for candidate 1P1D launch identity")
-                lpids = ready_ident.get("launch_pids")
-                if isinstance(lpids, dict):
-                    serving_pgids = tuple(
-                        int(v) for v in lpids.values() if isinstance(v, int) and v > 0
-                    )
-
-                probe = _probe_host(host)
-                endpoint = (
-                    f"http://{_url_host(probe)}:{ports['proxy_port']}/v1/chat/completions"
+        measured = None
+        if box is not None:
+            if needs_native_rebuild:
+                box.retire_for_cold(
+                    reason="native_rebuild_required",
+                    prefill_devices=prefill_devices,
+                    decode_devices=decode_devices,
                 )
-                collected = collect(
+            else:
+                if not diagnostic_profile and (
+                    box_reference_trial is None or box_reference_identity is None
+                ):
+                    raise ValueError(
+                        "Scored Box evaluation requires --box-reference-trial and "
+                        "--box-reference-identity with proxy_mode='box_pd_proxy'"
+                    )
+                measured = _measure_box(
+                    box,
                     prepared,
-                    output / "candidate",
-                    endpoint=endpoint,
-                    model=profile_spec["served_model_name"],
-                    timeout=collect_timeout_seconds,
-                    service_identity=cand_identity_path,
-                    tokenizer_path=tokenizer_path or model_path,
+                    repo,
+                    engine,
+                    model_path,
+                    output,
+                    reference_identity=box_reference_identity or reference_identity,
+                    tree=tree,
+                    proxy_workers=resolved_proxy_workers,
+                    prefill_devices=prefill_devices,
+                    decode_devices=decode_devices,
+                    tokenizer_path=tokenizer_path,
+                    max_model_len=max_model_len,
+                    collect_timeout_seconds=collect_timeout_seconds,
                     diagnostic_profile=diagnostic_profile,
                 )
-                expected_status = "profiled" if diagnostic_profile else "collected"
-                if collected.get("status") != expected_status:
-                    raise RuntimeError(
-                        "Candidate 1P1D collection failed: "
-                        + str(collected.get("error") or collected.get("status"))
-                    )
-                collected_ok = True
-            finally:
+
+        if not (output / "baseline").exists():
+            if (
+                measured is not None
+                and box_reference_trial is not None
+                and box_reference_identity is not None
+            ):
+                _copy_regular_tree(box_reference_trial, output / "baseline")
+                shutil.copyfile(box_reference_identity, output / "baseline-identity.json")
+            else:
+                _copy_regular_tree(reference_trial, output / "baseline")
+                shutil.copyfile(reference_identity, output / "baseline-identity.json")
+
+        dormant_trace_dir = None
+        if measured is not None:
+            cand_identity_path, launcher_rc = measured
+        else:
+            if diagnostic_profile and profile_trace_dir is None:
+                raise ValueError(
+                    "--diagnostic-profile and --profile-trace-dir must be provided together"
+                )
+            ports = _pick_distinct_ports(
+                host,
+                {
+                    "proxy_port": proxy_port,
+                    "prefill_port": prefill_port,
+                    "decode_port": decode_port,
+                    "prefill_kv_port": prefill_kv_port,
+                    "decode_kv_port": decode_kv_port,
+                },
+            )
+            cand_identity_path = output / "candidate-identity.json"
+            has_decode_profiler = "--profiler-config" in profile_spec["decode"]["serve_args"]
+            dormant_trace_dir = (
+                scratch_path / "decode-traces"
+                if (not diagnostic_profile and has_decode_profiler)
+                else None
+            )
+            launch_cmd = [
+                sys.executable,
+                str((prepared / "baseline.py").resolve()),
+                "--model-path",
+                str(model_path),
+                "--host",
+                host,
+                "--proxy-port",
+                str(ports["proxy_port"]),
+                "--prefill-port",
+                str(ports["prefill_port"]),
+                "--decode-port",
+                str(ports["decode_port"]),
+                "--prefill-kv-port",
+                str(ports["prefill_kv_port"]),
+                "--decode-kv-port",
+                str(ports["decode_kv_port"]),
+                "--proxy-workers",
+                str(resolved_proxy_workers),
+                "--local-ip",
+                local_ip,
+                "--profile",
+                str(policy["profile"]),
+                "--vllm-ascend-dir",
+                str(engine),
+                "--image-digest",
+                str(policy["image_digest"]),
+                "--identity-output",
+                str(cand_identity_path),
+                "--verify-assets",
+                "full",
+                "--ready-timeout-seconds",
+                str(ready_timeout_seconds),
+                "--watch-parent-stdin",
+            ]
+            if diagnostic_profile and profile_trace_dir is not None:
+                launch_cmd.extend(["--decode-trace-dir", str(profile_trace_dir)])
+            elif dormant_trace_dir is not None:
+                launch_cmd.extend(["--decode-trace-dir", str(dormant_trace_dir)])
+            if nic_name:
+                launch_cmd.extend(["--nic-name", nic_name])
+            if comm_res_path:
+                launch_cmd.extend(["--comm-res-path", comm_res_path])
+            if prefill_devices:
+                launch_cmd.extend(["--prefill-devices", prefill_devices])
+            if decode_devices:
+                launch_cmd.extend(["--decode-devices", decode_devices])
+            if max_model_len is not None:
+                launch_cmd.extend(["--max-model-len", str(max_model_len)])
+            for extra in prefill_extra_serve_args or []:
+                launch_cmd.append(f"--prefill-extra-serve-arg={extra}")
+            for extra in decode_extra_serve_args or []:
+                launch_cmd.append(f"--decode-extra-serve-arg={extra}")
+
+            popen_kwargs = {"start_new_session": True} if os.name == "posix" else {}
+            vllm_cache = scratch_path / "vllm-cache"
+            vllm_cache.mkdir(parents=True, exist_ok=True)
+            launch_env = {
+                **os.environ,
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "VLLM_CACHE_ROOT": str(vllm_cache),
+            }
+            log_path = output / "server.log"
+            with log_path.open("wb") as log_stream:
+                proc = subprocess.Popen(
+                    launch_cmd,
+                    env=launch_env,
+                    stdin=subprocess.PIPE,
+                    stdout=log_stream,
+                    stderr=subprocess.STDOUT,
+                    **popen_kwargs,
+                )
+                serving_pgids: tuple[int, ...] = ()
+                collected_ok = False
                 try:
-                    launcher_rc = _stop_launcher_process(
-                        proc,
-                        serving_pgids=serving_pgids,
-                        require_zero_exit=collected_ok,
+                    started = time.monotonic()
+                    deadline = started + ready_timeout_seconds + 60.0
+                    ready_ident = None
+                    while time.monotonic() < deadline:
+                        if cand_identity_path.is_file():
+                            try:
+                                ready_ident = json.loads(cand_identity_path.read_bytes())
+                                break
+                            except ValueError:
+                                pass
+                        if proc.poll() is not None:
+                            raise RuntimeError(
+                                f"Candidate 1P1D launcher exited before ready "
+                                f"(rc={proc.returncode}); see {log_path}"
+                            )
+                        elapsed = time.monotonic() - started
+                        time.sleep(0.1 if elapsed < 5.0 else 0.5)
+                    if ready_ident is None:
+                        raise TimeoutError("Timed out waiting for candidate 1P1D launch identity")
+                    lpids = ready_ident.get("launch_pids")
+                    if isinstance(lpids, dict):
+                        serving_pgids = tuple(
+                            int(v) for v in lpids.values() if isinstance(v, int) and v > 0
+                        )
+
+                    probe = _probe_host(host)
+                    endpoint = (
+                        f"http://{_url_host(probe)}:{ports['proxy_port']}/v1/chat/completions"
                     )
+                    collected = collect(
+                        prepared,
+                        output / "candidate",
+                        endpoint=endpoint,
+                        model=profile_spec["served_model_name"],
+                        timeout=collect_timeout_seconds,
+                        service_identity=cand_identity_path,
+                        tokenizer_path=tokenizer_path or model_path,
+                        diagnostic_profile=diagnostic_profile,
+                    )
+                    expected_status = "profiled" if diagnostic_profile else "collected"
+                    if collected.get("status") != expected_status:
+                        raise RuntimeError(
+                            "Candidate 1P1D collection failed: "
+                            + str(collected.get("error") or collected.get("status"))
+                        )
+                    collected_ok = True
                 finally:
-                    if proc.stdin is not None:
-                        try:
-                            proc.stdin.close()
-                        except OSError:
-                            pass
+                    try:
+                        launcher_rc = _stop_launcher_process(
+                            proc,
+                            serving_pgids=serving_pgids,
+                            require_zero_exit=collected_ok,
+                        )
+                    finally:
+                        if proc.stdin is not None:
+                            try:
+                                proc.stdin.close()
+                            except OSError:
+                                pass
 
         if dormant_trace_dir is not None and dormant_trace_dir.is_dir():
             if any(dormant_trace_dir.iterdir()):
@@ -5458,7 +5907,7 @@ def evaluate(
 
         cand_ident = read(cand_identity_path)
         receipt = {
-            "schema_version": 1,
+            "schema_version": 2 if measured is not None else 1,
             "commit": commit,
             "tree": tree,
             "status": status,
@@ -5466,8 +5915,11 @@ def evaluate(
             "staged_artifacts_sha256": staged_artifacts_sha,
             "source_tree_sha256": cand_ident["vllm_ascend_source"]["source_tree_sha256"],
             "candidate_identity_sha256": _sha_file(cand_identity_path),
-            "cleanup_confirmed": True,
-            "launcher_exit_code": launcher_rc,
+            **(
+                {"box_sha256": _sha_file(output / "box-receipt.json")}
+                if measured is not None
+                else {"cleanup_confirmed": True, "launcher_exit_code": launcher_rc}
+            ),
         }
         if needs_native_rebuild:
             assert (
@@ -5635,6 +6087,8 @@ def main(argv=None) -> int:
     eval_cmd.add_argument("--model-path", type=Path, required=True)
     eval_cmd.add_argument("--reference-trial", type=Path, required=True)
     eval_cmd.add_argument("--reference-identity", type=Path, required=True)
+    eval_cmd.add_argument("--box-reference-trial", type=Path, default=None)
+    eval_cmd.add_argument("--box-reference-identity", type=Path, default=None)
     eval_cmd.add_argument("--host", default="127.0.0.1")
     eval_cmd.add_argument("--proxy-port", type=int, default=0)
     eval_cmd.add_argument("--prefill-port", type=int, default=0)
@@ -5774,6 +6228,8 @@ def main(argv=None) -> int:
                 model_path=args.model_path,
                 reference_trial=args.reference_trial,
                 reference_identity=args.reference_identity,
+                box_reference_trial=args.box_reference_trial,
+                box_reference_identity=args.box_reference_identity,
                 host=args.host,
                 proxy_port=args.proxy_port,
                 prefill_port=args.prefill_port,
