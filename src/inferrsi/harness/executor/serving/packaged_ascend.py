@@ -99,34 +99,60 @@ def _resolve_pd_role_physical_devices(
     if error or not visible or len(visible) != total:
         raise ValueError("Cannot establish a unique physical NPU mapping for 1P1D")
     rt_raw = (env_map.get("ASCEND_RT_VISIBLE_DEVICES") or "").strip()
+    vis_raw = (env_map.get("ASCEND_VISIBLE_DEVICES") or "").strip()
     if rt_raw:
         raw_visible = _parse_pd_device_tokens(rt_raw)
         if len(raw_visible) != len(visible):
             raise ValueError("Cannot establish a unique physical NPU mapping for 1P1D")
-        to_physical = dict(zip(raw_visible, visible))
     elif require_rt_visible:
         raise ValueError("Cannot establish a unique physical NPU mapping for 1P1D Box")
     else:
-        to_physical = {str(i): phys for i, phys in enumerate(visible)}
+        raw_visible = None
+
     if prefill_devices is not None or decode_devices is not None:
         if not prefill_devices or not decode_devices:
             raise ValueError("Both prefill_devices and decode_devices must be provided")
         p_tokens = _parse_pd_device_tokens(prefill_devices)
         d_tokens = _parse_pd_device_tokens(decode_devices)
-        if (
-            len(p_tokens) != prefill_count
-            or len(d_tokens) != decode_count
-            or bool(set(p_tokens) & set(d_tokens))
-            or any(tok not in to_physical for tok in (*p_tokens, *d_tokens))
-        ):
-            raise ValueError("1P1D role devices do not map cleanly to the allocated NPUs")
-        p_devs = [to_physical[tok] for tok in p_tokens]
-        d_devs = [to_physical[tok] for tok in d_tokens]
-        if len(set(p_devs) | set(d_devs)) != total or (set(p_devs) | set(d_devs)) != set(visible):
-            raise ValueError("1P1D Prefill and Decode physical devices must match allocated NPUs")
+    elif raw_visible is not None:
+        p_tokens = list(raw_visible[:prefill_count])
+        d_tokens = list(raw_visible[prefill_count:])
+    elif vis_raw:
+        p_tokens = [str(i) for i in range(prefill_count)]
+        d_tokens = [str(i) for i in range(prefill_count, total)]
     else:
-        p_devs = list(visible[:prefill_count])
-        d_devs = list(visible[prefill_count:])
+        raise ValueError("Cannot establish a unique physical NPU mapping for 1P1D")
+
+    if (
+        len(p_tokens) != prefill_count
+        or len(d_tokens) != decode_count
+        or bool(set(p_tokens) & set(d_tokens))
+    ):
+        raise ValueError("1P1D role devices do not map cleanly to the allocated NPUs")
+    if raw_visible is not None and (set(p_tokens) | set(d_tokens)) != set(raw_visible):
+        raise ValueError("1P1D role devices do not map cleanly to the allocated NPUs")
+
+    p_phys, p_err = parse_visible_device_env(
+        {"ASCEND_RT_VISIBLE_DEVICES": ",".join(p_tokens)},
+        container_devices=mapped,
+    )
+    d_phys, d_err = parse_visible_device_env(
+        {"ASCEND_RT_VISIBLE_DEVICES": ",".join(d_tokens)},
+        container_devices=mapped,
+    )
+    if (
+        p_err
+        or d_err
+        or not p_phys
+        or not d_phys
+        or len(p_phys) != prefill_count
+        or len(d_phys) != decode_count
+        or bool(set(p_phys) & set(d_phys))
+        or (set(p_phys) | set(d_phys)) != set(visible)
+    ):
+        raise ValueError("1P1D role devices do not map cleanly to the allocated NPUs")
+    p_devs = list(p_phys)
+    d_devs = list(d_phys)
     return p_devs, d_devs, tuple(f"npu-{n}" for n in (*p_devs, *d_devs))
 
 
@@ -1065,6 +1091,7 @@ def measure_pd_box_baseline(
             deadline = (
                 time.monotonic() + float(ready_timeout_seconds) + float(collect_timeout_seconds)
             )
+            cleanup_ok = False
             try:
                 process, owner = service.open(
                     engine,
@@ -1073,7 +1100,7 @@ def measure_pd_box_baseline(
                     expected,
                     pending,
                     deadline,
-                    None,
+                    lambda: True,
                     evidence,
                     on_launch_rejected=lambda: None,
                     launch=launch,
@@ -1198,9 +1225,17 @@ def measure_pd_box_baseline(
                     server.server_close()
                     thread.join(timeout=5.0)
             finally:
-                service.close(verify_cleanup=True)
-                if getattr(service, "cleanup_verified", False) is True:
+                closed = bool(service.close())
+                cleanup_ok = (
+                    closed is True and getattr(service, "cleanup_verified", False) is True
+                )
+                if cleanup_ok:
                     guard.confirm_cleanup()
+            if not cleanup_ok:
+                raise BoxSearchError(
+                    getattr(service, "cleanup_error", None)
+                    or "1P1D Box baseline cleanup was not verified"
+                )
     return benchmark["verify_baseline"](prepared, output_trial, output_identity)
 
 

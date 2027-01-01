@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import runpy
 import subprocess
 import time
@@ -894,6 +895,220 @@ def test_cold_and_diagnostic_device_lease_rejects_mismatched_explicit_role_devic
         cmds, envs, ident, policy_digest="a" * 64, protocol_digest="b" * 64
     )
     assert profile.lease_devices == ("npu-6", "npu-7", "npu-4", "npu-5")
+
+    monkeypatch.delenv("ASCEND_RT_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setenv("ASCEND_VISIBLE_DEVICES", "4,5,6,7")
+    pd_target.plan["evaluation_settings"]["prefill_devices"] = "0,1"
+    pd_target.plan["evaluation_settings"]["decode_devices"] = "2,3"
+
+    monkeypatch.setattr(
+        native, "discover_ascend_container_devices", lambda: (0, 1, 2, 3, 4, 5, 6, 7)
+    )
+    with pytest.raises(ValueError, match="do not map cleanly"):
+        native._cold_devices(pd_target.plan["evaluation_settings"])
+    with pytest.raises(ValueError, match="do not map cleanly"):
+        with native.cold_launch(
+            pd_target.directory, pd_target.plan, pd_target.pending, mode="independent_final"
+        ):
+            pytest.fail("8-card host with ASCEND_VISIBLE_DEVICES=4..7 and P=0,1/D=2,3 must reject")
+
+    monkeypatch.setattr(native, "discover_ascend_container_devices", lambda: (4, 5, 6, 7))
+    assert native._cold_devices(pd_target.plan["evaluation_settings"]) == (
+        "npu-4",
+        "npu-5",
+        "npu-6",
+        "npu-7",
+    )
+    with native.cold_launch(
+        pd_target.directory, pd_target.plan, pd_target.pending, mode="independent_final"
+    ):
+        pass
+    final_proof = json.loads((pd_target.directory / "box-execution.json").read_bytes())
+    assert final_proof["mode"] == "independent_final"
+    assert final_proof["lease_devices"] == ["npu-4", "npu-5", "npu-6", "npu-7"]
+
+
+@pytest.mark.parametrize("scenario", ["success", "startup_failed", "cleanup_unconfirmed"])
+def test_measure_pd_box_baseline_cli_lifecycle_and_lease_cleanup(
+    pd_target, tmp_path, monkeypatch, capsys, scenario
+):
+    from inferrsi.harness.executor.device_lease import DeviceLease
+    from inferrsi.harness.executor.serving import pd_search as pd_search_mod
+
+    prepared = tmp_path / "prep-box-cli"
+    prepared.mkdir()
+    repo = pd_target.launch["engine"]
+    commit = pd_target.launch["commit"]
+    model = tmp_path / "model-box-cli"
+    model.mkdir()
+    out_trial = tmp_path / f"trial-{scenario}"
+    out_ident = tmp_path / f"ident-{scenario}.json"
+    cmds, envs, base_ident = _build_pd_launch_spec(tmp_path, repo)
+
+    (prepared / "task.json").write_bytes((TASK_DIR / "task.json").read_bytes())
+    (prepared / "policy.json").write_text(
+        json.dumps({"profile": "a2-box", "baseline_vllm_ascend_commit": commit}),
+        encoding="utf-8",
+    )
+    (prepared / "baseline.py").write_text(
+        "import json\n"
+        "from pathlib import Path\n"
+        f"_CMDS = {cmds!r}\n"
+        f"_ENVS = {envs!r}\n"
+        f"_IDENT = {base_ident!r}\n"
+        "def build_launch_spec(**kwargs):\n"
+        "    return dict(_CMDS), dict(_ENVS), dict(_IDENT)\n"
+        "def probe_models_endpoint(url, model, timeout=10.0):\n"
+        "    return {'models_url': url, 'http_status': 200, 'served_model_id': model,\n"
+        "            'reported_max_model_len': 524288, 'models_response_sha256': '1' * 64}\n"
+        "def probe_proxy_healthcheck(url, timeout=10.0):\n"
+        "    return {'healthcheck_url': url, 'http_status': 200, 'status': 'ok',\n"
+        "            'prefill_instances': 1, 'decode_instances': 1,\n"
+        "            'healthcheck_response_sha256': '2' * 64}\n"
+        "class _Srv:\n"
+        "    def shutdown(self): pass\n"
+        "    def server_close(self): pass\n"
+        "class _Thr:\n"
+        "    def join(self, timeout=5.0): pass\n"
+        "def _start_session_attestation_server(**kwargs):\n"
+        "    return _Srv(), _Thr(), 'http://127.0.0.1:29999/session'\n"
+        "def _utc_now():\n"
+        "    return '2027-01-01T00:00:01Z'\n"
+        "def _write_json_atomic_new(path, payload):\n"
+        "    Path(path).write_text(json.dumps(payload), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    (prepared / "benchmark.py").write_text(
+        "import json\n"
+        "from pathlib import Path\n"
+        f"_COMMIT = {commit!r}\n"
+        "def load_prepared(p):\n"
+        "    return ({'profile': 'a2-box', 'baseline_vllm_ascend_commit': _COMMIT,\n"
+        "             'image_digest': 'sha256:' + '0' * 64, 'warmup_requests': 1,\n"
+        "             'concurrencies': [2], 'requests_per_concurrency': 2},\n"
+        "            [{'id': 'q0'}], 'a' * 64)\n"
+        "def _checkout_and_patch(repo, commit, patch, dst):\n"
+        "    Path(dst).mkdir(parents=True, exist_ok=True)\n"
+        "    return 'b' * 40, ''\n"
+        "def _stage_gitignored_build_artifacts(repo, dst):\n"
+        "    return 'c' * 64, ()\n"
+        "def _pick_distinct_ports(host, req):\n"
+        "    return {'proxy_port': 19510, 'prefill_port': 19511, 'decode_port': 19513,\n"
+        "            'prefill_kv_port': 34610, 'decode_kv_port': 34630}\n"
+        "def collect(prepared, output, **kwargs):\n"
+        "    Path(output).mkdir(parents=True, exist_ok=True)\n"
+        "    (Path(output) / 'result.json').write_text(json.dumps({'status': 'collected'}))\n"
+        "    return {'status': 'collected'}\n"
+        "def verify_baseline(prepared, trial, identity):\n"
+        "    ident = json.loads(Path(identity).read_bytes())\n"
+        "    return {'status': 'verified', 'proxy_mode': ident['proxy_mode'],\n"
+        "            'service_lifetime': ident['service_lifetime'],\n"
+        "            'proxy_workers': ident['proxy_workers']}\n",
+        encoding="utf-8",
+    )
+
+    events = {"closed": 0, "close_external_called": False, "verify_called": 0}
+
+    class FakeManagedPD:
+        def __init__(self, directory, profile, settings, manager, **kwargs):
+            self.directory = Path(directory)
+            self.service_receipt = self.directory / "service-endpoint.json"
+            self.service_id = None
+            self.formal = False
+            self.cleanup_verified = None
+            self.cleanup_error = None
+            self._close_external = None
+            self._started = False
+
+        def open(
+            self, workspace, argv, env, expected, pending, deadline, close_external,
+            evidence, *, on_launch_rejected, launch, attempt,
+        ):
+            assert callable(close_external)
+            self._close_external = close_external
+            if scenario == "startup_failed":
+                raise native.BoxSearchError("simulated boot failure")
+            self._started = True
+            self.service_receipt.write_text(
+                json.dumps(
+                    {
+                        "endpoint": "http://127.0.0.1:21000",
+                        "pd_side_urls": {
+                            "prefill": "http://127.0.0.1:21001",
+                            "decode": "http://127.0.0.1:21002",
+                        },
+                        "pd_pids": {
+                            "prefill": os.getpid(),
+                            "decode": os.getpid(),
+                            "proxy": os.getpid(),
+                        },
+                        "pd_proxy": {
+                            "mode": "box_pd_proxy",
+                            "implementation": "inferrsi.box.repos.vllm_common.pd_proxy.PDProxy",
+                            "sha256": "d" * 64,
+                            "concurrency_model": "threading_http_server_backlog_128",
+                        },
+                        "pd_kv_ports": {"prefill": 34610, "decode": 34630},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            return SimpleNamespace(pid=os.getpid(), poll=lambda: None), {
+                "started_at": time.time()
+            }
+
+        def begin_stage(self, stage, deadline, *, requests):
+            assert stage == "measure-baseline" and requests == 4
+            return ("scope",)
+
+        def finish_stage(self, scope, outcome, deadline, definition):
+            assert scope == ("scope",) and outcome["status"] == "completed"
+
+        def close(self):
+            events["closed"] += 1
+            if self.formal and self._started:
+                events["close_external_called"] = self._close_external() is True
+            if scenario == "cleanup_unconfirmed":
+                self.cleanup_verified = False
+                self.cleanup_error = "simulated domain_empty failure"
+                return False
+            self.cleanup_verified = True
+            return True
+
+    monkeypatch.setattr(pd_search_mod, "ManagedPDSearch", FakeManagedPD)
+    argv = [
+        "measure-pd-box-baseline",
+        "--prepared", str(prepared),
+        "--repo", str(repo),
+        "--model-path", str(model),
+        "--output-trial", str(out_trial),
+        "--output-identity", str(out_ident),
+    ]
+    lease = DeviceLease(tmp_path / "locks")
+    if scenario == "success":
+        assert native._cli_main(argv) == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["status"] == "verified"
+        assert payload["proxy_mode"] == "box_pd_proxy"
+        assert payload["service_lifetime"] == "box"
+        assert payload["proxy_workers"] is None
+        assert events["closed"] == 1
+        assert events["close_external_called"] is True
+        for dev in ("npu-4", "npu-5", "npu-6", "npu-7"):
+            assert not lease._marker(dev).exists()
+    elif scenario == "startup_failed":
+        with pytest.raises(native.BoxSearchError, match="simulated boot failure"):
+            native._cli_main(argv)
+        assert events["closed"] == 1
+        for dev in ("npu-4", "npu-5", "npu-6", "npu-7"):
+            assert not lease._marker(dev).exists()
+    else:
+        with pytest.raises(native.BoxSearchError, match="simulated domain_empty failure"):
+            native._cli_main(argv)
+        assert events["closed"] == 1
+        assert events["close_external_called"] is True
+        for dev in ("npu-4", "npu-5", "npu-6", "npu-7"):
+            assert lease._marker(dev).exists()
 
 
 def test_two_round_real_resident_binding_reuses_despite_new_ephemeral_kv_ports(
