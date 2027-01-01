@@ -10,8 +10,8 @@ import socket
 import subprocess
 import sys
 import time
-from copy import copy, deepcopy
 from contextlib import ExitStack, contextmanager
+from copy import copy, deepcopy
 from dataclasses import asdict
 from pathlib import Path
 
