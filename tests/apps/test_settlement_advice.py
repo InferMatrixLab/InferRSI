@@ -2,7 +2,7 @@
 
 import json
 import time
-from copy import deepcopy
+from copy import copy, deepcopy
 
 import pytest
 
@@ -379,11 +379,15 @@ def test_wait_rechecks_the_snapshot_after_verifying_the_runtime(
 def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
     task, tmp_path, monkeypatch, capsys, explicit_first,
 ):
+    from inferrsi.apps.cli.settlement import current_settlement
+    from inferrsi.apps.workflows.session import run
+    from inferrsi.harness import manager
+    from inferrsi.harness.manager import _runtime
+
     root = tmp_path / "session"
     monkeypatch.setenv("INFERRSI_AGENT_GUIDANCE", "1")
     monkeypatch.setenv("INFERRSI_AGENT_TRACE", "1")
     _start(capsys, task, root, asynchronous=True)
-    from inferrsi.harness import manager
 
     identity = manager.session_runtime_identity
     scans = []
@@ -401,10 +405,7 @@ def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
         first, other = (explicit, implicit) if explicit_first else (implicit, explicit)
         scans.clear()
         if score == 2:
-            # A historical benchmark wait still returns the stored verdict. Its receipt
-            # lacks the read_only field that normally accompanies a runtime mismatch.
-            from inferrsi.harness.manager import _runtime
-
+            # A different reader can inspect the verdict without consuming the offer.
             with monkeypatch.context() as old:
                 old.setattr(_runtime, "files", lambda _: tmp_path)
                 stale, skipped = _run(capsys, first)
@@ -412,32 +413,17 @@ def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
                 assert stale["verdict"] == "PASS" and skipped is None
                 assert len(scans) == 1
                 scans.clear()
-            # This attempt has not delivered a settlement offer yet. The private
-            # handoff may satisfy the same-command positive control without an
-            # identity scan. A later independent preview must still rescan.
-            from inferrsi.apps.cli.settlement import current_settlement
-            from inferrsi.harness.manager._async_round import _WaitReceipt
-
-            plan = json.loads((root / "plan.json").read_bytes())
-            retained = _WaitReceipt(stale)
-            retained._wait_runtime_identity = plan["runtime_identity"]
-            with monkeypatch.context() as same_command:
-                same_command.setattr(
-                    manager, "session_runtime_identity",
-                    lambda: (_ for _ in ()).throw(AssertionError("unexpected scan")),
-                )
-                assert current_settlement(
-                    root, plan, "wait", retained, submission["attempt_id"],
-                    offering=True, checked_runtime_identity=plan["runtime_identity"],
-                ) is not None
-            # Observing that copy must not consume the matching runtime's first offer.
+                assert stale["read_only"] and stale["next_action"] == "restore_frozen_runtime"
+        # The first matching CLI wait checks once across retrieval and presentation.
+        key = ("settlement", None, submission["attempt_id"])
+        assert not agent_trace.guidance_already_offered(root, key)
         result, update = _run(capsys, first)
         assert result["authoritative"] is True and result["reached"] == "settled"
         assert update["attempt_id"] == submission["attempt_id"]
         assert update["reason"] == ("advanced" if score == 2 else "incumbent_retained")
         assert len(scans) == 1
         token = update["attempt_id"]
-        assert agent_trace.guidance_already_offered(root, ("settlement", None, token))
+        assert agent_trace.guidance_already_offered(root, key)
         assert not agent_trace.guidance_already_offered(root, ("settlement", 1, token))
         assert not agent_trace.guidance_already_offered(root, ("read", None, token))
         before = (root / "state.json").read_bytes()
@@ -450,7 +436,6 @@ def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
         if score == 2:
             previous = explicit
     assert _run(capsys, previous)[1] is None
-    from inferrsi.apps.cli.settlement import current_settlement
 
     plan = json.loads((root / "plan.json").read_bytes())
     stamp = result["attempt_id"]
@@ -470,21 +455,22 @@ def test_wait_rechecks_the_active_attempt_and_never_reissues_the_offer(
     assert preview(mismatched) is None
     assert current_settlement(root, plan, "wait", result, "b" * 32) is None
 
-    # An independent preview never trusts a retained in-process handoff.
-    from inferrsi.harness.manager._async_round import _WaitReceipt
-
-    retained = _WaitReceipt(result)
-    retained._wait_runtime_identity = plan["runtime_identity"]
+    # Keep a real Python wait result without presenting it. An independent preview
+    # must recheck even the original object after the reader changes.
+    request = manager.WaitSession(session=root, attempt=stamp, for_guidance=True)
+    retained = run(request, project=None)
+    assert retained["observation"] == result["observation"]
     with monkeypatch.context() as changed:
-        scans = []
-
-        def count_identity():
-            scans.append(True)
-            return {"changed": "runtime"}
-
-        changed.setattr(manager, "session_runtime_identity", count_identity)
-        assert current_settlement(root, plan, "wait", retained, stamp) is None
+        changed.setattr(_runtime, "files", lambda _: tmp_path)
+        scans.clear()
+        assert run(request, project=None)["next_action"] == "restore_frozen_runtime"
         assert len(scans) == 1
+        for value in (retained, copy(retained), deepcopy(retained), dict(retained),
+                      json.loads(json.dumps(retained))):
+            scans.clear()
+            assert preview(value) is None
+            assert len(scans) == 1
+    assert preview(retained)["attempt_id"] == stamp
 
 
 @pytest.mark.parametrize("failure", ["import", "presentation"])
