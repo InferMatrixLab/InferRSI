@@ -9,9 +9,9 @@ import pytest
 
 from inferrsi.knowledge.atomic.decision_view import DecisionReader, RecordPin
 from inferrsi.knowledge.atomic.source_catalog import decode_record
+from tests.knowledge.record_fixtures import READY, ready_record, ready_record_bytes
 
 RECORDS = Path(__file__).resolve().parents[2] / "src/inferrsi/knowledge/data/skill_library/records"
-CANDIDATE_RECORDS = Path(__file__).resolve().parents[2] / "knowledge-candidates/records"
 CUDA = "vllm_omni.cuda.diffusion.minimax_h3_"
 KV = "vllm_omni.ascend.diffusion.minimax_h3_reference_kv_reuse"
 SP = "vllm_omni.ascend.diffusion.minimax_h3_sp_head_buckets"
@@ -20,9 +20,13 @@ METHOD = "vllm_omni.common.diffusion.measurement_and_profiling"
 
 
 def _read(identity, purpose, *, expect_absent=False, records_root=RECORDS, **target):
-    path = records_root / (identity + ".json")
-    raw = path.read_bytes()
-    doc = decode_record(path.name, raw)
+    if records_root is None and identity == READY:
+        raw = ready_record_bytes()
+        doc = decode_record(identity + ".json", raw)
+    else:
+        path = records_root / (identity + ".json")
+        raw = path.read_bytes()
+        doc = decode_record(path.name, raw)
     ref = "package:" + identity
     pin = RecordPin.from_reviewed(ref, "candidate", sha256(raw).hexdigest(), doc)
     assert pin.verified and not pin.measured
@@ -296,7 +300,7 @@ def test_edge_dit_actions_follow_the_reviewed_device_and_task():
 
 def test_ready_actions_follow_the_reviewed_device_and_task():
     identity = "ready.cuda.llm.recurrent_state_drafting"
-    records_root = CANDIDATE_RECORDS
+    records_root = None
     target = dict(backend="cuda", hardware="NVIDIA-B200", model="Qwen3.8-27B",
                   workload="temperature-0-thinking-block-7", engine="SGLang", dtype="BF16")
     control = {"separate-adaptation-from-state-access"}
@@ -323,9 +327,7 @@ def test_ready_actions_follow_the_reviewed_device_and_task():
     mechanism, items = _read(identity, "mechanism", records_root=records_root, backend="cuda")
     assert "no-state-control-absent-in-repo" in items
     assert all(token not in mechanism for token in paper)
-    summary = json.loads(
-        (records_root / (identity + ".json")).read_text(encoding="utf-8")
-    )["summary"]
+    summary = ready_record()["summary"]
     assert all(token.decode() not in summary for token in paper)
 
 
@@ -341,7 +343,7 @@ def test_ready_actions_follow_the_reviewed_device_and_task():
 ])
 def test_engine_gate_explains_withheld_actions(changes, verdict, reason):
     identity = "ready.cuda.llm.recurrent_state_drafting"
-    records_root = CANDIDATE_RECORDS
+    records_root = None
     target = dict(backend="cuda", model="Qwen3.8-27B", engine="SGLang", dtype="BF16")
     target.update(changes)
     body, items = _read(identity, "action", records_root=records_root,
@@ -358,7 +360,7 @@ def test_engine_gate_explains_withheld_actions(changes, verdict, reason):
 
 
 def test_engine_match_is_a_local_preflight():
-    records_root = CANDIDATE_RECORDS
+    records_root = None
     _, items = _read("ready.cuda.llm.recurrent_state_drafting", "action",
                      records_root=records_root,
                      backend="cuda", engine="SGLang", model="Qwen3.8-27B", dtype="BF16")
