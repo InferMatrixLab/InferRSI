@@ -139,6 +139,8 @@ def _cli(checkout, *args):
     env = dict(os.environ, PYTHONNOUSERSITE="1")
     if not package_mode:
         env["PYTHONPATH"] = str(checkout / "src")
+    else:
+        env.pop("PYTHONPATH", None)
     result = subprocess.run(
         [sys.executable, "-B", "-c", script, *args],
         cwd=checkout,
