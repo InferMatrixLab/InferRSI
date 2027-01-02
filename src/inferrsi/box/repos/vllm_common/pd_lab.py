@@ -17,10 +17,116 @@ from ...patch import (
 from ...protocol import BoxError, Command, Identity, decode, encode, receipt, source_hash
 from .config import parse_workload, source_payload
 from .http_lab import _remaining
-from .participants import _fingerprints, _identity_next
+from .participants import _fingerprints, _identity_next, bounded_participant_reason
 from .pd_proxy import COMPLETION, PDProxy, matches, native_id, require
 
 P, D = "prefill", "decode"
+_PREPARE_REFUSAL_CODES = frozenset(
+    {
+        "restart_required",
+        "invalid_request",
+        "no_change",
+        "base_mismatch",
+        "binding_mismatch",
+        "unsafe_point",
+    }
+)
+_REFUSAL_PARTICIPANT_FIELDS = ("rank", "pid", "role", "device", "code", "phase")
+_MAX_REFUSAL_PARTICIPANTS = 32
+
+
+def _bounded_refusal_participants(raw_participants: dict) -> tuple[dict, list[str], bool]:
+    bounded: dict[str, dict] = {}
+    worker_codes: list[str] = []
+    unrecognized = False
+    for index, (label, info) in enumerate(raw_participants.items()):
+        if not isinstance(label, str) or not isinstance(info, dict):
+            unrecognized = True
+            continue
+        raw_code = info.get("code")
+        raw_phase = info.get("phase")
+        if (
+            not isinstance(raw_code, str)
+            or raw_code not in _PREPARE_REFUSAL_CODES
+            or (raw_phase is not None and raw_phase != "rejected")
+        ):
+            unrecognized = True
+        else:
+            worker_codes.append(raw_code)
+        if index < _MAX_REFUSAL_PARTICIPANTS:
+            entry = {}
+            for field in _REFUSAL_PARTICIPANT_FIELDS:
+                value = info.get(field)
+                if isinstance(value, str):
+                    entry[field] = bounded_participant_reason(value)
+                elif type(value) is int:
+                    entry[field] = value
+            bounded[bounded_participant_reason(label)] = entry
+    return bounded, worker_codes, unrecognized
+
+
+def _prepare_refusal_summary(votes) -> tuple[str, dict]:
+    codes: list[str] = []
+    reasons: list[tuple[str, str]] = []
+    refusals: dict[str, dict] = {}
+    unrecognized = False
+    for name, (refusal, _) in votes.items():
+        if refusal is None:
+            continue
+        parsed = None
+        if isinstance(refusal, (bytes, bytearray)):
+            try:
+                parsed = decode(refusal)
+            except (BoxError, ValueError, TypeError, KeyError):
+                parsed = None
+        raw_code = parsed.get("code") if isinstance(parsed, dict) else None
+        if (
+            not isinstance(parsed, dict)
+            or parsed.get("phase") != "rejected"
+            or not isinstance(raw_code, str)
+            or raw_code not in _PREPARE_REFUSAL_CODES
+        ):
+            unrecognized = True
+            continue
+        side_codes = [raw_code]
+        entry: dict = {"code": raw_code}
+        bad_part = False
+        raw_details = parsed.get("details")
+        if isinstance(raw_details, dict):
+            clean_reason = bounded_participant_reason(raw_details.get("reason"))
+            if clean_reason:
+                entry["reason"] = clean_reason
+                reasons.append((name, clean_reason))
+            raw_participants = raw_details.get("participants")
+            if raw_participants is not None:
+                if isinstance(raw_participants, dict):
+                    bounded_parts, worker_codes, bad_part = _bounded_refusal_participants(
+                        raw_participants
+                    )
+                    if bounded_parts:
+                        entry["participants"] = bounded_parts
+                    side_codes.extend(worker_codes)
+                else:
+                    bad_part = True
+            if bad_part:
+                unrecognized = True
+        if bad_part or len(set(side_codes)) > 1:
+            entry["code"] = "restart_required"
+        codes.extend(side_codes)
+        refusals[name] = entry
+    code = codes[0] if not unrecognized and codes and len(set(codes)) == 1 else "restart_required"
+    extra: dict = {}
+    if refusals:
+        extra["refusals"] = refusals
+    if reasons:
+        unique = list(dict.fromkeys(reason for _, reason in reasons))
+        combined = (
+            unique[0]
+            if len(unique) == 1
+            else "; ".join(f"{name}: {reason}" for name, reason in reasons)
+        )
+        extra["reason"] = bounded_participant_reason(combined)
+    return code, extra
 
 
 def _is_none_compilation_mode(value) -> bool:
@@ -1045,11 +1151,12 @@ class DisaggregatedPDLab:
             for name, (_, rejected) in votes.items():
                 self.sides[name]._participants.abort_prepare(commands[name], rejected)
             self._resume(command.deadline, serving=serving)
+            refusal_code, refusal_details = _prepare_refusal_summary(votes)
             return receipt(
                 command,
                 self._identity,
-                "restart_required",
-                details={"pd_group": self._group(), "aborted": True},
+                refusal_code,
+                details={"pd_group": self._group(), "aborted": True, **refusal_details},
             )
         prepared = monotonic()
         _remaining(prepare, cancellation)
