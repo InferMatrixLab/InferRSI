@@ -243,13 +243,21 @@ def test_knowledge_has_one_canonical_record_and_complete_navigation():
     }
     for record in originals:
         assert "/pull/" not in json.dumps(record)
-        assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")
+        allowed_evidence = (
+            ("guidance", "upstream_reported", "source")
+            if record["schema_version"] == 2 else ("guidance", "upstream_reported")
+        )
+        assert record["verification"]["evidence_level"] in allowed_evidence
     packaged = [r["title"] for r in records if r.get("index_type") == "packaged-skill"]
     assert sorted(packaged) == sorted(owners)
     with reuse_checkout_catalog():
         for record in records:
             assert "/pull/" not in json.dumps(record)
-            assert record["verification"]["evidence_level"] in ("guidance", "upstream_reported")
+            allowed_evidence = (
+                ("guidance", "upstream_reported", "source")
+                if record["schema_version"] == 2 else ("guidance", "upstream_reported")
+            )
+            assert record["verification"]["evidence_level"] in allowed_evidence
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 assert main(["knowledge", "show", record["id"]]) == 0
