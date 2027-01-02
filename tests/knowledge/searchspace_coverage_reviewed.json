@@ -436,6 +436,10 @@
         ]
       ]
     },
+    "campaign-round-operator": {
+      "state": "not-applicable",
+      "coordinates": []
+    },
     "cann-attribution-overlap": {
       "state": "covered",
       "coordinates": [
@@ -1458,6 +1462,10 @@
           "Optimize"
         ]
       ]
+    },
+    "parallel-round-campaign": {
+      "state": "not-applicable",
+      "coordinates": []
     },
     "pcie-iommu-hardware-topology": {
       "state": "covered",
