@@ -1138,6 +1138,15 @@ def _quality_passed(assess_report: dict, policy: dict) -> bool:
     ):
         return False
     cand_q = quality["candidate"]
+    clean_stop = cand_q.get("clean_stop_count")
+    req_count = cand_q.get("request_count")
+    if (
+        type(clean_stop) is not int
+        or type(req_count) is not int
+        or req_count <= 0
+        or clean_stop != req_count
+    ):
+        return False
     if cand_q["needle_recall"] < gates["min_needle_recall"]:
         return False
     if cand_q["max_repetition_ratio"] > gates["max_repetition_ratio"]:

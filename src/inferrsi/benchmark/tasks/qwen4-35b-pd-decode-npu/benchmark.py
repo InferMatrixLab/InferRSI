@@ -962,13 +962,13 @@ def _request(
             raise ValueError("Missing terminal SSE [DONE] sentinel")
         if record["first_token_ns"] is None or record["last_token_ns"] is None:
             raise ValueError("No non-empty token delta received")
-        allowed_finish = {"stop"} if expect_needle else {"length"}
+        allowed_finish = {"stop", "length"} if expect_needle else {"length"}
         if record["finish_reason"] not in allowed_finish:
             raise ValueError(
                 f"Expected finish_reason in {sorted(allowed_finish)}, "
                 f"got {record['finish_reason']!r}"
             )
-        if not output_text.strip():
+        if not expect_needle and not output_text.strip():
             raise ValueError("Decoded content output is empty")
         if not isinstance(usage, dict):
             raise ValueError("Missing usage object in SSE stream (include_usage=true required)")
@@ -1028,8 +1028,10 @@ def _request(
             record["chunk_itl_median_ms"] = 0.0
             record["chunk_itl_p99_ms"] = 0.0
 
-        record["needle_matched"] = bool(expect_needle) and _matches_needle(
-            case_row["needle_value"], output_text
+        record["needle_matched"] = (
+            bool(expect_needle)
+            and _quality_request_stopped_cleanly(record)
+            and _matches_needle(case_row["needle_value"], output_text)
         )
         record["success"] = True
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as error:
@@ -1042,6 +1044,15 @@ def _request(
     if output is not None:
         write(output / (request_id + ".json"), record)
     return record
+
+
+def _quality_request_stopped_cleanly(row: dict) -> bool:
+    output_text = row.get("output_text")
+    return (
+        row.get("finish_reason") == "stop"
+        and isinstance(output_text, str)
+        and bool(output_text.strip())
+    )
 
 
 def summarize_quality(records: list[dict]) -> dict | None:
@@ -3326,10 +3337,13 @@ def _verify_request_row(
         raise ValueError(f"Missing or out-of-bounds cached_tokens: {row['id']}")
 
     output_text = row["output_text"]
-    allowed_finish = {"stop"} if expect_needle else {"length"}
+    reasoning_text = row.get("reasoning_text")
+    allowed_finish = {"stop", "length"} if expect_needle else {"length"}
     if (
         not isinstance(output_text, str)
-        or not output_text.strip()
+        or (reasoning_text is not None and not isinstance(reasoning_text, str))
+        or (not expect_needle and not output_text.strip())
+        or (expect_needle and output_text == "" and not reasoning_text)
         or sha(output_text.encode("utf-8")) != row["output_sha256"]
         or row["finish_reason"] not in allowed_finish
     ):
@@ -3342,7 +3356,11 @@ def _verify_request_row(
     ):
         raise ValueError(f"Inconsistent repetition_ratio: {row['id']}")
 
-    recomputed_needle = bool(expect_needle) and _matches_needle(spec["needle_value"], output_text)
+    recomputed_needle = (
+        bool(expect_needle)
+        and _quality_request_stopped_cleanly(row)
+        and _matches_needle(spec["needle_value"], output_text)
+    )
     if row["needle_matched"] is not recomputed_needle:
         raise ValueError(f"Inconsistent needle_matched flag: {row['id']}")
 
@@ -3740,6 +3758,11 @@ def _aggregate_arm(
     cluster_devices = decode_devices if total_devices is None else total_devices
     q_rows = [r for doc in documents for r in doc["quality_probe"]["requests"]]
     quality_agg = summarize_quality(q_rows)
+    if quality_agg is not None:
+        quality_agg = {
+            **quality_agg,
+            "clean_stop_count": sum(1 for r in q_rows if _quality_request_stopped_cleanly(r)),
+        }
 
     by_conc_rows: dict[int, list[dict]] = {}
     by_conc_tok_s: dict[int, list[float]] = {}
@@ -4130,6 +4153,11 @@ def assess(
         result["quality"] = {"baseline": base_quality, "candidate": cand_quality}
         gates = policy["gates"]
 
+        if base_quality["clean_stop_count"] < base_quality["request_count"]:
+            raise ValueError(
+                "Baseline quality probe did not finish cleanly with finish_reason='stop' "
+                "and non-empty content"
+            )
         if base_quality["needle_recall"] < gates["min_needle_recall"]:
             raise ValueError(
                 f"Baseline failed quality probe Needle recall gate: "
@@ -4155,6 +4183,12 @@ def assess(
                 )
 
         failed: list[str] = []
+        if cand_quality["clean_stop_count"] < cand_quality["request_count"]:
+            failed.append(
+                "Candidate quality probe did not finish cleanly with finish_reason='stop' "
+                f"and non-empty content ({cand_quality['clean_stop_count']}/"
+                f"{cand_quality['request_count']})"
+            )
         if cand_quality["needle_recall"] < gates["min_needle_recall"]:
             failed.append(
                 f"Candidate quality probe Needle recall gate failed: "
@@ -5181,6 +5215,11 @@ def verify_baseline(prepared: Path, trial: Path, identity: Path) -> dict:
 
     base_quality, base_cohorts = _aggregate_arm([doc], decode_devices)
     gates = policy["gates"]
+    if base_quality["clean_stop_count"] < base_quality["request_count"]:
+        raise ValueError(
+            "Baseline quality probe did not finish cleanly with finish_reason='stop' "
+            "and non-empty content"
+        )
     if base_quality["needle_recall"] < gates["min_needle_recall"]:
         raise ValueError("Baseline failed quality probe Needle recall gate")
     if base_quality["max_repetition_ratio"] > gates["max_repetition_ratio"]:
@@ -5228,6 +5267,15 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
     ):
         return False
     cand_q = quality["candidate"]
+    clean_stop = cand_q.get("clean_stop_count")
+    req_count = cand_q.get("request_count")
+    if (
+        type(clean_stop) is not int
+        or type(req_count) is not int
+        or req_count <= 0
+        or clean_stop != req_count
+    ):
+        return False
     if cand_q["needle_recall"] < gates["min_needle_recall"]:
         return False
     if cand_q["max_repetition_ratio"] > gates["max_repetition_ratio"]:
