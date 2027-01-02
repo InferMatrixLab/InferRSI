@@ -586,12 +586,6 @@ class TransactionLog:
         if annotation_writes:
             details = {**details, "annotation_writes": annotation_writes}
         if self.auto_bind_modules:
-            if any(binding.jit_scope is not None for module in enrolled
-                   for binding in module.bindings.values()) or any(
-                code.native is not None for change in changes
-                for code in chain(change.plan.codes.values(), change.plan.additions.values())
-            ):
-                raise BoxError("restart_required", "native JIT instrumentation cannot be paired")
             targets = {
                 change.module.module.__name__: sorted(change.plan.runtime_targets)
                 for change in changes
@@ -984,6 +978,17 @@ class TransactionLog:
         except BaseException as exc:
             raise BoxError("in_doubt", "first-time module activation failed") from exc
 
+    def _reconcile_jit_scopes(self, journal, prior_scopes):
+        for module in self.modules.values():
+            for binding in module.bindings.values():
+                if binding.kernel is not None and binding.jit_scope is not None:
+                    updated = jit.reconcile_scope(
+                        journal, binding, prior_scope=prior_scopes.get(id(binding))
+                    )
+                    if updated is not None and updated is not binding.jit_scope:
+                        journal.attr(binding, "jit_scope", updated)
+                        journal.attr(binding, "jit_user_hooks", jit.user_hooks(updated))
+
     def execute(
         self,
         changes: list[Change],
@@ -1022,6 +1027,12 @@ class TransactionLog:
                 if not self.auto_bind_modules:
                     # Legacy lazy registrations outlive the installed patch.
                     mark = journal.mark()
+                prior_jit_scopes = {
+                    id(binding): binding.jit_scope
+                    for module in self.modules.values()
+                    for binding in module.bindings.values()
+                    if binding.jit_scope is not None
+                }
                 for change in changes:
                     module = change.module
                     if change.creates:
@@ -1050,12 +1061,8 @@ class TransactionLog:
                             change.plan.removals
                         )
                         journal.attr(module, "_witness_targets", frozenset(targets))
-                        if any(binding.kernel is not None
-                               for binding in module.registered_bindings.values()):
-                            raise BoxError(
-                                "restart_required", "native JIT instrumentation cannot be paired"
-                            )
                     journal.attr(module, "source", change.source)
+                self._reconcile_jit_scopes(journal, prior_jit_scopes)
                 publish_annotations(
                     [update for change in changes
                      for update in change.plan.field_annotations.values()],

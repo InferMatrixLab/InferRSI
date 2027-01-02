@@ -569,7 +569,7 @@ class WorkerService:
                         self._commit_graphs(command, details)
                     elif command.operation == "uninstall" and uninstall_has_graphs:
                         if self.capture_plan:
-                            self._commit_uninstall_recapture(command, details)
+                            self._commit_uninstall_recapture(command, details, restoring_jit)
                         elif uninstall_released:
                             self._commit_uninstall_eager(details)
                         elif restored_graphs:
@@ -676,14 +676,15 @@ class WorkerService:
                 targets.setdefault(f"{mod_name}:{target}", None)
         return tuple(targets)
 
-    def _commit_uninstall_recapture(self, command, details):
+    def _commit_uninstall_recapture(self, command, details, restoring_jit=None):
         extra = self._collect_discarded_uninstall_graphs()
         self._graphs_torn_down = True
         targets = self._managed_graph_targets()
-        native = self._jit_mutation_bindings()
+        native = restoring_jit or self._jit_mutation_bindings()
         site_keys = tuple(
             site
             for key, (_, _, _, scope) in native.items()
+            if scope is not None
             for site in jit.witness_keys(scope, key)
         )
         before = capture_snapshot(site_keys, recorded=True)
@@ -705,6 +706,7 @@ class WorkerService:
         site_keys = tuple(
             site
             for key, (_, _, _, scope) in native.items()
+            if scope is not None
             for site in jit.witness_keys(scope, key)
         )
         before = capture_snapshot(site_keys, recorded=True)

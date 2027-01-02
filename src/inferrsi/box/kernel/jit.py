@@ -191,11 +191,18 @@ class _Launch:
         record_hit(self.site)
 
 
-def arm(scope, key):
+def armed_hooks(scope, key):
+    updates = []
     for kernel in scope.kernels:
         hook = _Launch(key, _site_key(key, kernel))
         if hook not in kernel.pre_run_hooks:
-            kernel.pre_run_hooks = [*kernel.pre_run_hooks, hook]
+            updates.append((kernel, [*kernel.pre_run_hooks, hook]))
+    return tuple(updates)
+
+
+def arm(scope, key):
+    for kernel, hooks in armed_hooks(scope, key):
+        kernel.pre_run_hooks = hooks
 
 
 def disarm(scope, key):
@@ -205,6 +212,42 @@ def disarm(scope, key):
             for hook in kernel.pre_run_hooks
             if not isinstance(hook, _Launch) or hook.target != key
         ]
+
+
+def user_hooks(scope):
+    return tuple(
+        (kernel, _split_hooks(kernel.pre_run_hooks)[0])
+        for kernel in scope.kernels
+    )
+
+
+def hooks_match(scope, key, *, armed: bool, expected_user_hooks=None) -> bool:
+    if expected_user_hooks is not None:
+        if len(expected_user_hooks) != len(scope.kernels):
+            return False
+        for kernel, (expected_kernel, expected_user) in zip(
+            scope.kernels, expected_user_hooks, strict=True
+        ):
+            if kernel is not expected_kernel:
+                return False
+            actual_user = _split_hooks(kernel.pre_run_hooks)[0]
+            if len(actual_user) != len(expected_user) or any(
+                x is not y for x, y in zip(actual_user, expected_user, strict=True)
+            ):
+                return False
+    for kernel in scope.kernels:
+        hook = _Launch(key, _site_key(key, kernel))
+        matching = [
+            item
+            for item in kernel.pre_run_hooks
+            if isinstance(item, _Launch) and item.target == key
+        ]
+        if armed:
+            if matching != [hook]:
+                return False
+        elif matching:
+            return False
+    return True
 
 
 def witness_keys(scope, key):
@@ -355,11 +398,28 @@ class JitSnapshot:
             raise BoxError("in_doubt", "JIT hook members did not restore")
 
 
+def _split_hooks(hooks):
+    user = tuple(hook for hook in hooks if not isinstance(hook, _Launch))
+    box = tuple(hook for hook in hooks if isinstance(hook, _Launch))
+    return user, box
+
+
 def _same_hooks(first, second):
-    return all(
-        len(a) == len(b) and all(x is y for x, y in zip(a, b, strict=True))
-        for a, b in zip(first, second, strict=True)
-    )
+    first, second = tuple(first), tuple(second)
+    if len(first) != len(second):
+        return False
+    for a, b in zip(first, second, strict=True):
+        if len(a) != len(b):
+            return False
+        user_a, box_a = _split_hooks(a)
+        user_b, box_b = _split_hooks(b)
+        if len(user_a) != len(user_b) or any(
+            x is not y for x, y in zip(user_a, user_b, strict=True)
+        ):
+            return False
+        if len(box_a) != len(set(box_a)) or set(box_a) != set(box_b):
+            return False
+    return True
 
 
 def enroll_new(scope, kernel, key):
@@ -376,9 +436,10 @@ def same_source(first, second):
         first.kernel is second.kernel
         and first.text == second.text
         and _same_hooks(first.hooks, second.hooks)
+        and len(first.attributes) == len(second.attributes)
         and all(
-            a is b and x.get("pre_run_hooks") is y.get("pre_run_hooks")
-            for (a, x), (b, y) in zip(first.attributes, second.attributes, strict=True)
+            a is b
+            for (a, _), (b, _) in zip(first.attributes, second.attributes, strict=True)
         )
     )
 
@@ -392,6 +453,56 @@ def record_change(journal, binding, apply):
         same=same_source,
     )
     return scope
+
+
+def reconcile_scope(journal, binding, *, prior_scope=None):
+    old_scope = binding.jit_scope
+    if binding.kernel is None or old_scope is None:
+        return None
+    new_scope = discover_callers(binding.value)
+    previous = JitScope(
+        tuple(
+            dict.fromkeys(
+                (*(prior_scope.kernels if prior_scope is not None else ()), *old_scope.kernels)
+            )
+        ),
+        tuple(
+            dict.fromkeys(
+                (*(prior_scope.tuners if prior_scope is not None else ()), *old_scope.tuners)
+            )
+        ),
+    )
+    if (
+        new_scope.kernels == old_scope.kernels
+        and new_scope.tuners == old_scope.tuners
+        and new_scope.kernels == previous.kernels
+        and new_scope.tuners == previous.tuners
+    ):
+        return old_scope
+    combined = JitScope(
+        tuple(dict.fromkeys((*previous.kernels, *new_scope.kernels))),
+        tuple(dict.fromkeys((*previous.tuners, *new_scope.tuners))),
+    )
+    old_ids = {id(kernel) for kernel in old_scope.kernels}
+    old_tuner_ids = {id(tuner) for tuner in old_scope.tuners}
+
+    def apply():
+        disarm(previous, binding.witness_key)
+        for kernel in new_scope.kernels:
+            if id(kernel) not in old_ids:
+                _clear_caches(kernel)
+        for tuner in new_scope.tuners:
+            if id(tuner) not in old_tuner_ids:
+                tuner.cache = {}
+        arm(new_scope, binding.witness_key)
+
+    journal.change(
+        lambda: JitSnapshot.take(binding.kernel, combined),
+        JitSnapshot.restore,
+        apply,
+        same=same_source,
+    )
+    return new_scope
 
 
 def registry():

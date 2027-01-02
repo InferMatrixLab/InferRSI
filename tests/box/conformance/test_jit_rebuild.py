@@ -151,3 +151,503 @@ def test_jit_signature_and_decorator_changes_require_restart(tmp_path, modules, 
     assert caller.kernel.fn.device_caches is compiled
     assert caller.kernel.run(4) == 5
     assert caller.kernel.fn.compiles == 1
+
+
+def test_auto_bind_native_jit_toggle_witness_and_rollback(tmp_path, modules):
+    from inferrsi.box.endpoint import Endpoint
+    from inferrsi.box.protocol import Command, Identity, decode
+
+    base, caller, _ = modules
+    user_hook_calls = []
+
+    def user_hook(*args):
+        user_hook_calls.append(args)
+
+    base.kernel.pre_run_hooks.append(user_hook)
+    caller.near.pre_run_hooks.append(user_hook)
+    native = caller.kernel.fn
+    native.pre_run_hooks.append(user_hook)
+    assert caller.kernel.run(2) == 3
+    old_cache = native.device_caches
+    old_binary = old_cache[0][0]["binary"]
+    original_hooks = native.pre_run_hooks
+
+    def resolve(name):
+        mod = {base.__name__: base, caller.__name__: caller}[name]
+        return ManagedModule.inspect(tmp_path, mod, discover_targets(tmp_path, mod))
+
+    identity = Identity("inst-auto-jit", "lease", "worker-0", 0, "act-0")
+    endpoint = Endpoint(
+        identity, {}, {}, State(), module_resolver=resolve, auto_bind_modules=True
+    )
+
+    def send(op, payload):
+        cmd = Command(op, f"op-{op}-{endpoint.identity.generation}", f"tx-{op}", monotonic() + 5,
+                      endpoint.identity, payload)
+        return decode(endpoint.handle(cmd.wire()))
+
+    patch = PatchSpec(
+        patch_id="auto-jit",
+        module=base.__name__,
+        instance_id=identity.instance_id,
+        generation=identity.generation,
+        base_hash=source_hash(SOURCE),
+        targets=(),
+        source=SOURCE.replace("value + delta", "value + delta + 5"),
+    )
+    installed = send("install", patch.payload())
+    assert installed["code"] == "ok", installed
+    assert installed["details"]["first_bindings"] == [base.__name__]
+    assert installed["details"]["runtime_targets"] == {base.__name__: ["kernel"]}
+    assert installed["details"]["bindings"][base.__name__]["kernel"]["kind"] == "triton_jit"
+
+    managed = endpoint.log.modules[base.__name__]
+    binding = managed.bindings["kernel"]
+    prefix = binding.witness_key
+    window = WitnessWindow((prefix, *binding.jit_witness_keys()))
+    assert caller.kernel.run(2) == 8
+    hits = window.finish()[1]
+    assert hits[prefix]["calls"] == 1
+
+    managed.deactivate()
+    managed.verify(quiescent=True)
+    assert base.kernel.pre_run_hooks == [user_hook]
+    assert caller.near.pre_run_hooks == [user_hook]
+    assert native.pre_run_hooks == [user_hook]
+    quiet = WitnessWindow((prefix, *jit.witness_keys(binding.jit_scope, prefix)))
+    assert caller.kernel.run(3) == 9
+    assert quiet.finish()[1][prefix]["calls"] == 0
+
+    managed.activate()
+    managed.verify(quiescent=True)
+    rearmed = WitnessWindow((prefix, *binding.jit_witness_keys()))
+    assert caller.kernel.run(4) == 10
+    assert rearmed.finish()[1][prefix]["calls"] == 1
+
+    undone = send("uninstall", {"patch_id": "auto-jit"})
+    assert undone["code"] == "ok", undone
+    assert undone["details"]["patch_stack"] == []
+    assert not endpoint.log.modules
+    assert native.device_caches is old_cache
+    assert native.device_caches[0][0]["binary"] is old_binary
+    assert native.pre_run_hooks is original_hooks
+    assert base.kernel.pre_run_hooks == [user_hook]
+    assert caller.kernel.run(2) == 3
+    assert len(user_hook_calls) >= 5
+
+
+def test_auto_bind_native_jit_stacked_cross_module_and_tamper_fail_closed(tmp_path, modules):
+    from inferrsi.box.endpoint import Endpoint
+    from inferrsi.box.protocol import Command, Identity, decode
+
+    base, caller, _ = modules
+    assert caller.kernel.run(2) == 3
+
+    def resolve(name):
+        mod = {base.__name__: base, caller.__name__: caller}[name]
+        return ManagedModule.inspect(tmp_path, mod, discover_targets(tmp_path, mod))
+
+    identity = Identity("inst-stack-jit", "lease", "worker-0", 0, "act-0")
+    endpoint = Endpoint(
+        identity, {}, {}, State(), module_resolver=resolve, auto_bind_modules=True
+    )
+
+    def send(op, payload):
+        cmd = Command(op, f"op-{op}-{endpoint.identity.generation}", f"tx-{op}", monotonic() + 5,
+                      endpoint.identity, payload)
+        return decode(endpoint.handle(cmd.wire()))
+
+    p1 = PatchSpec(
+        patch_id="p1",
+        module=base.__name__,
+        instance_id=endpoint.identity.instance_id,
+        generation=endpoint.identity.generation,
+        base_hash=source_hash(SOURCE),
+        targets=(),
+        source=SOURCE.replace("value + delta", "value + delta + 4"),
+    )
+    assert send("install", p1.payload())["code"] == "ok"
+
+    p2 = PatchSpec(
+        patch_id="p2",
+        module=caller.__name__,
+        instance_id=endpoint.identity.instance_id,
+        generation=endpoint.identity.generation,
+        base_hash=source_hash(CALLER),
+        targets=(),
+        source=CALLER.replace("return alias(value)", "return alias(value) + 10"),
+    )
+    assert send("install", p2.payload())["code"] == "ok"
+    assert caller.kernel.run(2) == 17
+
+    for mod in endpoint.log.modules.values():
+        mod.deactivate()
+    for mod in reversed(list(endpoint.log.modules.values())):
+        mod.activate()
+        mod.verify(quiescent=True)
+
+    assert send("uninstall", {"patch_id": "p2"})["code"] == "ok"
+    assert caller.kernel.run(2) == 7
+
+    endpoint.log.modules[base.__name__].deactivate()
+    disarmed_undo = send("uninstall", {"patch_id": "p1"})
+    assert disarmed_undo["code"] == "in_doubt"
+
+    tampered = endpoint.log.modules[base.__name__]
+    tampered.activate()
+    base.kernel.pre_run_hooks = []
+    with pytest.raises(BoxError) as err:
+        tampered.verify(quiescent=True)
+    assert err.value.code == "binding_mismatch"
+
+
+def test_auto_bind_native_jit_external_hook_tamper_fails_uninstall(tmp_path, modules):
+    from inferrsi.box.endpoint import Endpoint
+    from inferrsi.box.protocol import Command, Identity, decode
+
+    base, _, _ = modules
+
+    def resolve(name):
+        return ManagedModule.inspect(tmp_path, base, discover_targets(tmp_path, base))
+
+    identity = Identity("inst-tamper-jit", "lease", "worker-0", 0, "act-0")
+    endpoint = Endpoint(
+        identity, {}, {}, State(), module_resolver=resolve, auto_bind_modules=True
+    )
+
+    def send(op, payload):
+        cmd = Command(op, f"op-{op}-{endpoint.identity.generation}", f"tx-{op}", monotonic() + 5,
+                      endpoint.identity, payload)
+        return decode(endpoint.handle(cmd.wire()))
+
+    patch = PatchSpec(
+        patch_id="p1",
+        module=base.__name__,
+        instance_id=identity.instance_id,
+        generation=identity.generation,
+        base_hash=source_hash(SOURCE),
+        targets=(),
+        source=SOURCE.replace("value + delta", "value + delta + 4"),
+    )
+    assert send("install", patch.payload())["code"] == "ok"
+    base.kernel.pre_run_hooks = [*base.kernel.pre_run_hooks, lambda *_: None]
+    undone = send("uninstall", {"patch_id": "p1"})
+    assert undone["code"] == "in_doubt"
+
+
+def test_auto_bind_native_jit_addition_and_rollback(tmp_path, modules):
+    from inferrsi.box.endpoint import Endpoint
+    from inferrsi.box.protocol import Command, Identity, decode
+
+    base, _, _ = modules
+
+    def resolve(name):
+        return ManagedModule.inspect(tmp_path, base, discover_targets(tmp_path, base))
+
+    identity = Identity("inst-add-jit", "lease", "worker-0", 0, "act-0")
+    endpoint = Endpoint(
+        identity, {}, {}, State(), module_resolver=resolve, auto_bind_modules=True
+    )
+
+    def send(op, payload):
+        cmd = Command(op, f"op-{op}-{endpoint.identity.generation}", f"tx-{op}", monotonic() + 5,
+                      endpoint.identity, payload)
+        return decode(endpoint.handle(cmd.wire()))
+
+    added_source = SOURCE + "\n@FakeJit\ndef helper(value):\n    return value * 3\n"
+    patch = PatchSpec(
+        patch_id="add-jit",
+        module=base.__name__,
+        instance_id=identity.instance_id,
+        generation=identity.generation,
+        base_hash=source_hash(SOURCE),
+        targets=(),
+        source=added_source,
+    )
+    installed = send("install", patch.payload())
+    assert installed["code"] == "ok", installed
+    assert installed["details"]["runtime_targets"] == {base.__name__: ["helper"]}
+    assert base.helper.run(4) == 12
+
+    managed = endpoint.log.modules[base.__name__]
+    managed.deactivate()
+    managed.verify(quiescent=True)
+    assert base.helper.pre_run_hooks == []
+    managed.activate()
+    managed.verify(quiescent=True)
+
+    undone = send("uninstall", {"patch_id": "add-jit"})
+    assert undone["code"] == "ok", undone
+    assert not hasattr(base, "helper")
+    assert not endpoint.log.modules
+
+
+@pytest.mark.parametrize("order", [("base", "caller"), ("caller", "base")])
+def test_auto_bind_native_jit_compound_disconnect_both_orders(tmp_path, modules, order):
+    from inferrsi.box.endpoint import Endpoint
+    from inferrsi.box.patch import CompoundPatchSpec
+    from inferrsi.box.protocol import Command, Identity, decode
+
+    base, caller, _ = modules
+    assert caller.kernel.run(2) == 3
+
+    def resolve(name):
+        mod = {base.__name__: base, caller.__name__: caller}[name]
+        return ManagedModule.inspect(tmp_path, mod, discover_targets(tmp_path, mod))
+
+    identity = Identity("inst-compound-order", "lease", "worker-0", 0, "act-0")
+    endpoint = Endpoint(
+        identity, {}, {}, State(), module_resolver=resolve, auto_bind_modules=True
+    )
+
+    def send(op, payload):
+        cmd = Command(op, f"op-{op}-{endpoint.identity.generation}", f"tx-{op}", monotonic() + 5,
+                      endpoint.identity, payload)
+        return decode(endpoint.handle(cmd.wire()))
+
+    specs = {
+        "base": PatchSpec(
+            patch_id="compound",
+            module=base.__name__,
+            instance_id=identity.instance_id,
+            generation=identity.generation,
+            base_hash=source_hash(SOURCE),
+            targets=(),
+            source=SOURCE.replace("value + delta", "value + delta + 5"),
+        ),
+        "caller": PatchSpec(
+            patch_id="compound",
+            module=caller.__name__,
+            instance_id=identity.instance_id,
+            generation=identity.generation,
+            base_hash=source_hash(CALLER),
+            targets=(),
+            source=CALLER.replace("return alias(value)", "return value + 100"),
+        ),
+    }
+    compound = CompoundPatchSpec("compound", tuple(specs[key] for key in order))
+    assert send("install", compound.payload())["code"] == "ok"
+
+    base_binding = endpoint.log.modules[base.__name__].bindings["kernel"]
+    near_binding = endpoint.log.modules[caller.__name__].bindings["near"]
+
+    def observe_run():
+        keys = (
+            base_binding.witness_key,
+            *base_binding.jit_witness_keys(),
+            near_binding.witness_key,
+            *near_binding.jit_witness_keys(),
+        )
+        window = WitnessWindow(keys)
+        assert caller.kernel.run(2) == 102
+        hits = window.finish()[1]
+        base_proof = jit.compilation_proof(
+            base_binding.jit_scope, base_binding.witness_key, hits
+        )
+        near_proof = jit.compilation_proof(
+            near_binding.jit_scope, near_binding.witness_key, hits
+        )
+        assert hits[base_binding.witness_key]["hit"] is False
+        assert base_proof["triton_launches"] == 0
+        assert hits[near_binding.witness_key]["hit"] is True
+        assert near_proof["triton_launches"] == 1
+
+    observe_run()
+
+    for mod in endpoint.log.modules.values():
+        mod.deactivate()
+    for mod in reversed(list(endpoint.log.modules.values())):
+        mod.activate()
+        mod.verify(quiescent=True)
+
+    observe_run()
+
+    undone = send("uninstall", {"patch_id": "compound"})
+    assert undone["code"] == "ok", undone
+    assert not endpoint.log.modules
+    assert caller.kernel.run(2) == 3
+
+
+@pytest.mark.parametrize("order", [("base", "caller"), ("caller", "base")])
+def test_auto_bind_native_jit_stacked_compound_disconnect_both_orders(tmp_path, modules, order):
+    from inferrsi.box.endpoint import Endpoint
+    from inferrsi.box.kernel.witness import WitnessWindow
+    from inferrsi.box.patch import CompoundPatchSpec
+    from inferrsi.box.protocol import Command, Identity, decode
+
+    base, caller, _ = modules
+    assert caller.kernel.run(2) == 3
+
+    def resolve(name):
+        mod = {base.__name__: base, caller.__name__: caller}[name]
+        return ManagedModule.inspect(tmp_path, mod, discover_targets(tmp_path, mod))
+
+    identity = Identity(f"inst-stacked-{order[0]}", "lease", "worker-0", 0, "act-0")
+    endpoint = Endpoint(
+        identity, {}, {}, State(), module_resolver=resolve, auto_bind_modules=True
+    )
+
+    def send(op, payload):
+        cmd = Command(op, f"op-{op}-{endpoint.identity.generation}", f"tx-{op}", monotonic() + 5,
+                      endpoint.identity, payload)
+        return decode(endpoint.handle(cmd.wire()))
+
+    layer1_base_source = SOURCE.replace("value + delta", "value + delta + 4")
+    layer1 = PatchSpec(
+        patch_id="layer-1",
+        module=base.__name__,
+        instance_id=identity.instance_id,
+        generation=identity.generation,
+        base_hash=source_hash(SOURCE),
+        targets=(),
+        source=layer1_base_source,
+    )
+    assert send("install", layer1.payload())["code"] == "ok"
+    assert caller.kernel.run(2) == 7
+
+    specs = {
+        "base": PatchSpec(
+            patch_id="layer-2-base",
+            module=base.__name__,
+            instance_id=endpoint.identity.instance_id,
+            generation=endpoint.identity.generation,
+            base_hash=source_hash(layer1_base_source),
+            targets=(),
+            source=SOURCE.replace("value + delta", "value + delta + 9"),
+        ),
+        "caller": PatchSpec(
+            patch_id="layer-2-caller",
+            module=caller.__name__,
+            instance_id=endpoint.identity.instance_id,
+            generation=endpoint.identity.generation,
+            base_hash=source_hash(CALLER),
+            targets=(),
+            source=CALLER.replace("return alias(value)", "return value + 100"),
+        ),
+    }
+    layer2 = CompoundPatchSpec("layer-2", tuple(specs[key] for key in order))
+    assert send("install", layer2.payload())["code"] == "ok"
+
+    base_binding = endpoint.log.modules[base.__name__].bindings["kernel"]
+    near_binding = endpoint.log.modules[caller.__name__].bindings["near"]
+
+    def observe_disconnected(*, expect_near_hit: bool):
+        keys = (
+            base_binding.witness_key,
+            *base_binding.jit_witness_keys(),
+            near_binding.witness_key,
+            *near_binding.jit_witness_keys(),
+        )
+        window = WitnessWindow(keys)
+        assert caller.kernel.run(2) == 102
+        hits = window.finish()[1]
+        base_proof = jit.compilation_proof(
+            base_binding.jit_scope, base_binding.witness_key, hits
+        )
+        near_proof = jit.compilation_proof(
+            near_binding.jit_scope, near_binding.witness_key, hits
+        )
+        assert hits[base_binding.witness_key]["hit"] is False
+        assert hits[base_binding.witness_key]["calls"] == 0
+        assert base_proof["triton_launches"] == 0
+        assert hits[near_binding.witness_key]["hit"] is expect_near_hit
+        assert near_proof["triton_launches"] == (1 if expect_near_hit else 0)
+
+    observe_disconnected(expect_near_hit=True)
+
+    for mod in endpoint.log.modules.values():
+        mod.deactivate()
+        mod.verify(quiescent=True)
+    observe_disconnected(expect_near_hit=False)
+
+    for mod in reversed(list(endpoint.log.modules.values())):
+        mod.activate()
+        mod.verify(quiescent=True)
+    observe_disconnected(expect_near_hit=True)
+
+    undo_l2 = send("uninstall", {"patch_id": "layer-2"})
+    assert undo_l2["code"] == "ok", undo_l2
+    keys_l1 = (base_binding.witness_key, *base_binding.jit_witness_keys())
+    window_l1 = WitnessWindow(keys_l1)
+    assert caller.kernel.run(2) == 7
+    hits_l1 = window_l1.finish()[1]
+    assert hits_l1[base_binding.witness_key]["hit"] is True
+    assert (
+        jit.compilation_proof(base_binding.jit_scope, base_binding.witness_key, hits_l1)[
+            "triton_launches"
+        ]
+        == 1
+    )
+
+    undo_l1 = send("uninstall", {"patch_id": "layer-1"})
+    assert undo_l1["code"] == "ok", undo_l1
+    assert not endpoint.log.modules
+    assert caller.kernel.run(2) == 3
+
+
+def test_auto_bind_native_jit_user_hook_tamper_rejected_before_measurement(tmp_path, modules):
+    from inferrsi.box.endpoint import Endpoint
+    from inferrsi.box.protocol import Command, Identity, decode
+
+    base, caller, _ = modules
+
+    def hook_a(*_):
+        pass
+
+    def hook_b(*_):
+        pass
+
+    def hook_c(*_):
+        pass
+
+    caller.near.pre_run_hooks.extend([hook_a, hook_b])
+    assert caller.kernel.run(2) == 3
+
+    def resolve(name):
+        mod = {base.__name__: base, caller.__name__: caller}[name]
+        return ManagedModule.inspect(tmp_path, mod, discover_targets(tmp_path, mod))
+
+    identity = Identity("inst-user-hook", "lease", "worker-0", 0, "act-0")
+    endpoint = Endpoint(
+        identity, {}, {}, State(), module_resolver=resolve, auto_bind_modules=True
+    )
+
+    def send(op, payload):
+        cmd = Command(op, f"op-{op}-{endpoint.identity.generation}", f"tx-{op}", monotonic() + 5,
+                      endpoint.identity, payload)
+        return decode(endpoint.handle(cmd.wire()))
+
+    patch = PatchSpec(
+        patch_id="p-hook",
+        module=base.__name__,
+        instance_id=identity.instance_id,
+        generation=identity.generation,
+        base_hash=source_hash(SOURCE),
+        targets=(),
+        source=SOURCE.replace("value + delta", "value + delta + 4"),
+    )
+    assert send("install", patch.payload())["code"] == "ok"
+    managed = endpoint.log.modules[base.__name__]
+    managed.verify(quiescent=True)
+
+    saved = list(caller.near.pre_run_hooks)
+    caller.near.pre_run_hooks = [hook_c if item is hook_a else item for item in saved]
+    with pytest.raises(BoxError) as swapped:
+        managed.verify(quiescent=True)
+    assert swapped.value.code == "binding_mismatch"
+
+    caller.near.pre_run_hooks = [
+        hook_b,
+        hook_a,
+        *[item for item in saved if item not in (hook_a, hook_b)],
+    ]
+    with pytest.raises(BoxError) as reordered:
+        managed.verify(quiescent=True)
+    assert reordered.value.code == "binding_mismatch"
+
+    caller.near.pre_run_hooks = saved
+    managed.deactivate()
+    managed.verify(quiescent=True)
+    managed.activate()
+    managed.verify(quiescent=True)
+    assert send("uninstall", {"patch_id": "p-hook"})["code"] == "ok"
