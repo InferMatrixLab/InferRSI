@@ -142,6 +142,10 @@ def main() -> int:
         command = [
             args.codex,
             "--no-daemon",
+            "--disable",
+            "shell_tool",
+            "--disable",
+            "unified_exec",
             *(["--model", os.environ["IRSI_MODEL"]] if os.environ.get("IRSI_MODEL") else []),
             "-c",
             "approval_policy=never",

@@ -481,6 +481,8 @@ def execute_row(
             if any("codex_adapter.py" in item for item in command):
                 required_markers = (
                     "--no-daemon",
+                    "--disable shell_tool",
+                    "--disable unified_exec",
                     "--ignore-user-config",
                     "--no-subagents",
                     "--sandbox read-only",
