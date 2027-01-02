@@ -1430,13 +1430,40 @@ class ManagedBoxSearch:
         return groups
 
     @staticmethod
-    def _positive_replays(row):
-        buckets = row.get("replay_buckets") if isinstance(row, dict) else None
-        return (
-            isinstance(buckets, dict)
-            and bool(buckets)
-            and all(type(count) is int and count > 0 for count in buckets.values())
+    def _valid_captured_replays(chk_row, inst_row):
+        buckets = chk_row.get("replay_buckets") if isinstance(chk_row, dict) else None
+        graphs = inst_row.get("graphs") if isinstance(inst_row, dict) else None
+        captured_sizes = graphs.get("captured_sizes") if isinstance(graphs, dict) else None
+        if (
+            not isinstance(buckets, dict)
+            or not buckets
+            or not isinstance(captured_sizes, list)
+            or not captured_sizes
+            or any(type(size) is not int or size <= 0 for size in captured_sizes)
+        ):
+            return False
+        allowed = {str(size) for size in captured_sizes}
+        return all(
+            isinstance(bucket, str)
+            and bucket in allowed
+            and type(count) is int
+            and count > 0
+            for bucket, count in buckets.items()
         )
+
+    @staticmethod
+    def _rank_witness_zero(chk_row, target, *, required=True):
+        if not isinstance(chk_row, dict):
+            return False
+        rank_witnesses = chk_row.get("witnesses")
+        if rank_witnesses is None:
+            return not required
+        if not isinstance(rank_witnesses, dict):
+            return False
+        if target not in rank_witnesses:
+            return not required
+        count = rank_witnesses[target]
+        return type(count) is int and count == 0
 
     @classmethod
     def _graph_capture_proved_targets(cls, evidence, details, *, require_pd_flag=False):
@@ -1482,16 +1509,13 @@ class ManagedBoxSearch:
             }
             if expected_install != graph_label_set or expected_check != graph_label_set:
                 return frozenset()
-            non_graph_check = [
-                row
-                for label, row in check_parts.items()
-                if label not in graph_label_set and isinstance(row, dict)
-            ]
         else:
             if set(install_parts) != graph_label_set or set(check_parts) != graph_label_set:
                 return frozenset()
-            non_graph_check = ()
-        if not all(cls._positive_replays(check_parts.get(label)) for label in graph_labels):
+        if not all(
+            cls._valid_captured_replays(check_parts.get(label), install_parts.get(label))
+            for label in graph_labels
+        ):
             return frozenset()
         per_rank = []
         for label in graph_labels:
@@ -1527,6 +1551,8 @@ class ManagedBoxSearch:
                         and c_entry["compiled_cache_entries"] > 0
                     ):
                         continue
+                if not cls._rank_witness_zero(chk_row, target, required=True):
+                    continue
                 rank_targets.add(target)
             per_rank.append(rank_targets)
         candidates = set.intersection(*per_rank) if per_rank else set()
@@ -1565,15 +1591,19 @@ class ManagedBoxSearch:
                 ):
                     continue
             if require_pd_flag:
+                mod_name = target.partition(":")[0]
                 if (
                     sample.get("policy_satisfied") is not True
                     or sample.get("graph_capture_proved") is not True
                     or any(
-                        not (
-                            type((row.get("witnesses") or {}).get(target, 0)) is int
-                            and (row.get("witnesses") or {}).get(target, 0) == 0
+                        not cls._rank_witness_zero(
+                            check_parts[label],
+                            target,
+                            required=mod_name
+                            in ((install_parts.get(label) or {}).get("source_hashes") or {}),
                         )
-                        for row in non_graph_check
+                        for label in check_parts
+                        if label not in graph_label_set
                     )
                 ):
                     continue

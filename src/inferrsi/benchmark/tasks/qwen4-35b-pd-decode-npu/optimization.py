@@ -1481,13 +1481,40 @@ def _verify_pd_graph_workers(evidence, workers):
                     raise ValueError("Inconsistent PD Decode graph sizes across ranks or rollback")
 
 
-def _has_positive_replay_buckets(row) -> bool:
-    buckets = row.get("replay_buckets") if isinstance(row, dict) else None
-    return (
-        isinstance(buckets, dict)
-        and bool(buckets)
-        and all(type(count) is int and count > 0 for count in buckets.values())
+def _has_valid_captured_replays(chk_row, inst_row) -> bool:
+    buckets = chk_row.get("replay_buckets") if isinstance(chk_row, dict) else None
+    graphs = inst_row.get("graphs") if isinstance(inst_row, dict) else None
+    captured_sizes = graphs.get("captured_sizes") if isinstance(graphs, dict) else None
+    if (
+        not isinstance(buckets, dict)
+        or not buckets
+        or not isinstance(captured_sizes, list)
+        or not captured_sizes
+        or any(type(size) is not int or size <= 0 for size in captured_sizes)
+    ):
+        return False
+    allowed = {str(size) for size in captured_sizes}
+    return all(
+        isinstance(bucket, str)
+        and bucket in allowed
+        and type(count) is int
+        and count > 0
+        for bucket, count in buckets.items()
     )
+
+
+def _rank_witness_zero(chk_row, key: str, *, required: bool = True) -> bool:
+    if not isinstance(chk_row, dict):
+        return False
+    rank_witnesses = chk_row.get("witnesses")
+    if rank_witnesses is None:
+        return not required
+    if not isinstance(rank_witnesses, dict):
+        return False
+    if key not in rank_witnesses:
+        return not required
+    count = rank_witnesses[key]
+    return type(count) is int and count == 0
 
 
 def _pd_target_witness_proved(key: str, witness, evidence: dict, workers: list[dict]) -> bool:
@@ -1533,7 +1560,8 @@ def _pd_target_witness_proved(key: str, witness, evidence: dict, workers: list[d
             isinstance(recorded, dict)
             and type(recorded.get(key)) is int
             and recorded[key] > 0
-            and _has_positive_replay_buckets(chk_row)
+            and _has_valid_captured_replays(chk_row, inst_row)
+            and _rank_witness_zero(chk_row, key, required=True)
         ):
             return False
         graph_triton = graphs.get("triton") if isinstance(graphs, dict) else None
@@ -1559,12 +1587,14 @@ def _pd_target_witness_proved(key: str, witness, evidence: dict, workers: list[d
                 and c_entry["compiled_cache_entries"] > 0
             ):
                 return False
+    mod_name = key.partition(":")[0]
     for label in prefill_labels:
         chk_row = check_parts.get(label)
-        if not isinstance(chk_row, dict):
-            return False
-        prefill_calls = (chk_row.get("witnesses") or {}).get(key, 0)
-        if type(prefill_calls) is not int or prefill_calls != 0:
+        inst_row = install_parts.get(label)
+        loaded_on_prefill = isinstance(inst_row, dict) and mod_name in (
+            inst_row.get("source_hashes") or {}
+        )
+        if not _rank_witness_zero(chk_row, key, required=loaded_on_prefill):
             return False
     return True
 

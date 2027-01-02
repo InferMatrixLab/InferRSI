@@ -2028,7 +2028,10 @@ def test_pd_lab_check_role_scoped_witness_satisfaction():
 
 def test_pd_graph_capture_proved_batch_gated_targets_and_fail_closed():
     from inferrsi.box.protocol import Command, Identity, decode, encode, receipt, source_hash
-    from inferrsi.box.repos.vllm_common.pd_lab import _all_rank_graph_captured_targets
+    from inferrsi.box.repos.vllm_common.pd_lab import (
+        _all_rank_graph_captured_sizes,
+        _all_rank_graph_captured_targets,
+    )
 
     deadline = monotonic() + 10
     mod = "vllm_ascend.ops.triton.qwen4_exp.hc"
@@ -2086,11 +2089,14 @@ def test_pd_graph_capture_proved_batch_gated_targets_and_fail_closed():
                 decode_names.append(s_name)
             is_graph = role == D
 
-            def make_finish(sample, replay_buckets, rank_caches, is_triton):
+            def make_finish(sample, replay_buckets, rank_caches, is_triton, rank_witness_counts):
                 def finish(cmd, output, _policy):
                     participants = {}
                     for rank in (0, 1):
                         row = {"rank": rank, "pid": (100 if not is_graph else 200) + rank}
+                        if rank_witness_counts is not None:
+                            count = rank_witness_counts[rank]
+                            row["witnesses"] = {} if count is None else {target: count}
                         if replay_buckets is not None:
                             row["replay_buckets"] = dict(replay_buckets)
                         if is_triton:
@@ -2172,6 +2178,7 @@ def test_pd_graph_capture_proved_batch_gated_targets_and_fail_closed():
                         spec.get("replay_buckets"),
                         spec.get("rank_caches", (5, 5)),
                         spec.get("is_triton", False),
+                        spec.get("rank_witness_counts", (0, 0)),
                     ),
                 ),
                 pause=lambda _d, eid=engine_id: {"engine_id": eid, "requests": {}, "clean": True},
@@ -2200,6 +2207,14 @@ def test_pd_graph_capture_proved_batch_gated_targets_and_fail_closed():
         lab.targets = {target}
         lab._graph_captured_targets = {
             s_name: spec.get("captured", frozenset())
+            for s_name, role, _, spec in side_specs
+            if role == D
+        }
+        lab._graph_captured_sizes = {
+            s_name: spec.get(
+                "captured_sizes",
+                _all_rank_graph_captured_sizes(decode_install_details()),
+            )
             for s_name, role, _, spec in side_specs
             if role == D
         }
@@ -2424,3 +2439,47 @@ def test_pd_graph_capture_proved_batch_gated_targets_and_fail_closed():
         ),
     ])
     assert res_partial_xpyd["code"] == "workload_error"
+
+    res_uncaptured_bucket = run_check([
+        (
+            P,
+            P,
+            "eng-p",
+            {"sample": mk_sample(0, triton=False), "is_triton": False},
+        ),
+        (
+            D,
+            D,
+            "eng-d",
+            {
+                "sample": mk_sample(0, triton=False),
+                "is_triton": False,
+                "replay_buckets": {"9999": 3},
+                "captured": frozenset({target}),
+            },
+        ),
+    ])
+    assert res_uncaptured_bucket["code"] == "workload_error"
+
+    for bad_counts in ((0, 1), (0, None), (0, False)):
+        res_bad_rank_witness = run_check([
+            (
+                P,
+                P,
+                "eng-p",
+                {"sample": mk_sample(0, triton=False), "is_triton": False},
+            ),
+            (
+                D,
+                D,
+                "eng-d",
+                {
+                    "sample": mk_sample(0, triton=False),
+                    "is_triton": False,
+                    "replay_buckets": {"4": 5},
+                    "captured": frozenset({target}),
+                    "rank_witness_counts": bad_counts,
+                },
+            ),
+        ])
+        assert res_bad_rank_witness["code"] == "workload_error"

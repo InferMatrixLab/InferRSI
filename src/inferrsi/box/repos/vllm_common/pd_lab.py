@@ -92,6 +92,60 @@ def _positive_int(value) -> bool:
     return type(value) is int and value > 0
 
 
+def _has_valid_captured_replays(row, captured_sizes) -> bool:
+    buckets = row.get("replay_buckets") if isinstance(row, dict) else None
+    if (
+        not isinstance(buckets, dict)
+        or not buckets
+        or not isinstance(captured_sizes, (list, tuple, set, frozenset))
+        or not captured_sizes
+        or any(not _positive_int(size) for size in captured_sizes)
+    ):
+        return False
+    allowed = {str(size) for size in captured_sizes}
+    return all(
+        isinstance(bucket, str) and bucket in allowed and _positive_int(count)
+        for bucket, count in buckets.items()
+    )
+
+
+def _all_rank_graph_captured_sizes(side_details) -> dict[int, frozenset[int]]:
+    participants = side_details.get("participants")
+    if not isinstance(participants, dict) or not participants:
+        return {}
+    by_rank: dict[int, frozenset[int]] = {}
+    for row in participants.values():
+        if not isinstance(row, dict):
+            return {}
+        rank = row.get("rank")
+        graphs = row.get("graphs")
+        sizes = graphs.get("captured_sizes") if isinstance(graphs, dict) else None
+        if (
+            type(rank) is not int
+            or not isinstance(sizes, list)
+            or not sizes
+            or any(not _positive_int(size) for size in sizes)
+        ):
+            return {}
+        by_rank[rank] = frozenset(sizes)
+    return by_rank
+
+
+def _side_rank_witnesses_zero(participants, target: str) -> bool:
+    if not isinstance(participants, dict) or not participants:
+        return False
+    for row in participants.values():
+        if not isinstance(row, dict):
+            return False
+        rank_witnesses = row.get("witnesses")
+        if not isinstance(rank_witnesses, dict) or target not in rank_witnesses:
+            return False
+        count = rank_witnesses[target]
+        if type(count) is not int or count != 0:
+            return False
+    return True
+
+
 def _triton_capture_proved(row, target: str) -> bool:
     graphs = row.get("graphs")
     graph_triton = graphs.get("triton") if isinstance(graphs, dict) else None
@@ -318,6 +372,7 @@ class DisaggregatedPDLab:
         self.active = {}
         self._active_meta = {}
         self._graph_captured_targets: dict[str, frozenset[str]] = {}
+        self._graph_captured_sizes: dict[str, dict[int, frozenset[int]]] = {}
         self._sources = {}
         self._structure_hashes = {}
         self._parent_output = None
@@ -1044,6 +1099,9 @@ class DisaggregatedPDLab:
         annotation_writes: dict[str, dict] = {}
         first_bindings_by_side: dict[str, tuple[str, ...]] = {}
         next_graph_captured: dict[str, frozenset[str]] = dict(self._graph_captured_targets)
+        next_graph_sizes: dict[str, dict[int, frozenset[int]]] = dict(
+            self._graph_captured_sizes
+        )
         any_structures = any("structure_hashes" in item for item in results.values())
         all_structures = bool(results) and all(
             isinstance(item.get("structure_hashes"), dict) for item in results.values()
@@ -1181,6 +1239,7 @@ class DisaggregatedPDLab:
                         )
                     if command.operation == "install" or side_payload.get("rebuild"):
                         next_graph_captured[name] = _all_rank_graph_captured_targets(item)
+                        next_graph_sizes[name] = _all_rank_graph_captured_sizes(item)
                     sig = (
                         tuple(graphs["captured_sizes"]),
                         tuple(graphs["eager_sizes"]),
@@ -1311,14 +1370,19 @@ class DisaggregatedPDLab:
                 "targets": new_targets,
                 "first_bindings": first_bindings_by_side,
                 "prev_graph_captured": dict(self._graph_captured_targets),
+                "prev_graph_sizes": dict(self._graph_captured_sizes),
             }
             self._graph_captured_targets = next_graph_captured
+            self._graph_captured_sizes = next_graph_sizes
             self.targets = set(new_targets)
             details.update(install_summary(command.payload))
         elif command.operation == "uninstall":
             details["removed_patch_ids"] = list(reversed(removed))
             restored_captured = dict(
                 self._active_meta.get(removed[0], {}).get("prev_graph_captured", {})
+            )
+            restored_sizes = dict(
+                self._active_meta.get(removed[0], {}).get("prev_graph_sizes", {})
             )
             for pid in removed:
                 self.active.pop(pid, None)
@@ -1329,10 +1393,13 @@ class DisaggregatedPDLab:
                 for name in self.graph_sides:
                     if name in results and commands[name].payload.get("rebuild"):
                         restored_captured[name] = next_graph_captured[name]
+                        restored_sizes[name] = next_graph_sizes[name]
                 self._graph_captured_targets = restored_captured
+                self._graph_captured_sizes = restored_sizes
             else:
                 self.targets = set(self._base_targets)
                 self._graph_captured_targets = {}
+                self._graph_captured_sizes = {}
         return dict(
             details,
             bindings=bindings,
@@ -1346,21 +1413,33 @@ class DisaggregatedPDLab:
     def _capture_proved_on_side(
         self, s_name: str, item: dict, target: str, sample: dict
     ) -> bool:
+        participants = item.get("participants")
+        rank_sizes = self._graph_captured_sizes.get(s_name)
         if (
             not self.active
             or s_name not in self.graph_sides
             or not item.get("all_ranks_replayed")
+            or not isinstance(participants, dict)
+            or not participants
+            or not rank_sizes
             or target not in self._graph_captured_targets.get(s_name, frozenset())
             or sample.get("hit") is not False
             or type(sample.get("calls")) is not int
             or sample["calls"] != 0
             or sample.get("witness_uneven", False) is not False
+            or not _side_rank_witnesses_zero(participants, target)
+            or not all(
+                isinstance(row, dict)
+                and type(row.get("rank")) is int
+                and _has_valid_captured_replays(row, rank_sizes.get(row["rank"]))
+                for row in participants.values()
+            )
         ):
             return False
         if "compiled_cache_entries" in sample or "triton_launches" in sample:
             return _positive_int(
                 sample.get("compiled_cache_entries")
-            ) and _side_triton_cache_ready(item.get("participants"), target)
+            ) and _side_triton_cache_ready(participants, target)
         return True
 
     def _probe_pairs(self) -> tuple[tuple[str, str], ...]:

@@ -1631,7 +1631,12 @@ def test_pd_graph_capture_proved_witness_verified_and_fail_closed():
         check_parts = {}
         for w in workers:
             label = f"{w['side']}/workers/rank0:{w['rank']}"
-            inst_row = {"side": w["side"], "rank": w["rank"], "pid": w["pid"]}
+            inst_row = {
+                "side": w["side"],
+                "rank": w["rank"],
+                "pid": w["pid"],
+                "source_hashes": {"vllm_ascend.ops.triton.qwen4_exp.hc": "a" * 64},
+            }
             chk_row = {
                 "side": w["side"],
                 "rank": w["rank"],
@@ -1712,12 +1717,27 @@ def test_pd_graph_capture_proved_witness_verified_and_fail_closed():
         lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"].__setitem__(
             "replay_buckets", {}
         ),
+        lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"].__setitem__(
+            "replay_buckets", {"9999": 3}
+        ),
+        lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"][
+            "witnesses"
+        ].__setitem__(target, 1),
+        lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"][
+            "witnesses"
+        ].pop(target),
+        lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"][
+            "witnesses"
+        ].__setitem__(target, False),
         lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"][
             "triton_witnesses"
         ][target].__setitem__("compiled_cache_entries", 0),
         lambda e: e["check"]["details"]["participants"]["prefill/workers/rank0:0"][
             "witnesses"
         ].__setitem__(target, 1),
+        lambda e: e["check"]["details"]["participants"]["prefill/workers/rank0:0"][
+            "witnesses"
+        ].pop(target),
         lambda e: e["check"]["details"]["witnesses"][target].__setitem__(
             "graph_capture_proved", False
         ),

@@ -782,6 +782,16 @@ def test_single_node_graph_capture_proved_witness_verified_and_fail_closed():
         lambda e: e["check"]["details"]["participants"]["workers/rank1"].__setitem__(
             "replay_buckets", {}
         ),
+        lambda e: e["check"]["details"]["participants"]["workers/rank1"].__setitem__(
+            "replay_buckets", {"9999": 3}
+        ),
+        lambda e: e["check"]["details"]["participants"]["workers/rank1"]["witnesses"].__setitem__(
+            target, 1
+        ),
+        lambda e: e["check"]["details"]["participants"]["workers/rank1"]["witnesses"].pop(target),
+        lambda e: e["check"]["details"]["participants"]["workers/rank1"]["witnesses"].__setitem__(
+            target, False
+        ),
         lambda e: e["check"]["details"]["participants"]["workers/rank1"]["triton_witnesses"][
             target
         ].__setitem__("compiled_cache_entries", 0),
