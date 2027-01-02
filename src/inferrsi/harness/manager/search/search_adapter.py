@@ -9,7 +9,7 @@ import hashlib
 import json
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path, PureWindowsPath
 
 from inferrsi.contracts.claim import Verdict
@@ -72,6 +72,7 @@ class ArtifactAdapter:
         ):
             raise ValueError("Frozen edit vocabulary, check caps and domain are required")
         self.evaluator, self.domain = evaluator, domain
+        self.independent_numeric = getattr(evaluator, "independent_numeric", None)
         self.identity = digest(
             {
                 "edits": [asdict(e) for e in self.edits],
@@ -277,22 +278,88 @@ class ArtifactAdapter:
         return result
 
 
+@dataclass(frozen=True)
+class IndependentNumeric:
+    check: str
+    reference: Path
+    reference_sha256: str = field(init=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "reference", Path(self.reference).resolve())
+        object.__setattr__(self, "reference_sha256", sha256(self.reference))
+
+    def document(self):
+        return {"method": "exact-vector-v1", "check": self.check,
+                "reference_sha256": self.reference_sha256}
+
+    @staticmethod
+    def _vector(values):
+        return isinstance(values, list) and bool(values) and all(
+            type(x) is int or (type(x) is float and math.isfinite(x)) for x in values
+        )
+
+    def compare(self, candidate, observed):
+        try:
+            if self.reference.resolve().is_relative_to(candidate.resolve()):
+                return Verdict.INCONCLUSIVE
+        except (OSError, RuntimeError, ValueError):
+            return Verdict.INCONCLUSIVE
+        try:
+            data = self.reference.read_bytes()
+            if hashlib.sha256(data).hexdigest() != self.reference_sha256:
+                return Verdict.INCONCLUSIVE
+            expected = json.loads(data)
+        except (OSError, ValueError):
+            return Verdict.INCONCLUSIVE
+        if not self._vector(expected) or not self._vector(observed):
+            return Verdict.INCONCLUSIVE
+        return Verdict.PASS if observed == expected else Verdict.FAIL
+
+
 class CommandEvaluator:
     """Frozen independent evaluator command with explicit JSON result protocol.
 
-    The grader writes {verdict, objective?} to {result}; the shared executor
+    The grader writes {verdict, objective?} to {result}. A designated numeric
+    check also supplies observed values for a host comparison. The shared executor
     independently supplies process/cleanup facts. Useful for project protocols
     and CPU integration controls, not an implicit production qualification.
     """
 
     legacy_execution_record = "execution.json"
 
-    def __init__(self, commands, resources):
+    def __init__(self, commands, resources, *, independent_numeric=None):
         self.commands = {key: tuple(value) for key, value in commands.items()}
         self.resources = {Path(path).resolve(): sha256(Path(path)) for path in resources}
-        self.identity = digest(
-            {"commands": self.commands, "resources": {str(k): v for k, v in self.resources.items()}}
-        )
+        self.independent_numeric = independent_numeric
+        spec = {
+            "commands": self.commands, "resources": {str(k): v for k, v in self.resources.items()}
+        }
+        if independent_numeric is not None:
+            if independent_numeric.check not in self.commands:
+                raise ValueError("Missing independent numeric command")
+            spec["independent_numeric"] = independent_numeric.document()
+        self.identity = digest(spec)
+
+    def _grade(self, candidate, check, path):
+        numeric = self.independent_numeric
+        compare = numeric is not None and numeric.check == check
+        try:
+            data = path.read_bytes()
+            document = json.loads(data.decode("utf-8"))
+            verdict = Verdict(document["verdict"])
+        except (OSError, ValueError, TypeError, KeyError):
+            if compare:
+                return {}
+            raise
+        result = {"objective": document.get("objective"),
+                  "result_sha256": hashlib.sha256(data).hexdigest()}
+        if compare and verdict == Verdict.PASS:
+            verdict = numeric.compare(candidate, document.get("observed"))
+            if verdict != Verdict.INCONCLUSIVE:
+                result["independent_numeric"] = numeric.document()
+        if compare and verdict != Verdict.PASS:
+            result["objective"] = None
+        return {**result, "verdict": verdict.value}
 
     def evaluate(self, candidate, check, output, deadline):
         if any(sha256(path) != expected for path, expected in self.resources.items()):
@@ -319,12 +386,7 @@ class CommandEvaluator:
             and record["returncode"] == 0
             and record["cleanup_verified"] is True
         ):
-            document = json.loads(Path(record["result_path"]).read_text(encoding="utf-8"))
-            result.update(
-                verdict=Verdict(document["verdict"]).value,
-                objective=document.get("objective"),
-                result_sha256=sha256(Path(record["result_path"])),
-            )
+            result.update(self._grade(candidate, check, Path(record["result_path"])))
         if any(sha256(path) != expected for path, expected in self.resources.items()):
             raise ValueError("Evaluator resources changed during execution")
         return result

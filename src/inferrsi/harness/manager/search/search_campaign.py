@@ -390,6 +390,11 @@ def _finalize(
         "checks": checks,
         "scope": holdout_scope,
     }
+    numeric = getattr(adapter, "independent_numeric", None)
+    if numeric is not None:
+        if numeric.check not in checks:
+            raise ValueError("Final checks must include the frozen independent numeric check")
+        binding["independent_numeric"] = numeric.document()
     previous_search = None
     acceptance_error = None
     if recovering:
@@ -560,6 +565,10 @@ def _finalize(
     if unsettled:
         raise ValueError("Unknown final usage or cleanup; recover its receipt without rerun")
     complete = bool(checks) and results.keys() == checks.keys()
+    if numeric is not None:
+        proof = results[numeric.check].get("independent_numeric")
+        if results[numeric.check]["verdict"] == "PASS" and proof != binding["independent_numeric"]:
+            complete = False
     passed = complete and not accounting_only and not doc["blocked"] and rule.accepts(
         results, binding.get("objective_check")
     )

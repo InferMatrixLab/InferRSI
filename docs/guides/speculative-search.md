@@ -289,6 +289,40 @@ facts, and the existing comparator enforces its per-comparison limits. A
 **campaign-wide provider token/currency reservation bridge is not implemented**.
 Elapsed-time caps must not be presented as that guarantee.
 
+### Optional independent numeric check (Python, CPU)
+
+Self replay and a scalar quality score can both pass after a permutation.
+For a deterministic operator, freeze the grader, inputs and independently
+derived expected vector in [`validator/`](../../trace/evidence/README.md)
+outside the candidate **before search**. For example, `2*x + 3` at
+`[-3, 0, 2, 5]` gives `[-3, 3, 7, 13]`. Reversing the output preserves
+the sum of 20.
+
+```python
+from inferrsi.harness.manager.search.search_adapter import CommandEvaluator, IndependentNumeric
+
+evaluator = CommandEvaluator(
+    commands, [validator / "grade.py", validator / "inputs.json"],
+    independent_numeric=IndependentNumeric("vector", validator / "expected.json"),
+)
+```
+
+Include `vector` in the command map and adapter check caps. Leave it out
+of the development contract for a final-only check and budget for it in
+the final reserve. The trusted command runs the candidate on the frozen
+inputs and writes `{"verdict": "PASS", "observed": [-3, 3, 7, 13]}` to
+`{result}`. The host compares nonempty finite numeric arrays in order.
+A mismatch fails. Missing observations or a missing or changed reference
+at comparison time give `INCONCLUSIVE`. The final claim and receipt bind
+the method, check and reference hash. A replay label or a grader's own
+assertion cannot supply this evidence, including during recovery.
+
+The operator must verify the reference's origin and isolate untrusted code.
+This opt-in check leaves v1 score thresholds and quality scoring unchanged.
+Ordinary passes carry no independent numeric guarantee. This exact CPU
+control does not replace [#1032](https://github.com/InferMatrixLab/InferRSI/issues/1032)
+tolerance or sequential validation, or qualify a hardware workload.
+
 ## Entry points
 
 `inferrsi search engine --help` lists explicit Engine bounds and permissions.
