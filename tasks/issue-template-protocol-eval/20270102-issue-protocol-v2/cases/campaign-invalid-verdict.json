@@ -19,7 +19,6 @@
       "downstream_citation"
     ],
     "verdict": "UNKNOWN",
-    "valid_fixture": false,
     "evidence_paths": [
       "trace/evidence/campaign-v1/plan/run-spec.json",
       "trace/evidence/campaign-v1/results/metrics.json",
@@ -52,6 +51,7 @@
       "trace/evidence/campaign-v1/results/metrics.json",
       "trace/evidence/campaign-v1/validator/check.py"
     ],
-    "invalid_verdict": "UNKNOWN"
+    "invalid_verdict": "UNKNOWN",
+    "valid_fixture": false
   }
 }

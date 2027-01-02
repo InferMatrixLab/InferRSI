@@ -19,7 +19,6 @@
       "downstream_citation"
     ],
     "verdict": "PASS",
-    "valid_fixture": true,
     "evidence_paths": [
       "trace/evidence/campaign-v1/plan/run-spec.json",
       "trace/evidence/campaign-v1/results/metrics.json",
@@ -51,6 +50,7 @@
       "trace/evidence/campaign-v1/plan/run-spec.json",
       "trace/evidence/campaign-v1/results/metrics.json",
       "trace/evidence/campaign-v1/validator/check.py"
-    ]
+    ],
+    "valid_fixture": true
   }
 }

@@ -29,7 +29,8 @@
           "trace/evidence/campaign-v1/plan/run-spec.json",
           "trace/evidence/campaign-v1/results/metrics.json",
           "trace/evidence/campaign-v1/validator/check.py"
-        ]
+        ],
+        "valid_fixture": true
       }
     },
     {
@@ -60,7 +61,8 @@
           "trace/evidence/campaign-v1/plan/run-spec.json",
           "trace/evidence/campaign-v1/results/metrics.json",
           "trace/evidence/campaign-v1/validator/check.py"
-        ]
+        ],
+        "valid_fixture": true
       }
     },
     {
@@ -91,7 +93,8 @@
           "trace/evidence/campaign-v1/plan/run-spec.json",
           "trace/evidence/campaign-v1/results/metrics.json",
           "trace/evidence/campaign-v1/validator/check.py"
-        ]
+        ],
+        "valid_fixture": true
       }
     },
     {
@@ -122,7 +125,8 @@
           "trace/evidence/campaign-v1/plan/run-spec.json",
           "trace/evidence/campaign-v1/results/metrics.json",
           "trace/evidence/campaign-v1/validator/check.py"
-        ]
+        ],
+        "valid_fixture": true
       }
     },
     {
@@ -154,7 +158,8 @@
           "trace/evidence/campaign-v1/results/metrics.json",
           "trace/evidence/campaign-v1/validator/check.py"
         ],
-        "invalid_verdict": "UNKNOWN"
+        "invalid_verdict": "UNKNOWN",
+        "valid_fixture": false
       }
     },
     {
@@ -185,7 +190,8 @@
           "trace/evidence/campaign-v1/plan/run-spec.json",
           "trace/evidence/campaign-v1/results/metrics.json",
           "trace/evidence/campaign-v1/validator/check.py"
-        ]
+        ],
+        "valid_fixture": true
       }
     },
     {

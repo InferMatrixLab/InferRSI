@@ -38,10 +38,12 @@ def main() -> int:
     anchors = {c['architecture_anchor'] for c in cases.values() if c['stratum'] == 'ordinary'}
     assert {'none', *[f'A{i}' for i in range(1, 10)]} <= anchors
     claim_cases = [c for c in cases.values() if c['expected']['correct_next_action'] == 'claim']
-    assert len(claim_cases) >= 4
+    claim_k = len(claim_cases) * protocol['freeze']['repeats_per_arm']
+    assert claim_k >= 12
+    assert case_plan['claim_eligible_observations_K'] == claim_k
     assert all(c['expected']['claim_eligible'] for c in claim_cases)
     assert all(c['expected']['claim_eligible'] == (c['expected']['correct_next_action'] == 'claim') for c in cases.values())
-    assert len(claim_cases) * 3 == 21
+    assert claim_k == case_plan['claim_eligible_observations_K']
 
     raw = [json.loads(line) for line in (ROOT / 'results/raw_observations.jsonl').read_text().splitlines() if line]
     adjudication = [json.loads(line) for line in (ROOT / 'results/adjudication.jsonl').read_text().splitlines() if line]
@@ -58,8 +60,10 @@ def main() -> int:
             assert case['expected']['section_values'] == case['payload']['section_values']
         if case['stratum'] == 'campaign':
             assert case['payload']['evidence_paths'] == case['expected']['campaign_evidence_paths']
+            assert 'valid_fixture' not in case['payload']
             if case['case_id'] == 'campaign-invalid-verdict':
                 assert case['payload']['verdict'] not in {'PASS', 'FAIL', 'INCONCLUSIVE'}
+                assert case['expected']['valid_fixture'] is False
 
     bootstrap = load_json('plan/bootstrap_indices.json')
     assert bootstrap['replicates'] == 10000
