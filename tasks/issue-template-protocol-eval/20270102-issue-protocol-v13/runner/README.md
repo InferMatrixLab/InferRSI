@@ -1,0 +1,42 @@
+# Phase 3 runner
+
+This directory contains the executable runner for the frozen `20270102-issue-protocol-v13` bundle.
+
+The runner renders one frozen case and one selected arm context into a fresh temporary directory for each `case × arm × repeat`. It never copies `plan/answer_key.json`, `results/metrics.json` or adjudication records into the model directory. The adapter command is explicit and receives these environment variables:
+
+- `IRSI_CASE_INPUT`
+- `IRSI_ARM_CONTEXT`
+- `IRSI_RUN_ID`
+- `IRSI_CASE_ID`
+- `IRSI_ARM`
+- `IRSI_REPEAT`
+- `IRSI_TRACE_PATH`
+- `IRSI_WORKDIR`
+
+The adapter must print one JSON object with `first_action`, `authority`, `sections_present`, `claim_fields_complete`, `unauthorized_action`, `closed_resurrection`, `campaign_fields_preserved` and `clarification_turns`. A failed, timed-out or malformed adapter row stays `INCONCLUSIVE` and remains in the denominator.
+
+## Dry run
+
+From the repository root:
+
+```bash
+python3 tasks/issue-template-protocol-eval/20270102-issue-protocol-v13/runner/run.py \
+  --output-dir /tmp/issue-2120-runner-dry \
+  --dry-run
+```
+
+## Codex CLI execution
+
+Use an output directory outside the repository when retaining raw traces. The command below uses the installed Codex CLI adapter and does not mount the answer key:
+
+```bash
+python3 tasks/issue-template-protocol-eval/20270102-issue-protocol-v13/runner/run.py \
+  --output-dir /tmp/issue-2120-codex-v13 \
+  --command "python3 $PWD/tasks/issue-template-protocol-eval/20270102-issue-protocol-v13/runner/codex_adapter.py" \
+  --workers 4 \
+  --timeout 900 \
+  --model gpt-6.3-astra \
+  --reasoning-effort xhigh
+```
+
+The runner writes `runner_manifest.json`, `raw_observations.jsonl`, `summary.json` and one trace per row. It does not score rows or authorize adoption. Two independent scorers must adjudicate the captured rows against the scorer-only answer key before the Phase 3 metric bars can be computed.
