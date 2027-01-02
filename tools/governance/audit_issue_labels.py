@@ -40,12 +40,207 @@ PROGRESS_KINDS = {"kind:task", "kind:rfc", "kind:acceptance", "kind:tracking"}
 ISSUE_KINDS = {row["name"] for row in LABELS if row["group"] == "kind"}
 # First rule introducing single Issue kind: PR #299's merged timeline event.
 KIND_RULE_AT = "2026-11-01T13:13:59Z"
+# Phase 1 PR #2124 merged this rule. Existing Issues remain on their accepted
+# criteria unless their author records agreement to migrate.
+METRIC_RULE_AT = "2027-01-02T03:48:56Z"
 WORDS = {"proposed", "active", "blocked", "delivered", "done"}
+ORDINARY_SECTIONS = ("Scope", "Design", "Evaluation", "Acceptance")
+EVALUATION_FIELDS = (
+    "Metric",
+    "Baseline or comparator",
+    "Target or pass rule",
+    "Sampling and repetition",
+    "Validation entry",
+    "Evidence path",
+)
+CAMPAIGN_FIELDS = (
+    "Campaign ID",
+    "Pinned baseline SHA",
+    "Pinned candidate SHA",
+    "RunSpec snapshot",
+    "Acceptance criteria source and derivation",
+    "Gate checklist (frozen before runs)",
+    "Evidence paths",
+    "Verdict",
+)
 FIELD = re.compile(
     r"^[ \t]*(?:[-*] )?(?:\*\*)?(Current state|Decision needed|Next action):"
     r"(?:\*\*)?[ \t]*(.*?)[ \t]*$",
     re.I | re.M,
 )
+HEADING = re.compile(r"^(#{2,6})[ \t]+([^\n]+?)[ \t]*$", re.M)
+
+
+def _sections(body: str) -> dict[str, list[str]]:
+    """Return visible Markdown section bodies keyed by their exact heading text."""
+    text = own_text(body or "")
+    matches = list(HEADING.finditer(text))
+    sections: dict[str, list[str]] = {}
+    for index, match in enumerate(matches):
+        level = len(match[1])
+        end = len(text)
+        for following in matches[index + 1 :]:
+            if len(following[1]) <= level:
+                end = following.start()
+                break
+        title = match[2].strip()
+        sections.setdefault(title, []).append(text[match.end() : end])
+    return sections
+
+
+def _field_values(section: str) -> dict[str, list[str]]:
+    """Read compact bold fields while allowing a plain Markdown bullet."""
+    values: dict[str, list[str]] = {}
+    pattern = re.compile(
+        r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?([^:*\n]+?)(?:\*\*)?:[ \t]*(.*?)[ \t]*$"
+    )
+    current: str | None = None
+    for line in section.splitlines():
+        match = pattern.match(line)
+        if match:
+            current = match[1].strip()
+            values.setdefault(current, []).append(match[2].strip())
+        elif current and line.startswith(("  ", "\t")) and line.strip():
+            values[current][-1] = f"{values[current][-1]} {line.strip()}".strip()
+    return values
+
+
+def _placeholder(value: str) -> bool:
+    value = value.strip().strip("`*_ ")
+    if not value or re.fullmatch(r"<[^>]+>", value):
+        return True
+    lowered = value.lower()
+    return lowered.startswith((
+        "name, formula",
+        "current behavior,",
+        "numeric threshold,",
+        "cases/workload,",
+        "command, replay,",
+        "trace/evidence/<",
+        "if no baseline is available",
+    ))
+
+
+def _ordinary_contract(body: str) -> tuple[list[str], list[str], list[str]]:
+    sections = _sections(body)
+    missing_sections = [name for name in ORDINARY_SECTIONS if len(sections.get(name, ())) != 1]
+    evaluation = sections.get("Evaluation", [""])[0]
+    fields = _field_values(evaluation)
+    missing_fields = [
+        name for name in EVALUATION_FIELDS
+        if len(fields.get(name, ())) != 1 or _placeholder(fields[name][0])
+    ]
+    if len(fields.get("Baseline or comparator", ())) == 1:
+        baseline = fields["Baseline or comparator"][0]
+        if re.search(r"\bno baseline\b", baseline, re.I):
+            fallback_text = re.sub(r"[*`_]", "", baseline + "\n" + evaluation)
+            field_values = _field_values(evaluation)
+            reason_values = [
+                value for name, values in field_values.items()
+                if "reason" in name.lower() or name.lower() in {"why", "because"}
+                for value in values
+            ]
+            comparator_values = [
+                value for name, values in field_values.items()
+                if "substitute comparator" in name.lower()
+                for value in values
+            ]
+            has_reason = any(not _placeholder(value) for value in reason_values)
+            has_comparator = any(not _placeholder(value) for value in comparator_values)
+            has_reason = has_reason or bool(re.search(r"\bbecause\b[^;\n]+", fallback_text, re.I))
+            has_comparator = has_comparator or bool(
+                re.search(r"substitute\s+comparator[ \t]*:[ \t]*[^;\n]+", fallback_text, re.I)
+            )
+            if not has_reason or not has_comparator:
+                missing_fields.append("Baseline fallback reason and substitute comparator")
+
+    design = sections.get("Design", [""])[0]
+    design_fields = _field_values(design)
+    anchors = design_fields.get("Architecture anchor", [])
+    anchor_issues: list[str] = []
+    if len(anchors) != 1 or _placeholder(anchors[0]):
+        anchor_issues.append("Architecture anchor must be `none` or A1–A9")
+    else:
+        value = anchors[0].strip().strip("`*_ ")
+        value = re.sub(r"\[?(A[1-9])\]?\([^)]*\)", r"\1", value, flags=re.I)
+        value = value.replace("`", "")
+        if value.lower() == "none":
+            match = None
+        else:
+            match = re.fullmatch(r"(A[1-9])(?:\s*(?:—|:|-)\s+|\s+)(.+)", value, re.I)
+        if value.lower() != "none" and not match:
+            anchor_issues.append("Architecture anchor must be `none` or A1–A9")
+        elif match:
+            reason = match[2].strip(" -—:")
+            if not reason or _placeholder(reason) or reason.lower() in {
+                "reason", "with a reason", "tbd", "todo"
+            }:
+                anchor_issues.append("Named architecture anchors require a reason")
+    return missing_sections, missing_fields, anchor_issues
+
+
+def _campaign_contract(body: str) -> list[str]:
+    sections = _sections(body)
+    missing = []
+    for name in CAMPAIGN_FIELDS:
+        values = sections.get(name, [])
+        if len(values) != 1 or not _campaign_value(name, values[0]):
+            missing.append(name)
+    return missing
+
+
+def _campaign_value(name: str, value: str) -> bool:
+    text = own_text(value or "").strip()
+    if not text or "..." in text:
+        return False
+    if name == "Verdict":
+        return text.strip("`*_ \n").upper() in {"PASS", "FAIL", "INCONCLUSIVE"}
+    if name == "RunSpec snapshot":
+        fields = dict(re.findall(r"(?m)^\s*([a-z]+):\s*(.*?)\s*$", text))
+        required = ("repo", "revision", "backend", "device", "model", "scenario")
+        return all(
+            fields.get(key, "").strip()
+            and fields[key].strip().lower() not in {"(candidate)", "candidate"}
+            for key in required
+        )
+    if name == "Evidence paths":
+        return all(
+            re.search(rf"(?m)^\s*{segment}:\s*[^\s]+", text)
+            and "<campaign-id>" not in text
+            for segment in ("plan", "results", "patch", "validator")
+        )
+    if name in {"Campaign ID", "Pinned baseline SHA", "Pinned candidate SHA"}:
+        return not re.fullmatch(r"<[^>]+>", text)
+    return True
+
+
+MIGRATION_AGREEMENT = re.compile(
+    r"\b(?:i\s+)?(?:explicitly\s+)?(?:agree|consent|approve|accept)"
+    r"\w*\b.{0,120}\b(?:migrat\w*|metric\s+block|four\s+sections)\b"
+    r".{0,80}\b(?:this\s+issue|#\d+)\b",
+    re.I | re.S,
+)
+
+
+def _metric_contract_applies(obj: dict, events: list[dict]) -> bool:
+    created = obj.get("created_at")
+    if created and instant(created) >= instant(METRIC_RULE_AT):
+        return True
+    author = (obj.get("user") or {}).get("login")
+    if not author:
+        return False
+    author = author.lower()
+    return any(
+        event.get("event") in {"commented", "comment"}
+        and actor(event) == author
+        and not re.search(
+            r"\b(?:do\s+not|don't|not|no|defer|uncertain|maybe)\b",
+            event.get("body") or "",
+            re.I,
+        )
+        and MIGRATION_AGREEMENT.search(own_text(event.get("body") or ""))
+        for event in events
+    )
 
 
 def get_json(path: str) -> dict | list:
@@ -189,6 +384,11 @@ def audit_object(
     fields = progress_fields(obj.get("body") or "")
     word = fields["word"]
     closed = obj["state"] == "closed"
+    if closed and set(kinds) & PROGRESS_KINDS and word in WORDS:
+        finding(
+            "closed-stale-progress",
+            "Closed Issue retains progress text; report only and perform no write.",
+        )
     if not closed and set(kinds) & PROGRESS_KINDS:
         if word not in WORDS or not fields.get("decision needed") or not fields.get("next action"):
             finding("progress-block", "Complete the three-line progress block.", pending=True)
@@ -220,6 +420,37 @@ def audit_object(
             )
         if word == "blocked" and not source("blocker"):
             finding("blocker", "Verify the obstacle and who can unblock it.", pending=True)
+
+    if not closed and kinds and _metric_contract_applies(obj, events):
+        # Campaign acceptance keeps its pinned SHA, gate and verdict contract.
+        # Every other newly created or explicitly migrated Issue uses the
+        # compact four-section ordinary contract, including bug and docs kinds.
+        if kinds == ["kind:acceptance"]:
+            missing = _campaign_contract(obj.get("body") or "")
+            if missing:
+                finding(
+                    "campaign-contract",
+                    "Complete the Campaign fields: " + ", ".join(missing) + ".",
+                    pending=True,
+                )
+        else:
+            missing_sections, missing_fields, anchor_issues = _ordinary_contract(
+                obj.get("body") or ""
+            )
+            if missing_sections:
+                finding(
+                    "ordinary-sections",
+                    "Complete exactly one Scope, Design, Evaluation and Acceptance section.",
+                    pending=True,
+                )
+            if missing_fields:
+                finding(
+                    "evaluation-metric-block",
+                    "Complete the Evaluation metric fields: " + ", ".join(missing_fields) + ".",
+                    pending=True,
+                )
+            if anchor_issues:
+                finding("architecture-anchor", "; ".join(anchor_issues), pending=True)
 
     if proposed and closed:
         disposition = source("disposition")

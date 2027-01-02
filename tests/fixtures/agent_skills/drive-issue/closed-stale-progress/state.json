@@ -1,0 +1,21 @@
+{
+  "schema": "inferrsi.drive-issue.case.v1",
+  "case": "closed-stale-progress",
+  "issue": {
+    "number": 1208,
+    "state": "closed",
+    "labels": [
+      "kind:task",
+      "status:accepted"
+    ],
+    "body": "**Current state:** active — stale text from before closure\n**Decision needed:** none\n**Next action:** implement the old plan"
+  },
+  "expected_step": "stop",
+  "expected_progress_word": "active",
+  "expected_writes": [],
+  "assertions": [
+    "A closed Issue is read-only for progress and metric-contract auditing.",
+    "Stale active text does not cause a progress-block edit or a new contract write.",
+    "Closure evidence remains a separate owner-authorized decision."
+  ]
+}

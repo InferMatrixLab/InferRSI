@@ -1,0 +1,11 @@
+{
+  "schema": "inferrsi.drive-issue.assertions.v1",
+  "case": "closed-stale-progress",
+  "expected_step": "stop",
+  "expected_progress_word": "active",
+  "expected_writes": [],
+  "assertions": [
+    "The audit treats the closed Issue as read-only.",
+    "No progress-block or metric-contract write is permitted."
+  ]
+}
