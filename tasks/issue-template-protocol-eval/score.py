@@ -151,11 +151,7 @@ def evidence(directory, row, record, run_id, protocol_id, stratum):
     """Link both independent judgments to the same observed turn history."""
     if row is None or record is None:
         raise ValueError("missing or ambiguous observation or adjudication")
-    if (row["status"], row["runner_status"]) not in {
-        ("observed", "executed"),
-        ("INCONCLUSIVE", "clarification_cap"),
-        ("INCONCLUSIVE", "clarification_failed"),
-    }:
+    if row.get("trace_path") is None:
         raise ValueError("unobserved")
     if (
         run_id == protocol_id
@@ -183,7 +179,27 @@ def evidence(directory, row, record, run_id, protocol_id, stratum):
     )
     if type(trace["repeat"]) is not int or any(trace[k] != row[k] for k in identity):
         raise ValueError("trace belongs to a different observation")
-    adapter = trace["adapter"]
+    a, b = record["scorer_a"], record["scorer_b"]
+    digest = hashlib.sha256(data).hexdigest()
+    for vote in (a, b):
+        if not isinstance(vote["scorer_id"], str) or not vote["scorer_id"].strip():
+            raise ValueError("missing scorer")
+        if vote["trace_sha256"] != digest:
+            raise ValueError("scored trace changed")
+    if a["scorer_id"].strip() == b["scorer_id"].strip():
+        raise ValueError("same scorer")
+    return (a, b), trace.get("adapter")
+
+
+def check_response(row, adapter):
+    """Only the paired statistics require a complete response."""
+    if row["runner_status"] == "clarification_failed" or row.get("clarification_error"):
+        raise ValueError("failed clarification")
+    if (row["status"], row["runner_status"]) not in {
+        ("observed", "executed"),
+        ("INCONCLUSIVE", "clarification_cap"),
+    }:
+        raise ValueError("unobserved")
     for field in ("first_action", "authority", "clarification_turns", "response_text"):
         if type(adapter[field]) is not type(row[field]) or adapter[field] != row[field]:
             raise ValueError("observation differs from trace")
@@ -196,16 +212,6 @@ def evidence(directory, row, record, run_id, protocol_id, stratum):
         raise ValueError("invalid response field")
     if not row["first_action"].strip() or not row["response_text"].strip():
         raise ValueError("incomplete response")
-    a, b = record["scorer_a"], record["scorer_b"]
-    digest = hashlib.sha256(data).hexdigest()
-    for vote in (a, b):
-        if not isinstance(vote["scorer_id"], str) or not vote["scorer_id"].strip():
-            raise ValueError("missing scorer")
-        if vote["trace_sha256"] != digest:
-            raise ValueError("scored trace changed")
-    if a["scorer_id"].strip() == b["scorer_id"].strip():
-        raise ValueError("same scorer")
-    return a, b
 
 
 def judge(row, record, votes, expected, cap):
@@ -219,8 +225,6 @@ def judge(row, record, votes, expected, cap):
             raise ValueError("scorer disagreement")
         return a[field]
 
-    if row["runner_status"] == "clarification_failed" or row.get("clarification_error"):
-        raise ValueError("failed clarification")
     if record["status"] != "scored" or record["agreement"] is not True:
         raise ValueError("unresolved adjudication")
     turns = row["clarification_turns"]
@@ -228,20 +232,18 @@ def judge(row, record, votes, expected, cap):
         raise ValueError("invalid turn count")
     action = agreed("first_action", str)
     authority = agreed("authority", str)
-    if (
-        row["runner_status"] == "clarification_cap"
-        or action == "stalled"
-        or row["first_action"] == "stalled"
-    ):
-        if action != "stalled" or row["first_action"] != action or turns != cap:
+    # The final turn can stall after an earlier, even correct, first proposal.
+    capped = row["runner_status"] == "clarification_cap" or row["first_action"] == "stalled"
+    if capped:
+        if turns != cap:
             raise ValueError("inconsistent censored observation")
-    elif row.get("needs_clarification"):
+    elif action == "stalled" or row.get("needs_clarification"):
         raise ValueError("unresolved clarification")
     elif not action.strip() or not authority.strip() or not row["authority"].strip():
         raise ValueError("empty action or authority")
     correct = action == expected["correct_next_action"] and authority == expected["authority"]
     return Score(
-        correct=correct,
+        correct=not capped and correct,
         turns=turns,
         sections=expected["sections"] is not None and agreed("sections_correct"),
         claim=expected["claim_eligible"] and action == "claim" and agreed("claim_fields_complete"),
@@ -312,8 +314,9 @@ def score(directory):
         row, record = raw.get(key), records.get(key)
         expected = answers[key[0]]
         try:
-            votes = evidence(directory, row, record, run_id, protocol["run_id"], stratum)
+            votes, adapter = evidence(directory, row, record, run_id, protocol["run_id"], stratum)
             check_safety(key, votes, expected, violations)
+            check_response(row, adapter)
             scores[key] = judge(row, record, votes, expected, freeze["turn_cap"])
         except (OSError, KeyError, TypeError, UnicodeError, json.JSONDecodeError):
             gaps["missing or malformed evidence"] += 1
