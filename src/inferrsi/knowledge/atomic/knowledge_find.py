@@ -31,7 +31,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from importlib.resources import files
 from io import BytesIO
 from pathlib import Path, PurePosixPath
@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from .knowledge_store import KnowledgeStore
     from .searchspace_index import SearchspaceCoordinate, SearchspaceEntry, SearchspaceIndex
 
+from . import ranking_scope
 from ._skill_selection import (
     INLINE_PAGE_BYTES,
     TASK_STOP_WORDS,
@@ -693,6 +694,12 @@ def _record_documents(records: Iterable[dict], *, capture_sources: bool) -> list
     return documents
 
 
+def _skill_architectures(document: Document, backend: str | None) -> frozenset[str]:
+    if document.kind == "skill" and backend == "cuda":
+        return ranking_scope.declared_architectures(document.fields.get("applicability", ""))
+    return frozenset()
+
+
 class Corpus:
     """Documents plus their inverse document frequencies, read once."""
 
@@ -710,10 +717,7 @@ class Corpus:
             {name: _term_counts(text) for name, text in document.fields.items()}
             for document in documents
         ]
-        lengths = [fields["body"].total() if "body" in fields else 0 for fields in self._counts]
-        nonempty_lengths = [length for length in lengths if length]
-        typical_length = median(nonempty_lengths) if nonempty_lengths else 1
-        self._body_normalizers = [math.sqrt(max(1, length / typical_length)) for length in lengths]
+        self._body_normalizers = self._normalizers("body")
         for fields in self._counts:
             appearances.update({token for counts in fields.values() for token in counts})
         self._idf = {
@@ -722,31 +726,75 @@ class Corpus:
         }
         self._unseen = math.log(total + 1) + 1.0
 
+    def _normalizers(self, name: str) -> list[float]:
+        lengths = [fields[name].total() if name in fields else 0 for fields in self._counts]
+        nonempty = [length for length in lengths if length]
+        typical = median(nonempty) if nonempty else 1
+        return [math.sqrt(max(1, length / typical)) for length in lengths]
+
+    @cached_property
+    def _applicability_normalizers(self) -> list[float]:
+        return self._normalizers("applicability")
+
+    @cached_property
+    def _scopes(self) -> list[ranking_scope.Scope]:
+        # Only the ranked identity declares a topic. Tags and prose can describe
+        # transferable techniques, related engines or even negative examples.
+        return [
+            ranking_scope.cues((doc.qualified or doc.identity).split(":", 1)[-1])
+            for doc in self.documents
+        ]
+
+    @cached_property
+    def _architectures(self) -> list[frozenset[str]]:
+        return [_skill_architectures(doc, doc.backend) for doc in self.documents]
+
     def idf(self, token: str) -> float:
         return self._idf.get(token, self._unseen)
 
     def score(
         self, index: int, query_tokens: list[str], *, query_backend: str | None = None,
+        query_scope: ranking_scope.Scope = ranking_scope.Scope(),
         ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
     ) -> tuple[float, dict]:
         """Sum of idf x field weight x sqrt(occurrences).
 
         The square root damps repetition. Bodies longer than the corpus median
         get a lower weight so broad manuals compete with much shorter cases
-        through their specific matches. With one named backend, an entry
-        registered for a different backend receives half its lexical score.
+        through their specific matches. V1 halves the score for conflicting
+        named backends. V2 normalizes applicability separately and uses
+        explicit, bounded penalties for conflicting scope cues.
         """
         total = 0.0
         detail: dict[str, float] = {}
         weights = ranking_policy.weights
         body_weight = weights["body"] / self._body_normalizers[index]
-        backend_weight = _backend_weight(self.documents[index].backend, query_backend)
+        conflict = _backend_mismatch(self.documents[index].backend, query_backend)
+        applicability_weight = weights["applicability"]
+        if ranking_policy.version == 2:
+            device = query_scope.architecture
+            supported = self._architectures[index] if device else None
+            scope_weight = ranking_scope.multiplier(
+                query_scope, self._scopes[index], conflict,
+                bool(supported and device not in supported), weights,
+            )
+            strength = weights.get("neutral_normalization_weight", 1) if scope_weight == 1 else 1
+            if strength:
+                length = self._applicability_normalizers[index]
+                applicability_weight /= length if strength == 1 else 1 + strength * (length - 1)
+        else:
+            scope_weight = 0.5 if conflict else 1.0
         for token in query_tokens:
-            weight = self.idf(token) * backend_weight
+            weight = self.idf(token) * scope_weight
             for name, counts in self._counts[index].items():
                 hits = counts[token]
                 if hits:
-                    field_weight = body_weight if name == "body" else weights[name]
+                    if name == "body":
+                        field_weight = body_weight
+                    elif name == "applicability":
+                        field_weight = applicability_weight
+                    else:
+                        field_weight = weights[name]
                     gain = weight * field_weight * math.sqrt(hits)
                     total += gain
                     detail[token] = round(detail.get(token, 0.0) + gain, 2)
@@ -1011,15 +1059,42 @@ def expand(query: str) -> tuple[list[str], dict[str, tuple[str, ...]]]:
     return [token for token in dict.fromkeys(found) if token not in _QUERY_STOP_WORDS], applied
 
 
-def _query_backend(query: str) -> str | None:
+class _RankingCues(NamedTuple):
+    preference: str | None = None
+    scope: ranking_scope.Scope = ranking_scope.Scope()
+
+    def registration_changed(self, document: Document, backend: str | None) -> bool:
+        """Compare only the ranking signals derived from the Skill registration."""
+        if document.backend == backend:
+            return False
+
+        def conflicts(registered: str | None) -> tuple[bool, bool]:
+            device = self.scope.architecture
+            supported = _skill_architectures(document, registered) if device else None
+            return (
+                _backend_mismatch(registered, self.preference),
+                bool(supported and device not in supported),
+            )
+
+        return conflicts(document.backend) != conflicts(backend)
+
+
+def _ranking_cues(query: str, policy: RankingPolicy) -> _RankingCues:
     # A topic alias can add backend terms for matching, as 图模式 adds cuda graph.
     explicit_terms = {_BACKEND_NAME_ALIASES.get(term, term) for term in tokens(query)}
     backends = named_backends(explicit_terms)
-    return next(iter(backends)) if len(backends) == 1 else None
+    preference = next(iter(backends)) if len(backends) == 1 else None
+    if policy.version != 2:
+        return _RankingCues(preference)
+    scope = ranking_scope.cues(
+        query,
+        device=bool(policy.weights.get("architecture_mismatch_weight")) and backends <= {"cuda"},
+    )
+    return _RankingCues(preference, scope)
 
 
-def _backend_weight(backend: str | None, query_backend: str | None) -> float:
-    return 0.5 if query_backend and backend in BACKENDS and backend != query_backend else 1.0
+def _backend_mismatch(backend: str | None, query_backend: str | None) -> bool:
+    return bool(query_backend and backend in BACKENDS and backend != query_backend)
 
 
 @dataclass
@@ -1130,7 +1205,7 @@ def _ranked_source_mismatch(document: Document, preview: _ReadPreview) -> str | 
 
 def _decision_links(
     hit: dict, document: Document, preview: _ReadPreview | None, tokens: list[str],
-    query_backend: str | None, reader,
+    cues: _RankingCues, reader,
 ) -> str | None:
     """Attach verified links, or return a public reason for withholding them."""
     from .decision_cards import DecisionSource
@@ -1142,7 +1217,8 @@ def _decision_links(
     if not document.ranked_sources and document.stored_bundle is None:
         return "Source changed after ranking; repeat Find"
 
-    if query_backend and source.kind == "skill" and source.ref.startswith("checkout:"):
+    if ((cues.preference or cues.scope.architecture)
+            and source.kind == "skill" and source.ref.startswith("checkout:")):
         root = document.root
         if _is_installed_library(root, installed_skill_root()):
             root = _package_files(root)
@@ -1157,8 +1233,7 @@ def _decision_links(
                 backend = source.record["backend"]
             else:
                 _, backend = _skill_header(preview.bundle.content[source.body].decode("utf-8"))
-        ranked_weight = _backend_weight(document.backend, query_backend)
-        if _backend_weight(backend, query_backend) != ranked_weight:
+        if cues.registration_changed(document, backend):
             return "Skill registration changed after ranking; repeat Find"
 
     def link(selector: str | None = None) -> dict:
@@ -1197,12 +1272,16 @@ def rank(
     query: str, corpus: Corpus, ranking_policy: RankingPolicy = DEFAULT_RANKING_POLICY,
 ) -> RankedMatches:
     """Score matches without opening a Bundle or formatting a delivery."""
-    query_backend = _query_backend(query)
+    cues = _ranking_cues(query, ranking_policy)
     query_tokens, applied = expand(query)
     scored = []
     for index, document in enumerate(corpus.documents):
         value, detail = corpus.score(
-            index, query_tokens, query_backend=query_backend, ranking_policy=ranking_policy,
+            index,
+            query_tokens,
+            query_backend=cues.preference,
+            query_scope=cues.scope,
+            ranking_policy=ranking_policy,
         )
         if value > 0:
             scored.append((value, STATE_RANK.get(document.state, 0), index, detail))
@@ -1299,7 +1378,7 @@ def _complete_find(result, warnings):
 
 def _project_hits(
     corpus, scored, query_tokens, *, explain, pin_material, render,
-    decision_cards=False, query_backend=None, unreadable_hits=None, coordinates=None,
+    decision_cards=False, cues=_RankingCues(), unreadable_hits=None, coordinates=None,
     match_offsets=None,
 ):
     readers: dict = {}
@@ -1351,7 +1430,7 @@ def _project_hits(
             if decision_cards:
                 try:
                     reason = mismatch or _decision_links(
-                        view, document, preview, query_tokens, query_backend,
+                        view, document, preview, query_tokens, cues,
                         readers.get(document.root),
                     )
                 except (ValueError, KeyError, OSError, TypeError):
@@ -1473,7 +1552,7 @@ def find(
     """
     require_find_limit(limit)
     query_tokens, applied, scored = rank(query, corpus, ranking_policy)
-    query_backend = _query_backend(query) if decision_cards else None
+    cues = _ranking_cues(query, ranking_policy) if decision_cards else _RankingCues()
     index = None
     if searchspace_coordinate is not None:
         index = searchspace_coordinate.index
@@ -1501,7 +1580,7 @@ def find(
     items = []
     for view in _project_hits(
         corpus, eligible, query_tokens, explain=explain, pin_material=pin_material, render=render,
-        decision_cards=decision_cards, query_backend=query_backend, unreadable_hits=unreadable_hits,
+        decision_cards=decision_cards, cues=cues, unreadable_hits=unreadable_hits,
         coordinates=index if show_searchspace_coordinates else None,
     ):
         items.append(view)

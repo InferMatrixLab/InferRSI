@@ -1,0 +1,18 @@
+{
+  "config_sha256": "2a867062010af9446852bee8b2b6d5e76dcfc1af801e09cf6e1f70bafe164f7f",
+  "id": "explicit-932-v2",
+  "version": 2,
+  "weights": {
+    "applicability": 2.0,
+    "architecture_mismatch_weight": 1.0,
+    "backend_mismatch_weight": 1.0,
+    "body": 1.0,
+    "findings": 4.0,
+    "neutral_normalization_weight": 0.0,
+    "repo_mismatch_weight": 1.0,
+    "scenario_mismatch_weight": 1.0,
+    "summary": 4.0,
+    "tags": 4.0,
+    "title": 5.0
+  }
+}

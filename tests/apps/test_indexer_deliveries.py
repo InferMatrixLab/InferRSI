@@ -279,11 +279,10 @@ def test_archival_verification_and_exact_replay_are_separate(library, tmp_path, 
             retained, _corpus(library), pack=pack,
         )
 
-    # Real runtime upgrade: complete v1 binding replayed under runtime RANKING_VERSION=2
-    # must cleanly report scoring_changed instead of raising in from_configuration.
-    upgraded = binding["scoring_version"] + 1
-    monkeypatch.setattr(ranking_replay, "RANKING_VERSION", upgraded)
-    monkeypatch.setattr(ranking_policy, "RANKING_VERSION", upgraded)
+    # A future runtime that drops v1 reports scoring_changed for an intact receipt.
+    supported = (binding["scoring_version"] + 1,)
+    monkeypatch.setattr(ranking_replay, "SUPPORTED_RANKING_VERSIONS", supported)
+    monkeypatch.setattr(ranking_policy, "SUPPORTED_RANKING_VERSIONS", supported)
     stale = verify_replay(binding, retained, _corpus(library), pack=pack)
     assert stale["state"] == "scoring_changed"
     assert stale["mismatches"] == []

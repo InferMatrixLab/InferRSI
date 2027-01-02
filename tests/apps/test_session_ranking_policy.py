@@ -351,7 +351,7 @@ def test_managed_policy_binds_delivery_and_guards_resume(lane, request, tmp_path
         runtime.setattr(ranking_policy, "MANAGED_RANKING_POLICIES", {rule.policy_id: changed})
         refused_without_writes()
     with monkeypatch.context() as runtime:
-        runtime.setattr(ranking_policy, "RANKING_VERSION", expected["version"] + 1)
+        runtime.setattr(ranking_policy, "SUPPORTED_RANKING_VERSIONS", (expected["version"] + 1,))
         refused_without_writes()
     if lane == "service_reuse":
         manifest_path = root / "campaign.json"
