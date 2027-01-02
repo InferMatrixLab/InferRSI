@@ -9,7 +9,6 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[2]
 LIBRARY = ROOT / "src/inferrsi/knowledge/data/skill_library"
 READY = "ready.cuda.llm.recurrent_state_drafting"
