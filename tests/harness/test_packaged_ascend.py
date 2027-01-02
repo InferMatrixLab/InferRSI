@@ -690,3 +690,126 @@ def test_ordinary_fallback_cannot_change_the_visible_pair(target, monkeypatch):
         target.directory, target.box.plan, target.box.pending, expected=("npu-2", "npu-3"),
     ):
         pytest.fail("wrong physical pair")
+
+
+def test_single_node_graph_capture_proved_witness_verified_and_fail_closed():
+    import runpy
+    from copy import deepcopy
+    from pathlib import Path
+
+    from inferrsi.harness.executor.serving.box_search import ManagedBoxSearch
+
+    task_dir = (
+        Path(__file__).resolve().parents[2]
+        / "src/inferrsi/benchmark/tasks/qwen4-35b-ttft-npu"
+    )
+    opt = runpy.run_path(str(task_dir / "optimization.py"))
+    target = "vllm_ascend.ops.triton.qwen4_exp.hc:_hc_gate_mix_row_block_kernel"
+    pids = {0: 100, 1: 101}
+
+    def build_evidence():
+        install_parts = {}
+        check_parts = {}
+        for rank, pid in pids.items():
+            label = f"workers/rank{rank}"
+            install_parts[label] = {
+                "rank": rank,
+                "pid": pid,
+                "triton": {target: {"triton_launches": 0, "compiled_cache_entries": 4}},
+                "graphs": {
+                    "captured_sizes": [4, 16, 32],
+                    "eager_sizes": [],
+                    "recorded_capture_calls": {target: 640},
+                    "triton": {target: {"triton_launches": 640, "compiled_cache_entries": 4}},
+                },
+            }
+            check_parts[label] = {
+                "rank": rank,
+                "pid": pid,
+                "replay_buckets": {"4": 3},
+                "witnesses": {target: 0},
+                "triton_witnesses": {
+                    target: {"triton_launches": 0, "compiled_cache_entries": 4}
+                },
+            }
+        check_details = {
+            "witness_policy": "all_ranks",
+            "witnesses": {
+                target: {
+                    "calls": 0,
+                    "hit": False,
+                    "ranks_hit": [],
+                    "expected_ranks": [0, 1],
+                    "policy_satisfied": False,
+                    "witness_uneven": False,
+                    "triton_launches": 0,
+                    "compiled_cache_entries": 8,
+                }
+            },
+            "participants": check_parts,
+        }
+        return {
+            "install": {
+                "code": "ok",
+                "phase": "committed",
+                "details": {"participants": install_parts},
+            },
+            "check": {"code": "ok", "phase": "observed", "details": check_details},
+        }
+
+    ev = build_evidence()
+    proved = ManagedBoxSearch._graph_capture_proved_targets(
+        ev, ev["check"]["details"], require_pd_flag=False
+    )
+    assert target in proved
+    assert ManagedBoxSearch._hits(
+        ev["check"]["details"]["witnesses"],
+        [{target}],
+        all_ranks=True,
+        graph_captured=proved,
+    )
+    assert opt["_ttft_target_witness_proved"](
+        target, ev["check"]["details"]["witnesses"][target], ev, pids
+    )
+
+    for mutate in (
+        lambda e: e["install"]["details"]["participants"]["workers/rank1"]["graphs"][
+            "recorded_capture_calls"
+        ].__setitem__(target, 0),
+        lambda e: e["install"]["details"]["participants"]["workers/rank0"]["graphs"]["triton"][
+            target
+        ].__setitem__("triton_launches", 0),
+        lambda e: e["check"]["details"]["participants"]["workers/rank1"].__setitem__(
+            "replay_buckets", {}
+        ),
+        lambda e: e["check"]["details"]["participants"]["workers/rank1"].__setitem__(
+            "replay_buckets", {"9999": 3}
+        ),
+        lambda e: e["check"]["details"]["participants"]["workers/rank1"]["witnesses"].__setitem__(
+            target, 1
+        ),
+        lambda e: e["check"]["details"]["participants"]["workers/rank1"]["witnesses"].pop(target),
+        lambda e: e["check"]["details"]["participants"]["workers/rank1"]["witnesses"].__setitem__(
+            target, False
+        ),
+        lambda e: e["check"]["details"]["participants"]["workers/rank1"]["triton_witnesses"][
+            target
+        ].__setitem__("compiled_cache_entries", 0),
+        lambda e: e["check"]["details"]["witnesses"][target].__setitem__("ranks_hit", [0]),
+        lambda e: e["check"]["details"]["witnesses"][target].__setitem__("calls", False),
+    ):
+        bad = deepcopy(ev)
+        mutate(bad)
+        bad_proved = ManagedBoxSearch._graph_capture_proved_targets(
+            bad, bad["check"]["details"], require_pd_flag=False
+        )
+        assert target not in bad_proved
+        assert not ManagedBoxSearch._hits(
+            bad["check"]["details"]["witnesses"],
+            [{target}],
+            all_ranks=True,
+            graph_captured=bad_proved,
+        )
+        assert not opt["_ttft_target_witness_proved"](
+            target, bad["check"]["details"]["witnesses"][target], bad, pids
+        )

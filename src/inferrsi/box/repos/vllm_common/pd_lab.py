@@ -88,6 +88,120 @@ def _has_positive_replays(row) -> bool:
     )
 
 
+def _positive_int(value) -> bool:
+    return type(value) is int and value > 0
+
+
+def _has_valid_captured_replays(row, captured_sizes) -> bool:
+    buckets = row.get("replay_buckets") if isinstance(row, dict) else None
+    if (
+        not isinstance(buckets, dict)
+        or not buckets
+        or not isinstance(captured_sizes, (list, tuple, set, frozenset))
+        or not captured_sizes
+        or any(not _positive_int(size) for size in captured_sizes)
+    ):
+        return False
+    allowed = {str(size) for size in captured_sizes}
+    return all(
+        isinstance(bucket, str) and bucket in allowed and _positive_int(count)
+        for bucket, count in buckets.items()
+    )
+
+
+def _all_rank_graph_captured_sizes(side_details) -> dict[int, frozenset[int]]:
+    participants = side_details.get("participants")
+    if not isinstance(participants, dict) or not participants:
+        return {}
+    by_rank: dict[int, frozenset[int]] = {}
+    for row in participants.values():
+        if not isinstance(row, dict):
+            return {}
+        rank = row.get("rank")
+        graphs = row.get("graphs")
+        sizes = graphs.get("captured_sizes") if isinstance(graphs, dict) else None
+        if (
+            type(rank) is not int
+            or not isinstance(sizes, list)
+            or not sizes
+            or any(not _positive_int(size) for size in sizes)
+        ):
+            return {}
+        by_rank[rank] = frozenset(sizes)
+    return by_rank
+
+
+def _side_rank_witnesses_zero(participants, target: str) -> bool:
+    if not isinstance(participants, dict) or not participants:
+        return False
+    for row in participants.values():
+        if not isinstance(row, dict):
+            return False
+        rank_witnesses = row.get("witnesses")
+        if not isinstance(rank_witnesses, dict) or target not in rank_witnesses:
+            return False
+        count = rank_witnesses[target]
+        if type(count) is not int or count != 0:
+            return False
+    return True
+
+
+def _triton_capture_proved(row, target: str) -> bool:
+    graphs = row.get("graphs")
+    graph_triton = graphs.get("triton") if isinstance(graphs, dict) else None
+    top_triton = row.get("triton")
+    is_triton = (isinstance(top_triton, dict) and target in top_triton) or (
+        isinstance(graph_triton, dict) and target in graph_triton
+    )
+    if not is_triton:
+        return True
+    entry = graph_triton.get(target) if isinstance(graph_triton, dict) else None
+    return (
+        isinstance(entry, dict)
+        and _positive_int(entry.get("triton_launches"))
+        and _positive_int(entry.get("compiled_cache_entries"))
+    )
+
+
+def _all_rank_graph_captured_targets(side_details) -> frozenset[str]:
+    participants = side_details.get("participants")
+    if not isinstance(participants, dict) or not participants:
+        return frozenset()
+    per_rank: list[set[str]] = []
+    for row in participants.values():
+        if not isinstance(row, dict):
+            return frozenset()
+        graphs = row.get("graphs")
+        recorded = graphs.get("recorded_capture_calls") if isinstance(graphs, dict) else None
+        if not isinstance(recorded, dict):
+            return frozenset()
+        per_rank.append(
+            {
+                target
+                for target, count in recorded.items()
+                if isinstance(target, str)
+                and _positive_int(count)
+                and _triton_capture_proved(row, target)
+            }
+        )
+    return frozenset(set.intersection(*per_rank)) if per_rank else frozenset()
+
+
+def _side_triton_cache_ready(participants, target: str) -> bool:
+    if not isinstance(participants, dict) or not participants:
+        return False
+    for row in participants.values():
+        if not isinstance(row, dict):
+            return False
+        triton = row.get("triton_witnesses")
+        if not isinstance(triton, dict) or target not in triton:
+            return False
+        entry = triton[target]
+        if not (isinstance(entry, dict) and _positive_int(entry.get("compiled_cache_entries"))):
+            return False
+    return True
+
+
 def _ranks(side, details, *, abstain=False, role=None):
     return {
         f"{side}/workers/rank0:{row['rank']}": {
@@ -257,6 +371,8 @@ class DisaggregatedPDLab:
         self.loaded = {}
         self.active = {}
         self._active_meta = {}
+        self._graph_captured_targets: dict[str, frozenset[str]] = {}
+        self._graph_captured_sizes: dict[str, dict[int, frozenset[int]]] = {}
         self._sources = {}
         self._structure_hashes = {}
         self._parent_output = None
@@ -982,6 +1098,10 @@ class DisaggregatedPDLab:
         runtime_targets: dict[str, list[str]] = {}
         annotation_writes: dict[str, dict] = {}
         first_bindings_by_side: dict[str, tuple[str, ...]] = {}
+        next_graph_captured: dict[str, frozenset[str]] = dict(self._graph_captured_targets)
+        next_graph_sizes: dict[str, dict[int, frozenset[int]]] = dict(
+            self._graph_captured_sizes
+        )
         any_structures = any("structure_hashes" in item for item in results.values())
         all_structures = bool(results) and all(
             isinstance(item.get("structure_hashes"), dict) for item in results.values()
@@ -1117,6 +1237,9 @@ class DisaggregatedPDLab:
                             graphs.get("release_old") is True,
                             "PD graph side did not prove release_old",
                         )
+                    if command.operation == "install" or side_payload.get("rebuild"):
+                        next_graph_captured[name] = _all_rank_graph_captured_targets(item)
+                        next_graph_sizes[name] = _all_rank_graph_captured_sizes(item)
                     sig = (
                         tuple(graphs["captured_sizes"]),
                         tuple(graphs["eager_sizes"]),
@@ -1246,19 +1369,37 @@ class DisaggregatedPDLab:
             self._active_meta[patch_id] = {
                 "targets": new_targets,
                 "first_bindings": first_bindings_by_side,
+                "prev_graph_captured": dict(self._graph_captured_targets),
+                "prev_graph_sizes": dict(self._graph_captured_sizes),
             }
+            self._graph_captured_targets = next_graph_captured
+            self._graph_captured_sizes = next_graph_sizes
             self.targets = set(new_targets)
             details.update(install_summary(command.payload))
         elif command.operation == "uninstall":
             details["removed_patch_ids"] = list(reversed(removed))
+            restored_captured = dict(
+                self._active_meta.get(removed[0], {}).get("prev_graph_captured", {})
+            )
+            restored_sizes = dict(
+                self._active_meta.get(removed[0], {}).get("prev_graph_sizes", {})
+            )
             for pid in removed:
                 self.active.pop(pid, None)
                 self._active_meta.pop(pid, None)
             if self.active:
                 top_pid = next(reversed(self.active))
                 self.targets = set(self._active_meta[top_pid]["targets"])
+                for name in self.graph_sides:
+                    if name in results and commands[name].payload.get("rebuild"):
+                        restored_captured[name] = next_graph_captured[name]
+                        restored_sizes[name] = next_graph_sizes[name]
+                self._graph_captured_targets = restored_captured
+                self._graph_captured_sizes = restored_sizes
             else:
                 self.targets = set(self._base_targets)
+                self._graph_captured_targets = {}
+                self._graph_captured_sizes = {}
         return dict(
             details,
             bindings=bindings,
@@ -1268,6 +1409,38 @@ class DisaggregatedPDLab:
             patch_stack=list(self.active),
             reset_items=list(self.reset_items),
         )
+
+    def _capture_proved_on_side(
+        self, s_name: str, item: dict, target: str, sample: dict
+    ) -> bool:
+        participants = item.get("participants")
+        rank_sizes = self._graph_captured_sizes.get(s_name)
+        if (
+            not self.active
+            or s_name not in self.graph_sides
+            or not item.get("all_ranks_replayed")
+            or not isinstance(participants, dict)
+            or not participants
+            or not rank_sizes
+            or target not in self._graph_captured_targets.get(s_name, frozenset())
+            or sample.get("hit") is not False
+            or type(sample.get("calls")) is not int
+            or sample["calls"] != 0
+            or sample.get("witness_uneven", False) is not False
+            or not _side_rank_witnesses_zero(participants, target)
+            or not all(
+                isinstance(row, dict)
+                and type(row.get("rank")) is int
+                and _has_valid_captured_replays(row, rank_sizes.get(row["rank"]))
+                for row in participants.values()
+            )
+        ):
+            return False
+        if "compiled_cache_entries" in sample or "triton_launches" in sample:
+            return _positive_int(
+                sample.get("compiled_cache_entries")
+            ) and _side_triton_cache_ready(participants, target)
+        return True
 
     def _probe_pairs(self) -> tuple[tuple[str, str], ...]:
         count = max(len(self.prefill_names), len(self.decode_names))
@@ -1383,22 +1556,26 @@ class DisaggregatedPDLab:
                 )
                 for mod, digest in item["source_hashes"].items():
                     require(digest == self._sources[s_name, mod][0], "PD probe source mismatch")
-                graph_replayed = (
+                all_ranks_replayed = (
                     s_name in self.graph_sides
-                    and not self.active
                     and bool(item["participants"])
                     and all(_has_positive_replays(row) for row in item["participants"].values())
                 )
+                graph_replayed = all_ranks_replayed and not self.active
                 if s_name not in side_obs:
                     side_obs[s_name] = {
                         "participants": dict(item["participants"]),
                         "witnesses": dict(item["witnesses"]),
                         "source_hashes": dict(item["source_hashes"]),
                         "graph_replayed": graph_replayed,
+                        "all_ranks_replayed": all_ranks_replayed,
                     }
                 else:
                     prev = side_obs[s_name]
                     prev["graph_replayed"] = prev["graph_replayed"] and graph_replayed
+                    prev["all_ranks_replayed"] = (
+                        prev["all_ranks_replayed"] and all_ranks_replayed
+                    )
                     for p_key, p_row in item["participants"].items():
                         if p_key in prev["participants"]:
                             prev["participants"][p_key] = _merge_participant_observation(
@@ -1415,7 +1592,7 @@ class DisaggregatedPDLab:
                             prev["witnesses"][target] = sample
         ranks, witnesses, hashes = {}, {}, {}
         accepted = all_handoffs_ok and bool(all_proofs)
-        role_samples: dict[str, dict[str, list[tuple[dict, bool]]]] = {}
+        role_samples: dict[str, dict[str, list[tuple[dict, bool, bool]]]] = {}
         for s_name in self.sides:
             require(s_name in side_obs, "PD probe missed an enrolled instance")
             item = side_obs[s_name]
@@ -1431,8 +1608,9 @@ class DisaggregatedPDLab:
                 hashes[mod] = digest
             graph_replayed = item["graph_replayed"]
             for target, sample in item["witnesses"].items():
+                capture_proved = self._capture_proved_on_side(s_name, item, target, sample)
                 role_samples.setdefault(target, {}).setdefault(role, []).append(
-                    (sample, graph_replayed)
+                    (sample, graph_replayed, capture_proved)
                 )
                 previous = witnesses.get(target)
                 witnesses[target] = (
@@ -1454,14 +1632,21 @@ class DisaggregatedPDLab:
                 for r in all_roles
                 if len(by_role.get(r, ())) == expected_by_role.get(r, len(by_role.get(r, ())))
                 and by_role.get(r)
-                and all(sample["policy_satisfied"] is True for sample, _ in by_role[r])
+                and all(sample["policy_satisfied"] is True for sample, _, _ in by_role[r])
+            ]
+            capture_proved_roles = [
+                r
+                for r in all_roles
+                if len(by_role.get(r, ())) == expected_by_role.get(r, len(by_role.get(r, ())))
+                and by_role.get(r)
+                and all(cp for _, _, cp in by_role[r])
             ]
             replayed_roles = [
                 r
                 for r in all_roles
                 if len(by_role.get(r, ())) == expected_by_role.get(r, len(by_role.get(r, ())))
                 and by_role.get(r)
-                and all(gr for _, gr in by_role[r])
+                and all(gr for _, gr, _ in by_role[r])
             ]
             unreached_roles = [
                 r
@@ -1470,18 +1655,24 @@ class DisaggregatedPDLab:
                 and by_role.get(r)
                 and all(
                     not gr
+                    and not cp
                     and sample["hit"] is False
                     and sample["calls"] == 0
                     and not sample.get("witness_uneven", False)
-                    for sample, gr in by_role[r]
+                    for sample, gr, cp in by_role[r]
                 )
             ]
             any_partial = any(
-                r not in proved_roles and r not in replayed_roles and r not in unreached_roles
+                r not in proved_roles
+                and r not in capture_proved_roles
+                and r not in replayed_roles
+                and r not in unreached_roles
                 for r in all_roles
             )
-            satisfied = bool(proved_roles) and not any_partial
+            satisfied = (bool(proved_roles) or bool(capture_proved_roles)) and not any_partial
             witnesses[target]["policy_satisfied"] = satisfied
+            if bool(capture_proved_roles) and not proved_roles and not any_partial:
+                witnesses[target]["graph_capture_proved"] = True
             if target in self.targets:
                 all_roles_replayed = bool(all_roles) and len(replayed_roles) == len(all_roles)
                 if not all_roles_replayed:

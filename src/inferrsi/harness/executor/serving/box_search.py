@@ -1430,12 +1430,213 @@ class ManagedBoxSearch:
         return groups
 
     @staticmethod
-    def _hits(witnesses, groups, *, all_ranks=False):
+    def _valid_captured_replays(chk_row, inst_row):
+        buckets = chk_row.get("replay_buckets") if isinstance(chk_row, dict) else None
+        graphs = inst_row.get("graphs") if isinstance(inst_row, dict) else None
+        captured_sizes = graphs.get("captured_sizes") if isinstance(graphs, dict) else None
+        if (
+            not isinstance(buckets, dict)
+            or not buckets
+            or not isinstance(captured_sizes, list)
+            or not captured_sizes
+            or any(type(size) is not int or size <= 0 for size in captured_sizes)
+        ):
+            return False
+        allowed = {str(size) for size in captured_sizes}
+        return all(
+            isinstance(bucket, str)
+            and bucket in allowed
+            and type(count) is int
+            and count > 0
+            for bucket, count in buckets.items()
+        )
+
+    @staticmethod
+    def _rank_witness_zero(chk_row, target, *, required=True):
+        if not isinstance(chk_row, dict):
+            return False
+        rank_witnesses = chk_row.get("witnesses")
+        if rank_witnesses is None:
+            return not required
+        if not isinstance(rank_witnesses, dict):
+            return False
+        if target not in rank_witnesses:
+            return not required
+        count = rank_witnesses[target]
+        return type(count) is int and count == 0
+
+    @classmethod
+    def _graph_capture_proved_targets(cls, evidence, details, *, require_pd_flag=False):
+        install_event = evidence.get("install")
+        if (
+            not isinstance(install_event, dict)
+            or install_event.get("code") != "ok"
+            or install_event.get("phase") != "committed"
+        ):
+            return frozenset()
+        install_parts = (install_event.get("details") or {}).get("participants")
+        check_parts = details.get("participants")
+        witnesses = details.get("witnesses")
+        if (
+            not isinstance(install_parts, dict)
+            or not install_parts
+            or not isinstance(check_parts, dict)
+            or not check_parts
+            or not isinstance(witnesses, dict)
+        ):
+            return frozenset()
+        graph_labels = [
+            label
+            for label, row in install_parts.items()
+            if isinstance(row, dict) and isinstance(row.get("graphs"), dict)
+        ]
+        if not graph_labels:
+            return frozenset()
+        graph_label_set = set(graph_labels)
+        if require_pd_flag:
+            graph_sides = {install_parts[label].get("side") for label in graph_labels}
+            if any(not isinstance(side, str) or not side for side in graph_sides):
+                return frozenset()
+            expected_install = {
+                label
+                for label, row in install_parts.items()
+                if isinstance(row, dict) and row.get("side") in graph_sides
+            }
+            expected_check = {
+                label
+                for label, row in check_parts.items()
+                if isinstance(row, dict) and row.get("side") in graph_sides
+            }
+            if expected_install != graph_label_set or expected_check != graph_label_set:
+                return frozenset()
+        else:
+            if set(install_parts) != graph_label_set or set(check_parts) != graph_label_set:
+                return frozenset()
+        if not all(
+            cls._valid_captured_replays(check_parts.get(label), install_parts.get(label))
+            for label in graph_labels
+        ):
+            return frozenset()
+        per_rank = []
+        for label in graph_labels:
+            inst_row = install_parts[label]
+            chk_row = check_parts[label]
+            graphs = inst_row["graphs"]
+            recorded = graphs.get("recorded_capture_calls")
+            if not isinstance(recorded, dict):
+                return frozenset()
+            graph_triton = graphs.get("triton")
+            top_triton = inst_row.get("triton")
+            chk_triton = chk_row.get("triton_witnesses")
+            rank_targets = set()
+            for target, count in recorded.items():
+                if not (isinstance(target, str) and type(count) is int and count > 0):
+                    continue
+                is_triton = (
+                    (isinstance(top_triton, dict) and target in top_triton)
+                    or (isinstance(graph_triton, dict) and target in graph_triton)
+                    or (isinstance(chk_triton, dict) and target in chk_triton)
+                )
+                if is_triton:
+                    g_entry = graph_triton.get(target) if isinstance(graph_triton, dict) else None
+                    c_entry = chk_triton.get(target) if isinstance(chk_triton, dict) else None
+                    if not (
+                        isinstance(g_entry, dict)
+                        and type(g_entry.get("triton_launches")) is int
+                        and g_entry["triton_launches"] > 0
+                        and type(g_entry.get("compiled_cache_entries")) is int
+                        and g_entry["compiled_cache_entries"] > 0
+                        and isinstance(c_entry, dict)
+                        and type(c_entry.get("compiled_cache_entries")) is int
+                        and c_entry["compiled_cache_entries"] > 0
+                    ):
+                        continue
+                if not cls._rank_witness_zero(chk_row, target, required=True):
+                    continue
+                rank_targets.add(target)
+            per_rank.append(rank_targets)
+        candidates = set.intersection(*per_rank) if per_rank else set()
+        proved = set()
+        for target in candidates:
+            sample = witnesses.get(target)
+            if (
+                not isinstance(sample, dict)
+                or sample.get("hit") is not False
+                or type(sample.get("calls")) is not int
+                or sample["calls"] != 0
+                or sample.get("witness_uneven", False) is not False
+                or ("ranks_hit" in sample and sample["ranks_hit"] != [])
+            ):
+                continue
+            if "compiled_cache_entries" in sample or "triton_launches" in sample:
+                if not (
+                    type(sample.get("compiled_cache_entries")) is int
+                    and sample["compiled_cache_entries"] > 0
+                    and all(
+                        isinstance(
+                            (check_parts[label].get("triton_witnesses") or {}).get(target), dict
+                        )
+                        and type(
+                            check_parts[label]["triton_witnesses"][target].get(
+                                "compiled_cache_entries"
+                            )
+                        )
+                        is int
+                        and check_parts[label]["triton_witnesses"][target][
+                            "compiled_cache_entries"
+                        ]
+                        > 0
+                        for label in graph_labels
+                    )
+                ):
+                    continue
+            if require_pd_flag:
+                mod_name = target.partition(":")[0]
+                if (
+                    sample.get("policy_satisfied") is not True
+                    or sample.get("graph_capture_proved") is not True
+                    or any(
+                        not cls._rank_witness_zero(
+                            check_parts[label],
+                            target,
+                            required=mod_name
+                            in ((install_parts.get(label) or {}).get("source_hashes") or {}),
+                        )
+                        for label in check_parts
+                        if label not in graph_label_set
+                    )
+                ):
+                    continue
+            proved.add(target)
+        return frozenset(proved)
+
+    def _graph_capture_proved(self, evidence, key, details):
+        if key != "check":
+            return frozenset()
+        return self._graph_capture_proved_targets(evidence, details, require_pd_flag=False)
+
+    @staticmethod
+    def _hits(witnesses, groups, *, all_ranks=False, graph_captured=frozenset()):
         if not isinstance(witnesses, dict):
             return False
-        hits = {name for name, sample in witnesses.items()
-                if isinstance(sample, dict) and sample.get("hit") is True
-                and (not all_ranks or sample.get("policy_satisfied") is True)}
+        hits = {
+            name
+            for name, sample in witnesses.items()
+            if isinstance(sample, dict)
+            and (
+                (
+                    sample.get("hit") is True
+                    and (not all_ranks or sample.get("policy_satisfied") is True)
+                )
+                or (
+                    name in graph_captured
+                    and sample.get("hit") is False
+                    and type(sample.get("calls")) is int
+                    and sample["calls"] == 0
+                    and sample.get("witness_uneven", False) is False
+                )
+            )
+        }
         return all(hits & group for group in groups)
 
     def _check(self, evidence, key, groups):
@@ -1444,8 +1645,9 @@ class ManagedBoxSearch:
         )
         details = self._receipt(evidence, key, check)
         all_ranks = self.formal and details.get("witness_policy") == "all_ranks"
+        graph_captured = self._graph_capture_proved(evidence, key, details)
         if not self.box.accept_evidence(check) or not self._hits(
-            details["witnesses"], groups, all_ranks=all_ranks,
+            details["witnesses"], groups, all_ranks=all_ranks, graph_captured=graph_captured,
         ):
             raise BoxSearchError("Box check did not prove the current workload and target")
         return details

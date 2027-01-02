@@ -1614,3 +1614,147 @@ def test_pd_decode_hash_source_tree_ignores_egg_info_directories(tmp_path):
     assert with_egg["source_tree_sha256"] == clean["source_tree_sha256"]
     assert with_egg["file_count"] == clean["file_count"]
     assert with_egg["total_bytes"] == clean["total_bytes"]
+
+
+def test_pd_graph_capture_proved_witness_verified_and_fail_closed():
+    from copy import deepcopy
+
+    from inferrsi.harness.executor.serving.box_search import ManagedBoxSearch
+    from inferrsi.harness.executor.serving.pd_search import ManagedPDSearch
+
+    opt = runpy.run_path(str(TASK_DIR / "optimization.py"))
+    target = "vllm_ascend.ops.triton.qwen4_exp.hc:_hc_combine_norm_fused4_kernel"
+    workers = _pd_workers()
+
+    def build_evidence():
+        install_parts = {}
+        check_parts = {}
+        for w in workers:
+            label = f"{w['side']}/workers/rank0:{w['rank']}"
+            inst_row = {
+                "side": w["side"],
+                "rank": w["rank"],
+                "pid": w["pid"],
+                "source_hashes": {"vllm_ascend.ops.triton.qwen4_exp.hc": "a" * 64},
+            }
+            chk_row = {
+                "side": w["side"],
+                "rank": w["rank"],
+                "pid": w["pid"],
+                "witnesses": {target: 0},
+            }
+            if w["side"] == "decode":
+                inst_row["triton"] = {
+                    target: {"triton_launches": 0, "compiled_cache_entries": 5}
+                }
+                inst_row["graphs"] = {
+                    "captured_sizes": [4, 16, 32],
+                    "eager_sizes": [],
+                    "recorded_capture_calls": {target: 2879},
+                    "triton": {
+                        target: {"triton_launches": 2879, "compiled_cache_entries": 5}
+                    },
+                }
+                chk_row["replay_buckets"] = {"4": 5}
+                chk_row["triton_witnesses"] = {
+                    target: {"triton_launches": 0, "compiled_cache_entries": 5}
+                }
+            else:
+                inst_row["triton"] = {
+                    target: {"triton_launches": 0, "compiled_cache_entries": 0}
+                }
+                chk_row["triton_witnesses"] = {
+                    target: {"triton_launches": 0, "compiled_cache_entries": 0}
+                }
+            install_parts[label] = inst_row
+            check_parts[label] = chk_row
+        check_details = {
+            "witness_policy": "all_ranks",
+            "witnesses": {
+                target: {
+                    "calls": 0,
+                    "hit": False,
+                    "policy_satisfied": True,
+                    "graph_capture_proved": True,
+                    "witness_uneven": False,
+                    "triton_launches": 0,
+                    "compiled_cache_entries": 10,
+                }
+            },
+            "participants": check_parts,
+        }
+        return {
+            "install": {
+                "code": "ok",
+                "phase": "committed",
+                "details": {"participants": install_parts},
+            },
+            "check": {"code": "ok", "phase": "observed", "details": check_details},
+        }
+
+    ev = build_evidence()
+    proved = ManagedPDSearch._graph_capture_proved_targets(
+        ev, ev["check"]["details"], require_pd_flag=True
+    )
+    assert target in proved
+    assert ManagedBoxSearch._hits(
+        ev["check"]["details"]["witnesses"],
+        [{target}],
+        all_ranks=True,
+        graph_captured=proved,
+    )
+    assert opt["_pd_target_witness_proved"](
+        target, ev["check"]["details"]["witnesses"][target], ev, workers
+    )
+
+    for mutate in (
+        lambda e: e["install"]["details"]["participants"]["decode/workers/rank0:1"]["graphs"][
+            "recorded_capture_calls"
+        ].__setitem__(target, 0),
+        lambda e: e["install"]["details"]["participants"]["decode/workers/rank0:0"]["graphs"][
+            "triton"
+        ][target].__setitem__("compiled_cache_entries", 0),
+        lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"].__setitem__(
+            "replay_buckets", {}
+        ),
+        lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"].__setitem__(
+            "replay_buckets", {"9999": 3}
+        ),
+        lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"][
+            "witnesses"
+        ].__setitem__(target, 1),
+        lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"][
+            "witnesses"
+        ].pop(target),
+        lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"][
+            "witnesses"
+        ].__setitem__(target, False),
+        lambda e: e["check"]["details"]["participants"]["decode/workers/rank0:1"][
+            "triton_witnesses"
+        ][target].__setitem__("compiled_cache_entries", 0),
+        lambda e: e["check"]["details"]["participants"]["prefill/workers/rank0:0"][
+            "witnesses"
+        ].__setitem__(target, 1),
+        lambda e: e["check"]["details"]["participants"]["prefill/workers/rank0:0"][
+            "witnesses"
+        ].pop(target),
+        lambda e: e["check"]["details"]["witnesses"][target].__setitem__(
+            "graph_capture_proved", False
+        ),
+        lambda e: e["check"]["details"]["witnesses"][target].__setitem__("calls", False),
+    ):
+        bad = deepcopy(ev)
+        mutate(bad)
+        bad_proved = ManagedPDSearch._graph_capture_proved_targets(
+            bad, bad["check"]["details"], require_pd_flag=True
+        )
+        assert target not in bad_proved
+        assert not ManagedBoxSearch._hits(
+            bad["check"]["details"]["witnesses"],
+            [{target}],
+            all_ranks=True,
+            graph_captured=bad_proved,
+        )
+        assert not opt["_pd_target_witness_proved"](
+            target, bad["check"]["details"]["witnesses"][target], bad, workers
+        )

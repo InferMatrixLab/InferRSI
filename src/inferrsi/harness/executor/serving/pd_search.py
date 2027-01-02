@@ -817,6 +817,11 @@ class ManagedPDSearch(NativeVllmBoxSearch):
         self._check(evidence, "reset_check", self._parent_witnesses)
         evidence["parent_restored"] = True
 
+    def _graph_capture_proved(self, evidence, key, details):
+        if key != "check":
+            return frozenset()
+        return self._graph_capture_proved_targets(evidence, details, require_pd_flag=True)
+
     def _check(self, evidence, key, groups):
         if not self._lab.active and self._lab.graph_sides:
             check = self.box.check(
@@ -860,6 +865,9 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                     raise BoxSearchError("PD probe missed an enrolled rank")
             return details
         details = super()._check(evidence, key, groups)
-        if not self._hits(details["witnesses"], groups, all_ranks=True):
+        graph_captured = self._graph_capture_proved(evidence, key, details)
+        if not self._hits(
+            details["witnesses"], groups, all_ranks=True, graph_captured=graph_captured,
+        ):
             raise BoxSearchError("PD probe missed an enrolled rank")
         return details
