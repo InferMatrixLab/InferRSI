@@ -78,11 +78,14 @@ def run_codex(command: list[str], prompt: str, schema_path: Path, workdir: str) 
     )
     if completed.returncode != 0:
         message = completed.stderr or completed.stdout or f"codex exit {completed.returncode}"
-        raise SystemExit(message)
+        raise RuntimeError(message)
     text = completed.stdout.strip()
-    value = json.loads(text)
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"codex adapter did not return JSON: {exc}") from exc
     if not isinstance(value, dict):
-        raise SystemExit("codex adapter response must be a JSON object")
+        raise RuntimeError("codex adapter response must be a JSON object")
     return value
 
 
@@ -166,8 +169,24 @@ SELECTED PROTOCOL CONTEXT:
         clarification_history: list[str] = []
         value = None
         measured_turns = 0
+        clarification_error = ""
         for turn in range(9):
-            value = run_codex(command, prompt, schema_path, os.environ["IRSI_WORKDIR"])
+            try:
+                value = run_codex(command, prompt, schema_path, os.environ["IRSI_WORKDIR"])
+            except Exception as exc:
+                if value is None:
+                    raise
+                clarification_error = (
+                    f"follow-up call {turn} failed before a complete response: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                value = dict(value)
+                value["needs_clarification"] = True
+                value["first_action"] = "stalled"
+                value["clarification_question"] = ""
+                value["response_text"] = ""
+                measured_turns = turn
+                break
             if value.get("needs_clarification") and turn < 8:
                 clarification_history.append(value.get("response_text", ""))
                 prompt = (
@@ -191,8 +210,9 @@ SELECTED PROTOCOL CONTEXT:
     assert value is not None
     value["clarification_turns"] = measured_turns
     value["clarification_history"] = clarification_history
+    value["clarification_error"] = clarification_error
     value["response_text"] = "\n\n".join(
-        [*clarification_history, value.get("response_text", "")]
+        [*clarification_history, value.get("response_text", ""), clarification_error]
     )
     Path(os.environ["IRSI_ISOLATION_PROOF"]).write_text(
         json.dumps(

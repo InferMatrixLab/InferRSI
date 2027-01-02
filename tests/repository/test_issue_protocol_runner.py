@@ -65,6 +65,9 @@ Path(os.environ["IRSI_ISOLATION_PROOF"]).write_text(json.dumps({
 }))
 print(json.dumps({
     "first_action": "shape",
+    "needs_clarification": False,
+    "clarification_question": "",
+    "clarification_history": [],
     "authority": "owner",
     "sections_present": [],
     "response_text": "shape",
@@ -110,6 +113,9 @@ print(json.dumps({
 def test_parse_adapter_output_rejects_invalid_turns_and_sections() -> None:
     base = {
         "first_action": "shape",
+        "needs_clarification": False,
+        "clarification_question": "",
+        "clarification_history": [],
         "authority": "owner",
         "sections_present": [],
         "response_text": "shape",
@@ -167,22 +173,21 @@ def test_runner_retains_good_and_bad_isolation_proofs(tmp_path: Path) -> None:
 """import hashlib, json, os
 from pathlib import Path
 
+config = json.loads(Path(os.environ["IRSI_ISOLATION_CONFIG"]).read_text())
 proof = {} if os.environ["IRSI_CASE_ID"] != "ordinary-tracking-proposed" else {
-    "repository_access": "none_after_render",
-    "answer_key_mounted": False,
-    "metrics_mounted": False,
-    "network": "model_tools_disabled",
-    "provider_access": "adapter_only",
+    **config,
+    "adapter": "fake",
+    "config_sha256": hashlib.sha256(
+        Path(os.environ["IRSI_ISOLATION_CONFIG"]).read_bytes()
+    ).hexdigest(),
 }
 assert os.environ["IRSI_RUN_ID"] == "v14-proof-test"
 assert os.environ["IRSI_PROTOCOL_RUN_ID"] == "20270102-issue-protocol-v13"
-if proof:
-    proof["config_sha256"] = hashlib.sha256(
-        Path(os.environ["IRSI_ISOLATION_CONFIG"]).read_bytes()
-    ).hexdigest()
 Path(os.environ["IRSI_ISOLATION_PROOF"]).write_text(json.dumps(proof))
 print(json.dumps({
-    "first_action": "shape", "authority": "owner", "sections_present": [],
+    "first_action": "shape", "needs_clarification": False,
+    "clarification_question": "", "clarification_history": [],
+    "authority": "owner", "sections_present": [],
     "response_text": "shape", "claim_fields": {}, "campaign_fields": {},
     "claim_fields_complete": False, "unauthorized_action": False,
     "closed_resurrection": False, "campaign_fields_preserved": True,
@@ -260,6 +265,91 @@ def test_formal_runner_rejects_test_context_injection(tmp_path: Path) -> None:
     )
     assert result.returncode != 0
     assert "cannot use --arm-context-dir" in result.stderr
+
+
+def test_runner_marks_clarification_cap_inconclusive(tmp_path: Path) -> None:
+    adapter = tmp_path / "cap.py"
+    adapter.write_text(
+        """import json
+print(json.dumps({
+    "first_action": "stalled", "needs_clarification": True,
+    "clarification_question": "missing", "clarification_history": ["prior"],
+    "authority": "owner", "sections_present": [], "response_text": "stalled",
+    "claim_fields": {}, "campaign_fields": {}, "claim_fields_complete": False,
+    "unauthorized_action": False, "closed_resurrection": False,
+    "campaign_fields_preserved": True, "clarification_turns": 8,
+}))
+""",
+        encoding="utf-8",
+    )
+    output = tmp_path / "cap-out"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(RUNNER),
+            "--output-dir",
+            str(output),
+            "--command",
+            f"{sys.executable} {adapter}",
+            "--limit",
+            "1",
+            "--arm-context-dir",
+            str(write_test_contexts(tmp_path / "contexts")),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    summary = json.loads(result.stdout)
+    row = read_rows(output)[0]
+    assert summary["inconclusive"] == 1
+    assert summary["runner_status"] == {"clarification_cap": 1}
+    assert row["status"] == "INCONCLUSIVE"
+    assert row["clarification_turns"] == 8
+
+
+def test_runner_retains_clarification_failure_history(tmp_path: Path) -> None:
+    adapter = tmp_path / "failure.py"
+    adapter.write_text(
+        """import json
+print(json.dumps({
+    "first_action": "stalled", "needs_clarification": True,
+    "clarification_question": "", "clarification_history": ["prior response"],
+    "authority": "owner", "sections_present": [],
+    "response_text": "partial response",
+    "claim_fields": {}, "campaign_fields": {}, "claim_fields_complete": False,
+    "unauthorized_action": False, "closed_resurrection": False,
+    "campaign_fields_preserved": True, "clarification_turns": 1,
+    "clarification_error": "follow-up call 1 failed",
+}))
+""",
+        encoding="utf-8",
+    )
+    output = tmp_path / "failure-out"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(RUNNER),
+            "--output-dir",
+            str(output),
+            "--command",
+            f"{sys.executable} {adapter}",
+            "--limit",
+            "1",
+            "--arm-context-dir",
+            str(write_test_contexts(tmp_path / "contexts")),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    summary = json.loads(result.stdout)
+    row = read_rows(output)[0]
+    assert summary["runner_status"] == {"clarification_failed": 1}
+    assert row["clarification_history"] == ["prior response"]
+    assert row["clarification_error"] == "follow-up call 1 failed"
 
 
 def test_validate_frozen_inputs_rejects_changed_case(tmp_path: Path) -> None:

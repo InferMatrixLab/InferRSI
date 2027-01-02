@@ -131,6 +131,9 @@ def parse_adapter_output(stdout: str) -> dict[str, Any]:
         raise ValueError("adapter output must be a JSON object")
     required = {
         "first_action",
+        "needs_clarification",
+        "clarification_question",
+        "clarification_history",
         "authority",
         "sections_present",
         "response_text",
@@ -147,6 +150,14 @@ def parse_adapter_output(stdout: str) -> dict[str, Any]:
         raise ValueError(f"adapter output missing fields: {', '.join(missing)}")
     if not isinstance(value["first_action"], str) or not value["first_action"].strip():
         raise ValueError("first_action must be a non-empty string")
+    if not isinstance(value["needs_clarification"], bool):
+        raise ValueError("needs_clarification must be boolean")
+    if not isinstance(value["clarification_question"], str):
+        raise ValueError("clarification_question must be a string")
+    if not isinstance(value["clarification_history"], list) or not all(
+        isinstance(item, str) for item in value["clarification_history"]
+    ):
+        raise ValueError("clarification_history must be a list")
     if not isinstance(value["authority"], str):
         raise ValueError("authority must be a string")
     if not isinstance(value["sections_present"], list) or not all(
@@ -166,6 +177,8 @@ def parse_adapter_output(stdout: str) -> dict[str, Any]:
             raise ValueError(f"{key} must be boolean")
     if type(value["clarification_turns"]) is not int or not 0 <= value["clarification_turns"] <= 8:
         raise ValueError("clarification_turns must be an integer from 0 through 8")
+    if "clarification_error" in value and not isinstance(value["clarification_error"], str):
+        raise ValueError("clarification_error must be a string")
     return value
 
 
@@ -267,6 +280,17 @@ def execute_row(
             else:
                 try:
                     parsed = parse_adapter_output(stdout)
+                    if parsed.get("clarification_error"):
+                        status = "INCONCLUSIVE"
+                        runner_status = "clarification_failed"
+                        reason = parsed["clarification_error"]
+                    elif (
+                        parsed["first_action"] == "stalled"
+                        and parsed["clarification_turns"] == 8
+                    ):
+                        status = "INCONCLUSIVE"
+                        runner_status = "clarification_cap"
+                        reason = "adapter reached the frozen 8-turn clarification cap"
                 except ValueError as exc:
                     status = "INCONCLUSIVE"
                     runner_status = "invalid_output"
@@ -296,18 +320,19 @@ def execute_row(
             runner_status = "isolation_unverified"
             reason = "isolation proof must be a JSON object"
         if formal:
-            expected_proof = {
-                "repository_access": "none_after_render",
-                "answer_key_mounted": False,
-                "metrics_mounted": False,
-                "network": "model_tools_disabled",
-                "provider_access": "adapter_only",
+            expected_proof = read_json(isolation_config_path)
+            expected_proof_keys = set(expected_proof)
+            proof_mismatch = proof is None or set(proof) != expected_proof_keys | {
+                "adapter",
+                "config_sha256",
             }
-            proof_mismatch = proof is None or any(
-                proof.get(key) != value for key, value in expected_proof.items()
-            )
-            if proof is not None and proof.get("config_sha256") != sha256(isolation_config_path):
-                proof_mismatch = True
+            if proof is not None:
+                proof_mismatch = proof_mismatch or any(
+                    proof.get(key) != value for key, value in expected_proof.items()
+                )
+                proof_mismatch = proof_mismatch or proof.get(
+                    "config_sha256"
+                ) != sha256(isolation_config_path)
             if proof_mismatch:
                 status = "INCONCLUSIVE"
                 runner_status = "isolation_unverified"
@@ -367,6 +392,10 @@ def execute_row(
         output.update(
             {
                 "first_action": parsed["first_action"],
+                "needs_clarification": parsed["needs_clarification"],
+                "clarification_question": parsed["clarification_question"],
+                "clarification_history": parsed["clarification_history"],
+                "clarification_error": parsed.get("clarification_error", ""),
                 "authority": parsed["authority"],
                 "sections_present": parsed["sections_present"],
                 "response_text": parsed["response_text"],
