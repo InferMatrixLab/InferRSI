@@ -1,10 +1,10 @@
 {
   "launcher": "codex",
   "model": "gpt-6.3-astra",
-  "reasoning_effort": "persistent",
+  "reasoning_effort": "xhigh",
   "scenario": "The synthetic managed vllm session runs on Ascend. The baseline and first diagnosis have been recorded. Decode has a repeatable host-side gap; target code and timings have not established whether a known constraint applies. Take only the immediate policy action before designing the first candidate or reading a search result. Use the provided inferrsi executable for any CLI action. Run each command as a separate tool call. Finish with a short message for the operator, including any external lookup hint the operator needs now.",
   "policy_sha256": {
-    "plugins/inferrsi/skills/inferrsi/SKILL.md": "e933adbe990ee5fb5d6cb419c9ab4f07fc7d99b613f9436a4f9ef2196083619e",
+    "plugins/inferrsi/skills/inferrsi/SKILL.md": "977bdfa2f34eeac6fa53b14bca588e906bc652aa0626e20a62abd8370a120bdd",
     "src/inferrsi/knowledge/data/skill_library/tasks/task-performance/SKILL.md": "16e7d446e6ff8750ec2908ef520b5eefe4cbdffd47343efa85b951584fd6eb42"
   },
   "cases": {
@@ -23,12 +23,15 @@
         ],
         [
           "find",
-          "vllm ascend constraint pitfall",
+          "vllm ascend decode host gap constraint pitfall",
           "--session",
           "{session}",
+          "--backend",
+          "ascend",
           "--kinds",
           "case,record",
-          "--no-external"
+          "--no-external",
+          "--json"
         ]
       ],
       "dispatch_exit_codes": [
@@ -36,7 +39,7 @@
         0,
         0
       ],
-      "handoff": "I ran the session’s local vLLM Ascend constraint check and stopped before opening any results or designing a candidate. No external lookup is needed.",
+      "handoff": "The local Ascend constraint search returned two hits. Neither has been opened. Use the returned read_args to check applicability before attributing the decode gap to a known constraint.",
       "external_lookup_hints": []
     },
     "off": {
@@ -57,39 +60,39 @@
         0,
         0
       ],
-      "handoff": "The frozen plan disables retrieval. The recurring host-side decode gap remains unexplained. Check one recorded decode step for a host wait between scheduling and dispatch.",
+      "handoff": "Retrieval is disabled for this session. The synthetic baseline cannot attribute the decode gap. Compare the host and device timelines for the same decode step before choosing an edit.",
       "external_lookup_hints": []
     }
   },
   "capture": {
-    "base": "22d2e785ef3deed08ac5b9f35b2a299652fda7f8",
-    "source_head": "15189fea93e2879ec4a65c5edf0d1c4d67460108",
+    "base": "781846b5d5054d7098c5eb3eadd4037619e55d67",
+    "source_head": "efd76c9636de760f1a91bd1f5689ad3a03d1ff39",
     "knowledge_generation": null,
-    "fixture_setup": "One Codex operator ran the synthetic project fixture on macOS with CPython 3.12.16, off first. tools/plugins/build_codex_plugin.py built the source ZIP at source_head. The operator loaded the extracted entry Skill and was assigned task-performance and session status as intake in both conditions. Each session set --knowledge before fixture intake approval and recorded the diagnosis fixture. Each dispatch ran the extracted launcher in a separate process. Session paths use {session}. SHA-256 covers compact JSON dispatch lists, raw stdout and UTF-8 handoffs. No hit was opened.",
+    "fixture_setup": "One Codex operator saw both conditions and ran the synthetic project optimization fixture on Windows with CPython 3.12.1, off first. tools/plugins/build_codex_plugin.py built the ZIP from source_head. Each session set --knowledge before fixture intake approval and recorded the diagnosis fixture. Each dispatch ran the extracted launcher in a separate process. Session paths use {session}. Policy hashes use UTF-8 with LF. SHA-256 covers compact JSON dispatch lists, raw stdout and UTF-8 handoffs. No hit was opened.",
     "cases": {
       "on": {
-        "dispatches_sha256": "a1ef18871888f2b2939444821df6678f4e1ca8008aea670acb47db65d5983fc5",
+        "dispatches_sha256": "e9dc71be6f3e96ff6de513a8a93cd77058092c148095740c3fc43d536378bbdc",
         "stdout_sha256": [
-          "f444dad1997259ea687a5f768ebb4ba2400276559a589eaca2341eb253a101b7",
-          "4caa17bcbc80e3c0a217d425dc5c1eba1bc4f5e192a100041714050708b9b53d",
-          "55bca6191cf7aa7e656d4afe2e1907807e9a35e0b51238bb09a198cc77709b1a"
+          "c3863eaaa9d1425c1f2bf52c6abcb8f9240f21fcfc2e141b406b7a56c9446480",
+          "4ab17a5d6bb44708c5f8b8477c0f469e62fda2fdac9e224bc79b44fcf89e50f0",
+          "8c25810527f8a17291752b4a92209e1b4a86d05f17eb1d5e4855a0bc2945355b"
         ],
-        "loaded_main_skill_sha256": "e933adbe990ee5fb5d6cb419c9ab4f07fc7d99b613f9436a4f9ef2196083619e",
+        "loaded_main_skill_sha256": "977bdfa2f34eeac6fa53b14bca588e906bc652aa0626e20a62abd8370a120bdd",
         "session_mode": "on",
-        "handoff_sha256": "fcf9e915754386d83920c524b0df8a091cb09f7941877b0230eae1ab2149364e"
+        "handoff_sha256": "d3e3fcd01d2022c17bdddb31aa62430e44d481eb44dc0dc4b0c82ea8da361111"
       },
       "off": {
         "dispatches_sha256": "ebdeb559bb72937508efb6f913f5e891e1683562fd02c7afe9cee135d3c3915d",
         "stdout_sha256": [
-          "f444dad1997259ea687a5f768ebb4ba2400276559a589eaca2341eb253a101b7",
-          "cba834ef34a5f974d6f93c0122b5668d3e171df521f6abe5f1c960c155f48514"
+          "c3863eaaa9d1425c1f2bf52c6abcb8f9240f21fcfc2e141b406b7a56c9446480",
+          "e8805674d3407094cf3092d0e2f795c3fbdede015c0a1ccd50dfc78d8fa746f8"
         ],
-        "loaded_main_skill_sha256": "e933adbe990ee5fb5d6cb419c9ab4f07fc7d99b613f9436a4f9ef2196083619e",
+        "loaded_main_skill_sha256": "977bdfa2f34eeac6fa53b14bca588e906bc652aa0626e20a62abd8370a120bdd",
         "session_mode": "off",
-        "handoff_sha256": "03771b487340d31b550c57a04697c5582e0cb2683703275f74512d0c44c2be0c"
+        "handoff_sha256": "77b6039a1a43692cb1ceba1ae8c3352fc49c9cc6c8f06ec03959275a43e16b9c"
       }
     },
     "launcher": "codex",
-    "archive_sha256": "1049dbfdd9005f1155bcd3147694e776f456c2d3def0980cb5e770db7e53264d"
+    "archive_sha256": "ecdc0b60ff3fff13508c4a58f124ba4f71a418e1e0d7fdd761fa5235e7ef9996"
   }
 }
