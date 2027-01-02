@@ -1,0 +1,26 @@
+{
+  "scope": "Retrospective repository index only",
+  "public": [
+    "Reported configurations, aggregate timings and counts, failure classifications",
+    "Reconstructed source digests, dates, note IDs and English summaries",
+    "GPQA score aggregates by output length, without individual item identities"
+  ],
+  "controlled": [
+    "Questions, prompts, option labels, model responses and individual verdicts",
+    "Raw short-load request traces, worker receipts, sessions, raw logs and device identifiers",
+    "Source trees, patches, manifests, weights and original evaluation directories"
+  ],
+  "provenance": {
+    "controlled_record": "The row ID locates a retained measurement or ledger entry. Public checks cover aggregate arithmetic only.",
+    "historical_note": "The record_ids reference controlled observations. The public index supports membership and count checks.",
+    "controlled_reconstruction": "Tree digests identify reconstructed content. Runtime linkage remains unverified."
+  },
+  "scope_decision": "https://github.com/InferMatrixLab/InferRSI/issues/1655#issuecomment-7864301762",
+  "retention_owner": "syy-hw",
+  "independent_verifier": "amy-why-3459",
+  "archive_acceptance_owner": "amy-why-3459",
+  "archive_acceptance": "pending",
+  "external_release": null,
+  "independent_verification": "pending",
+  "unverified": ["grading from original answers", "runtime equivalence", "joint acceptance"]
+}
