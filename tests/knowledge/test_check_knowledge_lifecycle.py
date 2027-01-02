@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.knowledge.test_eligibility import NOW
 from tests.knowledge.test_lifecycle_inputs import commit, git, put
 from tests.knowledge.test_lifecycle_inputs import repo as repo
 from tests.knowledge.test_record_contract import DEADLINE, action, edge, key, record
@@ -255,3 +256,22 @@ def test_invalid_event_is_rejected_without_echoing_dispatch_input(bad, anchored_
     out, err = capsys.readouterr()
     assert code == 2 and json.loads(out)["status"] == "invalid"
     assert "hidden" not in out + err
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_submission_requires_applicability_but_unchanged_legacy_only_warns(source, existing):
+    from tools.knowledge.lifecycle_inputs import Tree
+    from tools.knowledge.lifecycle_submission import proposal
+
+    if not existing:
+        Path(RECORDS + source["id"] + ".json").unlink()
+    fork = commit()
+    before = Tree.load(fork)
+    if existing:
+        report = Records.load(before).inventory(NOW)
+        assert report[key(source)[0]]["scope_warnings"] == ["legacy_applicability"]
+        proposal(before, before)
+    source["summary"] = "Changed summary"
+    author(source)
+    with pytest.raises(ValueError, match="new or modified Record requires scope_review"):
+        proposal(before, Tree.load(commit(fork)))

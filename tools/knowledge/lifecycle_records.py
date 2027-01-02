@@ -160,6 +160,8 @@ class Records:
                 "path": RECORDS + row["id"] + ".json",
                 "sha256": sha256(raw).hexdigest(), "schema_version": row["schema_version"],
                 "materials": _materials(row, raw),
+                "scope_review": row.get("scope_review"),
+                "scope_warnings": [] if "scope_review" in row else ["legacy_applicability"],
                 "sources": [{k: source[k] for k in ("url", "locator", "commit", "content_sha256")
                              if k in source} for source in row["sources"]],
                 "items": _legacy(row, changed_urls) if legacy else [],

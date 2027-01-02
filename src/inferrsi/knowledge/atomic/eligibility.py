@@ -47,8 +47,11 @@ def _scope(item: RecordItem, target: dict) -> list[str]:
         # Compare every declared requirement, even if the query omitted it.
         actual = {field: target.get(field) for field in CONDITION_FIELDS if field in clause}
         for field in compare_conditions(clause, actual)["comparisons"]:
-            if field["result"] != "match":
-                reasons.append(f"{field['result']}.{field['field']}")
+            result, name = field["result"], field["field"]
+            if result == "conflict" and item.scope and name in item.body.get("analogue_on", ()):
+                result = "analogue"
+            if result != "match":
+                reasons.append(f"{result}.{name}")
     return reasons
 
 
@@ -168,7 +171,8 @@ def _assess(
             continue
         if now is None:
             reasons.append("unknown_time")
-        elif now < _instant(review["checked_through"]):
+        elif (now < _instant(review["checked_through"])
+              or source.scope and now < _instant(source.scope.rechecked_at)):
             reasons.append("before_review")
         if "recheck_by" in review:
             deadlines.append(review["recheck_by"])

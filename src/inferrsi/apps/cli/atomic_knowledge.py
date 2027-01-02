@@ -50,6 +50,38 @@ def checkout_for(
     return CheckoutRecords(root) if root is not None else None
 
 
+def resource_output(args: Namespace, path: Path, installed) -> dict:
+    """Only an explicit built-in route request may expose candidate keys."""
+    result = {"path": str(path)}
+    if (args.root is not None or args.skills_action != "resource"
+            or args.name != "inference-task-router"
+            or args.path != f"references/routes/{path.name}"):
+        return result
+    from ...knowledge.atomic.package_projection import task_for_route
+
+    task = task_for_route(path.name)
+    if not task:
+        return result
+    card = json.loads(path.read_bytes())
+    if "record_cells" not in card:
+        return result
+    records = installed.records if installed is not None else checkout_for(
+        args, installed, standalone=True,
+    )
+    if records is None:
+        return result
+    cells = records.decision_reader().route_items(task, card)
+    return {
+        **result,
+        "record_navigation": {
+            "task": task,
+            "knowledge_generation": records.generation,
+            "cells": [{"cell": list(cell), "candidate_keys": list(keys)}
+                      for cell, keys in cells.items()],
+        },
+    }
+
+
 def bind_decision_reads(
     result: dict, decision: DecisionQuery, *, root: Path | None = None,
 ) -> None:

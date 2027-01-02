@@ -10,6 +10,7 @@ from datetime import datetime
 
 from .conditions import CONDITION_FIELDS, _comparable_value
 from .json import stable_json
+from .record_scope import ScopeReview, scope_review, validate_scope
 
 Key = tuple[str, str]
 _ID = r"[a-z0-9][a-z0-9._-]*"
@@ -28,6 +29,7 @@ class RecordItem:
     requires: tuple[Key, ...]
     replacement: Key | None
     revision: str
+    scope: ScopeReview | None = None
 
     @property
     def state(self) -> str:
@@ -122,6 +124,9 @@ def _items(record: dict) -> Iterable[RecordItem]:
         if not _id(name) or name in sources or not _text(source.get("locator")):
             raise ValueError(f"{ref}: expected unique source id and locator")
         sources[name] = source
+    reviewed = scope_review(record)
+    if reviewed:
+        _utc(reviewed.rechecked_at, "scope_review.rechecked_at", ref)
     scope = (_when(record.get("when"), ref),)
     if record["backend"] != "common":
         scope += ({"backend": record["backend"]},)
@@ -156,10 +161,17 @@ def _items(record: dict) -> Iterable[RecordItem]:
             replacement = _review(body.get("review"), use, owner)
             conditions = (*scope, _when(body.get("when"), owner))
             _check_intersection(conditions, owner)
-            revision = _digest([ref, group, body, conditions, [sources[k] for k in refs],
-                                record["verification"]])
+            material = [ref, group, body, conditions, [sources[k] for k in refs],
+                        record["verification"]]
+            if reviewed:
+                validate_scope(owner, body, conditions, sources)
+                if reviewed.rechecked_at < body["review"]["checked_through"]:
+                    raise ValueError(f"{owner}: scope recheck predates item review")
+                material.extend((record["scope_review"], reviewed.cells))
+            elif body.keys() & {"unrestricted", "analogue_on", "requires_exception"}:
+                raise ValueError(f"{owner}: applicability fields require scope_review")
             yield RecordItem((ref, body["id"]), pointer, body, conditions, requires,
-                             replacement, revision)
+                             replacement, _digest(material), reviewed)
 
 
 def _validate_edges(item: RecordItem, index: Mapping[Key, RecordItem]) -> None:
@@ -205,6 +217,29 @@ def binding_revision(action: RecordItem, index: Mapping[Key, RecordItem]) -> str
     return _digest([(key, index[key].revision) for key in sorted(action.requires)])
 
 
+def _applicability(item: RecordItem) -> tuple:
+    return (item.conditions, item.body.get("unrestricted"), item.body.get("analogue_on"),
+            item.scope.cells if item.scope else ())
+
+
+def _check_recheck(
+    old: RecordItem, new: RecordItem,
+    previous: Mapping[Key, RecordItem], current: Mapping[Key, RecordItem],
+) -> None:
+    if old.scope and not new.scope:
+        raise ValueError(f"{new.key}: cannot remove scope_review")
+    if not new.scope:
+        return
+    dependencies = set(old.requires) & set(new.requires)
+    if (_applicability(old) == _applicability(new)
+            and all(_applicability(previous[k]) == _applicability(current[k])
+                    for k in dependencies)):
+        return
+    when = old.scope.rechecked_at if old.scope else old.body["review"]["checked_through"]
+    if new.scope.rechecked_at <= when or (old.scope and old.scope.reason == new.scope.reason):
+        raise ValueError(f"{new.key}: scope change requires a fresh recheck and reason")
+
+
 def validate_transition(
     previous: Mapping[Key, RecordItem], current: Mapping[Key, RecordItem],
 ) -> None:
@@ -215,6 +250,7 @@ def validate_transition(
             continue
         if old.is_claim != new.is_claim:
             raise ValueError(f"{key}: cannot reuse an item id for another type")
+        _check_recheck(old, new, previous, current)
         if old.is_claim or new.state != "active":
             continue
         lost = set(old.requires) - set(new.requires)

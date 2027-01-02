@@ -29,6 +29,11 @@ _ROUTE_TASKS = {
 }
 
 
+def task_for_route(filename: str) -> str | None:
+    """Resolve a router card name using the same mapping as installed resources."""
+    return _ROUTE_TASKS.get(filename)
+
+
 @dataclass(frozen=True)
 class PackageOriginal:
     """One entry from the independently frozen legacy package resource list."""
