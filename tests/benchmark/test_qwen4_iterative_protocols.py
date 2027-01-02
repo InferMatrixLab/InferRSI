@@ -4356,6 +4356,13 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
         "        flag=flag,\n"
         "    )\n"
         "\n"
+        "def run_single_op(x, mask=None):\n"
+        "    return torch.ops._C_ascend.single_op(x, mask=mask)\n"
+        "\n"
+        "class DecodeLayer:\n"
+        "    def forward(self, x, mask=None):\n"
+        "        return x\n"
+        "\n"
         "def unrelated_helper(x):\n"
         "    return x\n"
     )
@@ -4473,6 +4480,95 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
     )
     assert run_case("sig-cosmetic", sig_cosmetic, sig_trace)[0] is None
 
+    single_op_trace = "".join(
+        [
+            tp0 + "Traceback (most recent call last):\n",
+            tp0 + f'  File "{repo / rel}", line 10, in run_single_op\n',
+            tp0 + "    return torch.ops._C_ascend.single_op(x, mask=mask)\n",
+            tp0 + '  File "/pkg/torch/_ops.py", line 1209, in __call__\n',
+            tp0 + "    return self._op(*args, **kwargs)\n",
+            tp0 + "RuntimeError: single_op shape mismatch on mask tensor\n",
+        ]
+    )
+    single_cosmetic = base_source.replace(
+        "return torch.ops._C_ascend.single_op(x, mask=mask)",
+        "return torch.ops._C_ascend.single_op(x, mask = mask)  # note",
+    ).replace("return x\n", "return x + 1\n", 1)
+    assert run_case("single-line-cosmetic", single_cosmetic, single_op_trace)[0] is None
+    single_semantic = base_source.replace(
+        "return torch.ops._C_ascend.single_op(x, mask=mask)",
+        "return torch.ops._C_ascend.single_op(x, mask=x)",
+    )
+    single_sem_res, _ = run_case("single-line-semantic", single_semantic, single_op_trace)
+    assert single_sem_res is not None
+    assert single_sem_res["diagnostic"] == f"RuntimeError at {rel}:10"
+
+    optional_edit = base_source.replace(
+        "def forward(self, x, mask=None):",
+        "def forward(self, x, mask=None, extra=False):",
+    )
+    for cname, msg in (
+        (
+            "other-class-kw",
+            "TypeError: UnrelatedLayer.forward() got an unexpected keyword argument 'mask'",
+        ),
+        (
+            "same-class-still-accepts",
+            "TypeError: DecodeLayer.forward() got an unexpected keyword argument 'mask'",
+        ),
+        (
+            "same-class-arity-mismatch",
+            "TypeError: DecodeLayer.forward() takes 2 positional arguments but 3 were given",
+        ),
+    ):
+        trace = tp0 + "Traceback (most recent call last):\n" + tp0 + msg + "\n"
+        assert run_case(f"sig-opt-{cname}", optional_edit, trace)[0] is None
+
+    removed_mask_edit = base_source.replace(
+        "def forward(self, x, mask=None):",
+        "def forward(self, x):",
+    )
+    wrong_class_trace = (
+        tp0 + "Traceback (most recent call last):\n"
+        + tp0 + "TypeError: UnrelatedLayer.forward() got an unexpected keyword argument 'mask'\n"
+    )
+    assert run_case("sig-wrong-class", removed_mask_edit, wrong_class_trace)[0] is None
+
+    right_class_kw_trace = (
+        tp0 + "Traceback (most recent call last):\n"
+        + tp0 + "TypeError: DecodeLayer.forward() got an unexpected keyword argument 'mask'\n"
+    )
+    right_kw_res, _ = run_case("sig-right-class-kw", removed_mask_edit, right_class_kw_trace)
+    assert right_kw_res is not None
+    assert right_kw_res["diagnostic"] == f"TypeError at {rel}:13"
+
+    right_class_arity_trace = (
+        tp0 + "Traceback (most recent call last):\n"
+        + tp0 + "TypeError: DecodeLayer.forward() takes 2 positional arguments but 3 were given\n"
+    )
+    right_arity_res, _ = run_case(
+        "sig-right-class-arity", removed_mask_edit, right_class_arity_trace
+    )
+    assert right_arity_res is not None
+    assert right_arity_res["diagnostic"] == f"TypeError at {rel}:13"
+
+    required_mask_edit = base_source.replace(
+        "def forward(self, x, mask=None):",
+        "def forward(self, x, mask):",
+    )
+    missing_mask_trace = (
+        tp0 + "Traceback (most recent call last):\n"
+        + tp0 + "TypeError: DecodeLayer.forward() missing 1 required positional argument: 'mask'\n"
+    )
+    missing_mask_res, _ = run_case("sig-missing-mask", required_mask_edit, missing_mask_trace)
+    assert missing_mask_res is not None
+    assert missing_mask_res["diagnostic"] == f"TypeError at {rel}:13"
+    missing_old_req_trace = (
+        tp0 + "Traceback (most recent call last):\n"
+        + tp0 + "TypeError: DecodeLayer.forward() missing 1 required positional argument: 'x'\n"
+    )
+    assert run_case("sig-old-required", required_mask_edit, missing_old_req_trace)[0] is None
+
     cosmetic_edit = base_source.replace("flag=flag,", "flag = flag,")
     assert run_case("cosmetic", cosmetic_edit, ops_trace)[0] is None
 
@@ -4488,6 +4584,8 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
     for idx, infra_line in enumerate(
         (
             "ERROR HCCL operation timed out; connection lost\n",
+            "ERROR: RPC request timed out waiting for worker response\n",
+            "ERROR: worker timeout exceeded\n",
             "ERROR runtime: ACL_ERROR_RT_MEMORY_ALLOCATION failed\n",
             tp0 + "OutOfMemoryError: NPU memory exhausted\n",
             tp0 + "RuntimeError: device unavailable\n",
@@ -4505,7 +4603,7 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
     assert after_offset["diagnostic"] == f"AttributeError at {rel}:6"
     assert after_offset["log_offset"] == len(prefix.encode("utf-8"))
 
-    benign_info = "INFO HCCL timeout configured\n"
+    benign_info = "INFO HCCL timeout configured\nERROR plugin configuration: HCCL timeout=30\n"
     benign_res, _ = run_case("benign-info", direct_edit, benign_info + interleaved_log)
     assert benign_res is not None
     assert benign_res["diagnostic"] == f"AttributeError at {rel}:6"

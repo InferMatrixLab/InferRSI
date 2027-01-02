@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
+from collections import Counter
 from pathlib import Path
 
 ALLOWED_SCOPE = "vllm_ascend/"
@@ -1818,18 +1819,28 @@ def _reproduce_static_failure(candidate: Path, settings: dict) -> str | None:
 
 
 _EXCEPTION_RE = re.compile(r"\b(\w+(?:Error|Exception)):")
+_DIAGNOSTIC_RE = re.compile(r"^(\w+Error) at (.+):(\d+)$")
 _FRAME_RE = re.compile(r'File "([^"]+)", line (\d+)')
 _PROCESS_RE = re.compile(r"\(([A-Za-z_]\w* pid=\d+)\)")
 _ACLNN_PARAM_RE = re.compile(r"\b(?:AclNN_Parameter_Error|Invalid_Argument\w*)\(")
-_SIGNATURE_TYPE_ERROR_RE = re.compile(
-    r"TypeError:\s+(?:[\w.]+\.)?([A-Za-z_]\w*)\(\)\s+"
-    r"(?:takes |missing |got an unexpected keyword|got multiple values)"
+_UNEXPECTED_KW_RE = re.compile(
+    r"TypeError:\s+([A-Za-z_][\w.]*)\(\)\s+got an unexpected keyword argument '([A-Za-z_]\w*)'"
 )
+_MISSING_ARG_RE = re.compile(
+    r"TypeError:\s+([A-Za-z_][\w.]*)\(\)\s+missing \d+ required "
+    r"(positional|keyword-only) arguments?:\s+(.+)"
+)
+_POSITIONAL_ARITY_RE = re.compile(
+    r"TypeError:\s+([A-Za-z_][\w.]*)\(\)\s+takes (?:from (\d+) to )?(\d+) "
+    r"positional arguments? but (\d+) (?:was|were) given"
+)
+_QUOTED_ARG_RE = re.compile(r"'([A-Za-z_]\w*)'")
 _NATIVE_ERROR_RE = re.compile(r"\b(?:ERROR|FATAL|CRITICAL)\b", re.I)
 _NATIVE_FAILURE_RE = re.compile(
     r"\bout of memory\b|\bOOM\b|failed to allocate|allocation failed|device (?:lost|unavailable)|"
     r"no space left|permission denied|connection (?:lost|closed|refused|reset|aborted)|"
     r"\bACL_ERROR\w*\b|"
+    r"\btimed out\b|\btimeout (?:occurred|exceeded|expired|reached|waiting)\b|"
     r"\b(?:HCCL|NCCL|driver)\b.{0,80}\b(?:failed|failure|timed out|timeout occurred)\b",
     re.I,
 )
@@ -1838,15 +1849,29 @@ _INFRA_EXCEPTION_KINDS = frozenset(
 )
 
 
+def _parse_signature_type_error(message: str) -> tuple | None:
+    if match := _UNEXPECTED_KW_RE.match(message):
+        return ("unexpected_kw", match[1], match[2])
+    if match := _MISSING_ARG_RE.match(message):
+        names = tuple(_QUOTED_ARG_RE.findall(match[3]))
+        if names:
+            return ("missing_arg", match[1], match[2], names)
+        return None
+    if match := _POSITIONAL_ARITY_RE.match(message):
+        lo = int(match[2]) if match[2] is not None else None
+        return ("positional_arity", match[1], lo, int(match[3]), int(match[4]))
+    return None
+
+
 def _scan_phase_evidence(
     log: Path, offset: int, environment_error
-) -> tuple[bool, list[tuple[str, int, str]], list[str]]:
+) -> tuple[bool, list[tuple[str, int, str]], list[tuple]]:
     """Scan the entire failed phase, vetoing infra faults and recording extra candidate sites."""
     location = re.compile(rf'(?:.*/)?({re.escape(ALLOWED_SCOPE)}[\w./-]+\.py)')
     steps: dict[str, int] = {}
     sites: dict[str, tuple[tuple[str, int], int]] = {}
     extra_sites: set[tuple[str, int, str]] = set()
-    sig_names: set[str] = set()
+    sig_errors: set[tuple] = set()
     with log.open(encoding="utf-8", errors="replace") as stream:
         stream.seek(offset)
         for line in stream:
@@ -1888,8 +1913,8 @@ def _scan_phase_evidence(
             message = line[error.start() :].strip()
             if kind in _INFRA_EXCEPTION_KINDS or environment_error(message):
                 return False, [], []
-            if sig := _SIGNATURE_TYPE_ERROR_RE.match(message):
-                sig_names.add(sig[1])
+            if sig := _parse_signature_type_error(message):
+                sig_errors.add(sig)
             entry = sites.pop(key, None)
             if not entry:
                 continue
@@ -1905,7 +1930,7 @@ def _scan_phase_evidence(
                 kind == "ValidationError"
             ):
                 extra_sites.add((site_path, site_row, kind))
-    return True, sorted(extra_sites), sorted(sig_names)
+    return True, sorted(extra_sites), sorted(sig_errors)
 
 
 def _scoped_calls(tree: ast.AST) -> list[tuple[tuple[str, ...], ast.Call]]:
@@ -1920,6 +1945,73 @@ def _scoped_calls(tree: ast.AST) -> list[tuple[tuple[str, ...], ast.Call]]:
             visit(child, scope)
 
     visit(tree, ("<module>",))
+    return found
+
+
+def _scoped_stmt_fingerprints(
+    tree: ast.AST,
+) -> list[tuple[tuple[str, ...], int, int, str]]:
+    found: list[tuple[tuple[str, ...], int, int, str]] = []
+    try_types = tuple(t for t in (ast.Try, getattr(ast, "TryStar", None)) if t is not None)
+    match_type = getattr(ast, "Match", None)
+
+    def visit_block(stmts: list[ast.stmt], scope: tuple[str, ...]) -> None:
+        for node in stmts:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                header_end = max(node.lineno, node.body[0].lineno - 1) if node.body else node.lineno
+                decos = [ast.dump(d) for d in node.decorator_list]
+                ret = ast.dump(node.returns) if node.returns else ""
+                fp = f"def:{node.name}:{ast.dump(node.args)}:{decos}:{ret}"
+                start = min((d.lineno for d in node.decorator_list), default=node.lineno)
+                found.append((scope, start, header_end, fp))
+                visit_block(node.body, (*scope, node.name))
+            elif isinstance(node, ast.ClassDef):
+                header_end = max(node.lineno, node.body[0].lineno - 1) if node.body else node.lineno
+                bases = [ast.dump(b) for b in node.bases]
+                kws = [ast.dump(k) for k in node.keywords]
+                decos = [ast.dump(d) for d in node.decorator_list]
+                fp = f"class:{node.name}:{bases}:{kws}:{decos}"
+                start = min((d.lineno for d in node.decorator_list), default=node.lineno)
+                found.append((scope, start, header_end, fp))
+                visit_block(node.body, (*scope, node.name))
+            elif isinstance(node, (ast.If, ast.While)):
+                end = node.test.end_lineno or node.lineno
+                fp = f"{type(node).__name__}:{ast.dump(node.test)}"
+                found.append((scope, node.lineno, end, fp))
+                visit_block(node.body, scope)
+                visit_block(node.orelse, scope)
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                end = node.iter.end_lineno or node.lineno
+                fp = f"{type(node).__name__}:{ast.dump(node.target)}:{ast.dump(node.iter)}"
+                found.append((scope, node.lineno, end, fp))
+                visit_block(node.body, scope)
+                visit_block(node.orelse, scope)
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                end = max((item.context_expr.end_lineno or node.lineno) for item in node.items)
+                fp = f"{type(node).__name__}:{[ast.dump(item) for item in node.items]}"
+                found.append((scope, node.lineno, end, fp))
+                visit_block(node.body, scope)
+            elif isinstance(node, try_types):
+                visit_block(node.body, scope)
+                for handler in node.handlers:
+                    htype = ast.dump(handler.type) if handler.type else ""
+                    hend = (handler.type.end_lineno if handler.type else None) or handler.lineno
+                    fp = f"except:{htype}:{handler.name or ''}"
+                    found.append((scope, handler.lineno, hend, fp))
+                    visit_block(handler.body, scope)
+                visit_block(node.orelse, scope)
+                visit_block(node.finalbody, scope)
+            elif match_type is not None and isinstance(node, match_type):
+                end = node.subject.end_lineno or node.lineno
+                found.append((scope, node.lineno, end, f"Match:{ast.dump(node.subject)}"))
+                for case in node.cases:
+                    visit_block(case.body, scope)
+            else:
+                end = node.end_lineno or node.lineno
+                found.append((scope, node.lineno, end, ast.dump(node)))
+
+    if isinstance(tree, ast.Module):
+        visit_block(tree.body, ("<module>",))
     return found
 
 
@@ -1950,41 +2042,108 @@ def _baseline_file_bytes(engine: Path, path: str) -> bytes:
         return b""
 
 
+def _edited_statement_changed(engine: Path, path: str, row: int) -> bool:
+    base_items = _scoped_stmt_fingerprints(ast.parse(_baseline_file_bytes(engine, path)))
+    cand_items = _scoped_stmt_fingerprints(ast.parse((engine / path).read_bytes()))
+    base_counts = Counter((scope, fp) for scope, _, _, fp in base_items)
+    cand_counts = Counter((scope, fp) for scope, _, _, fp in cand_items)
+    for scope, start, end, fp in cand_items:
+        if start <= row <= end and cand_counts[(scope, fp)] > base_counts[(scope, fp)]:
+            return True
+    return False
+
+
 def _edited_call_site(engine: Path, path: str, row: int, added: dict) -> bool:
-    baseline_calls = {
+    base_calls = Counter(
         (scope, ast.dump(call))
         for scope, call in _scoped_calls(ast.parse(_baseline_file_bytes(engine, path)))
-    }
-    candidate_tree = ast.parse((engine / path).read_bytes())
-    for scope, call in _scoped_calls(candidate_tree):
+    )
+    cand_list = _scoped_calls(ast.parse((engine / path).read_bytes()))
+    cand_calls = Counter((scope, ast.dump(call)) for scope, call in cand_list)
+    for scope, call in cand_list:
         end = call.end_lineno or call.lineno
         if call.lineno != row:
             continue
         if not any((path, line_no) in added for line_no in range(call.lineno, end + 1)):
             continue
-        if (scope, ast.dump(call)) not in baseline_calls:
+        key = (scope, ast.dump(call))
+        if cand_calls[key] > base_calls[key]:
             return True
     return False
 
 
+def _arg_spec(args: ast.arguments) -> dict:
+    pos_all = [*args.posonlyargs, *args.args]
+    min_pos = len(pos_all) - len(args.defaults)
+    max_pos = None if args.vararg is not None else len(pos_all)
+    return {
+        "min_pos": min_pos,
+        "max_pos": max_pos,
+        "req_pos": {arg.arg for arg in pos_all[:min_pos]},
+        "req_kw": {
+            arg.arg
+            for arg, default in zip(args.kwonlyargs, args.kw_defaults)
+            if default is None
+        },
+        "kw_accepts": {arg.arg for arg in (*args.args, *args.kwonlyargs)},
+        "has_kwarg": args.kwarg is not None,
+    }
+
+
+def _signature_causes_error(
+    base_args: ast.arguments, cand_args: ast.arguments, sig_error: tuple
+) -> bool:
+    base = _arg_spec(base_args)
+    cand = _arg_spec(cand_args)
+    kind = sig_error[0]
+    if kind == "unexpected_kw":
+        arg = sig_error[2]
+        base_accepted = base["has_kwarg"] or arg in base["kw_accepts"]
+        cand_accepted = cand["has_kwarg"] or arg in cand["kw_accepts"]
+        return base_accepted and not cand_accepted
+    if kind == "missing_arg":
+        arg_kind, names = sig_error[2], sig_error[3]
+        bucket = "req_pos" if arg_kind == "positional" else "req_kw"
+        return all(name in cand[bucket] and name not in base[bucket] for name in names)
+    if kind == "positional_arity":
+        lo, hi, given = sig_error[2], sig_error[3], sig_error[4]
+        expected_min = hi if lo is None else lo
+        if cand["min_pos"] != expected_min or cand["max_pos"] != hi or given <= hi:
+            return False
+        return base["max_pos"] is None or base["max_pos"] >= given
+    return False
+
+
 def _edited_signature_site(
-    engine: Path, changed_py: list[str], func_name: str, added: dict
+    engine: Path, changed_py: list[str], sig_error: tuple, added: dict
 ) -> tuple[str, int] | None:
+    qual_parts = sig_error[1].split(".")
+    func_name = qual_parts[-1]
+    expected_scope = ("<module>", *qual_parts[:-1])
     for path in changed_py:
-        baseline_sigs = {
-            (scope, fn.name, ast.dump(fn.args))
+        base_matches = [
+            fn
             for scope, fn in _scoped_functions(ast.parse(_baseline_file_bytes(engine, path)))
-            if fn.name == func_name
-        }
-        candidate_tree = ast.parse((engine / path).read_bytes())
-        for scope, fn in _scoped_functions(candidate_tree):
-            if fn.name != func_name:
-                continue
-            header_end = max(fn.lineno, fn.body[0].lineno - 1) if fn.body else fn.lineno
-            if not any((path, line_no) in added for line_no in range(fn.lineno, header_end + 1)):
-                continue
-            if (scope, fn.name, ast.dump(fn.args)) not in baseline_sigs:
-                return path, fn.lineno
+            if scope == expected_scope and fn.name == func_name
+        ]
+        if len(base_matches) != 1:
+            continue
+        base_fn = base_matches[0]
+        cand_matches = [
+            fn
+            for scope, fn in _scoped_functions(ast.parse((engine / path).read_bytes()))
+            if scope == expected_scope and fn.name == func_name
+        ]
+        if len(cand_matches) != 1:
+            continue
+        cand_fn = cand_matches[0]
+        header_end = (
+            max(cand_fn.lineno, cand_fn.body[0].lineno - 1) if cand_fn.body else cand_fn.lineno
+        )
+        if not any((path, line_no) in added for line_no in range(cand_fn.lineno, header_end + 1)):
+            continue
+        if _signature_causes_error(base_fn.args, cand_fn.args, sig_error):
+            return path, cand_fn.lineno
     return None
 
 
@@ -2013,20 +2172,20 @@ def service_failure(output: Path, repo: Path | str, commit: str, log_offset: int
     resolved_output = output_path.resolve()
 
     def refine_diagnostic(log, added, diagnostic, environment_error):
-        clear, extra_sites, sig_names = _scan_phase_evidence(log, log_offset, environment_error)
+        clear, extra_sites, sig_errors = _scan_phase_evidence(log, log_offset, environment_error)
         if not clear:
             return None
-        if diagnostic:
-            return diagnostic
         changed = {path for path, _ in added}
+        direct_match = _DIAGNOSTIC_RE.fullmatch(diagnostic) if diagnostic else None
         observations = set()
-        candidate_diagnostic(
-            log,
-            ALLOWED_SCOPE,
-            lambda path, row: added.get((path, row)),
-            observations=observations,
-            log_offset=log_offset,
-        )
+        if not direct_match:
+            candidate_diagnostic(
+                log,
+                ALLOWED_SCOPE,
+                lambda path, row: added.get((path, row)),
+                observations=observations,
+                log_offset=log_offset,
+            )
         candidates = sorted(
             {
                 *((path, row, kind) for path, row, kind, _, _ in observations if path in changed),
@@ -2036,16 +2195,20 @@ def service_failure(output: Path, repo: Path | str, commit: str, log_offset: int
         changed_py = sorted(
             path for path in changed if path.startswith(ALLOWED_SCOPE) and path.endswith(".py")
         )
-        if not candidates and not (sig_names and changed_py):
+        if not direct_match and not candidates and not (sig_errors and changed_py):
             return None
         with tempfile.TemporaryDirectory(prefix="inferrsi-pd-error-") as tmp:
             engine = Path(tmp) / "engine"
             checkout_and_patch(Path(repo), commit, patch, engine)
+            if direct_match:
+                diag_path, diag_row = direct_match[2], int(direct_match[3])
+                if diag_path in changed and _edited_statement_changed(engine, diag_path, diag_row):
+                    return diagnostic
             for path, row, kind in candidates:
                 if _edited_call_site(engine, path, row, added):
                     return f"{kind} at {path}:{row}"
-            for func_name in sig_names:
-                matched = _edited_signature_site(engine, changed_py, func_name, added)
+            for sig_error in sig_errors:
+                matched = _edited_signature_site(engine, changed_py, sig_error, added)
                 if matched is not None:
                     return f"TypeError at {matched[0]}:{matched[1]}"
         return None
