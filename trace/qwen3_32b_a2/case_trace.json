@@ -1,0 +1,3064 @@
+{
+  "kind": "case_trace",
+  "schema_version": 1,
+  "case_id": "qwen3_32b_a2",
+  "name": "Qwen3-32B on Ascend A2 · paired serving replays",
+  "source": "exploratory",
+  "root": "trace/qwen3_32b_a2",
+  "allowed_use": "review_only",
+  "eligible_for_evolver": false,
+  "split": null,
+  "verification": "reported_snapshot",
+  "verdict": null,
+  "coverage": {
+    "search": "partial",
+    "profile": "unavailable",
+    "attempts": 18,
+    "controls": 18,
+    "measured_attempts": 18
+  },
+  "exclusion_reasons": [
+    "exploratory_only",
+    "no_independent_split",
+    "private_reference",
+    "latency_objectives_unmet"
+  ],
+  "attempts": [
+    {
+      "attempt_id": "candidate-1",
+      "round": 1,
+      "candidate_id": "packprior",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can one prefill pass preserve all logical chunk boundaries?",
+      "rationale": "The deterministic reference depends on the visible key range of each chunk.",
+      "reason": "The selected configuration retained the reference sequence. Other layouts did not displace it. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Measure communication overlap in the packed path.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 1692.214,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              1699.026,
+              1685.843,
+              1692.214
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 110.55,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              110.858,
+              110.55,
+              110.465
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 30539.495,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              30633.263,
+              30539.495,
+              30523.739
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "prefill.pack"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-1",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Pack the matrix rows and keep the original attention boundaries."
+      }
+    },
+    {
+      "attempt_id": "candidate-2",
+      "round": 2,
+      "candidate_id": "causal",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can the next band start before the previous reduction finishes?",
+      "rationale": "The projections and collectives were serialized. A single decode query already has a bounded context.",
+      "reason": "The retained path matched the reference. A separate head-layout screen changed generated tokens and was excluded. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Check whether draft proposals can reduce target-model steps.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 847.312,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              847.312,
+              842.145,
+              848.471
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 82.726,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              82.875,
+              82.688,
+              82.726
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 22440.196,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              22477.833,
+              22423.835,
+              22440.196
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "prefill.overlap",
+        "decode.single"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-2",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Combine asynchronous reductions with a one-query decode path."
+      }
+    },
+    {
+      "attempt_id": "candidate-3",
+      "round": 3,
+      "candidate_id": "swift",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "How much target work can a short proposal avoid?",
+      "rationale": "Verifying multiple queries together can change the generated sequence. Each position must see exactly its own prefix.",
+      "reason": "The short draft survived the equality check. Longer static proposals occupied more verification rows. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Vary draft width with the active batch.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 846.633,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              851.091,
+              846.284,
+              846.633
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 61.811,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              62.136,
+              61.811,
+              61.714
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 16978.979,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              17068.611,
+              16978.979,
+              16954.141
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "decode.single",
+        "decode.draft"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-3",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Use two DFlash draft positions, per-query verification and phase-specific matrix products."
+      }
+    },
+    {
+      "attempt_id": "candidate-4",
+      "round": 4,
+      "candidate_id": "bands",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can the scheduler reduce verification work in larger batches?",
+      "rationale": "Longer drafts consume target rows even when the first proposal is rejected.",
+      "reason": "Retained for further investigation. The latency objectives remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Profile the remaining prefill and verification costs before another paired comparison.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 612.271,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              613.381,
+              604.149,
+              612.271
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 53.704,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              54.101,
+              53.704,
+              53.513
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 14621.043,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              14733.937,
+              14621.043,
+              14579.408
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "decode.draft",
+        "decode.width",
+        "prefill.cascade",
+        "scheduler.boundary"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-4",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Combine three draft widths, overlapped feed-forward bands, local draft argmax and prefill completion."
+      }
+    },
+    {
+      "attempt_id": "candidate-5",
+      "round": 5,
+      "candidate_id": "joint",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can per-request allocation and different prefill segments reduce verification time?",
+      "rationale": "Requests in the same batch can accept different numbers of proposed tokens.",
+      "reason": "Retained as the control for two independent follow-up comparisons. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Compare two feedback recipes against separate reruns of joint.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 579.217,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              579.991,
+              579.217,
+              578.455
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 51.135,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              51.343,
+              51.135,
+              51.086
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 13925.508,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              13980.598,
+              13925.508,
+              13911.917
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "decode.rank",
+        "prefill.segments"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-5",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Rank proposed positions by request and split prefill projections at 512 and 1,792 rows."
+      }
+    },
+    {
+      "attempt_id": "candidate-6",
+      "round": 6,
+      "candidate_id": "light",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "rejected",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can batch progress guide the number of draft positions to verify?",
+      "rationale": "Larger prefill graphs leave room for some verification work.",
+      "reason": "The paired E2E change fell short of the local selection criterion. Joint remained the control. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Shorten the maximum draft and rerun joint as the control.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 558.394,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              565.412,
+              557.324,
+              558.394
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 50.025,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              49.967,
+              50.025,
+              50.056
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 13613.868,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              13606.918,
+              13613.868,
+              13623.126
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "decode.rank",
+        "scheduler.feedback",
+        "prefill.segments"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-6",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Use batch feedback, a larger token budget and up to five draft positions."
+      }
+    },
+    {
+      "attempt_id": "candidate-7",
+      "round": 7,
+      "candidate_id": "blend",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Does a shorter draft with batch feedback reduce target work?",
+      "rationale": "Extra positions can cost more verification time than the tokens they deliver.",
+      "reason": "Retained for further profiling. All three latency objectives remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Measure remaining communication and projection costs separately.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 540.527,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              564.227,
+              540.527,
+              535.766
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 48.212,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              49.997,
+              48.212,
+              48.06
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 13123.892,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              13613.56,
+              13123.892,
+              13079.668
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "decode.rank",
+        "scheduler.feedback",
+        "prefill.segments",
+        "decode.width"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-7",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Use up to three draft positions with batch feedback and segmented projections."
+      }
+    },
+    {
+      "attempt_id": "candidate-8",
+      "round": 8,
+      "candidate_id": "edge",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can grouping nearby queries reduce verification time while preserving the reference?",
+      "rationale": "Queries in one cache page can share work if each position retains its own causal prefix.",
+      "reason": "Retained for further testing. TTFT, TPOT and E2E all missed their targets. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Profile verification and scheduling in mixed prefill and decode batches.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 541.589,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              548.974,
+              539.476,
+              541.589
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 44.412,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              44.617,
+              44.412,
+              43.796
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 12131.065,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              12194.286,
+              12131.065,
+              11972.584
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "decode.rank",
+        "decode.page",
+        "scheduler.feedback",
+        "prefill.segments",
+        "decode.width"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-8",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Group up to four verification queries, isolate page boundaries and use measured graph costs to allocate draft positions."
+      }
+    },
+    {
+      "attempt_id": "candidate-9",
+      "round": 9,
+      "candidate_id": "mosaic",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can mixed batches share a causal attention pass?",
+      "rationale": "Grouping the two phases can reduce separate launches while preserving each visible prefix.",
+      "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Check the cost of reductions between devices.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 505.222,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              505.335,
+              505.029,
+              505.222
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 42.11,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              42.619,
+              42.11,
+              41.982
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 11495.992,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              11629.121,
+              11495.992,
+              11462.696
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "decode.page",
+        "prefill.mixed",
+        "scheduler.feedback"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-9",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Combine mixed attention with graph selection for prefill and verification.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "candidate-10",
+      "round": 10,
+      "candidate_id": "pull",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can direct reads reduce time spent exchanging partial sums?",
+      "rationale": "Each device can read its peers’ partial outputs while preserving deterministic addition order.",
+      "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Measure the work left in the final prefill layer.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 501.546,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              501.601,
+              501.546,
+              500.909
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 40.37,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              40.56,
+              40.37,
+              40.17
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 11038.307,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              11087.991,
+              11038.307,
+              10985.542
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "decode.peer",
+        "decode.page"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-10",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Use shared buffers for decode projections and fixed-order reductions.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "candidate-11",
+      "round": 11,
+      "candidate_id": "compact",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can the last layer avoid work on rows that have no returned logits?",
+      "rationale": "Keeping required cache writes while selecting output rows can reduce projection work.",
+      "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Look for communication that can overlap computation.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 430.104,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              430.104,
+              432.341,
+              424.218
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 35.541,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              35.541,
+              35.519,
+              35.632
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 9706.408,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              9706.408,
+              9703.082,
+              9724.421
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "prefill.tail",
+        "decode.peer"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-11",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Select final-layer prefill rows and revise decode projections.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "candidate-12",
+      "round": 12,
+      "candidate_id": "waves",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can row groups overlap communication with local projections?",
+      "rationale": "Independent row groups allow transfers while another group is still computing.",
+      "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Revisit segmentation and the graph grid.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 400.735,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              400.735,
+              400.883,
+              400.336
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 33.061,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              33.094,
+              32.953,
+              33.061
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 9029.309,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              9038.494,
+              9001.718,
+              9029.309
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "prefill.overlap",
+        "decode.peer"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-12",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Pipeline prefill transfers and combine decode exchanges.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "candidate-13",
+      "round": 13,
+      "candidate_id": "cove",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can smaller gaps between available graphs reduce padded work?",
+      "rationale": "A closer graph size can change which draft positions fit within a step.",
+      "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Measure verification over the sharded vocabulary.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 394.965,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              396.497,
+              394.094,
+              394.965
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 31.479,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              31.865,
+              31.479,
+              31.456
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 8610.193,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              8713.509,
+              8610.193,
+              8605.142
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "prefill.segments",
+        "decode.grid"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-13",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Tune prefill segments and add intermediate decode graph sizes.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "candidate-14",
+      "round": 14,
+      "candidate_id": "bay",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can the verifier compare shard winners without gathering the full vocabulary?",
+      "rationale": "A global maximum with stable index ordering preserves the greedy selection rule.",
+      "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Separate admission time from device work.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 384.06,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              382.028,
+              384.86,
+              384.06
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 29.951,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              30.028,
+              29.951,
+              29.877
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 8202.127,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              8219.546,
+              8202.127,
+              8182.164
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "decode.vote",
+        "decode.peer",
+        "decode.draft"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-14",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Combine shard-local voting, local residuals and draft cache writes.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "candidate-15",
+      "round": 15,
+      "candidate_id": "wharf",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can an arrival enter the next batch during a running decode?",
+      "rationale": "Bounded input polling can reduce the delay before new requests enter the scheduler.",
+      "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Check the effects of prefetch and causal segmentation.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 369.522,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              369.522,
+              370.355,
+              369.421
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 29.336,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              29.72,
+              29.336,
+              29.296
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 8027.244,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              8126.669,
+              8027.244,
+              8015.81
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "scheduler.admit",
+        "prefill.overlap"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-15",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Adjust first-token scheduling and overlap rotary work across projection groups.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "candidate-16",
+      "round": 16,
+      "candidate_id": "haven",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can the next weight block be fetched while another operation runs?",
+      "rationale": "Independent transfers can overlap computation if the attention boundaries stay intact.",
+      "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Measure projection cost by graph size.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 354.321,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              354.321,
+              352.934,
+              355.124
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 26.128,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              26.456,
+              26.128,
+              26.081
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 7172.54,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              7259.509,
+              7172.54,
+              7162.337
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "decode.fetch",
+        "prefill.mixed",
+        "scheduler.admit"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-16",
+        "local_evaluation": "FAIL",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Prefetch weights and split causal attention into segments.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "candidate-17",
+      "round": 17,
+      "candidate_id": "marina",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Do different matrix shapes benefit from different projection kernels?",
+      "rationale": "Prefill and decode use distinct row counts and transfer schedules.",
+      "reason": "The local first-stage check passed. The stricter objective remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Measure row partitions with prepacked weights.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 320.254,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              321.776,
+              319.34,
+              320.254
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 23.668,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              23.962,
+              23.668,
+              23.562
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 6496.861,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              6575.971,
+              6496.861,
+              6470.192
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "prefill.tile",
+        "decode.fetch"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-17",
+        "local_evaluation": "PASS",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Select projection kernels by shape and tune decode prefetch.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "candidate-18",
+      "round": 18,
+      "candidate_id": "cairn",
+      "phase": "paired_replay",
+      "status": "completed",
+      "decision": "adopted",
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": "Can packed weights and new row boundaries reduce projection time together?",
+      "rationale": "Reusing a checked BF16 layout avoids repeated layout work across layers.",
+      "reason": "The local first-stage check passed. The stricter objective remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+      "next_step": "Profile the remaining gap with the same reference and replay schedule.",
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 301.481,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              301.596,
+              301.481,
+              300.027
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 22.471,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              22.616,
+              22.471,
+              22.357
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 6166.471,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              6204.434,
+              6166.471,
+              6135.38
+            ]
+          }
+        }
+      ],
+      "option_ids": [
+        "prefill.tile",
+        "decode.fetch",
+        "prefill.segments"
+      ],
+      "knowledge_refs": [],
+      "extensions": {
+        "control_id": "control-18",
+        "local_evaluation": "PASS",
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Combine prepacked projection weights, row tiling and asynchronous prefetch.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    }
+  ],
+  "controls": [
+    {
+      "attempt_id": "control-1",
+      "round": 1,
+      "candidate_id": "initial",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 1940.72,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              1939.946,
+              1940.72,
+              1944.522
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 113.138,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              113.138,
+              113.087,
+              113.156
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 31469.171,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              31469.171,
+              31456.466,
+              31478.463
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for packprior within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
+      }
+    },
+    {
+      "attempt_id": "control-2",
+      "round": 2,
+      "candidate_id": "packprior",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 1683.437,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              1684.198,
+              1679.811,
+              1683.437
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 111.454,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              111.474,
+              111.451,
+              111.454
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 30773.204,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              30778.96,
+              30768.673,
+              30773.204
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for causal within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
+      }
+    },
+    {
+      "attempt_id": "control-3",
+      "round": 3,
+      "candidate_id": "causal",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 854.081,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              854.081,
+              854.352,
+              853.017
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 83.15,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              83.237,
+              83.101,
+              83.15
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 22555.202,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              22579.108,
+              22543.788,
+              22555.202
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for swift within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
+      }
+    },
+    {
+      "attempt_id": "control-4",
+      "round": 4,
+      "candidate_id": "swift",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 838.358,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              845.278,
+              834.609,
+              838.358
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 61.562,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              61.811,
+              61.449,
+              61.562
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 16906.097,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              16977.971,
+              16872.828,
+              16906.097
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for bands within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
+      }
+    },
+    {
+      "attempt_id": "control-5",
+      "round": 5,
+      "candidate_id": "bands",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 607.791,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              616.917,
+              607.791,
+              603.54
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 53.927,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              54.485,
+              53.821,
+              53.927
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 14678.561,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              14837.762,
+              14655.3,
+              14678.561
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for joint within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
+      }
+    },
+    {
+      "attempt_id": "control-6",
+      "round": 6,
+      "candidate_id": "joint",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 581.157,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              581.157,
+              582.419,
+              578.555
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 50.991,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              51.484,
+              50.973,
+              50.991
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 13887.313,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              14018.619,
+              13886.603,
+              13887.313
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for light within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
+      }
+    },
+    {
+      "attempt_id": "control-7",
+      "round": 7,
+      "candidate_id": "joint",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 578.509,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              578.271,
+              581.365,
+              578.509
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 51.049,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              51.049,
+              50.975,
+              51.105
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 13902.191,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              13902.191,
+              13886.028,
+              13917.02
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for blend within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
+      }
+    },
+    {
+      "attempt_id": "control-8",
+      "round": 8,
+      "candidate_id": "blend",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 545.186,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              546.036,
+              545.186,
+              538.19
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 47.867,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              48.271,
+              47.745,
+              47.867
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 13031.742,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              13144.918,
+              13006.718,
+              13031.742
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for edge within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only."
+      }
+    },
+    {
+      "attempt_id": "control-9",
+      "round": 9,
+      "candidate_id": "edge",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 542.514,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              544.731,
+              539.586,
+              542.514
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 44.022,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              44.543,
+              43.805,
+              44.022
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 12032.34,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              12170.711,
+              11972.862,
+              12032.34
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for mosaic within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "control-10",
+      "round": 10,
+      "candidate_id": "mosaic",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 503.07,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              502.968,
+              507.254,
+              503.07
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 42.367,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              42.367,
+              42.087,
+              42.879
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 11560.787,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              11560.787,
+              11492.037,
+              11694.523
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for pull within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "control-11",
+      "round": 11,
+      "candidate_id": "pull",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 502.009,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              502.009,
+              503.884,
+              500.753
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 40.581,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              40.735,
+              40.581,
+              40.479
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 11095.732,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              11133.916,
+              11095.732,
+              11066.032
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for compact within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "control-12",
+      "round": 12,
+      "candidate_id": "compact",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 427.009,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              427.009,
+              427.325,
+              423.954
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 34.948,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              35.029,
+              34.948,
+              34.905
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 9548.88,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              9569.718,
+              9548.88,
+              9534.328
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for waves within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "control-13",
+      "round": 13,
+      "candidate_id": "waves",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 397.882,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              397.727,
+              397.926,
+              397.882
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 32.719,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              33.183,
+              32.663,
+              32.719
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 8937.808,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              9058.519,
+              8923.101,
+              8937.808
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for cove within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "control-14",
+      "round": 14,
+      "candidate_id": "cove",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 395.233,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              398.754,
+              393.323,
+              395.233
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 31.643,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              31.991,
+              31.54,
+              31.643
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 8654.114,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              8748.53,
+              8625.387,
+              8654.114
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for bay within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "control-15",
+      "round": 15,
+      "candidate_id": "bay",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 386.703,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              390.576,
+              386.703,
+              385.167
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 30.461,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              30.801,
+              30.461,
+              30.232
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 8337.277,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              8429.713,
+              8337.277,
+              8275.749
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for wharf within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "control-16",
+      "round": 16,
+      "candidate_id": "wharf",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 366.769,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              370.047,
+              366.769,
+              366.581
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 29.005,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              29.573,
+              28.993,
+              29.005
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 7937.089,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              8088.687,
+              7934.202,
+              7937.089
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for haven within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "control-17",
+      "round": 17,
+      "candidate_id": "haven",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 354.269,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              353.124,
+              354.269,
+              354.317
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 25.999,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              26.377,
+              25.999,
+              25.93
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 7140.024,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              7237.577,
+              7140.024,
+              7122.11
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for marina within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    },
+    {
+      "attempt_id": "control-18",
+      "round": 18,
+      "candidate_id": "marina",
+      "phase": "control",
+      "status": "completed",
+      "decision": null,
+      "verdict": null,
+      "performance_verdict": null,
+      "quality_verdict": null,
+      "hypothesis": null,
+      "rationale": null,
+      "reason": null,
+      "next_step": null,
+      "ref": null,
+      "metrics": [
+        {
+          "name": "ttft",
+          "value": 320.736,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              323.064,
+              320.736,
+              319.809
+            ]
+          }
+        },
+        {
+          "name": "tpot",
+          "value": 23.592,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              23.956,
+              23.592,
+              23.515
+            ]
+          }
+        },
+        {
+          "name": "e2e",
+          "value": 6478.312,
+          "unit": "ms",
+          "ref": null,
+          "extensions": {
+            "run_means_ms": [
+              6575.624,
+              6478.312,
+              6457.42
+            ]
+          }
+        }
+      ],
+      "option_ids": [],
+      "knowledge_refs": [],
+      "extensions": {
+        "exact_sequences": 759,
+        "checked_sequences": 759,
+        "why": "Control for cairn within this reservation. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+        "exact_tokens": 198858,
+        "checked_tokens": 198858
+      }
+    }
+  ],
+  "search_path": {
+    "campaign_id": "qwen3_32b_a2",
+    "source": "reconstructed",
+    "goal": "Reduce TTFT, TPOT and E2E with exact greedy outputs on a synthetic replay. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+    "allowed_use": "review_only",
+    "eligible_for_evolver": false,
+    "retrievals": [],
+    "search_space": {
+      "state": "partial",
+      "missing_reason": "Only paired selections are shown. Screens and retrieval receipts are omitted.",
+      "dimensions": [
+        {
+          "id": "prefill",
+          "name": "Prefill and collectives",
+          "options": [
+            {
+              "id": "pack",
+              "description": "Pack prefill rows",
+              "reason": "Keep logical attention boundaries within a single scheduled forward.",
+              "status": "tried"
+            },
+            {
+              "id": "overlap",
+              "description": "Overlap row groups",
+              "reason": "Start the next matrix product while reducing an earlier band.",
+              "status": "tried"
+            },
+            {
+              "id": "cascade",
+              "description": "Stagger feed-forward bands",
+              "reason": "Overlap the last reduction with the next attention projection.",
+              "status": "tried"
+            },
+            {
+              "id": "segments",
+              "description": "Move projection boundaries",
+              "reason": "Overlap the projection segments and reductions while keeping residual order.",
+              "status": "tried"
+            },
+            {
+              "id": "mixed",
+              "description": "Mixed causal attention",
+              "reason": "Preserve separate causal endpoints in a shared pass.",
+              "status": "tried"
+            },
+            {
+              "id": "tail",
+              "description": "Last-layer row selection",
+              "reason": "Project only rows required for output after cache updates.",
+              "status": "tried"
+            },
+            {
+              "id": "tile",
+              "description": "Projection layouts",
+              "reason": "Select tiles and weight layouts by matrix shape.",
+              "status": "tried"
+            }
+          ]
+        },
+        {
+          "id": "decode",
+          "name": "Target verification",
+          "options": [
+            {
+              "id": "single",
+              "description": "Use single-query attention",
+              "reason": "The visible key range already ends at the current position.",
+              "status": "tried"
+            },
+            {
+              "id": "draft",
+              "description": "Propose with DFlash",
+              "reason": "Verify each draft position against its causal prefix.",
+              "status": "tried"
+            },
+            {
+              "id": "width",
+              "description": "Adapt draft width",
+              "reason": "Shorten proposals as the number of active requests increases.",
+              "status": "tried"
+            },
+            {
+              "id": "rank",
+              "description": "Allocate drafts per request",
+              "reason": "Use recent acceptance to prioritize the positions sent for verification.",
+              "status": "tried"
+            },
+            {
+              "id": "page",
+              "description": "Group queries within cache pages",
+              "reason": "Verify nearby queries together while keeping page boundaries separate.",
+              "status": "tried"
+            },
+            {
+              "id": "peer",
+              "description": "Peer reads",
+              "reason": "Exchange partial sums in a deterministic order.",
+              "status": "tried"
+            },
+            {
+              "id": "grid",
+              "description": "Verification graphs",
+              "reason": "Choose graph sizes from measured costs.",
+              "status": "tried"
+            },
+            {
+              "id": "vote",
+              "description": "Vocabulary reduction",
+              "reason": "Resolve score ties in vocabulary order.",
+              "status": "tried"
+            },
+            {
+              "id": "fetch",
+              "description": "Weight prefetch",
+              "reason": "Overlap transfers with independent work.",
+              "status": "tried"
+            }
+          ]
+        },
+        {
+          "id": "scheduler",
+          "name": "Batch completion",
+          "options": [
+            {
+              "id": "boundary",
+              "description": "Return a completed prefill",
+              "reason": "Avoid enqueueing extra decode work before returning a ready batch.",
+              "status": "tried"
+            },
+            {
+              "id": "feedback",
+              "description": "Use batch feedback",
+              "reason": "Adjust verification work using recent batch progress and available graph rows.",
+              "status": "tried"
+            },
+            {
+              "id": "admit",
+              "description": "Bounded admission",
+              "reason": "Observe new arrivals while a decode is running.",
+              "status": "tried"
+            }
+          ]
+        }
+      ]
+    },
+    "iterations": [
+      {
+        "round": 1,
+        "hypothesis": "Can one prefill pass preserve all logical chunk boundaries?",
+        "rationale": "The deterministic reference depends on the visible key range of each chunk.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "packprior",
+            "option_ids": [
+              "prefill.pack"
+            ],
+            "why": "Pack the matrix rows and keep the original attention boundaries."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "The selected configuration retained the reference sequence. Other layouts did not displace it. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "packprior"
+        },
+        "next_step": "Measure communication overlap in the packed path."
+      },
+      {
+        "round": 2,
+        "hypothesis": "Can the next band start before the previous reduction finishes?",
+        "rationale": "The projections and collectives were serialized. A single decode query already has a bounded context.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "causal",
+            "option_ids": [
+              "prefill.overlap",
+              "decode.single"
+            ],
+            "why": "Combine asynchronous reductions with a one-query decode path."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "The retained path matched the reference. A separate head-layout screen changed generated tokens and was excluded. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "causal"
+        },
+        "next_step": "Check whether draft proposals can reduce target-model steps."
+      },
+      {
+        "round": 3,
+        "hypothesis": "How much target work can a short proposal avoid?",
+        "rationale": "Verifying multiple queries together can change the generated sequence. Each position must see exactly its own prefix.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "swift",
+            "option_ids": [
+              "decode.single",
+              "decode.draft"
+            ],
+            "why": "Use two DFlash draft positions, per-query verification and phase-specific matrix products."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "The short draft survived the equality check. Longer static proposals occupied more verification rows. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "swift"
+        },
+        "next_step": "Vary draft width with the active batch."
+      },
+      {
+        "round": 4,
+        "hypothesis": "Can the scheduler reduce verification work in larger batches?",
+        "rationale": "Longer drafts consume target rows even when the first proposal is rejected.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "bands",
+            "option_ids": [
+              "decode.draft",
+              "decode.width",
+              "prefill.cascade",
+              "scheduler.boundary"
+            ],
+            "why": "Combine three draft widths, overlapped feed-forward bands, local draft argmax and prefill completion."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained for further investigation. The latency objectives remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "bands"
+        },
+        "next_step": "Profile the remaining prefill and verification costs before another paired comparison."
+      },
+      {
+        "round": 5,
+        "hypothesis": "Can per-request allocation and different prefill segments reduce verification time?",
+        "rationale": "Requests in the same batch can accept different numbers of proposed tokens.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "joint",
+            "option_ids": [
+              "decode.rank",
+              "prefill.segments"
+            ],
+            "why": "Rank proposed positions by request and split prefill projections at 512 and 1,792 rows."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained as the control for two independent follow-up comparisons. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "joint"
+        },
+        "next_step": "Compare two feedback recipes against separate reruns of joint."
+      },
+      {
+        "round": 6,
+        "hypothesis": "Can batch progress guide the number of draft positions to verify?",
+        "rationale": "Larger prefill graphs leave room for some verification work.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "light",
+            "option_ids": [
+              "decode.rank",
+              "scheduler.feedback",
+              "prefill.segments"
+            ],
+            "why": "Use batch feedback, a larger token budget and up to five draft positions."
+          }
+        ],
+        "decision": {
+          "outcome": "rejected",
+          "reason": "The paired E2E change fell short of the local selection criterion. Joint remained the control. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "light"
+        },
+        "next_step": "Shorten the maximum draft and rerun joint as the control."
+      },
+      {
+        "round": 7,
+        "hypothesis": "Does a shorter draft with batch feedback reduce target work?",
+        "rationale": "Extra positions can cost more verification time than the tokens they deliver.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "blend",
+            "option_ids": [
+              "decode.rank",
+              "scheduler.feedback",
+              "prefill.segments",
+              "decode.width"
+            ],
+            "why": "Use up to three draft positions with batch feedback and segmented projections."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained for further profiling. All three latency objectives remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "blend"
+        },
+        "next_step": "Measure remaining communication and projection costs separately."
+      },
+      {
+        "round": 8,
+        "hypothesis": "Can grouping nearby queries reduce verification time while preserving the reference?",
+        "rationale": "Queries in one cache page can share work if each position retains its own causal prefix.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "edge",
+            "option_ids": [
+              "decode.rank",
+              "decode.page",
+              "scheduler.feedback",
+              "prefill.segments",
+              "decode.width"
+            ],
+            "why": "Group up to four verification queries, isolate page boundaries and use measured graph costs to allocate draft positions."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained for further testing. TTFT, TPOT and E2E all missed their targets. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "edge"
+        },
+        "next_step": "Profile verification and scheduling in mixed prefill and decode batches."
+      },
+      {
+        "round": 9,
+        "hypothesis": "Can mixed batches share a causal attention pass?",
+        "rationale": "Grouping the two phases can reduce separate launches while preserving each visible prefix.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "mosaic",
+            "option_ids": [
+              "decode.page",
+              "prefill.mixed",
+              "scheduler.feedback"
+            ],
+            "why": "Combine mixed attention with graph selection for prefill and verification."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "mosaic"
+        },
+        "next_step": "Check the cost of reductions between devices."
+      },
+      {
+        "round": 10,
+        "hypothesis": "Can direct reads reduce time spent exchanging partial sums?",
+        "rationale": "Each device can read its peers’ partial outputs while preserving deterministic addition order.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "pull",
+            "option_ids": [
+              "decode.peer",
+              "decode.page"
+            ],
+            "why": "Use shared buffers for decode projections and fixed-order reductions."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "pull"
+        },
+        "next_step": "Measure the work left in the final prefill layer."
+      },
+      {
+        "round": 11,
+        "hypothesis": "Can the last layer avoid work on rows that have no returned logits?",
+        "rationale": "Keeping required cache writes while selecting output rows can reduce projection work.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "compact",
+            "option_ids": [
+              "prefill.tail",
+              "decode.peer"
+            ],
+            "why": "Select final-layer prefill rows and revise decode projections."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "compact"
+        },
+        "next_step": "Look for communication that can overlap computation."
+      },
+      {
+        "round": 12,
+        "hypothesis": "Can row groups overlap communication with local projections?",
+        "rationale": "Independent row groups allow transfers while another group is still computing.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "waves",
+            "option_ids": [
+              "prefill.overlap",
+              "decode.peer"
+            ],
+            "why": "Pipeline prefill transfers and combine decode exchanges."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "waves"
+        },
+        "next_step": "Revisit segmentation and the graph grid."
+      },
+      {
+        "round": 13,
+        "hypothesis": "Can smaller gaps between available graphs reduce padded work?",
+        "rationale": "A closer graph size can change which draft positions fit within a step.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "cove",
+            "option_ids": [
+              "prefill.segments",
+              "decode.grid"
+            ],
+            "why": "Tune prefill segments and add intermediate decode graph sizes."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "cove"
+        },
+        "next_step": "Measure verification over the sharded vocabulary."
+      },
+      {
+        "round": 14,
+        "hypothesis": "Can the verifier compare shard winners without gathering the full vocabulary?",
+        "rationale": "A global maximum with stable index ordering preserves the greedy selection rule.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "bay",
+            "option_ids": [
+              "decode.vote",
+              "decode.peer",
+              "decode.draft"
+            ],
+            "why": "Combine shard-local voting, local residuals and draft cache writes."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "bay"
+        },
+        "next_step": "Separate admission time from device work."
+      },
+      {
+        "round": 15,
+        "hypothesis": "Can an arrival enter the next batch during a running decode?",
+        "rationale": "Bounded input polling can reduce the delay before new requests enter the scheduler.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "wharf",
+            "option_ids": [
+              "scheduler.admit",
+              "prefill.overlap"
+            ],
+            "why": "Adjust first-token scheduling and overlap rotary work across projection groups."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "wharf"
+        },
+        "next_step": "Check the effects of prefetch and causal segmentation."
+      },
+      {
+        "round": 16,
+        "hypothesis": "Can the next weight block be fetched while another operation runs?",
+        "rationale": "Independent transfers can overlap computation if the attention boundaries stay intact.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "haven",
+            "option_ids": [
+              "decode.fetch",
+              "prefill.mixed",
+              "scheduler.admit"
+            ],
+            "why": "Prefetch weights and split causal attention into segments."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "Retained for the next comparison. The first latency gate remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "haven"
+        },
+        "next_step": "Measure projection cost by graph size."
+      },
+      {
+        "round": 17,
+        "hypothesis": "Do different matrix shapes benefit from different projection kernels?",
+        "rationale": "Prefill and decode use distinct row counts and transfer schedules.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "marina",
+            "option_ids": [
+              "prefill.tile",
+              "decode.fetch"
+            ],
+            "why": "Select projection kernels by shape and tune decode prefetch."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "The local first-stage check passed. The stricter objective remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "marina"
+        },
+        "next_step": "Measure row partitions with prepacked weights."
+      },
+      {
+        "round": 18,
+        "hypothesis": "Can packed weights and new row boundaries reduce projection time together?",
+        "rationale": "Reusing a checked BF16 layout avoids repeated layout work across layers.",
+        "context_ids": [],
+        "knowledge_refs": [],
+        "candidates": [
+          {
+            "candidate_id": "cairn",
+            "option_ids": [
+              "prefill.tile",
+              "decode.fetch",
+              "prefill.segments"
+            ],
+            "why": "Combine prepacked projection weights, row tiling and asynchronous prefetch."
+          }
+        ],
+        "decision": {
+          "outcome": "adopted",
+          "reason": "The local first-stage check passed. The stricter objective remained unmet. Local evaluations returned FAIL for pairs 1–16 and PASS for pairs 17–18. The stricter latency objective remains unmet. Independent acceptance remains INCONCLUSIVE because the reference and overlays are private. Adopted means retained for further testing only.",
+          "candidate_id": "cairn"
+        },
+        "next_step": "Profile the remaining gap with the same reference and replay schedule."
+      }
+    ]
+  },
+  "profile": null,
+  "feedback": null,
+  "extensions": {
+    "device": "4 x Ascend 910B1",
+    "model": "Qwen/Qwen3-32B",
+    "dtype": "bfloat16",
+    "tensor_parallel_size": 4,
+    "requests_per_replay": 253,
+    "replays_per_arm": 3,
+    "input_tokens": 2555,
+    "output_tokens": 262,
+    "request_rate": 2.21,
+    "prefix_caching": false,
+    "aggregation": "median of three request means",
+    "reference_check": "exact token sequence on a frozen synthetic replay"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "case_id": "qwen3_32b_a2",
+  "name": "Qwen3-32B on Ascend A2 · paired serving replays",
+  "kind": "exploratory",
+  "entrypoint": "README.md",
+  "artifacts": [
+    "case_trace.json",
+    "latency.svg"
+  ]
+}
