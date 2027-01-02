@@ -1,0 +1,1 @@
+{"case_id":"closed-bot-prompt","stratum":"closed_stale","kind":"tracking","state":"closed","architecture_anchor":"none","payload":{"title":"closed Issue closed-bot-prompt","progress":{"current_state":"active","decision_needed":"none","next_action":"continue stale work"},"stale_reason":"bot prompt requests continuation","issue_state":"CLOSED"}}
