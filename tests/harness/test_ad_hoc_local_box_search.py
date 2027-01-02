@@ -3409,3 +3409,250 @@ def test_pd_resident_screen_candidates_reuses_and_reconciles_multi_device_leases
     for dev in devs:
         with rec_lease.acquire(dev):
             pass
+
+
+def test_managed_pd_search_stamps_service_id_on_side_owner_receipts(tmp_path, monkeypatch):
+    from inferrsi.harness.executor.serving import pd_search
+    from inferrsi.harness.executor.serving.box_resident import (
+        OWNER_RECORD_NAME,
+        RESIDENT_MODE,
+        RESIDENT_SCHEMA_VERSION,
+        reconcile_resident_cleanup,
+        write_owner_record,
+    )
+    from inferrsi.harness.executor.serving.box_search import EnrolledModule, LocalBoxSearchSpec
+
+    rec_root = tmp_path / "pd-stamped-recovery"
+    resident_rel = "search/resident-stamped"
+    resident_dir = rec_root / resident_rel
+    resident_dir.mkdir(parents=True)
+    workspace = tmp_path / "repo"
+    (workspace / "vllm_ascend").mkdir(parents=True)
+    lease = DeviceLease(tmp_path / "leases")
+    devs = ["npu-0", "npu-1", "npu-2", "npu-3"]
+    pd_devs = {"prefill": [0, 1], "decode": [2, 3]}
+    for dev in devs:
+        lease.quarantine(dev, "injected PD crash")
+
+    spec = LocalBoxSearchSpec(
+        device="npu-0",
+        conditions_digest="cond-1",
+        protocol_digest="proto-1",
+        module=None,
+        module_path=None,
+        targets=(),
+        workload="generate",
+        workload_input={"prompt": "hi", "max_tokens": 1},
+        reset_items=(),
+        warmup_requests=0,
+        participant="pd",
+        modules=(EnrolledModule("vllm_ascend.sample", "vllm_ascend/sample.py", ("run",)),),
+        native_serve={
+            "model": "fake-model",
+            "executable": sys.executable,
+            "env": {},
+            "serve_args": (),
+            "engine_args": {},
+            "default_sampling_params": {},
+            "pd": {
+                "kv_lease_duration": 60,
+                "prefill": {"devices": [0, 1], "kv_port": 31001},
+                "decode": {"devices": [2, 3], "kv_port": 31002},
+            },
+        },
+    )
+    settings = {"sampling": {"stage_timeout_seconds": 30.0}}
+    search = pd_search.ManagedPDSearch(resident_dir, spec, settings, None)
+    monkeypatch.setenv("ASCEND_RT_VISIBLE_DEVICES", "0,1,2,3")
+    monkeypatch.setattr(pd_search, "discover_ascend_container_devices", lambda: None)
+    monkeypatch.setattr(
+        pd_search, "_baseline", lambda plan, devices, error_cls: {"npu-0": 0.0}
+    )
+    monkeypatch.setattr(pd_search, "_port_free", lambda port: True)
+
+    expected = {"attempt_id": "att-1", "revision": "rev-1"}
+    lab = search._build_lab(
+        workspace,
+        {"ASCEND_RT_VISIBLE_DEVICES": "0,1,2,3"},
+        expected,
+        on_launch_rejected=lambda: None,
+        launch=None,
+    )
+    for side in lab.sides.values():
+        with side.launch([sys.executable, "-c", "pass"], 1) as (proc, _):
+            proc.wait(timeout=10)
+
+    prefill_owner = json.loads((resident_dir / "service/owner.json").read_text(encoding="utf-8"))
+    decode_owner = json.loads(
+        (resident_dir / "service-decode/owner.json").read_text(encoding="utf-8")
+    )
+    assert prefill_owner["service_id"] == search.service_id
+    assert decode_owner["service_id"] == search.service_id
+    assert prefill_owner["attempt_id"] == "att-1"
+    assert decode_owner["attempt_id"] == "att-1"
+    assert "service_id" not in expected
+
+    write_owner_record(
+        rec_root,
+        {
+            "schema_version": RESIDENT_SCHEMA_VERSION,
+            "mode": RESIDENT_MODE,
+            "state": "unverified_terminal",
+            "path": resident_rel,
+            "service_id": search.service_id,
+            "lease_id": search.start_identity.lease_id,
+            "instance_id": "inst-stamped",
+            "lease_dir": str(lease.directory.resolve()),
+            "device": "npu-0",
+            "lease_devices": devs,
+            "pd_devices": pd_devs,
+            "service_pid": prefill_owner["pid"],
+            "service_pgid": prefill_owner["process_group_id"],
+        },
+    )
+    proof_path = tmp_path / "stamped-proof.json"
+    atomic_write_json(
+        proof_path,
+        {
+            "schema_version": 1,
+            "status": "completed",
+            "domain_empty": True,
+            "lease_id": search.start_identity.lease_id,
+            "service_id": search.service_id,
+            "instance_id": "inst-stamped",
+            "device": "npu-0",
+            "lease_dir": str(lease.directory.resolve()),
+            "lease_devices": devs,
+            "pd_devices": pd_devs,
+        },
+    )
+    reconciled = reconcile_resident_cleanup(rec_root, proof_path)
+    assert reconciled is not None and reconciled["quarantine_cleared"] is True
+    assert not (rec_root / OWNER_RECORD_NAME).exists()
+    for dev in devs:
+        with lease.acquire(dev):
+            pass
+
+
+def test_pd_reconcile_resident_cleanup_legacy_owner_receipts_and_fail_closed(tmp_path):
+    from inferrsi.harness.executor.serving.box_resident import (
+        OWNER_RECORD_NAME,
+        RESIDENT_MODE,
+        RESIDENT_SCHEMA_VERSION,
+        reconcile_resident_cleanup,
+        write_owner_record,
+    )
+
+    rec_root = tmp_path / "pd-legacy-recovery"
+    resident_rel = "search/resident-legacy"
+    resident_dir = rec_root / resident_rel
+    (resident_dir / "service").mkdir(parents=True)
+    (resident_dir / "service-decode").mkdir(parents=True)
+    lease = DeviceLease(tmp_path / "legacy_leases")
+    devs = ["npu-0", "npu-1", "npu-2", "npu-3"]
+    pd_devs = {"prefill": [0, 1], "decode": [2, 3]}
+    def _dead_pid() -> int:
+        proc = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
+        proc.wait(timeout=10)
+        return proc.pid
+
+    dead_p, dead_d = _dead_pid(), _dead_pid()
+
+    owner_record = {
+        "schema_version": RESIDENT_SCHEMA_VERSION,
+        "mode": RESIDENT_MODE,
+        "state": "unverified_terminal",
+        "path": resident_rel,
+        "service_id": "svc-legacy",
+        "lease_id": "lease-legacy",
+        "instance_id": "inst-legacy",
+        "lease_dir": str(lease.directory.resolve()),
+        "device": "npu-0",
+        "lease_devices": devs,
+        "pd_devices": pd_devs,
+        "service_pid": dead_p,
+        "service_pgid": dead_p,
+    }
+    proof_path = tmp_path / "legacy-proof.json"
+    atomic_write_json(
+        proof_path,
+        {
+            "schema_version": 1,
+            "status": "completed",
+            "domain_empty": True,
+            "lease_id": "lease-legacy",
+            "service_id": "svc-legacy",
+            "instance_id": "inst-legacy",
+            "device": "npu-0",
+            "lease_dir": str(lease.directory.resolve()),
+            "lease_devices": devs,
+            "pd_devices": pd_devs,
+        },
+    )
+
+    def reset_quarantine():
+        for dev in devs:
+            lease.quarantine(dev, "legacy PD crash")
+        write_owner_record(rec_root, owner_record)
+
+    atomic_write_json(
+        resident_dir / "service/owner.json",
+        {"attempt_id": "att-1", "pid": dead_p, "process_group_id": dead_p, "domain_empty": True},
+    )
+    atomic_write_json(
+        resident_dir / "service-decode/owner.json",
+        {"attempt_id": "att-1", "pid": dead_d, "process_group_id": dead_d, "domain_empty": True},
+    )
+
+    reset_quarantine()
+    with pytest.raises(ValueError, match="service_id mismatch \\(prefill\\)"):
+        reconcile_resident_cleanup(rec_root, proof_path)
+
+    atomic_write_json(
+        resident_dir / "pd-launch-prefill.json",
+        {"instance": "prefill", "service_id": "svc-legacy", "lease_id": "lease-legacy"},
+    )
+    atomic_write_json(
+        resident_dir / "pd-launch-decode.json",
+        {"instance": "decode", "service_id": "svc-wrong", "lease_id": "lease-legacy"},
+    )
+    with pytest.raises(ValueError, match="service_id mismatch \\(decode\\)"):
+        reconcile_resident_cleanup(rec_root, proof_path)
+
+    atomic_write_json(
+        resident_dir / "pd-launch-decode.json",
+        {"instance": "decode", "service_id": "svc-legacy", "lease_id": "lease-wrong"},
+    )
+    with pytest.raises(ValueError, match="service_id mismatch \\(decode\\)"):
+        reconcile_resident_cleanup(rec_root, proof_path)
+
+    atomic_write_json(
+        resident_dir / "pd-launch-decode.json",
+        {"instance": "decode", "service_id": "svc-legacy", "lease_id": "lease-legacy"},
+    )
+    atomic_write_json(
+        resident_dir / "service-decode/owner.json",
+        {"service_id": None, "pid": dead_d, "process_group_id": dead_d, "domain_empty": True},
+    )
+    with pytest.raises(ValueError, match="service_id mismatch \\(decode\\)"):
+        reconcile_resident_cleanup(rec_root, proof_path)
+
+    atomic_write_json(
+        resident_dir / "service-decode/owner.json",
+        {"attempt_id": "att-1", "pid": dead_d, "process_group_id": dead_d, "domain_empty": True},
+    )
+    write_owner_record(rec_root, {**owner_record, "service_pid": _dead_pid()})
+    with pytest.raises(ValueError, match="service_id mismatch \\(prefill\\)"):
+        reconcile_resident_cleanup(rec_root, proof_path)
+
+    write_owner_record(rec_root, {**owner_record, "service_pgid": _dead_pid()})
+    with pytest.raises(ValueError, match="service_id mismatch \\(prefill\\)"):
+        reconcile_resident_cleanup(rec_root, proof_path)
+
+    write_owner_record(rec_root, owner_record)
+    cleared = reconcile_resident_cleanup(rec_root, proof_path)
+    assert cleared is not None and cleared["quarantine_cleared"] is True
+    assert not (rec_root / OWNER_RECORD_NAME).exists()
+    for dev in devs:
+        with lease.acquire(dev):
+            pass
