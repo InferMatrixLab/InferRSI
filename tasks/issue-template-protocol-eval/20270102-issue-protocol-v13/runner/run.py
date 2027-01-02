@@ -15,6 +15,7 @@ import os
 import platform
 import random
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -121,6 +122,80 @@ def decode_output(value: str | bytes | None) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8")
     return value
+
+
+def descendant_commands(pid: int) -> list[str]:
+    try:
+        result = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,command="],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    processes: dict[int, tuple[int, str]] = {}
+    for line in result.stdout.splitlines():
+        fields = line.strip().split(None, 2)
+        if len(fields) != 3:
+            continue
+        try:
+            child_pid, parent_pid = int(fields[0]), int(fields[1])
+        except ValueError:
+            continue
+        processes[child_pid] = (parent_pid, fields[2])
+    seen = {pid}
+    commands = []
+    changed = True
+    while changed:
+        changed = False
+        for child_pid, (parent_pid, command) in processes.items():
+            if parent_pid in seen and child_pid not in seen:
+                seen.add(child_pid)
+                commands.append(command)
+                changed = True
+    return commands
+
+
+class AdapterTimeoutError(Exception):
+    def __init__(self, stdout: bytes, stderr: bytes, commands: list[str]) -> None:
+        super().__init__("adapter exceeded its row timeout")
+        self.stdout = stdout
+        self.stderr = stderr
+        self.commands = commands
+
+
+def run_adapter_process(
+    command: list[str], cwd: Path, env: dict[str, str], timeout: int, observe_processes: bool
+) -> tuple[subprocess.CompletedProcess[bytes], list[str]]:
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=(os.name == "posix"),
+    )
+    observed_commands: set[str] = set()
+    deadline = time.monotonic() + timeout
+    while process.poll() is None:
+        if observe_processes:
+            observed_commands.update(descendant_commands(process.pid))
+        if time.monotonic() >= deadline:
+            if os.name == "posix":
+                os.killpg(process.pid, 9)
+            else:
+                process.kill()
+            stdout, stderr = process.communicate()
+            raise AdapterTimeoutError(stdout, stderr, sorted(observed_commands))
+        time.sleep(0.2)
+    stdout, stderr = process.communicate()
+    if observe_processes:
+        observed_commands.update(descendant_commands(process.pid))
+    return (
+        subprocess.CompletedProcess(command, process.returncode, stdout=stdout, stderr=stderr),
+        sorted(observed_commands),
+    )
 
 
 def parse_adapter_output(stdout: str) -> dict[str, Any]:
@@ -267,15 +342,14 @@ def execute_row(
         reason = None
         parsed: dict[str, Any] | None = None
         partial_adapter: dict[str, Any] | None = None
+        observed_commands: list[str] = []
         try:
-            completed = subprocess.run(
+            completed, observed_commands = run_adapter_process(
                 command,
-                cwd=temp,
-                env=env,
-                capture_output=True,
-                text=False,
-                timeout=timeout,
-                check=False,
+                temp,
+                env,
+                timeout,
+                formal and any("codex_adapter.py" in item for item in command),
             )
             try:
                 stdout = decode_output(completed.stdout)
@@ -310,9 +384,10 @@ def execute_row(
                     status = "INCONCLUSIVE"
                     runner_status = "invalid_output"
                     reason = str(exc)
-        except subprocess.TimeoutExpired as exc:
+        except AdapterTimeoutError as exc:
             stdout = as_text(exc.stdout)
             stderr = as_text(exc.stderr)
+            observed_commands = exc.commands
             status = "INCONCLUSIVE"
             runner_status = "timeout"
             reason = f"adapter exceeded {timeout}s turn cap"
@@ -349,6 +424,7 @@ def execute_row(
             "network_env": env["IRSI_NETWORK"],
             "execution_lock_sha256": execution_lock_sha256,
             "runner_sha256": runner_sha256,
+            "observed_process_commands": observed_commands,
         }
         if formal:
             expected_proof = read_json(isolation_config_path)
@@ -373,6 +449,21 @@ def execute_row(
                 status = "INCONCLUSIVE"
                 runner_status = "isolation_violation"
                 reason = "formal workspace contains scorer-only material"
+            if any("codex_adapter.py" in item for item in command):
+                required_markers = (
+                    "--no-subagents",
+                    "--sandbox read-only",
+                    "--ignore-rules",
+                    "--ask-for-approval never",
+                )
+                observed_text = "\n".join(observed_commands)
+                if not all(marker in observed_text for marker in required_markers):
+                    status = "INCONCLUSIVE"
+                    runner_status = "isolation_unverified"
+                    reason = (
+                        "formal Codex process restriction flags were not "
+                        "independently observed"
+                    )
             if not set(workspace_files) <= {
                 "case.json",
                 "arm_context.json",
@@ -543,6 +634,11 @@ def main() -> int:
     runner_sha256 = sha256(Path(__file__))
     command_fingerprint = {
         "argv": command,
+        "resolved": {
+            item: shutil.which(item)
+            for item in (command or [])
+            if not Path(item).is_absolute() and shutil.which(item)
+        },
         "files": {
             str(Path(item).resolve()): sha256(Path(item))
             for item in (command or [])
