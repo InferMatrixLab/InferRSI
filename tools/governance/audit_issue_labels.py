@@ -109,16 +109,27 @@ def _placeholder(value: str) -> bool:
     value = value.strip().strip("`*_ ")
     if not value or re.fullmatch(r"<[^>]+>", value):
         return True
-    lowered = value.lower()
-    return lowered.startswith((
+    normalized = " ".join(value.lower().split())
+    return normalized in {
+        "...",
         "name, formula",
+        "name, formula and unit",
         "current behavior,",
+        (
+            "current behavior, pinned revision, control case or reference fixture. "
+            "if no baseline is available, state why and name the substitute comparator."
+        ),
         "numeric threshold,",
+        "numeric threshold, exact count, rate or binary rule",
         "cases/workload,",
+        "cases/workload, sample count, repetitions and environment",
         "command, replay,",
-        "trace/evidence/<",
+        "command, replay, fixture or review artifact",
         "if no baseline is available",
-    ))
+        "if no baseline is available, state why and name the substitute comparator.",
+        "tbd",
+        "todo",
+    } or "<campaign-id>" in normalized
 
 
 def _ordinary_contract(body: str) -> tuple[list[str], list[str], list[str]]:
@@ -200,7 +211,7 @@ def _campaign_contract(body: str) -> list[str]:
 
 def _campaign_value(name: str, value: str) -> bool:
     text = own_text(value or "").strip()
-    if not text or "..." in text:
+    if not text or _placeholder(text):
         return False
     if name == "Verdict":
         return text.strip("`*_ \n").upper() in {"PASS", "FAIL", "INCONCLUSIVE"}
@@ -237,9 +248,14 @@ def _migration_agreement_for_issue(body: str, issue_number: int) -> bool:
     """Require affirmative consent and a target matching this Issue."""
     normalized = re.sub(r"\s+", " ", own_text(body or "")).strip()
     for sentence in re.split(r"(?<=[.!?])\s+", normalized):
-        if not MIGRATION_CONSENT.search(sentence):
+        consent = MIGRATION_CONSENT.search(sentence)
+        if not consent:
             continue
-        if not MIGRATION_MARKER.search(sentence) or MIGRATION_NEGATION.search(sentence):
+        marker = MIGRATION_MARKER.search(sentence, consent.end())
+        if not marker:
+            continue
+        clause = sentence[max(0, consent.start() - 24) : marker.end()]
+        if MIGRATION_NEGATION.search(clause):
             continue
         if re.search(r"\bthis\s+issue\b", sentence, re.I):
             return True

@@ -295,6 +295,9 @@ def test_closed_issue_with_stale_progress_does_not_trigger_contract_writes():
     issue.update(state="closed", body=fixture["issue"]["body"])
     row = audit.audit_object(issue, [], {}, {}, None)
     assert "closed-stale-progress" in codes(row)
+    stale = next(item for item in row["findings"] if item["code"] == "closed-stale-progress")
+    assert stale["state"] == "advisory"
+    assert stale["add"] == [] and stale["remove"] == []
     assert not codes(row) & {
         "progress-block", "ordinary-sections", "evaluation-metric-block", "architecture-anchor"
     }
@@ -340,6 +343,24 @@ def test_comparison_operators_are_not_placeholders():
         created_at=audit.METRIC_RULE_AT,
         body=ORDINARY_BODY.replace("six fields present", "pass rate >= 95% and p99 <= 10 ms"),
     )
+    assert "evaluation-metric-block" not in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def test_template_guidance_with_appended_values_is_not_a_placeholder():
+    body = ORDINARY_BODY
+    replacements = {
+        "name, formula and unit": "name, formula and unit: p99 latency in ms",
+        "current repository template": "current behavior, measured at 12 ms",
+        "six fields present": "numeric threshold, exact count or rate: p99 <= 10 ms",
+        "one fixture, three runs": "cases/workload, 36 cases x 3 repeats in CI",
+        "pytest repository audit": (
+            "command, replay, fixture or review artifact: pytest -q tests/repository"
+        ),
+    }
+    for old, new in replacements.items():
+        body = body.replace(old, new)
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body=body)
     assert "evaluation-metric-block" not in codes(audit.audit_object(issue, [], {}, {}, None))
 
 
