@@ -6,13 +6,51 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-import pytest
+try:
+    import pytest
+except ModuleNotFoundError:  # pragma: no cover - the standalone wheel probe has no pytest
+    pytest = None
 
 QUESTION = "How can I verify a recurrent state drafter before enabling speculative decoding?"
 RECORD = "ready.cuda.llm.recurrent_state_drafting"
 GATE = "run-only-on-the-verified-engine"
 PURPOSE = "action"
+CASES = (
+    (
+        {
+            "backend": "cuda",
+            "hardware": "NVIDIA-B200",
+            "model": "Qwen3.8-27B",
+            "engine": "SGLang",
+            "dtype": "BF16",
+            "workload": "temperature-0-thinking-block-7",
+        },
+        "match",
+    ),
+    (
+        {
+            "backend": "cuda",
+            "hardware": "NVIDIA-B200",
+            "model": "Qwen3.8-27B",
+            "engine": "vLLM",
+            "dtype": "BF16",
+            "workload": "temperature-0-thinking-block-7",
+        },
+        "conflict",
+    ),
+    (
+        {
+            "backend": "cuda",
+            "hardware": "NVIDIA-B200",
+            "model": "Qwen3.8-27B",
+            "dtype": "BF16",
+            "workload": "temperature-0-thinking-block-7",
+        },
+        "unknown",
+    ),
+)
 
 
 def _route_probe_checkout(tmp_path):
@@ -97,7 +135,10 @@ def _route_probe_checkout(tmp_path):
 
 def _cli(checkout, *args):
     script = "import sys; from inferrsi.apps.cli import main; raise SystemExit(main(sys.argv[1:]))"
-    env = dict(os.environ, PYTHONPATH=str(checkout / "src"), PYTHONNOUSERSITE="1")
+    package_mode = os.environ.get("INFERRSI_ROUTE_PROBE_PACKAGE") == "1"
+    env = dict(os.environ, PYTHONNOUSERSITE="1")
+    if not package_mode:
+        env["PYTHONPATH"] = str(checkout / "src")
     result = subprocess.run(
         [sys.executable, "-B", "-c", script, *args],
         cwd=checkout,
@@ -110,44 +151,7 @@ def _cli(checkout, *args):
     return json.loads(result.stdout)
 
 
-@pytest.mark.parametrize(
-    ("facts", "verdict"),
-    [
-        (
-            {
-                "backend": "cuda",
-                "hardware": "NVIDIA-B200",
-                "model": "Qwen3.8-27B",
-                "engine": "SGLang",
-                "dtype": "BF16",
-                "workload": "temperature-0-thinking-block-7",
-            },
-            "match",
-        ),
-        (
-            {
-                "backend": "cuda",
-                "hardware": "NVIDIA-B200",
-                "model": "Qwen3.8-27B",
-                "engine": "vLLM",
-                "dtype": "BF16",
-                "workload": "temperature-0-thinking-block-7",
-            },
-            "conflict",
-        ),
-        (
-            {
-                "backend": "cuda",
-                "hardware": "NVIDIA-B200",
-                "model": "Qwen3.8-27B",
-                "dtype": "BF16",
-                "workload": "temperature-0-thinking-block-7",
-            },
-            "unknown",
-        ),
-    ],
-)
-def test_task_route_find_read_uses_isolated_checkout(tmp_path, facts, verdict):
+def _run_probe(tmp_path, facts, verdict):
     checkout = _route_probe_checkout(tmp_path)
     task = _cli(checkout, "read", "--task", "task-performance")
     guide = _cli(checkout, "skills", "show", "inference-task-router")
@@ -157,14 +161,20 @@ def test_task_route_find_read_uses_isolated_checkout(tmp_path, facts, verdict):
     )
     relative, = (name for name in guide["resources"] if f"({name})" in row)
     resource = _cli(checkout, "skills", "resource", "inference-task-router", relative)
-    assert "record_navigation" in resource
-    navigation = resource["record_navigation"]
-    keys = {
-        tuple(key)
-        for cell in navigation["cells"]
-        for key in cell["candidate_keys"]
-    }
-    assert ("package:" + RECORD, GATE) in keys
+    package_mode = os.environ.get("INFERRSI_ROUTE_PROBE_PACKAGE") == "1"
+    if package_mode:
+        # A wheel built before the staged Record lands is the negative control.
+        # It must expose only the resource path and still support external reads.
+        assert "record_navigation" not in resource
+    else:
+        assert "record_navigation" in resource
+        navigation = resource["record_navigation"]
+        keys = {
+            tuple(key)
+            for cell in navigation["cells"]
+            for key in cell["candidate_keys"]
+        }
+        assert ("package:" + RECORD, GATE) in keys
 
     conditions = tmp_path / "conditions.json"
     conditions.write_text(json.dumps(facts), encoding="utf-8")
@@ -200,3 +210,24 @@ def test_task_route_find_read_uses_isolated_checkout(tmp_path, facts, verdict):
     else:
         assert GATE not in delivered
         assert warnings[GATE]["verdict"] == verdict
+
+
+if pytest is not None:
+
+    @pytest.mark.parametrize(("facts", "verdict"), CASES)
+    def test_task_route_find_read_uses_isolated_checkout(tmp_path, facts, verdict):
+        _run_probe(tmp_path, facts, verdict)
+
+
+def main():
+    with TemporaryDirectory(prefix="inferrsi-route-probe-") as root:
+        root = Path(root).resolve()
+        for index, (facts, verdict) in enumerate(CASES):
+            case = root / f"case-{index}"
+            case.mkdir()
+            _run_probe(case, facts, verdict)
+    print(f"route probe passed {len(CASES)} cases")
+
+
+if __name__ == "__main__":
+    main()

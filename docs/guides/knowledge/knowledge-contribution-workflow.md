@@ -96,9 +96,17 @@ For the recurrent drafting example, run the same probe in the checkout and
 with a separately staged wheel containing the reviewed source revisions.
 
 ```sh
-PYTHONPATH=src python tests/apps/test_record_route_probe.py
-"$WHEEL_PYTHON" -I tests/apps/test_record_route_probe.py
+PYTHONPATH=src python -m pytest -q -p no:cacheprovider tests/apps/test_record_route_probe.py
+INFERRSI_ROUTE_PROBE_PACKAGE=1 "$WHEEL_PYTHON" -I tests/apps/test_record_route_probe.py
 ```
+
+The first command tests navigation from the isolated checkout. The second
+command is a standard-library runner, so it works in a clean wheel environment
+without installing pytest. A wheel without the staged Record is expected to
+return only the resource path as a negative navigation control. It still runs
+Find → Read against the explicit checkout and checks match, conflict and
+unknown results. A wheel containing the staged Record and route card should
+add `record_navigation` at the resource step.
 
 Inspect the returned `read_args` and the delivered items. A match permits a
 local check. Missing facts and legacy `any` stay unknown. An explicit
