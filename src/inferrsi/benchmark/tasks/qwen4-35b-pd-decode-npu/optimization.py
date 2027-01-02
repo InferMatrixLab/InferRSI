@@ -3,6 +3,7 @@
 
 import argparse
 import ast
+import difflib
 import hashlib
 import json
 import math
@@ -1858,8 +1859,9 @@ def _parse_signature_type_error(message: str) -> tuple | None:
             return ("missing_arg", match[1], match[2], names)
         return None
     if match := _POSITIONAL_ARITY_RE.match(message):
-        lo = int(match[2]) if match[2] is not None else None
-        return ("positional_arity", match[1], lo, int(match[3]), int(match[4]))
+        hi = int(match[3])
+        lo = int(match[2]) if match[2] is not None else hi
+        return ("positional_arity", match[1], lo, hi, int(match[4]))
     return None
 
 
@@ -1933,86 +1935,274 @@ def _scan_phase_evidence(
     return True, sorted(extra_sites), sorted(sig_errors)
 
 
-def _scoped_calls(tree: ast.AST) -> list[tuple[tuple[str, ...], ast.Call]]:
-    found: list[tuple[tuple[str, ...], ast.Call]] = []
-
-    def visit(node: ast.AST, scope: tuple[str, ...]) -> None:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            scope = (*scope, node.name)
-        elif isinstance(node, ast.Call):
-            found.append((scope, node))
-        for child in ast.iter_child_nodes(node):
-            visit(child, scope)
-
-    visit(tree, ("<module>",))
-    return found
+_TRY_TYPES = tuple(t for t in (ast.Try, getattr(ast, "TryStar", None)) if t is not None)
+_MATCH_TYPE = getattr(ast, "Match", None)
 
 
-def _scoped_stmt_fingerprints(
-    tree: ast.AST,
-) -> list[tuple[tuple[str, ...], int, int, str]]:
-    found: list[tuple[tuple[str, ...], int, int, str]] = []
-    try_types = tuple(t for t in (ast.Try, getattr(ast, "TryStar", None)) if t is not None)
-    match_type = getattr(ast, "Match", None)
+def _compound_key(node: ast.stmt) -> tuple | None:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return (type(node).__name__, node.name)
+    if isinstance(node, (ast.If, ast.While)):
+        return (type(node).__name__, ast.dump(node.test))
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        return (type(node).__name__, ast.dump(node.target), ast.dump(node.iter))
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return (type(node).__name__, tuple(ast.dump(item) for item in node.items))
+    if isinstance(node, _TRY_TYPES):
+        return (type(node).__name__,)
+    if _MATCH_TYPE is not None and isinstance(node, _MATCH_TYPE):
+        return ("Match", ast.dump(node.subject))
+    return None
 
-    def visit_block(stmts: list[ast.stmt], scope: tuple[str, ...]) -> None:
-        for node in stmts:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                header_end = max(node.lineno, node.body[0].lineno - 1) if node.body else node.lineno
-                decos = [ast.dump(d) for d in node.decorator_list]
-                ret = ast.dump(node.returns) if node.returns else ""
-                fp = f"def:{node.name}:{ast.dump(node.args)}:{decos}:{ret}"
-                start = min((d.lineno for d in node.decorator_list), default=node.lineno)
-                found.append((scope, start, header_end, fp))
-                visit_block(node.body, (*scope, node.name))
-            elif isinstance(node, ast.ClassDef):
-                header_end = max(node.lineno, node.body[0].lineno - 1) if node.body else node.lineno
-                bases = [ast.dump(b) for b in node.bases]
-                kws = [ast.dump(k) for k in node.keywords]
-                decos = [ast.dump(d) for d in node.decorator_list]
-                fp = f"class:{node.name}:{bases}:{kws}:{decos}"
-                start = min((d.lineno for d in node.decorator_list), default=node.lineno)
-                found.append((scope, start, header_end, fp))
-                visit_block(node.body, (*scope, node.name))
-            elif isinstance(node, (ast.If, ast.While)):
-                end = node.test.end_lineno or node.lineno
-                fp = f"{type(node).__name__}:{ast.dump(node.test)}"
-                found.append((scope, node.lineno, end, fp))
-                visit_block(node.body, scope)
-                visit_block(node.orelse, scope)
-            elif isinstance(node, (ast.For, ast.AsyncFor)):
-                end = node.iter.end_lineno or node.lineno
-                fp = f"{type(node).__name__}:{ast.dump(node.target)}:{ast.dump(node.iter)}"
-                found.append((scope, node.lineno, end, fp))
-                visit_block(node.body, scope)
-                visit_block(node.orelse, scope)
-            elif isinstance(node, (ast.With, ast.AsyncWith)):
-                end = max((item.context_expr.end_lineno or node.lineno) for item in node.items)
-                fp = f"{type(node).__name__}:{[ast.dump(item) for item in node.items]}"
-                found.append((scope, node.lineno, end, fp))
-                visit_block(node.body, scope)
-            elif isinstance(node, try_types):
-                visit_block(node.body, scope)
-                for handler in node.handlers:
-                    htype = ast.dump(handler.type) if handler.type else ""
-                    hend = (handler.type.end_lineno if handler.type else None) or handler.lineno
-                    fp = f"except:{htype}:{handler.name or ''}"
-                    found.append((scope, handler.lineno, hend, fp))
-                    visit_block(handler.body, scope)
-                visit_block(node.orelse, scope)
-                visit_block(node.finalbody, scope)
-            elif match_type is not None and isinstance(node, match_type):
-                end = node.subject.end_lineno or node.lineno
-                found.append((scope, node.lineno, end, f"Match:{ast.dump(node.subject)}"))
-                for case in node.cases:
-                    visit_block(case.body, scope)
-            else:
-                end = node.end_lineno or node.lineno
-                found.append((scope, node.lineno, end, ast.dump(node)))
 
-    if isinstance(tree, ast.Module):
-        visit_block(tree.body, ("<module>",))
-    return found
+def _compound_header_info(node: ast.stmt) -> tuple[int, int, str]:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        header_end = max(node.lineno, node.body[0].lineno - 1) if node.body else node.lineno
+        start = min((d.lineno for d in node.decorator_list), default=node.lineno)
+        decos = [ast.dump(d) for d in node.decorator_list]
+        ret = ast.dump(node.returns) if node.returns else ""
+        return start, header_end, f"def:{node.name}:{ast.dump(node.args)}:{decos}:{ret}"
+    if isinstance(node, ast.ClassDef):
+        header_end = max(node.lineno, node.body[0].lineno - 1) if node.body else node.lineno
+        start = min((d.lineno for d in node.decorator_list), default=node.lineno)
+        bases = [ast.dump(b) for b in node.bases]
+        kws = [ast.dump(k) for k in node.keywords]
+        decos = [ast.dump(d) for d in node.decorator_list]
+        return start, header_end, f"class:{node.name}:{bases}:{kws}:{decos}"
+    if isinstance(node, (ast.If, ast.While)):
+        end = node.test.end_lineno or node.lineno
+        return node.lineno, end, f"{type(node).__name__}:{ast.dump(node.test)}"
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        end = node.iter.end_lineno or node.lineno
+        fp = f"{type(node).__name__}:{ast.dump(node.target)}:{ast.dump(node.iter)}"
+        return node.lineno, end, fp
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        end = max((item.context_expr.end_lineno or node.lineno) for item in node.items)
+        items = [ast.dump(item) for item in node.items]
+        return node.lineno, end, f"{type(node).__name__}:{items}"
+    if _MATCH_TYPE is not None and isinstance(node, _MATCH_TYPE):
+        end = node.subject.end_lineno or node.lineno
+        return node.lineno, end, f"Match:{ast.dump(node.subject)}"
+    return node.lineno, node.lineno, type(node).__name__
+
+
+def _can_pair_compound(base_node: ast.stmt, cand_node: ast.stmt) -> bool:
+    if type(base_node) is not type(cand_node):
+        return False
+    if isinstance(base_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return base_node.name == cand_node.name
+    return _compound_key(base_node) is not None
+
+
+def _compound_header_nodes(node: ast.stmt) -> tuple[ast.AST, ...]:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        parts: list[ast.AST] = [node.args, *node.decorator_list]
+        if node.returns is not None:
+            parts.append(node.returns)
+        return tuple(parts)
+    if isinstance(node, ast.ClassDef):
+        return tuple([*node.bases, *node.keywords, *node.decorator_list])
+    if isinstance(node, (ast.If, ast.While)):
+        return (node.test,)
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        return (node.target, node.iter)
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return tuple(node.items)
+    if _MATCH_TYPE is not None and isinstance(node, _MATCH_TYPE):
+        return (node.subject,)
+    return ()
+
+
+def _compare_compound(
+    base_node: ast.stmt,
+    cand_node: ast.stmt,
+    changed_ranges: list[tuple[int, int]],
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+) -> None:
+    _, _, base_fp = _compound_header_info(base_node)
+    start, end, cand_fp = _compound_header_info(cand_node)
+    if cand_fp != base_fp:
+        changed_ranges.append((start, end))
+        changed_stmts.append(
+            (start, end, _compound_header_nodes(cand_node), _compound_header_nodes(base_node))
+        )
+    if isinstance(base_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
+    elif isinstance(base_node, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+        _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
+        _align_block(base_node.orelse, cand_node.orelse, changed_ranges, changed_stmts)
+    elif isinstance(base_node, (ast.With, ast.AsyncWith)):
+        _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
+    elif isinstance(base_node, _TRY_TYPES):
+        _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
+        _align_handlers(base_node.handlers, cand_node.handlers, changed_ranges, changed_stmts)
+        _align_block(base_node.orelse, cand_node.orelse, changed_ranges, changed_stmts)
+        _align_block(base_node.finalbody, cand_node.finalbody, changed_ranges, changed_stmts)
+    elif _MATCH_TYPE is not None and isinstance(base_node, _MATCH_TYPE):
+        _align_match_cases(base_node.cases, cand_node.cases, changed_ranges, changed_stmts)
+
+
+def _align_handlers(
+    base_handlers: list[ast.ExceptHandler],
+    cand_handlers: list[ast.ExceptHandler],
+    changed_ranges: list[tuple[int, int]],
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+) -> None:
+    def _hkey(handler: ast.ExceptHandler) -> tuple[str, str]:
+        return (ast.dump(handler.type) if handler.type else "", handler.name or "")
+
+    base_by_key = Counter(_hkey(h) for h in base_handlers)
+    cand_by_key = Counter(_hkey(h) for h in cand_handlers)
+    base_lookup = {_hkey(h): h for h in base_handlers if base_by_key[_hkey(h)] == 1}
+    for idx, ch in enumerate(cand_handlers):
+        key = _hkey(ch)
+        matched = None
+        if len(base_handlers) == len(cand_handlers):
+            matched = base_handlers[idx]
+        elif cand_by_key[key] == 1 and key in base_lookup:
+            matched = base_lookup[key]
+        if matched is not None:
+            if _hkey(matched) != key:
+                hend = (ch.type.end_lineno if ch.type else None) or ch.lineno
+                changed_ranges.append((ch.lineno, hend))
+            _align_block(matched.body, ch.body, changed_ranges, changed_stmts)
+        elif not any(ast.dump(bh) == ast.dump(ch) for bh in base_handlers):
+            changed_ranges.append((ch.lineno, ch.end_lineno or ch.lineno))
+            for stmt in ch.body:
+                changed_stmts.append((stmt.lineno, stmt.end_lineno or stmt.lineno, (stmt,), ()))
+
+
+def _align_match_cases(
+    base_cases: list,
+    cand_cases: list,
+    changed_ranges: list[tuple[int, int]],
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+) -> None:
+    def _ckey(case) -> tuple[str, str]:
+        return (ast.dump(case.pattern), ast.dump(case.guard) if case.guard else "")
+
+    base_by_key = Counter(_ckey(c) for c in base_cases)
+    cand_by_key = Counter(_ckey(c) for c in cand_cases)
+    base_lookup = {_ckey(c): c for c in base_cases if base_by_key[_ckey(c)] == 1}
+    for idx, cc in enumerate(cand_cases):
+        key = _ckey(cc)
+        matched = None
+        if len(base_cases) == len(cand_cases):
+            matched = base_cases[idx]
+        elif cand_by_key[key] == 1 and key in base_lookup:
+            matched = base_lookup[key]
+        if matched is not None:
+            _align_block(matched.body, cc.body, changed_ranges, changed_stmts)
+        elif not any(ast.dump(bc) == ast.dump(cc) for bc in base_cases):
+            for stmt in cc.body:
+                end = stmt.end_lineno or stmt.lineno
+                changed_ranges.append((stmt.lineno, end))
+                changed_stmts.append((stmt.lineno, end, (stmt,), ()))
+
+
+def _align_block(
+    base_stmts: list[ast.stmt],
+    cand_stmts: list[ast.stmt],
+    changed_ranges: list[tuple[int, int]],
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+) -> None:
+    base_dumps = [ast.dump(s) for s in base_stmts]
+    cand_dumps = [ast.dump(s) for s in cand_stmts]
+    prefix = 0
+    limit = min(len(base_dumps), len(cand_dumps))
+    while prefix < limit and base_dumps[prefix] == cand_dumps[prefix]:
+        prefix += 1
+    b_end = len(base_dumps)
+    c_end = len(cand_dumps)
+    while b_end > prefix and c_end > prefix and base_dumps[b_end - 1] == cand_dumps[c_end - 1]:
+        b_end -= 1
+        c_end -= 1
+    b_mid = base_stmts[prefix:b_end]
+    c_mid = cand_stmts[prefix:c_end]
+    if not c_mid:
+        return
+    b_mid_dumps = base_dumps[prefix:b_end]
+    c_mid_dumps = cand_dumps[prefix:c_end]
+    matcher = difflib.SequenceMatcher(None, b_mid_dumps, c_mid_dumps, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("equal", "delete"):
+            continue
+        b_sub = b_mid[i1:i2]
+        c_sub = c_mid[j1:j2]
+        if tag == "insert":
+            b_mid_dump_set = set(b_mid_dumps)
+            for cnode in c_sub:
+                if ast.dump(cnode) in b_mid_dump_set:
+                    continue
+                end = cnode.end_lineno or cnode.lineno
+                changed_ranges.append((cnode.lineno, end))
+                changed_stmts.append((cnode.lineno, end, (cnode,), ()))
+            continue
+        paired_b: set[int] = set()
+        paired_c: set[int] = set()
+        if len(b_sub) == len(c_sub):
+            for idx, (bnode, cnode) in enumerate(zip(b_sub, c_sub)):
+                if _can_pair_compound(bnode, cnode):
+                    paired_b.add(idx)
+                    paired_c.add(idx)
+                    _compare_compound(bnode, cnode, changed_ranges, changed_stmts)
+        b_key_counts = Counter(
+            _compound_key(b_sub[i])
+            for i in range(len(b_sub))
+            if i not in paired_b and _compound_key(b_sub[i]) is not None
+        )
+        c_key_counts = Counter(
+            _compound_key(c_sub[j])
+            for j in range(len(c_sub))
+            if j not in paired_c and _compound_key(c_sub[j]) is not None
+        )
+        b_unique = {
+            _compound_key(b_sub[i]): i
+            for i in range(len(b_sub))
+            if i not in paired_b and b_key_counts.get(_compound_key(b_sub[i])) == 1
+        }
+        for j, cnode in enumerate(c_sub):
+            if j in paired_c:
+                continue
+            ckey = _compound_key(cnode)
+            if ckey is not None and c_key_counts.get(ckey) == 1 and ckey in b_unique:
+                bi = b_unique[ckey]
+                paired_b.add(bi)
+                paired_c.add(j)
+                _compare_compound(b_sub[bi], cnode, changed_ranges, changed_stmts)
+        rem_b = [b_sub[i] for i in range(len(b_sub)) if i not in paired_b]
+        rem_c = [c_sub[j] for j in range(len(c_sub)) if j not in paired_c]
+        rem_b_dumps = {ast.dump(bnode) for bnode in rem_b}
+        if len(rem_b) == len(rem_c):
+            for bnode, cnode in zip(rem_b, rem_c):
+                cdump = ast.dump(cnode)
+                if cdump == ast.dump(bnode) or cdump in rem_b_dumps:
+                    continue
+                end = cnode.end_lineno or cnode.lineno
+                changed_ranges.append((cnode.lineno, end))
+                changed_stmts.append((cnode.lineno, end, (cnode,), (bnode,)))
+        else:
+            for cnode in rem_c:
+                if ast.dump(cnode) in rem_b_dumps:
+                    continue
+                end = cnode.end_lineno or cnode.lineno
+                changed_ranges.append((cnode.lineno, end))
+                changed_stmts.append((cnode.lineno, end, (cnode,), ()))
+
+
+def _changed_file_regions(
+    engine: Path, path: str
+) -> tuple[
+    list[tuple[int, int]],
+    list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+]:
+    base_tree = ast.parse(_baseline_file_bytes(engine, path))
+    cand_tree = ast.parse((engine / path).read_bytes())
+    changed_ranges: list[tuple[int, int]] = []
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]] = []
+    if isinstance(base_tree, ast.Module) and isinstance(cand_tree, ast.Module):
+        _align_block(base_tree.body, cand_tree.body, changed_ranges, changed_stmts)
+    return changed_ranges, changed_stmts
 
 
 def _scoped_functions(
@@ -2043,32 +2233,33 @@ def _baseline_file_bytes(engine: Path, path: str) -> bytes:
 
 
 def _edited_statement_changed(engine: Path, path: str, row: int) -> bool:
-    base_items = _scoped_stmt_fingerprints(ast.parse(_baseline_file_bytes(engine, path)))
-    cand_items = _scoped_stmt_fingerprints(ast.parse((engine / path).read_bytes()))
-    base_counts = Counter((scope, fp) for scope, _, _, fp in base_items)
-    cand_counts = Counter((scope, fp) for scope, _, _, fp in cand_items)
-    for scope, start, end, fp in cand_items:
-        if start <= row <= end and cand_counts[(scope, fp)] > base_counts[(scope, fp)]:
-            return True
-    return False
+    changed_ranges, _ = _changed_file_regions(engine, path)
+    return any(start <= row <= end for start, end in changed_ranges)
 
 
 def _edited_call_site(engine: Path, path: str, row: int, added: dict) -> bool:
-    base_calls = Counter(
-        (scope, ast.dump(call))
-        for scope, call in _scoped_calls(ast.parse(_baseline_file_bytes(engine, path)))
-    )
-    cand_list = _scoped_calls(ast.parse((engine / path).read_bytes()))
-    cand_calls = Counter((scope, ast.dump(call)) for scope, call in cand_list)
-    for scope, call in cand_list:
-        end = call.end_lineno or call.lineno
-        if call.lineno != row:
+    _, changed_stmts = _changed_file_regions(engine, path)
+    for stmt_start, stmt_end, cand_nodes, base_nodes in changed_stmts:
+        if not (stmt_start <= row <= stmt_end):
             continue
-        if not any((path, line_no) in added for line_no in range(call.lineno, end + 1)):
-            continue
-        key = (scope, ast.dump(call))
-        if cand_calls[key] > base_calls[key]:
-            return True
+        base_calls = Counter(
+            ast.dump(n)
+            for root in base_nodes
+            for n in ast.walk(root)
+            if isinstance(n, ast.Call)
+        )
+        cand_call_nodes = [
+            n for root in cand_nodes for n in ast.walk(root) if isinstance(n, ast.Call)
+        ]
+        cand_calls = Counter(ast.dump(n) for n in cand_call_nodes)
+        for call in cand_call_nodes:
+            end = call.end_lineno or call.lineno
+            if call.lineno != row:
+                continue
+            if not any((path, line_no) in added for line_no in range(call.lineno, end + 1)):
+                continue
+            if cand_calls[ast.dump(call)] > base_calls[ast.dump(call)]:
+                return True
     return False
 
 
@@ -2107,8 +2298,7 @@ def _signature_causes_error(
         return all(name in cand[bucket] and name not in base[bucket] for name in names)
     if kind == "positional_arity":
         lo, hi, given = sig_error[2], sig_error[3], sig_error[4]
-        expected_min = hi if lo is None else lo
-        if cand["min_pos"] != expected_min or cand["max_pos"] != hi or given <= hi:
+        if cand["min_pos"] != lo or cand["max_pos"] != hi or given <= hi:
             return False
         return base["max_pos"] is None or base["max_pos"] >= given
     return False

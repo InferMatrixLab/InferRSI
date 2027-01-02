@@ -4357,7 +4357,9 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
         "    )\n"
         "\n"
         "def run_single_op(x, mask=None):\n"
-        "    return torch.ops._C_ascend.single_op(x, mask=mask)\n"
+        "    if mask is None:\n"
+        "        return torch.ops._C_ascend.single_op(x, mask=mask)\n"
+        "    return torch.ops._C_ascend.single_op(x, mask=True)\n"
         "\n"
         "class DecodeLayer:\n"
         "    def forward(self, x, mask=None):\n"
@@ -4483,7 +4485,7 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
     single_op_trace = "".join(
         [
             tp0 + "Traceback (most recent call last):\n",
-            tp0 + f'  File "{repo / rel}", line 10, in run_single_op\n',
+            tp0 + f'  File "{repo / rel}", line 11, in run_single_op\n',
             tp0 + "    return torch.ops._C_ascend.single_op(x, mask=mask)\n",
             tp0 + '  File "/pkg/torch/_ops.py", line 1209, in __call__\n',
             tp0 + "    return self._op(*args, **kwargs)\n",
@@ -4495,13 +4497,43 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
         "return torch.ops._C_ascend.single_op(x, mask = mask)  # note",
     ).replace("return x\n", "return x + 1\n", 1)
     assert run_case("single-line-cosmetic", single_cosmetic, single_op_trace)[0] is None
+
+    cross_branch_edit = base_source.replace(
+        "return torch.ops._C_ascend.single_op(x, mask=mask)",
+        "return torch.ops._C_ascend.single_op(x, mask = mask)",
+    ).replace(
+        "return torch.ops._C_ascend.single_op(x, mask=True)",
+        "return torch.ops._C_ascend.single_op(x, mask=mask)",
+    )
+    assert run_case("cross-branch-cosmetic", cross_branch_edit, single_op_trace)[0] is None
+
+    other_branch_trace = single_op_trace.replace("line 11", "line 12")
+    other_branch_res, _ = run_case("other-branch-semantic", cross_branch_edit, other_branch_trace)
+    assert other_branch_res is not None
+    assert other_branch_res["diagnostic"] == f"RuntimeError at {rel}:12"
+
     single_semantic = base_source.replace(
         "return torch.ops._C_ascend.single_op(x, mask=mask)",
         "return torch.ops._C_ascend.single_op(x, mask=x)",
     )
     single_sem_res, _ = run_case("single-line-semantic", single_semantic, single_op_trace)
     assert single_sem_res is not None
-    assert single_sem_res["diagnostic"] == f"RuntimeError at {rel}:10"
+    assert single_sem_res["diagnostic"] == f"RuntimeError at {rel}:11"
+
+    arity_fixed = tp0 + "TypeError: Layer.forward() takes 3 positional arguments but 5 were given\n"
+    arity_range = (
+        tp1 + "TypeError: Layer.forward() takes from 2 to 3 positional arguments but 5 were given\n"
+    )
+    mixed_fwd, _ = run_case(
+        "mixed-arity-fwd", direct_edit, interleaved_log + arity_fixed + arity_range
+    )
+    assert mixed_fwd is not None
+    assert mixed_fwd["diagnostic"] == f"AttributeError at {rel}:6"
+    mixed_rev, _ = run_case(
+        "mixed-arity-rev", direct_edit, interleaved_log + arity_range + arity_fixed
+    )
+    assert mixed_rev is not None
+    assert mixed_rev["diagnostic"] == f"AttributeError at {rel}:6"
 
     optional_edit = base_source.replace(
         "def forward(self, x, mask=None):",
@@ -4540,7 +4572,7 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
     )
     right_kw_res, _ = run_case("sig-right-class-kw", removed_mask_edit, right_class_kw_trace)
     assert right_kw_res is not None
-    assert right_kw_res["diagnostic"] == f"TypeError at {rel}:13"
+    assert right_kw_res["diagnostic"] == f"TypeError at {rel}:15"
 
     right_class_arity_trace = (
         tp0 + "Traceback (most recent call last):\n"
@@ -4550,7 +4582,7 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
         "sig-right-class-arity", removed_mask_edit, right_class_arity_trace
     )
     assert right_arity_res is not None
-    assert right_arity_res["diagnostic"] == f"TypeError at {rel}:13"
+    assert right_arity_res["diagnostic"] == f"TypeError at {rel}:15"
 
     required_mask_edit = base_source.replace(
         "def forward(self, x, mask=None):",
@@ -4562,7 +4594,7 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
     )
     missing_mask_res, _ = run_case("sig-missing-mask", required_mask_edit, missing_mask_trace)
     assert missing_mask_res is not None
-    assert missing_mask_res["diagnostic"] == f"TypeError at {rel}:13"
+    assert missing_mask_res["diagnostic"] == f"TypeError at {rel}:15"
     missing_old_req_trace = (
         tp0 + "Traceback (most recent call last):\n"
         + tp0 + "TypeError: DecodeLayer.forward() missing 1 required positional argument: 'x'\n"
