@@ -333,6 +333,45 @@ def test_external_experiment_ids_disambiguate_missing_round_run(cpu_browser, tmp
             expect(page.locator("#run-review strong").first).to_have_text("B")
 
 
+def test_round_knowledge_selection_states_with_or_without_queries(cpu_browser, tmp_path):
+    campaign(tmp_path)
+    base = dashboard_snapshot(tmp_path)
+    for with_query in (False, True):
+        snapshot = json.loads(json.dumps(base))
+        data = snapshot["data"]
+        data["managed_diagnoses"] = []
+        data["managed_retrievals"] = (
+            [{"round": 3, "query": "tile", "items": []}] if with_query else [])
+        row = data["candidates"][0]
+        states = (
+            ("selected", [{"source": "local", "ref": "knowledge/capture.json",
+                           "retrieval_round": 1}]),
+            ("abstained", []),
+            ("unknown", []),
+        )
+        data["candidates"] = [
+            {**row, "round": number, "candidate_id": f"candidate-{number:03d}",
+             "run_id": f"run-{number}", "knowledge_selection": state, "knowledge_uses": uses}
+            for number, (state, uses) in enumerate(states, 1)
+        ]
+        data["pending_candidate"] = None
+        with dashboard(cpu_browser, tmp_path, False, snapshot=snapshot) as page:
+            root = page.locator("#round-decisions")
+            retrieval = root.locator('[data-rd-stage="2"]')
+            result = root.locator('[data-rd-stage="5"]')
+            for number, text in enumerate((
+                    "Knowledge selection · Selected",
+                    "Knowledge selection · Abstained",
+                    "Knowledge selection · Unknown"), 1):
+                root.locator("select").select_option(str(number))
+                expect(result).to_contain_text(text)
+            if with_query:
+                expect(retrieval).to_contain_text("Query · tile")
+            root.locator("select").select_option("1")
+            expect(result).to_contain_text(
+                "Agent-declared knowledge use · Local · knowledge/capture.json")
+
+
 def test_managed_round_knowledge_and_measured_score(cpu_browser, tmp_path):
     campaign(tmp_path)
     snapshot = dashboard_snapshot(tmp_path)

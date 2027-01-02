@@ -16,8 +16,9 @@ _LABELS = {
     "insufficient_evidence": "Insufficient evidence / 证据不足",
 }
 _TRACE_HEADERS = (
-    "Round", "Strategy", "Hypothesis", "Knowledge references", "Round speedup",
-    "Best speedup", "Correctness", "Adopted",
+    "Round", "Strategy", "Hypothesis", "Knowledge selection",
+    "Knowledge references (provenance)", "Round speedup", "Best speedup", "Correctness",
+    "Adopted",
 )
 _METRICS = {
     "speedup": "Final speedup",
@@ -206,9 +207,12 @@ def _trace_rows(trial):
     rows = []
     for row in trial.get("trace", []):
         refs = row.get("knowledge_refs")
-        citations = None if refs is None else "\n".join(refs) or "None"
+        provenance = None if refs is None else "\n".join(refs) or "None"
+        selection = row.get("knowledge_selection")
+        if selection not in ("selected", "abstained"):
+            selection = "unknown"
         rows.append((row.get("round"), row.get("strategy"), row.get("hypothesis"),
-                     citations, _metric_value("speedup", row.get("speedup")),
+                     selection, provenance, _metric_value("speedup", row.get("speedup")),
                      _metric_value("speedup", row.get("best_speedup")),
                      row.get("quality"), row.get("adopted")))
     return rows
@@ -546,8 +550,9 @@ def _documents(report, json_digest):
 
     heading("Optimization trace")
     html.append(_curve(report["trials"]))
-    paragraph("Strategies and hypotheses are recorded by the agent. Knowledge references show "
-              "which material was supplied. Actual model consumption is unverified.")
+    paragraph("Strategies and hypotheses are recorded by the agent. Knowledge selection is the "
+              "round's declared choice (selected, abstained or unknown); references are retained "
+              "as provenance and do not prove use. Actual model consumption is unverified.")
     for index, trial in enumerate(report["trials"], 1):
         html.append(f'<section id="trial-{index}">')
         heading(f"{trial['task']} · {trial['condition'].upper()} · repeat {trial['repeat']}", 3)

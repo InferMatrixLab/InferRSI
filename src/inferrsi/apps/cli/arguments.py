@@ -376,6 +376,10 @@ def _candidate_arguments(add):
              "benchmark or AB/BA round accepts a path, path#item-ref or CANNBot "
              "read receipt. A round with a per-attempt service instance accepts only "
              "a local Read receipt from this session and the current reference epoch")
+    add(
+        "--no-knowledge-ref", dest="knowledge_abstain", action="store_true",
+        help="Declare that no delivered receipt was selected for this round. "
+             "Records an explicit abstention; omit both flags to leave selection unknown")
     add("--mechanism-file", type=Path,
         help="JSON mechanism with expected region/counter directions")
     add("--usage-export", type=Path)

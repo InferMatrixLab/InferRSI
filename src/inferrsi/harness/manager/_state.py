@@ -258,7 +258,8 @@ def _load(root, *, read_only=False):
                 observation.get(key) != record.get(key)
                 for key in ("assessment", "selection", "best_after")):
             raise ValueError("Direction feedback differs from the retained observation")
-        if any(observation.get(key) != record.get(key) for key in ("knowledge_refs", "contexts")):
+        if any(observation.get(key) != record.get(key)
+               for key in ("knowledge_refs", "knowledge_selection", "contexts")):
             raise ValueError("Round knowledge attribution differs from the retained observation")
         if observation.get("knowledge_refs"):
             submitted = {ref["path"]: ref for ref in observation["contexts"]}
@@ -2139,7 +2140,8 @@ def _wait_for_static_deadline(root, relative, deadline, lock_deadline, assess):
 
 def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
                    usage: Path | None, execute, assess, final=False, reason=None,
-                   strategy=None, knowledge_refs=None, alternatives=None, selection_reason=None,
+                   strategy=None, knowledge_refs=None, knowledge_abstain=False,
+                   alternatives=None, selection_reason=None,
                    mechanism: dict | None = None, continue_after_final: str | None = None,
                    continuation_reason: str | None = None, mechanism_id=None,
                    direction_receipt=None) -> dict:
@@ -2184,6 +2186,13 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
             not isinstance(selection_reason, str) or not selection_reason.strip()
         ):
             raise ValueError("Selection reason must be a nonempty declaration")
+        if knowledge_abstain and knowledge_refs is not None:
+            raise ValueError("Declare --knowledge-ref or --no-knowledge-ref, not both")
+        selection = None
+        if knowledge_abstain:
+            knowledge_refs, selection = [], "abstained"
+        elif knowledge_refs is not None:
+            selection = "selected" if knowledge_refs else "abstained"
         if knowledge_refs is not None:
             _validate_knowledge_refs(root, state["contexts"], knowledge_refs)
         # An opt-in direction policy binds the submission before anything is retained or run.
@@ -2216,7 +2225,9 @@ def evaluate_round(root: Path, *, candidate: Path | None, hypothesis: str,
                    "candidate_id": state["best"].get("candidate_id", "baseline") if final
                    else f"candidate-{count + 1:03d}",
                    "hypothesis": hypothesis, "strategy": strategy,
-                   "knowledge_refs": knowledge_refs, "observations": observations,
+                   "knowledge_refs": knowledge_refs,
+                   **({"knowledge_selection": selection} if selection else {}),
+                   "observations": observations,
                    **diagnosis,
                    "mechanism": mechanism, "mechanism_sha256": mechanism_sha256,
                    "candidate_sha256": fingerprint,
@@ -4078,7 +4089,10 @@ def service_command(root, request, *, ranking_policy_for=None):
         if kind is None:
             raise ValueError("Unknown service campaign action")
         submitted_refs = getattr(request, "knowledge_ref", None)
-        if submitted_refs is not None and action != "round":
+        abstain = bool(getattr(request, "knowledge_abstain", False))
+        if abstain and submitted_refs is not None:
+            raise ValueError("Declare --knowledge-ref or --no-knowledge-ref, not both")
+        if (submitted_refs is not None or abstain) and action != "round":
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
         refs = (
             _validate_service_round_refs(root, state, submitted_refs)
@@ -4331,6 +4345,10 @@ def service_command(root, request, *, ranking_policy_for=None):
             pending["selected_at_final"] = selected
         if refs is not None:
             pending["knowledge_refs"] = refs
+            pending["knowledge_selection"] = "selected" if refs else "abstained"
+        elif abstain:
+            pending["knowledge_refs"] = []
+            pending["knowledge_selection"] = "abstained"
         pending.update(stages.binding(state, plan))
         if "stage_id" in state:
             pending["contexts"] = [c for c in state["contexts"]

@@ -1801,7 +1801,14 @@ def _trial_result(root, plan, trial, host, payload, *, number, workspace, host_e
                 "hypothesis": record["hypothesis"],
                 "knowledge_refs": record.get("knowledge_refs"),
                 "available_contexts": record["contexts"],
-                "knowledge_attribution": "agent_declared; delivery is not proof of use",
+                "knowledge_selection": (
+                    record["knowledge_selection"]
+                    if record.get("knowledge_selection") in ("selected", "abstained")
+                    else "unknown"),
+                "knowledge_attribution": (
+                    "agent_declared; delivery is not proof of use"
+                    if record.get("knowledge_selection") in ("selected", "abstained")
+                    else "unknown; delivery is not proof of use"),
                 "speedup": assessment.get("speedup", assessment.get("score")),
                 "best_speedup": record["best_after"]["score"],
                 "quality": assessment.get("quality_passed", assessment["verdict"]),

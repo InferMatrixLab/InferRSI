@@ -536,7 +536,8 @@ def run_session(
         if getattr(request, "alternative", None) is not None or getattr(
                 request, "selection_reason", None) is not None:
             raise ValueError("Round decision declarations require a benchmark or AB/BA campaign")
-        if (getattr(request, "knowledge_ref", None) is not None
+        if ((getattr(request, "knowledge_ref", None) is not None
+             or getattr(request, "knowledge_abstain", False))
                 and request.action != "round"):
             raise ValueError("Round knowledge references require a benchmark or AB/BA campaign")
         result = state.service_command(root, request, ranking_policy_for=ranking_policy_for)
@@ -666,6 +667,7 @@ def run_session(
         alternatives=getattr(request, "alternative", None),
         selection_reason=getattr(request, "selection_reason", None),
         knowledge_refs=getattr(request, "knowledge_ref", None),
+        knowledge_abstain=bool(getattr(request, "knowledge_abstain", False)),
         mechanism=mechanism,
         continue_after_final=getattr(request, "continue_after_final", None),
         continuation_reason=getattr(request, "continuation_reason", None),

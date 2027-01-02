@@ -74,6 +74,7 @@ def test_service_retries_keep_distinct_citations(campaign, monkeypatch):
             "attempt_id": identity, "kind": "round", "round_number": 1, "retry_of": retry,
             "candidate_id": "candidate-001", "parent": {"candidate_id": "baseline"},
             "assessment": {"verdict": verdict}, "knowledge_refs": [receipt],
+            "knowledge_selection": "selected",
         })
 
     def observed(_, *, search_only):

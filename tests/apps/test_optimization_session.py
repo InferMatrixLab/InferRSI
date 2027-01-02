@@ -2141,7 +2141,7 @@ def test_round_rejects_new_empty_context_in_both_reference_forms(session, capsys
     assert state_file.read_bytes() == before and receipt.read_bytes() == raw
 
 
-def test_legacy_retrieval_is_linked_only_by_matching_submission_snapshots(session, capsys):
+def test_legacy_retrieval_is_not_linked_by_submission_snapshots(session, capsys):
     from inferrsi.apps.views.dashboard import dashboard_snapshot
     from tests.fixtures.knowledge_retrieval import install_legacy_capture
 
@@ -2175,16 +2175,14 @@ def test_legacy_retrieval_is_linked_only_by_matching_submission_snapshots(sessio
     state["pending"] = {**submitted, "candidate_id": "candidate-002", "knowledge_refs": refs}
     state_path.write_text(json.dumps(state), encoding="utf-8")
     data = dashboard_snapshot(session)["data"]
-    query, = data["managed_retrievals"]
-    assert query["round"] is None and query["submitted_rounds"] == [1, 2]
-    item, = query["items"]
-    assert item["ref"] == capture["items"][0]["ref"] and not item["delivered"]
+    # A capture without a round is not assigned to a submission by snapshot presence.
+    assert data["managed_retrievals"] == []
     assert data["candidates"][0]["knowledge_uses"] == []
     assert data["pending_candidate"]["knowledge_uses"] == []
 
     state["pending"]["contexts"] = [{**reference, "sha256": "0" * 64}]
     state_path.write_text(json.dumps(state), encoding="utf-8")
-    assert dashboard_snapshot(session)["data"]["managed_retrievals"][0]["submitted_rounds"] == [1]
+    assert dashboard_snapshot(session)["data"]["managed_retrievals"] == []
     assert path.read_bytes() == raw
 
 

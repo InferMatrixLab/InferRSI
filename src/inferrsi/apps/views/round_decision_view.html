@@ -116,8 +116,14 @@ window.InferRSIRoundDecisions={create({getData,getLanguage,narrative,openCapture
     }
   }
   function knowledgeUses(box,candidate,hasQueries){
-    const citations=candidate.knowledge_uses;
-    if(!citations||(!citations.length&&!hasQueries))return;
+    const citations=Array.isArray(candidate.knowledge_uses)?candidate.knowledge_uses:[];
+    const declared=['selected','abstained','unknown'].includes(candidate.knowledge_selection)?candidate.knowledge_selection:null;
+    if(!citations.length&&!hasQueries&&!declared)return;
+    if(declared){
+      const states={selected:tr('Selected','已选择'),abstained:tr('Abstained','已声明未采用'),unknown:tr('Unknown','未知')};
+      field(box,tr('Knowledge selection','知识选择'),states[declared]);
+      if(declared!=='selected')return;
+    }
     const name=tr('Agent-declared knowledge use','Agent 声明采用的知识');
     if(!citations.length)field(box,name,null);
     for(const [index,citation] of citations.entries()){

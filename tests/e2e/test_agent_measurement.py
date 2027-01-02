@@ -493,6 +493,8 @@ def test_empty_proposals_replan_before_submitting_a_round(tmp_path, monkeypatch,
         else:
             proposals.append(prompt)
             reply = {"hypothesis": "fewer launches", "strategy": "unused idea"}
+            if mode == "rsi":
+                reply["knowledge_refs"] = []
             if edits and len(proposals) == 4:
                 source = kwargs["cwd"] / "vllm_ascend"
                 source.mkdir()
@@ -518,7 +520,7 @@ def test_empty_proposals_replan_before_submitting_a_round(tmp_path, monkeypatch,
             assert "fused = True" in ast.literal_eval(candidate.read_text())
             assert command[command.index("--strategy") + 1] == "fuse"
             if mode == "rsi":
-                assert command[command.index("--knowledge-ref") + 1] == "idea-2"
+                assert "--knowledge-ref" not in command and "--no-knowledge-ref" in command
         return b"{}"
 
     monkeypatch.setattr(subprocess, "run", run)

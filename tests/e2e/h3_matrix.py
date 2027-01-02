@@ -412,7 +412,10 @@ def profile_id(directory, spec, number, retained, recorded, measurement):
 
 
 def knowledge(snapshot, record, number):
-    contexts = [r for r in record["contexts"] if r["round"] == number]
+    """Verify deliveries and explicit selection against the cumulative session contexts."""
+    from inferrsi.apps.views.retrieval_projection import knowledge_selection, managed_knowledge
+
+    contexts = record["contexts"]
     reads = {}
     for ref in contexts:
         if ref["kind"] != "delivered_context":
@@ -426,10 +429,26 @@ def knowledge(snapshot, record, number):
         ):
             raise ValueError("Unverified read")
         reads[ref["path"]] = capture
+    # A context is citable only once its round occurred; undated legacy captures are audit-only.
+    eligible = [ref for ref in contexts
+                if type(ref.get("round")) is int and ref["round"] <= number]
     refs = verify_knowledge_refs(
-        contexts, record.get("knowledge_refs") or [], read_retained=lambda ref: reads[ref["path"]]
+        eligible, record.get("knowledge_refs") or [], read_retained=lambda ref: reads[ref["path"]]
     )
-    return len(reads), len(refs)
+    # An external citation is verified through its registered search binding, not by path.
+    _, citations = managed_knowledge(snapshot.root, eligible, [record])
+    kinds = {ref["path"]: ref["kind"] for ref in eligible}
+    for ref in refs:
+        if kinds[ref.partition("#")[0]] == "external_read" and ref not in citations:
+            raise ValueError("Unverified external citation")
+    new = [ref for ref in contexts if ref.get("round") == number]
+    state = knowledge_selection(record)
+    selected = None if state == "unknown" else len(refs) if state == "selected" else 0
+    return {
+        "local": sum(ref["kind"] == "delivered_context" for ref in new),
+        "external": sum(ref["kind"] == "external_read" and ref["path"] in citations
+                        for ref in new),
+    }, {"selected": selected, "references": len(refs), "state": state}
 
 
 def collect_rounds(directory, session, snapshot, state, result, spec, cached):

@@ -1053,7 +1053,14 @@ def iterative(snapshot, result):
                     "hypothesis": record.get("hypothesis"),
                     "strategy": record.get("strategy"),
                     "knowledge_refs": record.get("knowledge_refs"),
-                    "knowledge_attribution": "agent_declared",
+                    "knowledge_selection": (
+                        record["knowledge_selection"]
+                        if record.get("knowledge_selection") in ("selected", "abstained")
+                        else "unknown"),
+                    "knowledge_attribution": (
+                        "agent_declared"
+                        if record.get("knowledge_selection") in ("selected", "abstained")
+                        else "unknown"),
                     "change_summary": record.get("change_summary"),
                     "execution_state": "interrupted" if interrupted else execution.get("status"),
                     "execution_returncode": execution.get("returncode"),

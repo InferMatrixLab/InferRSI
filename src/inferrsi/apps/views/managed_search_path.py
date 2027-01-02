@@ -11,7 +11,7 @@ from inferrsi.harness.records.evidence import bounded_record_bytes, sanitized_te
 from inferrsi.harness.records.knowledge_capture import delivered_contexts, read_retained
 
 from ..integrations.mindie.context import UNIT_REFERENCE
-from .retrieval_projection import managed_knowledge
+from .retrieval_projection import knowledge_selection, managed_knowledge
 
 _PRIVATE = re.compile(
     r"(?i)(?:[\r\n\x00]|--[a-z]|(?:^|\s)-[a-z](?:\s|$)|\b(?:credentials?|bearer|"
@@ -173,7 +173,11 @@ def _retrievals(root, campaign_id, contexts, queries, captures, citations):
 
 def _citations(attempt, rows):
     """The snapshot lists available contexts. A receipt citation declares use separately."""
+    state = knowledge_selection(attempt)
     ids, refs, missing = [], [], 0
+    if state != "selected":
+        return {"context_ids": ids, "knowledge_refs": refs, "unresolved_citations": missing,
+                "knowledge_selection": state}
     for citation in attempt.get("knowledge_refs") or ():
         path, _, target = citation.partition("#")
         row = rows.get(path)
@@ -188,7 +192,7 @@ def _citations(attempt, rows):
         else:
             missing += 1
     return {"context_ids": list(dict.fromkeys(ids)), "knowledge_refs": list(dict.fromkeys(refs)),
-            "unresolved_citations": missing}
+            "unresolved_citations": missing, "knowledge_selection": state}
 
 
 def _attempt_id(record):

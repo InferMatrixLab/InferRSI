@@ -386,21 +386,20 @@ def _join_scoped_read(query, record, path, targets):
                                  "omission": omissions[hit["ref"]]})
 
 
+def knowledge_selection(record):
+    """Return the recorded selection state: selected, abstained, or unknown.
+
+    A pre-fix record carries no declaration; its citations are not evidence of
+    what the proposer selected.
+    """
+    value = record.get("knowledge_selection") if isinstance(record, dict) else None
+    return value if value in ("selected", "abstained") else "unknown"
+
+
 def managed_knowledge(root, contexts, submissions=()):
     """Project managed deliveries and explicit citation targets without card bodies."""
     # Older controllers froze cumulative references on submission without recording
-    # the retrieval round. Match the entire reference, including the content digest.
-    legacy_refs = {ref["path"]: ref for ref in contexts
-                   if isinstance(ref["path"], str) and ref["kind"] == "delivered_context"
-                   and ref.get("round") is None}
-    submitted_rounds = {}
-    if legacy_refs:
-        for number, submission in enumerate(submissions, 1):
-            for ref in submission.get("contexts", []):
-                path = ref.get("path") if isinstance(ref, dict) else None
-                if isinstance(path, str) and ref == legacy_refs.get(path):
-                    submitted_rounds.setdefault(path, set()).add(number)
-
+    # the retrieval round. Availability in a snapshot is not evidence of use.
     queries, external, citations = {}, {}, {}
     for reference in contexts:
         path, kind = reference["path"], reference["kind"]
@@ -434,7 +433,7 @@ def managed_knowledge(root, contexts, submissions=()):
                         or query.get("kind") != "knowledge_search"):
                     continue
                 _join_scoped_read(query, record, path, {(i["ref"], i["revision"]) for i in items})
-            elif number is not None or path in submitted_rounds or kind == "knowledge_search":
+            elif number is not None or kind == "knowledge_search":
                 queries[path] = {
                     "round": number, "path": path,
                     "query": request.get("relevance") or request.get("query"),
@@ -444,8 +443,6 @@ def managed_knowledge(root, contexts, submissions=()):
                     queries[path]["kind"] = kind
                     for item in items:
                         item["reads"] = []
-                if path in submitted_rounds:
-                    queries[path]["submitted_rounds"] = sorted(submitted_rounds[path])
             if kind == "knowledge_search" or not delivered:
                 continue
             citation = {"source": "local", "retrieval_round": number}
@@ -494,7 +491,9 @@ def managed_knowledge(root, contexts, submissions=()):
 
 
 def cited_knowledge(submission, citations):
-    """Return the verified deliveries explicitly cited by a round submission."""
+    """Return the verified deliveries explicitly selected by a round submission."""
+    if knowledge_selection(submission) != "selected":
+        return []
     return [citations[ref] for ref in submission.get("knowledge_refs") or [] if ref in citations]
 
 

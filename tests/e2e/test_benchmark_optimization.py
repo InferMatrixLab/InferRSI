@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from contextlib import contextmanager, nullcontext
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -231,6 +232,9 @@ def _check_sandbox(repo, home, log):
         raise RuntimeError("Codex sandbox failed the checkout or tool check. See the agent log.")
 
 
+RECEIPT_FIELDS = ("knowledge_refs",)
+
+
 def _validated_reply(response, fields, evidence_id=None):
     try:
         reply = json.loads(response.read_bytes())
@@ -240,6 +244,14 @@ def _validated_reply(response, fields, evidence_id=None):
         raise ValueError("Return a JSON object.")
     for field in fields:
         value = reply.get(field)
+        if field in RECEIPT_FIELDS:
+            if (not isinstance(value, list)
+                    or any(not isinstance(ref, str) or not ref.strip() or "\x00" in ref
+                           for ref in value)):
+                raise ValueError(f"Provide a list of non-blank strings for {field}.")
+            if len(set(value)) != len(value):
+                raise ValueError(f"List each receipt once in {field}.")
+            continue
         if not isinstance(value, str) or not value.strip() or "\x00" in value:
             raise ValueError(f"Provide a non-blank string for {field}.")
     if "bottleneck" in fields:
@@ -312,11 +324,56 @@ def _interrupted(error):
     )
 
 
+def session_receipts(session):
+    """Return the session's verified deliveries a proposer may select, with labels."""
+    from inferrsi.harness.records.knowledge_capture import delivered_contexts, read_retained
+
+    if not (session / "state.json").is_file():
+        return []
+    _, state, _ = read_session_records(session)
+    offered = []
+    for entry in state.get("contexts", ()):
+        kind, path = entry.get("kind"), entry.get("path")
+        if kind == "external_read":
+            offered.append((path, "external read"))
+        elif kind == "delivered_context":
+            capture = read_retained(session, entry)
+            titles = {item["ref"]: item.get("title") or item["ref"]
+                      for item in capture["items"]}
+            offered.append((path, "delivered context"))
+            for context in delivered_contexts(capture):
+                offered.append((f"{path}#{context['ref']}",
+                                titles.get(context["ref"], context["ref"])))
+    return offered
+
+
+def selected_receipts(reply, offered):
+    """Require the proposer to choose only among the receipts it was offered."""
+    allowed = {ref for ref, _ in offered}
+    chosen = reply.get("knowledge_refs")
+    if (not isinstance(chosen, list)
+            or any(not isinstance(ref, str) or ref not in allowed for ref in chosen)
+            or len(set(chosen)) != len(chosen)):
+        raise ValueError("Select unique knowledge_refs only from the offered session receipts.")
+    return chosen
+
+
+def knowledge_arguments(chosen):
+    """Build the round's explicit declaration from the proposer's selection."""
+    if chosen:
+        return [part for ref in chosen for part in ("--knowledge-ref", ref)]
+    return ["--no-knowledge-ref"]
+
+
 def ask(root, cwd, prompt, fields, command, environment, deadline, *,
-        retained=None, evidence_id=None, scope=None, stop_on_signal=False):
+        retained=None, evidence_id=None, scope=None, stop_on_signal=False, validate=None):
     schema = root / "schema.json"
     response = root / "reply.json"
-    properties = {field: {"type": "string", "minLength": 1} for field in fields}
+    properties = {
+        field: ({"type": "array", "items": {"type": "string", "minLength": 1}}
+                if field in RECEIPT_FIELDS else {"type": "string", "minLength": 1})
+        for field in fields
+    }
     if "bottleneck" in fields:
         properties["bottleneck"]["maxLength"] = MAX_BOTTLENECK_CHARS
     schema.write_text(json.dumps({
@@ -347,9 +404,13 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *,
             try:
                 if retained is None:
                     run_agent(cwd)
-                    return _validated_reply(response, fields, evidence_id)
-                source = _propose(cwd, retained, scope, run_agent, deadline)
-                return {**_validated_reply(response, fields), "source": source}
+                    reply = _validated_reply(response, fields, evidence_id)
+                else:
+                    source = _propose(cwd, retained, scope, run_agent, deadline)
+                    reply = {**_validated_reply(response, fields), "source": source}
+                if validate is not None:
+                    validate(reply)
+                return reply
             except subprocess.CalledProcessError as error:
                 if error.cmd[0] != command[0]:
                     raise
@@ -373,7 +434,8 @@ def ask(root, cwd, prompt, fields, command, environment, deadline, *,
                     # Keep unmeasured ideas out of the measurement history and metrics.
                     try:
                         reply = _validated_reply(response, fields)
-                        plans.append({field: reply[field][:400] for field in fields})
+                        plans.append({field: reply[field][:400] for field in fields
+                                      if isinstance(reply[field], str)})
                     except ValueError:
                         plans.append({})
                     if len(plans) == RESPONSE_ATTEMPTS:
@@ -527,7 +589,7 @@ def _run_session(task, mode, root, report, stage, agent_env, artifacts, prefix):
         output = subprocess.check_output(command, timeout=timeout)
         return json.loads(output)
 
-    def request(prompt, fields, until, *, retained=None, evidence_id=None):
+    def request(prompt, fields, until, *, retained=None, evidence_id=None, validate=None):
         sandbox = "read-only" if retained is None else "workspace-write"
         command = codex_command([
             *_sandbox_command(), *effort,
@@ -537,7 +599,7 @@ def _run_session(task, mode, root, report, stage, agent_env, artifacts, prefix):
         ], agent_env)
         return ask(root, cwd, prompt, fields, command, agent_env, until,
                    retained=retained, evidence_id=evidence_id, scope=scope,
-                   stop_on_signal=h3)
+                   stop_on_signal=h3, validate=validate)
 
     binding = ["--session", str(session)]
 
@@ -568,18 +630,27 @@ def _run_session(task, mode, root, report, stage, agent_env, artifacts, prefix):
             diagnosis = request(context + instruction, fields, until, evidence_id=evidence_id)
             cli("session", "diagnose", *binding, f"--bottleneck={diagnosis['bottleneck']}",
                 "--evidence", str(summary), until=until)
-            refs = []
+            offered, validate = [], None
             prompt = context + "\nDiagnosis: " + diagnosis["bottleneck"]
             if mode == "rsi":
                 hits = cli("find", diagnosis["query"], *binding, "--limit", "1", until=until)
                 if hits["items"]:
                     read = cli(*hits["items"][0]["read_args"], until=until)
-                    refs = ["--knowledge-ref", read["reference"]["path"]]
                     prompt += "\nRetrieved guidance: " + json.dumps(read["content"])
+                offered = session_receipts(session)
+                validate = partial(selected_receipts, offered=offered)
+                prompt += (
+                    "\nSession receipts available to cite:\n"
+                    + ("\n".join(f"- {ref} ({label})" for ref, label in offered) or "- none")
+                    + "\nReturn knowledge_refs as the exact list of these receipts this change "
+                    "used; return [] when none applies."
+                )
             # A new direction shares the original edit budget and the same unchanged source.
             if direction == 1:
                 until = min(until, time.monotonic() + AGENT_STAGE_SECONDS)
             try:
+                edit_fields = ["hypothesis", "strategy"] + (
+                    ["knowledge_refs"] if mode == "rsi" else [])
                 proposed = request(
                     prompt + f"\nEdit the writable workspace under {scope} now. The current "
                     "files already represent the retained version, even with an empty patch. "
@@ -589,8 +660,9 @@ def _run_session(task, mode, root, report, stage, agent_env, artifacts, prefix):
                     "Verify your actual source edit before replying. Do not stage, commit, "
                     "output a patch or make cosmetic edits. Return the hypothesis and strategy "
                     "for the change you actually implemented.",
-                    ["hypothesis", "strategy"], until, retained=patch,
+                    edit_fields, until, retained=patch, validate=validate,
                 )
+                refs = knowledge_arguments(proposed["knowledge_refs"]) if mode == "rsi" else []
                 return proposed, refs
             except NoEngineChanges as error:
                 if not error.plans:

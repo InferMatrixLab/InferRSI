@@ -39,6 +39,26 @@ def report():
             "assessment": summarize(trials, ["task"], 1, DEFAULT_POLICY)}
 
 
+
+def test_trace_reports_selection_state_and_keeps_references_as_provenance(tmp_path):
+    value = report()
+    trace = value["trials"][0]["trace"]
+    trace[0].update(knowledge_selection="selected", knowledge_refs=["context-1"])
+    trace[1].update(knowledge_selection="abstained", knowledge_refs=[])
+    trace.append({"round": 3, "strategy": "legacy", "hypothesis": "auto-attached",
+                  "knowledge_refs": ["legacy-ref"], "speedup": None, "best_speedup": 2,
+                  "quality": "PASS", "adopted": False})
+    paths = write_comparison_report(value, tmp_path / "report")
+    html = Path(paths["html"]).read_text(encoding="utf-8")
+    markdown = Path(paths["markdown"]).read_text(encoding="utf-8")
+    assert "Knowledge selection" in html and "Knowledge references (provenance)" in html
+    assert "Knowledge selection" in markdown and "Knowledge references" in markdown
+    assert "provenance" in markdown
+    assert "<td>selected</td>" in html and "<td>abstained</td>" in html
+    assert "<td>unknown</td>" in html and "<td>legacy-ref</td>" in html
+    assert "| selected |" in markdown and "| abstained |" in markdown
+    assert "| unknown |" in markdown and "| legacy-ref |" in markdown
+
 def test_json_markdown_and_offline_html_describe_one_snapshot(tmp_path):
     value = report()
     value["trials"][0]["final"] = {
