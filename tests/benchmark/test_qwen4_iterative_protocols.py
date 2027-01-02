@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 import re
 import runpy
@@ -25,6 +26,7 @@ from inferrsi.harness.executor import prepare_task_protocol, run_task_protocol
 from inferrsi.harness.executor._ordinary import execute_ordinary
 from tests.benchmark.engineering_task_support import load_task_module
 from tests.benchmark.test_qwen4_pd_decode_benchmark import _set_trial_timings
+from tests.benchmark.test_qwen4_ttft_benchmark import _set_trial_timings as _set_ttft_timings
 from tests.fixtures.diagnosis import diagnosis_args
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2094,6 +2096,120 @@ def test_pd_latency_boundary_survives_isolated_replay(
     assert replay["evidence_files"]["measurement/result.json"] == _sha256(
         measurement / "result.json"
     )
+
+
+@pytest.mark.parametrize("variant", ["ttft", "pd-decode"])
+def test_aggregate_speedup_replay(tmp_path, monkeypatch, variant):
+    is_pd = variant == "pd-decode"
+    build = _build_pd_fixture if is_pd else _build_ttft_fixture
+    fx = build(tmp_path, monkeypatch)
+    task = f"qwen4-35b-{variant}-npu"
+    protocol = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+    benchmark = load_task_module(task, "benchmark")
+    set_timings = _set_trial_timings if is_pd else _set_ttft_timings
+    reference = {"ttft_ms": 100, "tpot_ms": 12, **({"decode_span_s": 0.6} if is_pd else {})}
+    faster = {**reference, **({"decode_span_s": 0.3} if is_pd else {"ttft_ms": 50})}
+    set_timings(fx["base_trial"], **reference)
+    args = [
+        "--prepared", str(fx["prepared"]), "--repo", str(fx["repo"]),
+        "--model-path", str(fx["model"]), "--reference-trial", str(fx["base_trial"]),
+        "--reference-identity", str(fx["base_ident"]),
+    ]
+    if is_pd:
+        args.extend(["--local-ip", "127.0.0.1"])
+    settings = protocol["validate_arguments"](args)
+    edit = (
+        {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = 0.03\n"} if is_pd else
+        {"vllm_ascend/tune.py": "PREFILL_DELAY_S = 0.04\nCHUNK_DELAY_S = 0.015\n"
+                               "CORRUPT_NEEDLE = False\n"}
+    )
+    patch = _make_patch_from_repo(fx["repo"], fx["commit"], edit)
+    collect = benchmark.collect
+    execution = {"status": "completed", "returncode": 0}
+
+    def capture(name, candidate_patch, timings):
+        attempt = tmp_path / name
+        attempt.mkdir()
+        candidate = attempt / "candidate.py"
+        candidate.write_text(repr(candidate_patch), encoding="utf-8")
+
+        def collect_with_timings(prepared, output, **kwargs):
+            collected = collect(prepared, output, **kwargs)
+            set_timings(output, **timings)
+            return collected
+
+        with monkeypatch.context() as mp:
+            mp.setattr(benchmark, "collect", collect_with_timings)
+            rc, recorded = benchmark.evaluate(
+                candidate=candidate, output=attempt / "measurement", prepared=fx["prepared"],
+                repo=fx["repo"], model_path=fx["model"], reference_trial=fx["base_trial"],
+                reference_identity=fx["base_ident"], ready_timeout_seconds=30,
+                collect_timeout_seconds=30,
+            )
+        assert rc == 0 and recorded["quality_passed"], recorded
+        return attempt, recorded
+
+    def assess(attempt):
+        return protocol["assess"](attempt, settings, execution)
+
+    def assess_with_exp(attempt, value):
+        with monkeypatch.context() as mp:
+            mp.setattr(math, "exp", lambda _: value)
+            return assess(attempt)
+
+    def write_result(attempt, result):
+        _write_json(attempt / "measurement/result.json", result)
+
+    attempt, recorded = capture("faster", patch, faster)
+    score = recorded["raw_speedup"]
+    assert score == recorded["speedup"] == 2.0
+    below = math.nextafter(score, 0.0)
+    above = math.nextafter(score, math.inf)
+    control = assess(attempt)
+    assert control["status"] == "completed" and control["score"] == score
+    for value in (score * (1 + 1e-6), math.nextafter(below, 0.0)):
+        with pytest.raises(ValueError, match="Evaluation result or process status mismatch"):
+            assess_with_exp(attempt, value)
+    for value in (math.inf, math.nan, True):
+        # Bypass the strict writer to exercise malformed retained evidence.
+        text = json.dumps({**recorded, "raw_speedup": value, "speedup": value})
+        (attempt / "measurement/result.json").write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError, match="Evaluation result or process status mismatch"):
+            assess(attempt)
+    write_result(attempt, {**recorded, "speedup": above})
+    with pytest.raises(ValueError, match="Evaluation result or process status mismatch"):
+        assess(attempt)
+    other = {**recorded["cases"][0], "observed_speedup": above}
+    write_result(attempt, {**recorded, "cases": [other, *recorded["cases"][1:]]})
+    with pytest.raises(ValueError, match="Evaluation result or process status mismatch"):
+        assess(attempt)
+    write_result(attempt, recorded)
+    receipt_path = attempt / "measurement/checkout-receipt.json"
+    receipt_bytes = receipt_path.read_bytes()
+    receipt = json.loads(receipt_bytes)
+    _write_json(receipt_path, {**receipt, "candidate_identity_sha256": "0" * 64})
+    with pytest.raises(ValueError, match="Checkout receipt does not match candidate patch"):
+        assess(attempt)
+    receipt_path.write_bytes(receipt_bytes)
+    control = assess(attempt)
+    for value in (below, above):
+        assert assess_with_exp(attempt, value) == control
+
+    tied, tied_record = capture("tie", patch, reference)
+    assert tied_record["speedup"] == 1.0 and assess(tied)["eligible"] is False
+    over_tie = math.nextafter(1.0, math.inf)
+    with pytest.raises(ValueError, match="Evaluation result or process status mismatch"):
+        assess_with_exp(tied, over_tie)
+    write_result(tied, {**tied_record, "raw_speedup": over_tie, "speedup": over_tie})
+    with pytest.raises(ValueError, match="Evaluation result or process status mismatch"):
+        assess(tied)
+
+    no_patch, no_patch_record = capture("no-patch", "", reference)
+    assert no_patch_record["speedup"] == 1.0
+    assert assess_with_exp(no_patch, over_tie)["score"] == 1.0
+    write_result(no_patch, {**no_patch_record, "speedup": over_tie})
+    with pytest.raises(ValueError, match="Evaluation result or process status mismatch"):
+        assess(no_patch)
 
 
 def test_pd_decode_full_managed_iterative_session_and_final(tmp_path, monkeypatch, capsys):

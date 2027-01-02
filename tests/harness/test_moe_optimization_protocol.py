@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import json
+import math
 import statistics
 from pathlib import Path
 
@@ -25,7 +26,7 @@ def transcript(tmp_path):
     return _transcript(tmp_path, 1)
 
 
-def _transcript(tmp_path, pairs):
+def _transcript(tmp_path, pairs, *, speedup=2.0):
     candidate = tmp_path / "candidate.py"
     candidate.write_text("def compute(*args, **kwargs): pass\n", encoding="utf-8")
     output = tmp_path / "measurement"
@@ -37,18 +38,20 @@ def _transcript(tmp_path, pairs):
     task = json.loads((output / "task/task.json").read_text(encoding="utf-8"))
     measure = task["measurement"]
     cases = []
+    candidate_ms = 12.0 / speedup
     for case in task["cases"]:
         if case["measured"]:
             count = pairs * measure["samples_per_pair"]
-            samples = {"baseline": [12.0] * count, "candidate": [6.0] * count}
+            samples = {"baseline": [12.0] * count, "candidate": [candidate_ms] * count}
             cases.append({"id": case["id"], "baseline_median_ms": 12.0,
-                          "candidate_median_ms": 6.0, "speedup": 2.0,
+                          "candidate_median_ms": candidate_ms, "speedup": speedup,
                           "samples_ms": samples})
-    summary = {"completed": True, "correctness": "PASS", "cases": cases, "speedup": 2.0,
+    suite_latency_ms = sum(c["candidate_median_ms"] for c in cases)
+    summary = {"completed": True, "correctness": "PASS", "cases": cases, "speedup": speedup,
                "aggregation": "geometric_mean_case_speedups",
                "measurement_protocol":
                    "shape-matched-different-values-warmup-both-labels-before-paired-timing",
-               "metrics": {"suite_latency_ms": 18.0}}
+               "metrics": {"suite_latency_ms": suite_latency_ms}}
     for rank in (0, 1):
         calls, samples = [], []
         for index, case in enumerate(task["cases"]):
@@ -68,7 +71,7 @@ def _transcript(tmp_path, pairs):
                     labels.reverse()
                 data = f"{rank}-{seed}-{variant}".encode() if case["rank_tokens"][rank] else b""
                 for label in labels:
-                    latency = (10.0 + 2 * rank) / (2 if label == "candidate" else 1)
+                    latency = (10.0 + 2 * rank) / (speedup if label == "candidate" else 1)
                     call = {"case_id": case["id"], "seed": seed, "label": label,
                             "phase": phase, "variant": variant, "pair": pair, "sample": sample,
                             "included_in_score": phase == "measurement", "all_ranks_correct": True,
@@ -83,13 +86,15 @@ def _transcript(tmp_path, pairs):
                             "case_id", "seed", "label", "pair", "sample", "local_elapsed_ms",
                             "input_sha256")})
                         samples[-1]["slowest_rank_elapsed_ms"] = (
-                            6.0 if label == "candidate" else 12.0)
+                            candidate_ms if label == "candidate" else 12.0)
         write(output / f"results/rank-{rank}.json", {
             "rank": rank, "completed": True, "correctness": "PASS", "phase": "completed",
-            "calls": calls, "samples": samples, "cases": cases, "speedup": 2.0,
+            "calls": calls, "samples": samples, "cases": cases, "speedup": speedup,
         })
     write(output / "results/summary.json", summary)
-    inner = {"status": "completed", "returncode": 0, "metric": 18.0, "metric_error": None}
+    write(output / "execution/result.json", summary)
+    inner = {"status": "completed", "returncode": 0, "metric": suite_latency_ms,
+             "metric_error": None}
     write(output / "execution/execution.json", inner)
     settings = {"pairs": pairs, "timeout_seconds": 900.0}
     guard = {"verified": True, "remaining": [], "signalled_pids": []}
@@ -139,8 +144,70 @@ def test_complete_raw_result_runs_in_isolated_protocol_child(transcript):
     assert result["quality_passed"] is True
     assert len(result["case_metrics"]) == 3
     for name in ("results/rank-0.json", "results/rank-1.json", "results/summary.json",
-                 "execution/execution.json", "task/optimization.py", "candidate/implementation.py"):
+                 "execution/result.json", "execution/execution.json", "task/optimization.py",
+                 "candidate/implementation.py"):
         assert "measurement/" + name in result["evidence_files"]
+
+
+@pytest.mark.parametrize("case", [
+    "unchanged", "one-up", "one-down", "material", "nonfinite", "sample",
+    "two-down", "rank-disagrees", "outer-disagrees", "executor-disagrees", "executor-missing",
+])
+def test_aggregate_speedup_replay(transcript, monkeypatch, case):
+    _, recorded = document(transcript, "result.json")
+    speedup = recorded["speedup"]
+    assert speedup == 2.0
+    below = math.nextafter(speedup, 0.0)
+    above = math.nextafter(speedup, math.inf)
+    drift = {
+        "one-up": above,
+        "one-down": below,
+        "material": speedup * (1 + 1e-6),
+        "nonfinite": math.inf,
+        "two-down": math.nextafter(below, 0.0),
+    }
+    if case in drift:
+        monkeypatch.setattr(protocol.math, "exp", lambda _: drift[case])
+    if case in {"sample", "rank-disagrees"}:
+        path, rank = document(transcript, "results/rank-1.json")
+        if case == "sample":
+            value = rank["samples"][0]["local_elapsed_ms"]
+            rank["samples"][0]["local_elapsed_ms"] = math.nextafter(value, math.inf)
+        else:
+            rank["speedup"] = above
+        write(path, rank)
+    elif case in {"outer-disagrees", "executor-disagrees", "executor-missing"}:
+        name = "result.json" if case == "outer-disagrees" else "execution/result.json"
+        path, result = document(transcript, name)
+        if case == "executor-missing":
+            path.unlink()
+        else:
+            write(path, {**result, "speedup": above})
+
+    if case in {"unchanged", "one-up", "one-down"}:
+        replayed = assess(transcript)
+        assert (replayed["status"], replayed["verdict"], replayed["quality_passed"]) == (
+            "completed", "PASS", True,
+        )
+        assert replayed["score"] == speedup
+        assert replayed["case_metrics"] == recorded["cases"]
+    else:
+        with pytest.raises(ValueError, match="disagrees with raw two-rank evidence"):
+            assess(transcript)
+
+
+@pytest.mark.parametrize("recorded_win", [False, True])
+def test_aggregate_replay_does_not_cross_the_baseline(tmp_path, monkeypatch, recorded_win):
+    transcript = _transcript(tmp_path, 1, speedup=1.0)
+    adjacent = math.nextafter(1.0, math.inf)
+    if recorded_win:
+        for name in ("result.json", "execution/result.json", "results/summary.json",
+                     "results/rank-0.json", "results/rank-1.json"):
+            path, record = document(transcript, name)
+            write(path, {**record, "speedup": adjacent})
+    monkeypatch.setattr(protocol.math, "exp", lambda _: 1.0 if recorded_win else adjacent)
+    with pytest.raises(ValueError, match="disagrees with raw two-rank evidence"):
+        assess(transcript)
 
 
 @pytest.mark.parametrize("pairs", [2, 4])

@@ -126,12 +126,14 @@ def assess(directory: Path, settings, execution):
         return incomplete("workload_cleanup_unverified")
     # A normal driver exit cannot turn a partial rank record into a resumable
     # rejection. Keep raw evidence alongside any rejected score.
-    for name in ("results/rank-0.json", "results/rank-1.json", "results/summary.json"):
+    for name in ("results/rank-0.json", "results/rank-1.json", "results/summary.json",
+                 "execution/result.json"):
         path = output / name
         if path.is_file():
             evidence["measurement/" + name] = hashlib.sha256(path.read_bytes()).hexdigest()
     recomputed = _adjudicate(output, inner, guard, identity, settings["pairs"])
-    if {name: result.get(name) for name in recomputed} != recomputed:
+    if ({name: result.get(name) for name in recomputed} != recomputed
+            or (recomputed["status"] == "completed" and not _positive(result.get("speedup")))):
         raise ValueError("Task result disagrees with raw two-rank evidence")
     if len(recomputed.get("rank_status", [])) != 2:
         return incomplete("incomplete_rank_evidence")
@@ -267,13 +269,21 @@ def _score(task: dict, ranks: list[dict], summary: dict, pairs: int) -> dict:
         b, c = (statistics.median(grouped[label]) for label in ("baseline", "candidate"))
         cases.append({"id": case["id"], "baseline_median_ms": b, "candidate_median_ms": c,
                       "speedup": b / c, "samples_ms": grouped})
-    speedup = math.exp(statistics.mean(math.log(c["speedup"]) for c in cases))
+    replayed_speedup = math.exp(statistics.mean(math.log(c["speedup"]) for c in cases))
+    speedup = summary.get("speedup")
+    # Allow one libm rounding step against replay, not between recorded copies.
+    if (not _positive(replayed_speedup) or not _positive(speedup)
+            or math.nextafter(replayed_speedup, speedup) != speedup
+            or (replayed_speedup > 1.0) != (speedup > 1.0)):
+        raise ValueError("Summary disagrees with raw two-rank samples")
     score = {"completed": True, "correctness": "PASS", "cases": cases, "speedup": speedup,
              "aggregation": "geometric_mean_case_speedups",
              "measurement_protocol":
                  "shape-matched-different-values-warmup-both-labels-before-paired-timing",
              "metrics": {"suite_latency_ms": sum(c["candidate_median_ms"] for c in cases)}}
-    if summary != score or any(r["cases"] != cases or r["speedup"] != speedup for r in ranks):
+    if summary != score or any(
+            r["cases"] != cases or not _positive(r.get("speedup")) or r["speedup"] != speedup
+            for r in ranks):
         raise ValueError("Summary disagrees with raw two-rank samples")
     return score
 
@@ -328,7 +338,10 @@ def _adjudicate(root: Path, execution: dict, guard: dict, identity: dict, pairs:
         if (execution.get("status") != "completed" or execution.get("returncode") != 0
                 or execution.get("metric_error") or not _positive(execution.get("metric"))):
             raise ValueError("Executor did not complete with a valid result; no usable score")
-        summary = json.loads((root / "results" / "summary.json").read_text(encoding="utf-8"))
+        summary_bytes = (root / "results" / "summary.json").read_bytes()
+        if (root / "execution" / "result.json").read_bytes() != summary_bytes:
+            raise ValueError("Executor result disagrees with the retained summary")
+        summary = json.loads(summary_bytes)
         task = json.loads((root / "task" / "task.json").read_text(encoding="utf-8"))
         score = _score(task, ranks, summary, pairs)
         if execution["metric"] != score["metrics"]["suite_latency_ms"]:
