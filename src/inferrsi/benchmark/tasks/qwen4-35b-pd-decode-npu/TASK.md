@@ -347,12 +347,17 @@ removes transient build directories, verifies tracked Git state is unchanged, re
 compiled extensions under `vllm_ascend/`, and binds both the per-file `built_artifacts`
 manifest and its recomputable digest `built_artifacts_sha256` (`native_rebuild: true`).
 Exit codes are `0` (completed), `1` (infrastructure failure), `2` (static patch failure),
-`3` (`NATIVE_BUILD_FAILED_EXIT_CODE`, exclusively for compilation/CMake/linker errors
-positively attributed to candidate native sources and free of infrastructure/toolchain errors
-— missing compilers such as `FileNotFoundError` and unattributed crashes remain exit `1` —
-verified offline from frozen bounded `build.log`, `build_returncode`, `build_log_sha256`, and
-patch replay as non-aborting `candidate_failure` `native_build_failed`), and `86`
-(`CLEANUP_FAILURE_EXIT_CODE`).
+`3` (either `NATIVE_BUILD_FAILED_EXIT_CODE` for compilation/CMake/linker errors positively
+attributed to candidate native sources and free of infrastructure/toolchain errors — verified
+offline from frozen bounded `build.log`, `build_returncode`, `build_log_sha256`, and patch
+replay with no `server.log` as non-aborting `candidate_failure` `native_build_failed` — or
+`CANDIDATE_CODE_ERROR_EXIT_CODE` for 1P1D startup or serving `request_failure` crashes
+positively attributed to edited `vllm_ascend/` code after confirmed process-group or Box
+cleanup and free of infrastructure faults such as OOM/HCCL/ACL_ERROR/driver/timeout/connection
+errors — verified offline from frozen `candidate_errors.py`, `server.log`, `log_offset`, and
+patch replay as non-aborting `candidate_failure` `candidate_code_error`; missing compilers,
+unattributed crashes, infrastructure faults, and unconfirmed cleanup remain exit `1` or `86`),
+and `86` (`CLEANUP_FAILURE_EXIT_CODE`).
 `evaluate` then launches the fresh 3-process 1P1D stack (`prepared/baseline.py`
 on dynamic free or explicit ports, stripping ambient `VLLM_TORCH_PROFILER_DIR` and locking
 `--profiler-config` against overrides on both Prefill and Decode), verifies the dormant

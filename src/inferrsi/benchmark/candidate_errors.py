@@ -7,6 +7,7 @@ from pathlib import Path
 
 _ERROR = re.compile(r"\b(\w+Error):")
 _FRAME = re.compile(r'File "([^"]+)", line (\d+)')
+_PROCESS = re.compile(r"\(([A-Za-z_]\w* pid=\d+)\)")
 _CODE_ERRORS = (ArithmeticError, AssertionError, AttributeError, LookupError, NameError,
                 NotImplementedError, RecursionError, SyntaxError, TypeError, ValueError)
 _MISSING_MODULE = re.compile(r"ModuleNotFoundError: No module named '([\w.]+)'")
@@ -53,35 +54,52 @@ def candidate_diagnostic(log, scope, added_line, *, label_device_mismatch=False,
     if not log.is_file() or log.resolve() != log.absolute():
         return None
     location = re.compile(rf'(?:.*/)?({re.escape(scope)}[\w./-]+\.py)')
-    site = leaf = None
+    steps = {}
+    sites = {}
     with log.open(encoding="utf-8", errors="replace") as stream:
         stream.seek(log_offset)
-        for index, line in enumerate(stream):
+        for line in stream:
+            process = _PROCESS.search(line)
+            key = process[1] if process else ""
+            step = steps.get(key, 0) + 1
+            steps[key] = step
             if "Traceback (most recent call last)" in line:
-                site = leaf = None
+                if process is None:
+                    sites.clear()
+                else:
+                    sites.pop(key, None)
             if 'File "' in line:
                 frame = _FRAME.search(line)
-                frame_line = index
                 if not frame or len(frame[2]) > 8:
-                    site = leaf = None
+                    if process is None:
+                        sites.clear()
+                    else:
+                        sites.pop(key, None)
                     continue
                 path, row = frame.groups()
                 if match := location.fullmatch(path):
                     site = (match[1], int(row))
-                    leaf = site
+                    sites[key] = (site, site, step)
                 elif "/torch/nn/" in path:
-                    # LayerNorm and other operators report inside PyTorch. Retain
-                    # the nearest model caller, never cross an unrelated library.
-                    leaf = ("torch/nn/" + path.rsplit("/torch/nn/", 1)[1], int(row))
+                    if key in sites:
+                        leaf = ("torch/nn/" + path.rsplit("/torch/nn/", 1)[1], int(row))
+                        sites[key] = (sites[key][0], leaf, step)
+                elif path.endswith("/torch/_ops.py"):
+                    if key in sites:
+                        sites[key] = (sites[key][0], ("torch/_ops.py", int(row)), step)
                 else:
-                    site = leaf = None
+                    if process is None:
+                        sites.clear()
+                    else:
+                        sites.pop(key, None)
                 continue
-            if not site or not (error := _ERROR.search(line)):
+            entry = sites.get(key)
+            if not entry or not (error := _ERROR.search(line)):
                 continue
+            site, leaf, frame_step = sites.pop(key)
             path, row = site
             direct = leaf == site
-            site = None
-            if (index - frame_line > 5 or ".." in Path(path).parts
+            if (step - frame_step > 5 or ".." in Path(path).parts
                     or len(path) > 256 or not row):
                 continue
             kind, message = error[1], line[error.start():].strip()

@@ -16,7 +16,7 @@
 | 文件 | 作用 |
 | --- | --- |
 | `benchmark.py` | 题包可执行入口：冻结策略、1P1D 并发吞吐与质量探针 SSE 采集、双端 `/metrics` 防绕过、离线验收、基线校验与单轮候选补丁评测（`evaluate`） |
-| `optimization.py` | 无设备库迭代协议：冻结基线与策略哈希、限定 `vllm_ascend/`、`csrc/`、`CMakeLists.txt`、`cmake/` 补丁范围（保护 PD Proxy 与 `setup.py`）、离线复核原生重编译/编译失败与 Decode 诊断回执 |
+| `optimization.py` | 无设备库迭代协议：冻结基线与策略哈希、限定 `vllm_ascend/`、`csrc/`、`CMakeLists.txt`、`cmake/` 补丁范围（保护 PD Proxy 与 `setup.py`）、离线复核原生重编译/编译失败、可归因候选运行时崩溃（`candidate_code_error`）与 Decode 诊断回执 |
 | `baseline.py` | 统一托管 Prefill + Decode + Proxy 三进程、全量模型校验、三进程存活会话证明与 POSIX 进程组全回收 |
 | `task.json` | 硬件基线配置（`hardware_profiles`：`a2` 默认 4 卡，预留 `a3` / `a5`）、模型版本与 1P1D 评测口径 |
 | `model-assets.json` | `Eco-Tech/Qwen4-35B-A3B-w4a8`（rev `2b3c6317`）全部 37 个文件的字节数与 SHA256 清单 |

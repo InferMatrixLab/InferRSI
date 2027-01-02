@@ -8,6 +8,7 @@ import json
 import math
 import os
 import re
+import runpy
 import statistics
 import subprocess
 import sys
@@ -29,6 +30,7 @@ DISALLOWED_PREFIXES = (
 )
 DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info", ".run")
 NATIVE_BUILD_FAILED_EXIT_CODE = 3
+CANDIDATE_CODE_ERROR_EXIT_CODE = 3
 CLEANUP_FAILURE_EXIT_CODE = 86
 STATIC_FAILURE_REASONS = frozenset(
     {
@@ -1815,6 +1817,249 @@ def _reproduce_static_failure(candidate: Path, settings: dict) -> str | None:
     return None
 
 
+_EXCEPTION_RE = re.compile(r"\b(\w+(?:Error|Exception)):")
+_FRAME_RE = re.compile(r'File "([^"]+)", line (\d+)')
+_PROCESS_RE = re.compile(r"\(([A-Za-z_]\w* pid=\d+)\)")
+_ACLNN_PARAM_RE = re.compile(r"\b(?:AclNN_Parameter_Error|Invalid_Argument\w*)\(")
+_SIGNATURE_TYPE_ERROR_RE = re.compile(
+    r"TypeError:\s+(?:[\w.]+\.)?([A-Za-z_]\w*)\(\)\s+"
+    r"(?:takes |missing |got an unexpected keyword|got multiple values)"
+)
+_NATIVE_ERROR_RE = re.compile(r"\b(?:ERROR|FATAL|CRITICAL)\b", re.I)
+_NATIVE_FAILURE_RE = re.compile(
+    r"\bout of memory\b|\bOOM\b|failed to allocate|allocation failed|device (?:lost|unavailable)|"
+    r"no space left|permission denied|connection (?:lost|closed|refused|reset|aborted)|"
+    r"\bACL_ERROR\w*\b|"
+    r"\b(?:HCCL|NCCL|driver)\b.{0,80}\b(?:failed|failure|timed out|timeout occurred)\b",
+    re.I,
+)
+_INFRA_EXCEPTION_KINDS = frozenset(
+    {"MemoryError", "OutOfMemoryError", "OSError", "TimeoutError", "PermissionError"}
+)
+
+
+def _scan_phase_evidence(
+    log: Path, offset: int, environment_error
+) -> tuple[bool, list[tuple[str, int, str]], list[str]]:
+    """Scan the entire failed phase, vetoing infra faults and recording extra candidate sites."""
+    location = re.compile(rf'(?:.*/)?({re.escape(ALLOWED_SCOPE)}[\w./-]+\.py)')
+    steps: dict[str, int] = {}
+    sites: dict[str, tuple[tuple[str, int], int]] = {}
+    extra_sites: set[tuple[str, int, str]] = set()
+    sig_names: set[str] = set()
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        stream.seek(offset)
+        for line in stream:
+            if _NATIVE_ERROR_RE.search(line) and _NATIVE_FAILURE_RE.search(line):
+                return False, [], []
+            process = _PROCESS_RE.search(line)
+            key = process[1] if process else ""
+            step = steps.get(key, 0) + 1
+            steps[key] = step
+            if "Traceback (most recent call last)" in line:
+                if process is None:
+                    sites.clear()
+                else:
+                    sites.pop(key, None)
+            if 'File "' in line:
+                frame = _FRAME_RE.search(line)
+                if not frame or len(frame[2]) > 8:
+                    if process is None:
+                        sites.clear()
+                    else:
+                        sites.pop(key, None)
+                    continue
+                path, row = frame.groups()
+                if match := location.fullmatch(path):
+                    sites[key] = ((match[1], int(row)), step)
+                elif "/torch/nn/" in path or path.endswith("/torch/_ops.py"):
+                    if key in sites:
+                        sites[key] = (sites[key][0], step)
+                else:
+                    if process is None:
+                        sites.clear()
+                    else:
+                        sites.pop(key, None)
+                continue
+            error = _EXCEPTION_RE.search(line)
+            if not error:
+                continue
+            kind = error[1]
+            message = line[error.start() :].strip()
+            if kind in _INFRA_EXCEPTION_KINDS or environment_error(message):
+                return False, [], []
+            if sig := _SIGNATURE_TYPE_ERROR_RE.match(message):
+                sig_names.add(sig[1])
+            entry = sites.pop(key, None)
+            if not entry:
+                continue
+            (site_path, site_row), frame_step = entry
+            if (
+                step - frame_step > 5
+                or ".." in Path(site_path).parts
+                or len(site_path) > 256
+                or not site_row
+            ):
+                continue
+            if (kind == "RuntimeError" and _ACLNN_PARAM_RE.search(message)) or (
+                kind == "ValidationError"
+            ):
+                extra_sites.add((site_path, site_row, kind))
+    return True, sorted(extra_sites), sorted(sig_names)
+
+
+def _scoped_calls(tree: ast.AST) -> list[tuple[tuple[str, ...], ast.Call]]:
+    found: list[tuple[tuple[str, ...], ast.Call]] = []
+
+    def visit(node: ast.AST, scope: tuple[str, ...]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            scope = (*scope, node.name)
+        elif isinstance(node, ast.Call):
+            found.append((scope, node))
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope)
+
+    visit(tree, ("<module>",))
+    return found
+
+
+def _scoped_functions(
+    tree: ast.AST,
+) -> list[tuple[tuple[str, ...], ast.FunctionDef | ast.AsyncFunctionDef]]:
+    found: list[tuple[tuple[str, ...], ast.FunctionDef | ast.AsyncFunctionDef]] = []
+
+    def visit(node: ast.AST, scope: tuple[str, ...]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found.append((scope, node))
+            scope = (*scope, node.name)
+        elif isinstance(node, ast.ClassDef):
+            scope = (*scope, node.name)
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope)
+
+    visit(tree, ("<module>",))
+    return found
+
+
+def _baseline_file_bytes(engine: Path, path: str) -> bytes:
+    try:
+        return subprocess.check_output(
+            ["git", "show", f"HEAD:{path}"], cwd=engine, stderr=subprocess.DEVNULL, timeout=30
+        )
+    except subprocess.CalledProcessError:
+        return b""
+
+
+def _edited_call_site(engine: Path, path: str, row: int, added: dict) -> bool:
+    baseline_calls = {
+        (scope, ast.dump(call))
+        for scope, call in _scoped_calls(ast.parse(_baseline_file_bytes(engine, path)))
+    }
+    candidate_tree = ast.parse((engine / path).read_bytes())
+    for scope, call in _scoped_calls(candidate_tree):
+        end = call.end_lineno or call.lineno
+        if call.lineno != row:
+            continue
+        if not any((path, line_no) in added for line_no in range(call.lineno, end + 1)):
+            continue
+        if (scope, ast.dump(call)) not in baseline_calls:
+            return True
+    return False
+
+
+def _edited_signature_site(
+    engine: Path, changed_py: list[str], func_name: str, added: dict
+) -> tuple[str, int] | None:
+    for path in changed_py:
+        baseline_sigs = {
+            (scope, fn.name, ast.dump(fn.args))
+            for scope, fn in _scoped_functions(ast.parse(_baseline_file_bytes(engine, path)))
+            if fn.name == func_name
+        }
+        candidate_tree = ast.parse((engine / path).read_bytes())
+        for scope, fn in _scoped_functions(candidate_tree):
+            if fn.name != func_name:
+                continue
+            header_end = max(fn.lineno, fn.body[0].lineno - 1) if fn.body else fn.lineno
+            if not any((path, line_no) in added for line_no in range(fn.lineno, header_end + 1)):
+                continue
+            if (scope, fn.name, ast.dump(fn.args)) not in baseline_sigs:
+                return path, fn.lineno
+    return None
+
+
+def service_failure(output: Path, repo: Path | str, commit: str, log_offset: int) -> dict | None:
+    """Attribute a 1P1D candidate service failure deterministically at run and replay time."""
+    if type(log_offset) is not int or log_offset < 0:
+        return None
+    output_path = Path(output)
+    if output_path.is_symlink() or not output_path.is_dir():
+        return None
+    server_log = output_path / "server.log"
+    if server_log.is_symlink() or not server_log.is_file():
+        return None
+    patch_path = output_path / "engine.patch"
+    if patch_path.is_symlink() or not patch_path.is_file():
+        return None
+    helper = Path(__file__).with_name("candidate_errors.py")
+    if helper.is_file():
+        loaded = runpy.run_path(str(helper))
+        startup_failure = loaded["startup_failure"]
+        candidate_diagnostic = loaded["candidate_diagnostic"]
+    else:
+        from inferrsi.benchmark.candidate_errors import candidate_diagnostic, startup_failure
+
+    patch = patch_path.read_bytes()
+    resolved_output = output_path.resolve()
+
+    def refine_diagnostic(log, added, diagnostic, environment_error):
+        clear, extra_sites, sig_names = _scan_phase_evidence(log, log_offset, environment_error)
+        if not clear:
+            return None
+        if diagnostic:
+            return diagnostic
+        changed = {path for path, _ in added}
+        observations = set()
+        candidate_diagnostic(
+            log,
+            ALLOWED_SCOPE,
+            lambda path, row: added.get((path, row)),
+            observations=observations,
+            log_offset=log_offset,
+        )
+        candidates = sorted(
+            {
+                *((path, row, kind) for path, row, kind, _, _ in observations if path in changed),
+                *(site for site in extra_sites if site[0] in changed),
+            }
+        )
+        changed_py = sorted(
+            path for path in changed if path.startswith(ALLOWED_SCOPE) and path.endswith(".py")
+        )
+        if not candidates and not (sig_names and changed_py):
+            return None
+        with tempfile.TemporaryDirectory(prefix="inferrsi-pd-error-") as tmp:
+            engine = Path(tmp) / "engine"
+            checkout_and_patch(Path(repo), commit, patch, engine)
+            for path, row, kind in candidates:
+                if _edited_call_site(engine, path, row, added):
+                    return f"{kind} at {path}:{row}"
+            for func_name in sig_names:
+                matched = _edited_signature_site(engine, changed_py, func_name, added)
+                if matched is not None:
+                    return f"TypeError at {matched[0]}:{matched[1]}"
+        return None
+
+    return startup_failure(
+        resolved_output,
+        patch,
+        ALLOWED_SCOPE,
+        ("server.log",),
+        log_offset=log_offset,
+        refine_diagnostic=refine_diagnostic,
+    )
+
+
 def assess(directory: Path, settings: dict, execution: dict) -> dict:
     output = Path(directory) / "measurement"
     result_path = output / "result.json"
@@ -1848,6 +2093,9 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
         build_log = output / "build.log"
         if (
             (output / "checkout-receipt.json").exists()
+            or (output / "checkout-receipt.json").is_symlink()
+            or (output / "server.log").exists()
+            or (output / "server.log").is_symlink()
             or not build_log.is_file()
             or build_log.is_symlink()
         ):
@@ -1887,6 +2135,42 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
             raise ValueError("Native build failure record disagrees with replay evidence")
         return {
             **candidate_failure_result(candidate, "native_build_failed"),
+            "diagnostic": recorded["diagnostic"],
+            "quality_passed": None,
+            "evidence_files": files,
+        }
+
+    if (
+        execution.get("returncode") == CANDIDATE_CODE_ERROR_EXIT_CODE
+        and execution.get("status") == "failed"
+    ):
+        files = _collect_tree_hashes(output, prefix="measurement/")
+        offset = recorded.get("log_offset", 0)
+        server_log = output / "server.log"
+        proof = execution.get("box_execution")
+        if (
+            (output / "checkout-receipt.json").exists()
+            or (output / "checkout-receipt.json").is_symlink()
+            or (output / "box-receipt.json").exists()
+            or (output / "box-receipt.json").is_symlink()
+            or (isinstance(proof, dict) and proof.get("cleanup_verified") is not True)
+            or type(offset) is not int
+            or offset < 0
+            or not server_log.is_file()
+            or server_log.is_symlink()
+            or offset >= server_log.stat().st_size
+        ):
+            raise ValueError("Invalid candidate failure evidence")
+        patch = _check_inputs(output, candidate, settings)
+        if not patch:
+            raise ValueError("Invalid candidate failure evidence")
+        commit = settings["baseline_vllm_ascend_commit"]
+        _validate_patch_offline(Path(settings["repo"]), commit, patch)
+        expected = service_failure(output, settings["repo"], commit, offset)
+        if not expected or recorded != expected:
+            raise ValueError("Invalid candidate failure evidence")
+        return {
+            **candidate_failure_result(candidate, "candidate_code_error"),
             "diagnostic": recorded["diagnostic"],
             "quality_passed": None,
             "evidence_files": files,

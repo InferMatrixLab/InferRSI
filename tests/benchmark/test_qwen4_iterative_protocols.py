@@ -4342,3 +4342,609 @@ def test_pd_decode_cross_proxy_assess_is_inconclusive_and_box_reference_enables_
                 "--local-ip", "127.0.0.1",
             ]
         )
+
+
+def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_path):
+    protocol = runpy.run_path(str(PD_TASK_DIR / "optimization.py"))
+    rel = "vllm_ascend/ops/decode_op.py"
+    base_source = (
+        "import torch\n"
+        "\n"
+        "def run_decode_op(x, flag=False):\n"
+        "    return torch.ops._C_ascend.mega_moe(\n"
+        "        x,\n"
+        "        flag=flag,\n"
+        "    )\n"
+        "\n"
+        "def unrelated_helper(x):\n"
+        "    return x\n"
+    )
+    repo = tmp_path / "repo"
+    commit = _init_git_repo(repo, {"vllm_ascend/__init__.py": "", rel: base_source})
+
+    def run_case(name, edited_source, log_text, offset=0):
+        case_dir = tmp_path / name
+        case_dir.mkdir()
+        patch = _make_patch_from_repo(repo, commit, {rel: edited_source})
+        (case_dir / "engine.patch").write_text(patch, encoding="utf-8")
+        (case_dir / "server.log").write_bytes(log_text.encode("utf-8"))
+        return protocol["service_failure"](case_dir, repo, commit, offset), case_dir
+
+    direct_edit = base_source.replace("flag=flag,", "flag=x.missing_flag,")
+    tp0 = "(Worker_TP0_EP0 pid=101) ERROR 01-02 09:00:00 [multiproc_executor.py:1] "
+    tp1 = "(Worker_TP1_EP1 pid=102) ERROR 01-02 09:00:00 [multiproc_executor.py:1] "
+    interleaved_log = "".join(
+        [
+            tp0 + "Traceback (most recent call last):\n",
+            tp0 + f'  File "{repo / rel}", line 6, in run_decode_op\n',
+            tp1 + "Traceback (most recent call last):\n",
+            tp1 + '  File "/pkg/vllm/v1/worker/worker.py", line 10, in execute\n',
+            tp1 + "    self.model_runner.execute_model()\n",
+            tp1 + '  File "/pkg/vllm/v1/worker/worker.py", line 20, in execute\n',
+            tp1 + "    self.model_runner.execute_model()\n",
+            tp1 + '  File "/pkg/vllm/v1/worker/worker.py", line 30, in execute\n',
+            tp0 + "    flag=x.missing_flag,\n",
+            tp0 + "AttributeError: 'Tensor' object has no attribute 'missing_flag'\n",
+        ]
+    )
+    direct_res, direct_dir = run_case("interleaved", direct_edit, interleaved_log)
+    assert direct_res is not None
+    assert direct_res["diagnostic"] == f"AttributeError at {rel}:6"
+    assert direct_res["log"] == "server.log"
+    assert direct_res["log_sha256"] == _sha256(direct_dir / "server.log")
+    assert direct_res["patch_sha256"] == _sha256(direct_dir / "engine.patch")
+
+    spliced_log = "".join(
+        [
+            tp1 + "Traceback (most recent call last):\n",
+            tp1 + f'  File "{repo / rel}", line 6, in run_decode_op\n',
+            tp0 + "AttributeError: 'Tensor' object has no attribute 'missing_flag'\n",
+        ]
+    )
+    assert run_case("spliced", direct_edit, spliced_log)[0] is None
+
+    multiline_edit = base_source.replace("flag=flag,", "flag=True,")
+    ops_trace = "".join(
+        [
+            tp0 + "Traceback (most recent call last):\n",
+            tp0 + f'  File "{repo / rel}", line 4, in run_decode_op\n',
+            tp0 + "    return torch.ops._C_ascend.mega_moe(\n",
+            tp0 + '  File "/pkg/torch/_ops.py", line 1209, in __call__\n',
+            tp0 + "    return self._op(*args, **kwargs)\n",
+            tp0 + "RuntimeError: call aclnnMegaMoe failed: weight1 shape dim mismatch\n",
+        ]
+    )
+    multiline_res, _ = run_case("multiline-ops", multiline_edit, ops_trace)
+    assert multiline_res is not None
+    assert multiline_res["diagnostic"] == f"RuntimeError at {rel}:4"
+
+    single_line_edit = base_source.replace(
+        "return torch.ops._C_ascend.mega_moe(",
+        "return torch.ops._C_ascend.mega_moe_v2(",
+    )
+    single_res, _ = run_case("single-ops", single_line_edit, ops_trace)
+    assert single_res is not None
+    assert single_res["diagnostic"] == f"RuntimeError at {rel}:4"
+
+    aclnn_param_trace = "".join(
+        [
+            tp0 + "Traceback (most recent call last):\n",
+            tp0 + f'  File "{repo / rel}", line 4, in run_decode_op\n',
+            tp0 + "    return torch.ops._C_ascend.mega_moe(\n",
+            tp0 + '  File "/pkg/torch/_ops.py", line 1209, in __call__\n',
+            tp0 + "    return self._op(*args, **kwargs)\n",
+            tp0 + "RuntimeError: call aclnnOp failed, "
+            "AclNN_Parameter_Error(EZ1001): invalid mode\n",
+        ]
+    )
+    aclnn_param_res, _ = run_case("aclnn-param", multiline_edit, aclnn_param_trace)
+    assert aclnn_param_res is not None
+    assert aclnn_param_res["diagnostic"] == f"RuntimeError at {rel}:4"
+    cosmetic_param = base_source.replace("flag=flag,", "flag = flag,")
+    assert run_case("aclnn-param-cosmetic", cosmetic_param, aclnn_param_trace)[0] is None
+
+    validation_trace = "".join(
+        [
+            tp0 + "Traceback (most recent call last):\n",
+            tp0 + f'  File "{repo / rel}", line 4, in run_decode_op\n',
+            tp0 + "    return torch.ops._C_ascend.mega_moe(\n",
+            tp0 + "pydantic_core._pydantic_core.ValidationError: "
+            "1 validation error for ModelConfig\n",
+        ]
+    )
+    val_res, _ = run_case("validation-err", multiline_edit, validation_trace)
+    assert val_res is not None
+    assert val_res["diagnostic"] == f"ValidationError at {rel}:4"
+
+    sig_edit = base_source.replace("def run_decode_op(x, flag=False):", "def run_decode_op(x):")
+    sig_trace = "".join(
+        [
+            tp0 + "Traceback (most recent call last):\n",
+            tp0 + '  File "/pkg/vllm/v1/worker/model_runner.py", line 99, in execute\n',
+            tp0 + "    return model.run_decode_op(x, flag=True)\n",
+            tp0 + "TypeError: run_decode_op() got an unexpected keyword argument 'flag'\n",
+        ]
+    )
+    sig_res, _ = run_case("sig-type-error", sig_edit, sig_trace)
+    assert sig_res is not None
+    assert sig_res["diagnostic"] == f"TypeError at {rel}:3"
+    sig_cosmetic = base_source.replace(
+        "def run_decode_op(x, flag=False):", "def run_decode_op(x,  flag=False):"
+    )
+    assert run_case("sig-cosmetic", sig_cosmetic, sig_trace)[0] is None
+
+    cosmetic_edit = base_source.replace("flag=flag,", "flag = flag,")
+    assert run_case("cosmetic", cosmetic_edit, ops_trace)[0] is None
+
+    unrelated_edit = base_source.replace("return x\n", "return x + 1\n")
+    assert run_case("unrelated", unrelated_edit, ops_trace)[0] is None
+
+    empty_dir = tmp_path / "empty-patch"
+    empty_dir.mkdir()
+    (empty_dir / "engine.patch").write_bytes(b"")
+    (empty_dir / "server.log").write_bytes(ops_trace.encode("utf-8"))
+    assert protocol["service_failure"](empty_dir, repo, commit, 0) is None
+
+    for idx, infra_line in enumerate(
+        (
+            "ERROR HCCL operation timed out; connection lost\n",
+            "ERROR runtime: ACL_ERROR_RT_MEMORY_ALLOCATION failed\n",
+            tp0 + "OutOfMemoryError: NPU memory exhausted\n",
+            tp0 + "RuntimeError: device unavailable\n",
+            tp0 + "OSError: no space left on device\n",
+        )
+    ):
+        assert run_case(f"veto-before-{idx}", direct_edit, infra_line + interleaved_log)[0] is None
+        assert run_case(f"veto-after-{idx}", direct_edit, interleaved_log + infra_line)[0] is None
+
+    prefix = "ERROR HCCL operation timed out; connection lost\n"
+    after_offset, _ = run_case(
+        "after-offset", direct_edit, prefix + interleaved_log, offset=len(prefix.encode("utf-8"))
+    )
+    assert after_offset is not None
+    assert after_offset["diagnostic"] == f"AttributeError at {rel}:6"
+    assert after_offset["log_offset"] == len(prefix.encode("utf-8"))
+
+    benign_info = "INFO HCCL timeout configured\n"
+    benign_res, _ = run_case("benign-info", direct_edit, benign_info + interleaved_log)
+    assert benign_res is not None
+    assert benign_res["diagnostic"] == f"AttributeError at {rel}:6"
+
+    if os.name == "posix":
+        sym_dir = tmp_path / "symlink-log"
+        sym_dir.mkdir()
+        target_log = tmp_path / "outside.log"
+        target_log.write_bytes(interleaved_log.encode("utf-8"))
+        (sym_dir / "engine.patch").write_text(
+            _make_patch_from_repo(repo, commit, {rel: direct_edit}), encoding="utf-8"
+        )
+        os.symlink(target_log, sym_dir / "server.log")
+        assert protocol["service_failure"](sym_dir, repo, commit, 0) is None
+
+
+def test_pd_decode_candidate_crashes_spend_round_and_continue_session(
+    tmp_path, monkeypatch, capsys
+):
+    fx = _build_pd_fixture(tmp_path, monkeypatch)
+    real_resources = registry.task_resources
+    monkeypatch.setattr(
+        registry,
+        "task_resources",
+        lambda name: fx["task_dir"] if name == "qwen4-35b-pd-decode-npu" else real_resources(name),
+    )
+
+    session = tmp_path / "session-pd-crash"
+    eval_args = shlex.join(
+        [
+            "--prepared",
+            str(fx["prepared"]),
+            "--repo",
+            str(fx["repo"]),
+            "--model-path",
+            str(fx["model"]),
+            "--reference-trial",
+            str(fx["base_trial"]),
+            "--reference-identity",
+            str(fx["base_ident"]),
+            "--local-ip",
+            "127.0.0.1",
+        ]
+    )
+    assert (
+        cli_main(
+            [
+                "session",
+                "start",
+                "benchmark",
+                "qwen4-35b-pd-decode-npu",
+                "--session",
+                str(session),
+                "--rounds",
+                "4",
+                "--max-minutes",
+                "10",
+                "--evaluation-timeout-seconds",
+                "60",
+                "--condition",
+                "software-control",
+                "--knowledge",
+                "off",
+                "--python",
+                sys.executable,
+                "--evaluation-args",
+                eval_args,
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    shared_helper = PD_TASK_DIR.parents[1] / "candidate_errors.py"
+    plan = json.loads((session / "plan.json").read_bytes())
+    assert plan["frozen_files"]["candidate_errors.py"] == _sha256(shared_helper)
+    assert _sha256(session / "frozen/candidate_errors.py") == _sha256(shared_helper)
+
+    assert cli_main(diagnosis_args(session, "session")) == 0
+    capsys.readouterr()
+
+    def submit(source: str, hypothesis: str) -> dict:
+        patch = _make_patch_from_repo(
+            fx["repo"], fx["commit"], {"vllm_ascend/decode_tuning.py": source}
+        )
+        cand = session / "work/candidate.py"
+        cand.write_text(repr(patch), encoding="utf-8")
+        assert (
+            cli_main(
+                [
+                    "session",
+                    "round",
+                    "--session",
+                    str(session),
+                    "--candidate",
+                    str(cand),
+                    "--hypothesis",
+                    hypothesis,
+                ]
+            )
+            == 0
+        )
+        return _wait_ttft_round(session, capsys)
+
+    r1 = submit("CHUNK_DELAY_S = object().missing\n", "Startup AttributeError candidate")
+    assert r1["state"] == "active"
+    assert r1["completed_rounds"] == 1
+    assert r1["best"]["kind"] == "baseline"
+    a1 = r1["latest_observation"]["assessment"]
+    assert a1["status"] == "candidate_failure"
+    assert a1["verdict"] == "FAIL"
+    assert a1["reason"] == "candidate_code_error"
+    assert a1["diagnostic"] == "AttributeError at vllm_ascend/decode_tuning.py:1"
+    assert a1["score"] is None and a1["eligible"] is False
+
+    r2 = submit("import missing_pd_candidate_backend\n", "Startup ModuleNotFoundError candidate")
+    assert r2["state"] == "active"
+    assert r2["completed_rounds"] == 2
+    assert r2["best"]["kind"] == "baseline"
+    a2 = r2["latest_observation"]["assessment"]
+    assert a2["status"] == "candidate_failure"
+    assert a2["reason"] == "candidate_code_error"
+    assert a2["diagnostic"] == "ModuleNotFoundError at vllm_ascend/decode_tuning.py:1"
+
+    request_crash_source = (
+        "import sys, traceback\n"
+        "try:\n"
+        "    raise ValueError('handled startup check')\n"
+        "except ValueError:\n"
+        "    traceback.print_exc(file=sys.stderr)\n"
+        "class BrokenDecodeDelay:\n"
+        "    def __float__(self):\n"
+        "        return self.missing_runtime_attr\n"
+        "CHUNK_DELAY_S = BrokenDecodeDelay()\n"
+    )
+    r3 = submit(request_crash_source, "Request-phase AttributeError candidate")
+    assert r3["state"] == "active"
+    assert r3["completed_rounds"] == 3
+    assert r3["best"]["kind"] == "baseline"
+    a3 = r3["latest_observation"]["assessment"]
+    assert a3["status"] == "candidate_failure"
+    assert a3["reason"] == "candidate_code_error"
+    assert a3["diagnostic"] == "AttributeError at vllm_ascend/decode_tuning.py:8"
+    assert a3["score"] is None and a3["eligible"] is False
+
+    r4 = submit("CHUNK_DELAY_S = 0.03\n", "Valid decode step speedup")
+    assert r4["state"] == "active"
+    assert r4["completed_rounds"] == 4
+    assert r4["best"]["candidate_id"] == "candidate-004"
+    assert r4["best"]["score"] > 1.5
+
+    assert cli_main(["session", "final", "--session", str(session)]) == 0
+    final_status = json.loads(capsys.readouterr().out)
+    assert final_status["state"] == "completed"
+    summary = json.loads((session / "summary.json").read_bytes())
+    assert summary["optimization_speedup"] > 1.5
+    state = json.loads((session / "state.json").read_bytes())
+    assert [row["assessment"]["reason"] for row in state["rounds"][:3]] == [
+        "candidate_code_error",
+        "candidate_code_error",
+        "candidate_code_error",
+    ]
+    assert state["rounds"][3]["assessment"]["verdict"] == "PASS"
+    assert state["final"]["assessment"]["verdict"] == "PASS"
+
+
+def test_pd_decode_candidate_crash_tamper_guards_box_and_cleanup_priority(tmp_path, monkeypatch):
+    fx = _build_pd_fixture(tmp_path, monkeypatch)
+    mod = runpy.run_path(str(fx["task_dir"] / "optimization.py"))
+    eval_args = [
+        "--prepared",
+        str(fx["prepared"]),
+        "--repo",
+        str(fx["repo"]),
+        "--model-path",
+        str(fx["model"]),
+        "--reference-trial",
+        str(fx["base_trial"]),
+        "--reference-identity",
+        str(fx["base_ident"]),
+        "--local-ip",
+        "127.0.0.1",
+    ]
+    settings = mod["validate_arguments"](eval_args)
+
+    oom_patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {"vllm_ascend/decode_tuning.py": "raise RuntimeError('NPU out of memory')\n"},
+    )
+    oom_attempt = tmp_path / "oom-attempt"
+    oom_attempt.mkdir()
+    oom_cand = oom_attempt / "candidate.py"
+    oom_cand.write_text(repr(oom_patch), encoding="utf-8")
+    oom_out = oom_attempt / "measurement"
+    oom_proc = subprocess.run(
+        [
+            sys.executable,
+            str(fx["task_dir"] / "benchmark.py"),
+            *mod["arguments"](oom_cand, oom_out, settings),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert oom_proc.returncode == 1
+    assert not (oom_out / "result.json").exists()
+    oom_assessed = mod["assess"](oom_attempt, settings, {"status": "failed", "returncode": 1})
+    assert oom_assessed["status"] == "infrastructure_failure"
+    assert oom_assessed["verdict"] == "INCONCLUSIVE"
+    assert oom_assessed["reason"] == "missing_or_failed_evaluation"
+
+    _write_json(
+        oom_out / "result.json",
+        {
+            "diagnostic": "RuntimeError at vllm_ascend/decode_tuning.py:1",
+            "log": "server.log",
+            "patch_sha256": _sha256(oom_out / "engine.patch"),
+            "log_sha256": _sha256(oom_out / "server.log"),
+        },
+    )
+    with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
+        mod["assess"](oom_attempt, settings, {"status": "failed", "returncode": 3})
+
+    attr_patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {"vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = object().missing\n"},
+    )
+    attr_attempt = tmp_path / "attr-attempt"
+    attr_attempt.mkdir()
+    attr_cand = attr_attempt / "candidate.py"
+    attr_cand.write_text(repr(attr_patch), encoding="utf-8")
+    attr_out = attr_attempt / "measurement"
+    attr_proc = subprocess.run(
+        [
+            sys.executable,
+            str(fx["task_dir"] / "benchmark.py"),
+            *mod["arguments"](attr_cand, attr_out, settings),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert attr_proc.returncode == 3, (attr_proc.stdout, attr_proc.stderr)
+    attr_assessed = mod["assess"](attr_attempt, settings, {"status": "failed", "returncode": 3})
+    assert attr_assessed["status"] == "candidate_failure"
+    assert attr_assessed["reason"] == "candidate_code_error"
+    assert attr_assessed["diagnostic"] == "AttributeError at vllm_ascend/decode_tuning.py:1"
+
+    original_result = json.loads((attr_out / "result.json").read_bytes())
+
+    (attr_out / "checkout-receipt.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
+        mod["assess"](attr_attempt, settings, {"status": "failed", "returncode": 3})
+    (attr_out / "checkout-receipt.json").unlink()
+
+    (attr_out / "box-receipt.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
+        mod["assess"](attr_attempt, settings, {"status": "failed", "returncode": 3})
+    (attr_out / "box-receipt.json").unlink()
+
+    with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
+        mod["assess"](
+            attr_attempt,
+            settings,
+            {"status": "failed", "returncode": 3, "box_execution": {"cleanup_verified": False}},
+        )
+
+    for bad_offset in (True, -1, (attr_out / "server.log").stat().st_size):
+        _write_json(attr_out / "result.json", {**original_result, "log_offset": bad_offset})
+        with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
+            mod["assess"](attr_attempt, settings, {"status": "failed", "returncode": 3})
+    _write_json(attr_out / "result.json", original_result)
+
+    saved_log = (attr_out / "server.log").read_bytes()
+    (attr_out / "server.log").write_bytes(saved_log + b"\nextra\n")
+    with pytest.raises(ValueError, match="Invalid candidate failure evidence"):
+        mod["assess"](attr_attempt, settings, {"status": "failed", "returncode": 3})
+    (attr_out / "server.log").write_bytes(saved_log)
+
+    (attr_out / "build.log").write_text("csrc/a.cpp:1:1: error: boom\n", encoding="utf-8")
+    _write_json(
+        attr_out / "result.json",
+        {
+            **mod["candidate_failure_result"](attr_cand, "native_build_failed"),
+            "diagnostic": "csrc/a.cpp:1:1: error: boom",
+            "build_returncode": 1,
+            "build_log_sha256": _sha256(attr_out / "build.log"),
+            "third_party_sha256": settings["third_party_sha256"],
+            "patch_sha256": _sha256(attr_out / "engine.patch"),
+            "commit": fx["commit"],
+            "tree": "0" * 40,
+        },
+    )
+    with pytest.raises(ValueError, match="Invalid native build failure evidence"):
+        mod["assess"](attr_attempt, settings, {"status": "failed", "returncode": 3})
+    (attr_out / "build.log").unlink()
+    _write_json(attr_out / "result.json", original_result)
+
+    out_of_scope_patch = _make_patch_from_repo(
+        fx["repo"],
+        fx["commit"],
+        {
+            "examples/disaggregated_prefill_v1/load_balance_proxy_server_example.py": (
+                _FAKE_PD_PROXY + "\nZ = 1\n"
+            ),
+            "vllm_ascend/decode_tuning.py": "CHUNK_DELAY_S = object().missing\n",
+        },
+    )
+    oos_attempt = tmp_path / "oos-exit3"
+    oos_attempt.mkdir()
+    oos_cand = oos_attempt / "candidate.py"
+    oos_cand.write_text(repr(out_of_scope_patch), encoding="utf-8")
+    oos_out = oos_attempt / "measurement"
+    shutil.copytree(attr_out, oos_out)
+    (oos_out / "engine.patch").write_text(out_of_scope_patch, encoding="utf-8")
+    _write_json(
+        oos_out / "result.json",
+        {**original_result, "patch_sha256": _sha256(oos_out / "engine.patch")},
+    )
+    with pytest.raises(ValueError, match="outside allowed scope"):
+        mod["assess"](oos_attempt, settings, {"status": "failed", "returncode": 3})
+
+    bench = runpy.run_path(str(fx["task_dir"] / "benchmark.py"))
+    bench_globals = bench["main"].__globals__
+    orig_stop = bench_globals["_stop_launcher_process"]
+
+    def _fail_cleanup(proc, timeout=30.0, **kwargs):
+        orig_stop(proc, timeout=timeout, **kwargs)
+        raise bench_globals["_CleanupFailureError"]("simulated unconfirmed 1P1D cleanup")
+
+    bench_globals["_stop_launcher_process"] = _fail_cleanup
+    cleanup_attempt = tmp_path / "cleanup-attempt"
+    cleanup_attempt.mkdir()
+    cleanup_cand = cleanup_attempt / "candidate.py"
+    cleanup_cand.write_text(repr(attr_patch), encoding="utf-8")
+    cleanup_out = cleanup_attempt / "measurement"
+    rc_cleanup = bench["main"](mod["arguments"](cleanup_cand, cleanup_out, settings))
+    assert rc_cleanup == 86
+    assert not (cleanup_out / "result.json").exists()
+    cleanup_assessed = mod["assess"](
+        cleanup_attempt, settings, {"status": "failed", "returncode": 86}
+    )
+    assert cleanup_assessed["status"] == "infrastructure_failure"
+    assert cleanup_assessed["reason"] == "launcher_cleanup_failed"
+
+    bench_globals["_stop_launcher_process"] = orig_stop
+    diag_attempt = tmp_path / "diag-attempt"
+    diag_attempt.mkdir()
+    diag_cand = diag_attempt / "candidate.py"
+    diag_cand.write_text(repr(attr_patch), encoding="utf-8")
+    diag_out = diag_attempt / "measurement"
+    with pytest.raises(bench_globals["_ServiceFailure"]):
+        bench["main"](
+            [
+                *mod["arguments"](diag_cand, diag_out, settings),
+                "--diagnostic-profile",
+                "--profile-trace-dir",
+                str(diag_attempt / "traces"),
+            ]
+        )
+    assert not (diag_out / "result.json").exists()
+
+    box_ref_trial = tmp_path / "box-ref-trial"
+    shutil.copytree(fx["base_trial"], box_ref_trial)
+    box_ident = json.loads(fx["base_ident"].read_bytes())
+    box_ident["launch_session_id"] = "2" * 32
+    box_ident["service_lifetime"] = "box"
+    box_ident["proxy_mode"] = "box_pd_proxy"
+    box_ident["proxy_implementation"] = "inferrsi.box.repos.vllm_common.pd_proxy.PDProxy"
+    box_ident["box_proxy_sha256"] = "c" * 64
+    box_ident["proxy_concurrency_model"] = "threading_http_server_backlog_128"
+    box_ident["proxy_workers"] = None
+    box_ref_ident = tmp_path / "box-ref-ident.json"
+    raw_box_ident = json.dumps(box_ident, indent=2).encode("utf-8")
+    box_ref_ident.write_bytes(raw_box_ident)
+    box_doc = json.loads((box_ref_trial / "result.json").read_bytes())
+    box_doc["service_identity_sha256"] = hashlib.sha256(raw_box_ident).hexdigest()
+    for att_key in ("before", "after"):
+        att = box_doc["session_continuity"][att_key]
+        att["launch_session_id"] = "2" * 32
+        payload = (
+            f"{'2' * 32}:{att['launch_pids']['prefill']}:{att['launch_pids']['decode']}:"
+            f"{att['launch_pids']['proxy']}:{att['proxy_port']}:{att['prefill_port']}:"
+            f"{att['decode_port']}:{att['challenge']}"
+        ).encode("utf-8")
+        att["attestation_sha256"] = hashlib.sha256(payload).hexdigest()
+    (box_ref_trial / "result.json").write_text(json.dumps(box_doc), encoding="utf-8")
+
+    box_attempt = tmp_path / "box-service-failure"
+    box_attempt.mkdir()
+    box_cand = box_attempt / "candidate.py"
+    box_cand.write_text(repr(attr_patch), encoding="utf-8")
+    box_out = box_attempt / "measurement"
+
+    class _FailingBox:
+        profiling = False
+
+        @staticmethod
+        def open(*, service_failure=None, **_kwargs):
+            class _Ctx:
+                def __enter__(self):
+                    (box_out / "server.log").write_bytes(saved_log)
+                    raise service_failure("Box candidate failed to start")
+
+                def __exit__(self, *_exc):
+                    return False
+
+            return _Ctx()
+
+    box_bench = runpy.run_path(
+        str(fx["task_dir"] / "benchmark.py"), init_globals={"task_box": _FailingBox()}
+    )
+    box_globals = box_bench["main"].__globals__
+
+    def _fake_measure_box(box, *_args, **_kwargs):
+        with box.open(service_failure=box_globals["_ServiceFailure"]):
+            return None
+
+    box_globals["_measure_box"] = _fake_measure_box
+    rc_box = box_bench["main"](
+        [
+            *mod["arguments"](box_cand, box_out, settings),
+            "--box-reference-trial",
+            str(box_ref_trial),
+            "--box-reference-identity",
+            str(box_ref_ident),
+        ]
+    )
+    assert rc_box == 3
+    assert (box_out / "baseline-identity.json").is_file()
+    box_assessed = mod["assess"](
+        box_attempt,
+        settings,
+        {"status": "failed", "returncode": 3, "box_execution": {"cleanup_verified": True}},
+    )
+    assert box_assessed["status"] == "candidate_failure"
+    assert box_assessed["reason"] == "candidate_code_error"
+    assert box_assessed["diagnostic"] == "AttributeError at vllm_ascend/decode_tuning.py:1"

@@ -107,6 +107,7 @@ _MAX_BUILD_LOG_BYTES = 256 * 1024
 _BUILD_LOG_HEAD_BYTES = 64 * 1024
 _BUILD_LOG_TAIL_BYTES = _MAX_BUILD_LOG_BYTES - _BUILD_LOG_HEAD_BYTES
 NATIVE_BUILD_FAILED_EXIT_CODE = 3
+CANDIDATE_CODE_ERROR_EXIT_CODE = 3
 CLEANUP_FAILURE_EXIT_CODE = 86
 
 
@@ -115,7 +116,9 @@ class _CleanupFailureError(RuntimeError):
 
 
 class _ServiceFailure(RuntimeError):
-    pass
+    def __init__(self, message: str, *, log_offset: int = 0):
+        super().__init__(message)
+        self.log_offset = log_offset
 
 
 class _PidHandle:
@@ -5688,23 +5691,29 @@ def evaluate(
                         "Scored Box evaluation requires --box-reference-trial and "
                         "--box-reference-identity with proxy_mode='box_pd_proxy'"
                     )
-                measured = _measure_box(
-                    box,
-                    prepared,
-                    repo,
-                    engine,
-                    model_path,
-                    output,
-                    reference_identity=box_reference_identity or reference_identity,
-                    tree=tree,
-                    proxy_workers=resolved_proxy_workers,
-                    prefill_devices=prefill_devices,
-                    decode_devices=decode_devices,
-                    tokenizer_path=tokenizer_path,
-                    max_model_len=max_model_len,
-                    collect_timeout_seconds=collect_timeout_seconds,
-                    diagnostic_profile=diagnostic_profile,
-                )
+                try:
+                    measured = _measure_box(
+                        box,
+                        prepared,
+                        repo,
+                        engine,
+                        model_path,
+                        output,
+                        reference_identity=box_reference_identity or reference_identity,
+                        tree=tree,
+                        proxy_workers=resolved_proxy_workers,
+                        prefill_devices=prefill_devices,
+                        decode_devices=decode_devices,
+                        tokenizer_path=tokenizer_path,
+                        max_model_len=max_model_len,
+                        collect_timeout_seconds=collect_timeout_seconds,
+                        diagnostic_profile=diagnostic_profile,
+                    )
+                except _ServiceFailure:
+                    if not diagnostic_profile and not (output / "baseline").exists():
+                        _copy_regular_tree(reference_trial, output / "baseline")
+                        shutil.copyfile(reference_identity, output / "baseline-identity.json")
+                    raise
 
         if not (output / "baseline").exists():
             if (
@@ -5829,7 +5838,7 @@ def evaluate(
                             except ValueError:
                                 pass
                         if proc.poll() is not None:
-                            raise RuntimeError(
+                            raise _ServiceFailure(
                                 f"Candidate 1P1D launcher exited before ready "
                                 f"(rc={proc.returncode}); see {log_path}"
                             )
@@ -5847,6 +5856,7 @@ def evaluate(
                     endpoint = (
                         f"http://{_url_host(probe)}:{ports['proxy_port']}/v1/chat/completions"
                     )
+                    request_log_offset = os.fstat(log_stream.fileno()).st_size
                     collected = collect(
                         prepared,
                         output / "candidate",
@@ -5859,10 +5869,13 @@ def evaluate(
                     )
                     expected_status = "profiled" if diagnostic_profile else "collected"
                     if collected.get("status") != expected_status:
-                        raise RuntimeError(
+                        message = (
                             "Candidate 1P1D collection failed: "
                             + str(collected.get("error") or collected.get("status"))
                         )
+                        if collected.get("status") == "request_failure":
+                            raise _ServiceFailure(message, log_offset=request_log_offset)
+                        raise RuntimeError(message)
                     collected_ok = True
                 finally:
                     try:
@@ -6256,6 +6269,22 @@ def main(argv=None) -> int:
         except _CleanupFailureError as exc:
             print(str(exc), file=sys.stderr)
             return CLEANUP_FAILURE_EXIT_CODE
+        except _ServiceFailure as exc:
+            if args.diagnostic_profile or getattr(globals().get("task_box"), "profiling", False):
+                raise
+            output = args.output_dir.resolve()
+            protocol = runpy.run_path(str(Path(__file__).with_name("optimization.py")))
+            failure = protocol["service_failure"](
+                output,
+                args.repo,
+                load_prepared(args.prepared)[0]["baseline_vllm_ascend_commit"],
+                exc.log_offset,
+            )
+            if not failure:
+                raise
+            write(output / "result.json", failure)
+            print(f"{exc}: {failure['diagnostic']}", file=sys.stderr)
+            return CANDIDATE_CODE_ERROR_EXIT_CODE
         print(json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False))
         return rc
 
