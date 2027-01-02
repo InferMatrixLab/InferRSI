@@ -480,10 +480,13 @@ def execute_row(
                 reason = "formal workspace contains scorer-only material"
             if any("codex_adapter.py" in item for item in command):
                 required_markers = (
+                    "--no-daemon",
+                    "--ignore-user-config",
                     "--no-subagents",
                     "--sandbox read-only",
                     "--ignore-rules",
                     "--ask-for-approval never",
+                    "sandbox_workspace_write.network_access=false",
                 )
                 observed_text = "\n".join(observed_commands)
                 if not all(marker in observed_text for marker in required_markers):

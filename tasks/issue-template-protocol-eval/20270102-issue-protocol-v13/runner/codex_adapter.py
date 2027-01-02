@@ -141,6 +141,7 @@ def main() -> int:
         schema_path.write_text(json.dumps(SCHEMA), encoding="utf-8")
         command = [
             args.codex,
+            "--no-daemon",
             *(["--model", os.environ["IRSI_MODEL"]] if os.environ.get("IRSI_MODEL") else []),
             "-c",
             "approval_policy=never",
@@ -152,12 +153,15 @@ def main() -> int:
             "--ask-for-approval",
             "never",
             "exec",
+            "--ignore-user-config",
             "--ephemeral",
             "--no-subagents",
             "--skip-git-repo-check",
             "--sandbox",
             "read-only",
             "--ignore-rules",
+            "-c",
+            "sandbox_workspace_write.network_access=false",
             "--output-schema",
             str(schema_path),
             "-",
