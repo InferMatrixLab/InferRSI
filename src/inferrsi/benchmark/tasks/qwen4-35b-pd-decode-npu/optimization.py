@@ -1986,14 +1986,6 @@ def _compound_header_info(node: ast.stmt) -> tuple[int, int, str]:
     return node.lineno, node.lineno, type(node).__name__
 
 
-def _can_pair_compound(base_node: ast.stmt, cand_node: ast.stmt) -> bool:
-    if type(base_node) is not type(cand_node):
-        return False
-    if isinstance(base_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-        return base_node.name == cand_node.name
-    return _compound_key(base_node) is not None
-
-
 def _compound_header_nodes(node: ast.stmt) -> tuple[ast.AST, ...]:
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         parts: list[ast.AST] = [node.args, *node.decorator_list]
@@ -2013,12 +2005,102 @@ def _compound_header_nodes(node: ast.stmt) -> tuple[ast.AST, ...]:
     return ()
 
 
+def _split_if_chain(
+    node: ast.If,
+) -> tuple[list[tuple[ast.If, ast.expr, list[ast.stmt]]], list[ast.stmt]]:
+    branches: list[tuple[ast.If, ast.expr, list[ast.stmt]]] = []
+    cur: ast.If = node
+    while True:
+        branches.append((cur, cur.test, cur.body))
+        if len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If):
+            cur = cur.orelse[0]
+        else:
+            return branches, cur.orelse
+
+
+def _compare_if(
+    base_node: ast.If,
+    cand_node: ast.If,
+    changed_ranges: list[tuple[int, int]],
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+) -> None:
+    b_branches, b_else = _split_if_chain(base_node)
+    c_branches, c_else = _split_if_chain(cand_node)
+    if len(b_branches) == len(c_branches) == 1:
+        _, _, base_fp = _compound_header_info(base_node)
+        start, end, cand_fp = _compound_header_info(cand_node)
+        if cand_fp != base_fp:
+            changed_ranges.append((start, end))
+            changed_stmts.append(
+                (start, end, _compound_header_nodes(cand_node), _compound_header_nodes(base_node))
+            )
+            if b_else and c_else:
+                b_body_d = [ast.dump(s) for s in base_node.body]
+                b_else_d = [ast.dump(s) for s in b_else]
+                c_body_d = [ast.dump(s) for s in cand_node.body]
+                c_else_d = [ast.dump(s) for s in c_else]
+                if b_body_d == c_else_d or b_else_d == c_body_d:
+                    _align_block(base_node.body, c_else, changed_ranges, changed_stmts)
+                    _align_block(b_else, cand_node.body, changed_ranges, changed_stmts)
+                    return
+        _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
+        _align_block(b_else, c_else, changed_ranges, changed_stmts)
+        return
+
+    b_keys = [ast.dump(test) for _, test, _ in b_branches]
+    c_keys = [ast.dump(test) for _, test, _ in c_branches]
+    b_counts = Counter(b_keys)
+    c_counts = Counter(c_keys)
+    b_unique = {k: i for i, k in enumerate(b_keys) if b_counts[k] == 1}
+    paired_b: set[int] = set()
+    paired_c: set[int] = set()
+    for j, ckey in enumerate(c_keys):
+        if c_counts[ckey] == 1 and ckey in b_unique:
+            bi = b_unique[ckey]
+            paired_b.add(bi)
+            paired_c.add(j)
+            _align_block(b_branches[bi][2], c_branches[j][2], changed_ranges, changed_stmts)
+    rem_b = [b_branches[i] for i in range(len(b_branches)) if i not in paired_b]
+    rem_c = [c_branches[j] for j in range(len(c_branches)) if j not in paired_c]
+    if len(rem_b) == len(rem_c) == 1:
+        b_if, _, b_body = rem_b[0]
+        c_if, _, c_body = rem_c[0]
+        start, end, _ = _compound_header_info(c_if)
+        changed_ranges.append((start, end))
+        changed_stmts.append(
+            (start, end, _compound_header_nodes(c_if), _compound_header_nodes(b_if))
+        )
+        _align_block(b_body, c_body, changed_ranges, changed_stmts)
+    elif not rem_b:
+        base_stmt_dumps, base_header_fps = _stmt_fingerprints([base_node])
+        for c_if, _, c_body in rem_c:
+            start, end, header_fp = _compound_header_info(c_if)
+            if header_fp not in base_header_fps:
+                changed_ranges.append((start, end))
+                changed_stmts.append((start, end, _compound_header_nodes(c_if), ()))
+            for stmt in c_body:
+                _record_new_stmt(
+                    stmt, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+                )
+    if b_else or not rem_b:
+        _align_block(b_else, c_else, changed_ranges, changed_stmts)
+    elif c_else:
+        rem_stmt_dumps, rem_header_fps = _stmt_fingerprints(
+            [s for _, _, body in rem_b for s in body]
+        )
+        for stmt in c_else:
+            _record_new_stmt(stmt, rem_stmt_dumps, rem_header_fps, changed_ranges, changed_stmts)
+
+
 def _compare_compound(
     base_node: ast.stmt,
     cand_node: ast.stmt,
     changed_ranges: list[tuple[int, int]],
     changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
 ) -> None:
+    if isinstance(base_node, ast.If) and isinstance(cand_node, ast.If):
+        _compare_if(base_node, cand_node, changed_ranges, changed_stmts)
+        return
     _, _, base_fp = _compound_header_info(base_node)
     start, end, cand_fp = _compound_header_info(cand_node)
     if cand_fp != base_fp:
@@ -2028,7 +2110,7 @@ def _compare_compound(
         )
     if isinstance(base_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
-    elif isinstance(base_node, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+    elif isinstance(base_node, (ast.While, ast.For, ast.AsyncFor)):
         _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
         _align_block(base_node.orelse, cand_node.orelse, changed_ranges, changed_stmts)
     elif isinstance(base_node, (ast.With, ast.AsyncWith)):
@@ -2042,11 +2124,15 @@ def _compare_compound(
         _align_match_cases(base_node.cases, cand_node.cases, changed_ranges, changed_stmts)
 
 
-def _leaf_stmt_dumps(stmts: list[ast.stmt]) -> set[str]:
-    dumps: set[str] = set()
+def _stmt_fingerprints(stmts: list[ast.stmt]) -> tuple[set[str], set[str]]:
+    stmt_dumps: set[str] = set()
+    header_fps: set[str] = set()
 
     def walk_block(items: list[ast.stmt]) -> None:
         for node in items:
+            stmt_dumps.add(ast.dump(node))
+            if _compound_key(node) is not None:
+                header_fps.add(_compound_header_info(node)[2])
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 walk_block(node.body)
             elif isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor)):
@@ -2057,64 +2143,86 @@ def _leaf_stmt_dumps(stmts: list[ast.stmt]) -> set[str]:
             elif isinstance(node, _TRY_TYPES):
                 walk_block(node.body)
                 for handler in node.handlers:
+                    htype = ast.dump(handler.type) if handler.type else ""
+                    header_fps.add(f"Except:{htype}:{handler.name or ''}")
                     walk_block(handler.body)
                 walk_block(node.orelse)
                 walk_block(node.finalbody)
             elif _MATCH_TYPE is not None and isinstance(node, _MATCH_TYPE):
                 for case in node.cases:
                     walk_block(case.body)
-            else:
-                dumps.add(ast.dump(node))
 
     walk_block(stmts)
-    return dumps
+    return stmt_dumps, header_fps
 
 
 def _record_new_stmt(
     node: ast.stmt,
-    base_leaf_dumps: set[str],
+    base_stmt_dumps: set[str],
+    base_header_fps: set[str],
     changed_ranges: list[tuple[int, int]],
     changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
 ) -> None:
+    if ast.dump(node) in base_stmt_dumps:
+        return
     if _compound_key(node) is None:
-        if ast.dump(node) in base_leaf_dumps:
-            return
         end = node.end_lineno or node.lineno
         changed_ranges.append((node.lineno, end))
         changed_stmts.append((node.lineno, end, (node,), ()))
         return
-    start, end, _ = _compound_header_info(node)
-    changed_ranges.append((start, end))
-    header_nodes = _compound_header_nodes(node)
-    if header_nodes:
-        changed_stmts.append((start, end, header_nodes, ()))
+    start, end, header_fp = _compound_header_info(node)
+    if header_fp not in base_header_fps:
+        changed_ranges.append((start, end))
+        header_nodes = _compound_header_nodes(node)
+        if header_nodes:
+            changed_stmts.append((start, end, header_nodes, ()))
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
         for child in node.body:
-            _record_new_stmt(child, base_leaf_dumps, changed_ranges, changed_stmts)
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
     elif isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor)):
         for child in node.body:
-            _record_new_stmt(child, base_leaf_dumps, changed_ranges, changed_stmts)
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
         for child in node.orelse:
-            _record_new_stmt(child, base_leaf_dumps, changed_ranges, changed_stmts)
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
     elif isinstance(node, (ast.With, ast.AsyncWith)):
         for child in node.body:
-            _record_new_stmt(child, base_leaf_dumps, changed_ranges, changed_stmts)
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
     elif isinstance(node, _TRY_TYPES):
         for child in node.body:
-            _record_new_stmt(child, base_leaf_dumps, changed_ranges, changed_stmts)
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
         for handler in node.handlers:
-            hend = (handler.type.end_lineno if handler.type else None) or handler.lineno
-            changed_ranges.append((handler.lineno, hend))
+            htype = ast.dump(handler.type) if handler.type else ""
+            if f"Except:{htype}:{handler.name or ''}" not in base_header_fps:
+                hend = (handler.type.end_lineno if handler.type else None) or handler.lineno
+                changed_ranges.append((handler.lineno, hend))
             for child in handler.body:
-                _record_new_stmt(child, base_leaf_dumps, changed_ranges, changed_stmts)
+                _record_new_stmt(
+                    child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+                )
         for child in node.orelse:
-            _record_new_stmt(child, base_leaf_dumps, changed_ranges, changed_stmts)
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
         for child in node.finalbody:
-            _record_new_stmt(child, base_leaf_dumps, changed_ranges, changed_stmts)
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
     elif _MATCH_TYPE is not None and isinstance(node, _MATCH_TYPE):
         for case in node.cases:
             for child in case.body:
-                _record_new_stmt(child, base_leaf_dumps, changed_ranges, changed_stmts)
+                _record_new_stmt(
+                    child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+                )
 
 
 def _align_handlers(
@@ -2147,12 +2255,16 @@ def _align_handlers(
             changed_ranges.append((ch.lineno, hend))
         _align_block(bh.body, ch.body, changed_ranges, changed_stmts)
     elif not rem_b:
-        base_leaf = _leaf_stmt_dumps([s for h in base_handlers for s in h.body])
+        base_stmt_dumps, base_header_fps = _stmt_fingerprints(
+            [s for h in base_handlers for s in h.body]
+        )
         for ch in rem_c:
             hend = (ch.type.end_lineno if ch.type else None) or ch.lineno
             changed_ranges.append((ch.lineno, hend))
             for stmt in ch.body:
-                _record_new_stmt(stmt, base_leaf, changed_ranges, changed_stmts)
+                _record_new_stmt(
+                    stmt, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+                )
 
 
 def _align_match_cases(
@@ -2181,10 +2293,14 @@ def _align_match_cases(
     if len(rem_b) == len(rem_c) == 1:
         _align_block(rem_b[0].body, rem_c[0].body, changed_ranges, changed_stmts)
     elif not rem_b:
-        base_leaf = _leaf_stmt_dumps([s for c in base_cases for s in c.body])
+        base_stmt_dumps, base_header_fps = _stmt_fingerprints(
+            [s for c in base_cases for s in c.body]
+        )
         for cc in rem_c:
             for stmt in cc.body:
-                _record_new_stmt(stmt, base_leaf, changed_ranges, changed_stmts)
+                _record_new_stmt(
+                    stmt, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+                )
 
 
 def _align_block(
@@ -2210,101 +2326,114 @@ def _align_block(
         return
     b_mid_dumps = base_dumps[prefix:b_end]
     c_mid_dumps = cand_dumps[prefix:c_end]
-    b_mid_leaf_dumps = _leaf_stmt_dumps(b_mid)
+    b_unmatched: list[ast.stmt] = []
+    c_unmatched: list[ast.stmt] = []
     matcher = difflib.SequenceMatcher(None, b_mid_dumps, c_mid_dumps, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        if tag in ("equal", "delete"):
-            continue
-        b_sub = b_mid[i1:i2]
-        c_sub = c_mid[j1:j2]
-        if tag == "insert":
-            for cnode in c_sub:
-                _record_new_stmt(cnode, b_mid_leaf_dumps, changed_ranges, changed_stmts)
-            continue
-        paired_b: set[int] = set()
-        paired_c: set[int] = set()
-        b_key_counts = Counter(
-            _compound_key(b_sub[i])
-            for i in range(len(b_sub))
-            if _compound_key(b_sub[i]) is not None
-        )
-        c_key_counts = Counter(
-            _compound_key(c_sub[j])
-            for j in range(len(c_sub))
-            if _compound_key(c_sub[j]) is not None
-        )
-        b_unique = {
-            _compound_key(b_sub[i]): i
-            for i in range(len(b_sub))
-            if b_key_counts.get(_compound_key(b_sub[i])) == 1
-        }
-        for j, cnode in enumerate(c_sub):
-            ckey = _compound_key(cnode)
-            if ckey is not None and c_key_counts.get(ckey) == 1 and ckey in b_unique:
-                bi = b_unique[ckey]
-                paired_b.add(bi)
-                paired_c.add(j)
-                _compare_compound(b_sub[bi], cnode, changed_ranges, changed_stmts)
+        if tag in ("delete", "replace"):
+            b_unmatched.extend(b_mid[i1:i2])
+        if tag in ("insert", "replace"):
+            c_unmatched.extend(c_mid[j1:j2])
+    if not c_unmatched:
+        return
 
-        b_type_counts = Counter(
-            type(b_sub[i])
-            for i in range(len(b_sub))
-            if i not in paired_b
-            and _compound_key(b_sub[i]) is not None
-            and not isinstance(b_sub[i], (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-        )
-        c_type_counts = Counter(
-            type(c_sub[j])
-            for j in range(len(c_sub))
-            if j not in paired_c
-            and _compound_key(c_sub[j]) is not None
-            and not isinstance(c_sub[j], (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-        )
-        b_unique_type = {
-            type(b_sub[i]): i
-            for i in range(len(b_sub))
-            if i not in paired_b and b_type_counts.get(type(b_sub[i])) == 1
-        }
-        for j, cnode in enumerate(c_sub):
-            if j in paired_c:
+    b_all_stmt_dumps, b_all_header_fps = _stmt_fingerprints(b_unmatched)
+    paired_b: set[int] = set()
+    paired_c: set[int] = set()
+
+    b_dump_indices: dict[str, list[int]] = {}
+    for i, bnode in enumerate(b_unmatched):
+        b_dump_indices.setdefault(ast.dump(bnode), []).append(i)
+    for j, cnode in enumerate(c_unmatched):
+        indices = b_dump_indices.get(ast.dump(cnode))
+        if indices:
+            bi = indices.pop(0)
+            paired_b.add(bi)
+            paired_c.add(j)
+
+    b_key_counts = Counter(
+        _compound_key(b_unmatched[i])
+        for i in range(len(b_unmatched))
+        if i not in paired_b and _compound_key(b_unmatched[i]) is not None
+    )
+    c_key_counts = Counter(
+        _compound_key(c_unmatched[j])
+        for j in range(len(c_unmatched))
+        if j not in paired_c and _compound_key(c_unmatched[j]) is not None
+    )
+    b_unique = {
+        _compound_key(b_unmatched[i]): i
+        for i in range(len(b_unmatched))
+        if i not in paired_b and b_key_counts.get(_compound_key(b_unmatched[i])) == 1
+    }
+    for j, cnode in enumerate(c_unmatched):
+        if j in paired_c:
+            continue
+        ckey = _compound_key(cnode)
+        if ckey is not None and c_key_counts.get(ckey) == 1 and ckey in b_unique:
+            bi = b_unique[ckey]
+            paired_b.add(bi)
+            paired_c.add(j)
+            _compare_compound(b_unmatched[bi], cnode, changed_ranges, changed_stmts)
+
+    def_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    b_type_counts = Counter(
+        type(b_unmatched[i])
+        for i in range(len(b_unmatched))
+        if i not in paired_b
+        and _compound_key(b_unmatched[i]) is not None
+        and not isinstance(b_unmatched[i], def_types)
+    )
+    c_type_counts = Counter(
+        type(c_unmatched[j])
+        for j in range(len(c_unmatched))
+        if j not in paired_c
+        and _compound_key(c_unmatched[j]) is not None
+        and not isinstance(c_unmatched[j], def_types)
+    )
+    b_unique_type = {
+        type(b_unmatched[i]): i
+        for i in range(len(b_unmatched))
+        if i not in paired_b
+        and not isinstance(b_unmatched[i], def_types)
+        and b_type_counts.get(type(b_unmatched[i])) == 1
+    }
+    for j, cnode in enumerate(c_unmatched):
+        if j in paired_c or isinstance(cnode, def_types):
+            continue
+        ctype = type(cnode)
+        if c_type_counts.get(ctype) == 1 and ctype in b_unique_type:
+            bi = b_unique_type[ctype]
+            paired_b.add(bi)
+            paired_c.add(j)
+            _compare_compound(b_unmatched[bi], cnode, changed_ranges, changed_stmts)
+
+    rem_b = [b_unmatched[i] for i in range(len(b_unmatched)) if i not in paired_b]
+    rem_c = [c_unmatched[j] for j in range(len(c_unmatched)) if j not in paired_c]
+    rem_b_compound_types = {
+        type(b)
+        for b in rem_b
+        if _compound_key(b) is not None and not isinstance(b, def_types)
+    }
+    rem_b_def_keys = {_compound_key(b) for b in rem_b if isinstance(b, def_types)}
+    rem_b_leaf_nodes = tuple(b for b in rem_b if _compound_key(b) is None)
+    for cnode in rem_c:
+        if ast.dump(cnode) in b_all_stmt_dumps:
+            continue
+        ckey = _compound_key(cnode)
+        if ckey is not None:
+            if isinstance(cnode, def_types):
+                if ckey in rem_b_def_keys:
+                    continue
+            elif type(cnode) in rem_b_compound_types:
                 continue
-            ctype = type(cnode)
-            if c_type_counts.get(ctype) == 1 and ctype in b_unique_type:
-                bi = b_unique_type[ctype]
-                paired_b.add(bi)
-                paired_c.add(j)
-                _compare_compound(b_sub[bi], cnode, changed_ranges, changed_stmts)
-
-        rem_b = [b_sub[i] for i in range(len(b_sub)) if i not in paired_b]
-        rem_c = [c_sub[j] for j in range(len(c_sub)) if j not in paired_c]
-        rem_b_leaf_dumps = _leaf_stmt_dumps(rem_b)
-        rem_b_compound_types = {type(b) for b in rem_b if _compound_key(b) is not None}
-        if len(rem_b) == len(rem_c):
-            for bnode, cnode in zip(rem_b, rem_c):
-                if _compound_key(cnode) is not None:
-                    if _can_pair_compound(bnode, cnode):
-                        _compare_compound(bnode, cnode, changed_ranges, changed_stmts)
-                    elif type(cnode) not in rem_b_compound_types:
-                        _record_new_stmt(cnode, rem_b_leaf_dumps, changed_ranges, changed_stmts)
-                    continue
-                cdump = ast.dump(cnode)
-                if cdump == ast.dump(bnode) or cdump in rem_b_leaf_dumps:
-                    continue
-                end = cnode.end_lineno or cnode.lineno
-                changed_ranges.append((cnode.lineno, end))
-                changed_stmts.append((cnode.lineno, end, (cnode,), (bnode,)))
-        else:
-            for cnode in rem_c:
-                if _compound_key(cnode) is not None:
-                    if type(cnode) in rem_b_compound_types:
-                        continue
-                    _record_new_stmt(cnode, rem_b_leaf_dumps, changed_ranges, changed_stmts)
-                    continue
-                if ast.dump(cnode) in rem_b_leaf_dumps:
-                    continue
-                end = cnode.end_lineno or cnode.lineno
-                changed_ranges.append((cnode.lineno, end))
-                changed_stmts.append((cnode.lineno, end, (cnode,), ()))
+            _record_new_stmt(
+                cnode, b_all_stmt_dumps, b_all_header_fps, changed_ranges, changed_stmts
+            )
+            continue
+        end = cnode.end_lineno or cnode.lineno
+        changed_ranges.append((cnode.lineno, end))
+        changed_stmts.append((cnode.lineno, end, (cnode,), rem_b_leaf_nodes))
 
 
 def _changed_file_regions(

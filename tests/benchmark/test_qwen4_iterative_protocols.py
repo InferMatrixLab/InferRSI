@@ -4609,6 +4609,247 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
         is None
     )
 
+    matrix_base = (
+        "def run_two_if(x, mask):\n"
+        "    if mask is None:\n"
+        "        return int(x, base=10)\n"
+        "    if mask is not None:\n"
+        "        return int(x, base=16)\n"
+    )
+    matrix_repo = tmp_path / "repo-two-if-matrix"
+    matrix_commit = _init_git_repo(
+        matrix_repo, {"vllm_ascend/__init__.py": "", rel: matrix_base}
+    )
+    for rw1 in (False, True):
+        for rw2 in (False, True):
+            for swap in (False, True):
+                cond1 = "None is mask" if rw1 else "mask is None"
+                cond2 = "None is not mask" if rw2 else "mask is not None"
+                b1 = [f"    if {cond1}:", "        return int(x, base=10)"]
+                b2 = [f"    if {cond2}:", "        return int(x, base=16)"]
+                lines = ["def run_two_if(x, mask):", *(b2 + b1 if swap else b1 + b2)]
+                cand_src = "\n".join(lines) + "\n"
+                if cand_src == matrix_base:
+                    cand_src = cand_src.replace("base=10", "base = 10")
+                call_line = 5 if swap else 3
+                case_dir = tmp_path / f"two-if-{int(rw1)}{int(rw2)}{int(swap)}"
+                case_dir.mkdir()
+                (case_dir / "engine.patch").write_text(
+                    _make_patch_from_repo(matrix_repo, matrix_commit, {rel: cand_src}),
+                    encoding="utf-8",
+                )
+                (case_dir / "server.log").write_text(
+                    "".join(
+                        [
+                            tp0 + "Traceback (most recent call last):\n",
+                            tp0
+                            + f'  File "{matrix_repo / rel}", line {call_line}, in run_two_if\n',
+                            tp0 + "    return int(x, base=10)\n",
+                            tp0 + "ValueError: invalid literal for int() with base 10: 'xx'\n",
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                assert (
+                    protocol["service_failure"](case_dir, matrix_repo, matrix_commit, 0) is None
+                )
+    for label, rw1, swap in (("plain", False, False), ("rw1-swap", True, True)):
+        cond1 = "None is mask" if rw1 else "mask is None"
+        b1 = [f"    if {cond1}:", "        return int(x, base=2)"]
+        b2 = ["    if mask is not None:", "        return int(x, base=16)"]
+        cand_src = "\n".join(["def run_two_if(x, mask):", *(b2 + b1 if swap else b1 + b2)]) + "\n"
+        call_line = 5 if swap else 3
+        pos_dir = tmp_path / f"two-if-pos-{label}"
+        pos_dir.mkdir()
+        (pos_dir / "engine.patch").write_text(
+            _make_patch_from_repo(matrix_repo, matrix_commit, {rel: cand_src}),
+            encoding="utf-8",
+        )
+        (pos_dir / "server.log").write_text(
+            "".join(
+                [
+                    tp0 + "Traceback (most recent call last):\n",
+                    tp0 + f'  File "{matrix_repo / rel}", line {call_line}, in run_two_if\n',
+                    tp0 + "    return int(x, base=2)\n",
+                    tp0 + "ValueError: invalid literal for int() with base 2: 'xx'\n",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        pos_res = protocol["service_failure"](pos_dir, matrix_repo, matrix_commit, 0)
+        assert pos_res is not None
+        assert pos_res["diagnostic"] == f"ValueError at {rel}:{call_line}"
+
+    moved_base = (
+        "def run_moved(x, mask):\n"
+        "    if mask.shape[0] > 0:\n"
+        "        return x\n"
+        "    y = 1\n"
+        "    return y\n"
+    )
+    moved_repo = tmp_path / "repo-moved-block"
+    moved_commit = _init_git_repo(moved_repo, {"vllm_ascend/__init__.py": "", rel: moved_base})
+    moved_cand = (
+        "def run_moved(x, mask):\n"
+        "    y = 1\n"
+        "    if mask.shape[0] > 0:\n"
+        "        return x\n"
+        "    return y\n"
+    )
+    moved_dir = tmp_path / "moved-block-unchanged"
+    moved_dir.mkdir()
+    (moved_dir / "engine.patch").write_text(
+        _make_patch_from_repo(moved_repo, moved_commit, {rel: moved_cand}),
+        encoding="utf-8",
+    )
+    (moved_dir / "server.log").write_text(
+        "".join(
+            [
+                tp0 + "Traceback (most recent call last):\n",
+                tp0 + f'  File "{moved_repo / rel}", line 3, in run_moved\n',
+                tp0 + "    if mask.shape[0] > 0:\n",
+                tp0 + "AttributeError: 'NoneType' object has no attribute 'shape'\n",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert protocol["service_failure"](moved_dir, moved_repo, moved_commit, 0) is None
+
+    wrapped_cand = (
+        "def run_moved(x, mask):\n"
+        "    y = 1\n"
+        "    with ctx():\n"
+        "        if mask.shape[0] > 0:\n"
+        "            return x\n"
+        "    return y\n"
+    )
+    wrapped_dir = tmp_path / "moved-block-wrapped"
+    wrapped_dir.mkdir()
+    (wrapped_dir / "engine.patch").write_text(
+        _make_patch_from_repo(moved_repo, moved_commit, {rel: wrapped_cand}),
+        encoding="utf-8",
+    )
+    (wrapped_dir / "server.log").write_text(
+        "".join(
+            [
+                tp0 + "Traceback (most recent call last):\n",
+                tp0 + f'  File "{moved_repo / rel}", line 4, in run_moved\n',
+                tp0 + "        if mask.shape[0] > 0:\n",
+                tp0 + "AttributeError: 'NoneType' object has no attribute 'shape'\n",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert protocol["service_failure"](wrapped_dir, moved_repo, moved_commit, 0) is None
+
+    moved_pos_cand = (
+        "def run_moved(x, mask):\n"
+        "    y = 1\n"
+        "    if mask.bad_attr > 0:\n"
+        "        return x\n"
+        "    return y\n"
+    )
+    moved_pos_dir = tmp_path / "moved-block-pos"
+    moved_pos_dir.mkdir()
+    (moved_pos_dir / "engine.patch").write_text(
+        _make_patch_from_repo(moved_repo, moved_commit, {rel: moved_pos_cand}),
+        encoding="utf-8",
+    )
+    (moved_pos_dir / "server.log").write_text(
+        "".join(
+            [
+                tp0 + "Traceback (most recent call last):\n",
+                tp0 + f'  File "{moved_repo / rel}", line 3, in run_moved\n',
+                tp0 + "    if mask.bad_attr > 0:\n",
+                tp0 + "AttributeError: 'NoneType' object has no attribute 'bad_attr'\n",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    moved_pos_res = protocol["service_failure"](moved_pos_dir, moved_repo, moved_commit, 0)
+    assert moved_pos_res is not None
+    assert moved_pos_res["diagnostic"] == f"AttributeError at {rel}:3"
+
+    elif_base = (
+        "def run_elif(x, mask):\n"
+        "    if mask is None:\n"
+        "        return int(x, base=10)\n"
+        "    elif mask == 1:\n"
+        "        return int(x, base=16)\n"
+        "    else:\n"
+        "        return int(x, base=8)\n"
+    )
+    elif_repo = tmp_path / "repo-elif-swap"
+    elif_commit = _init_git_repo(elif_repo, {"vllm_ascend/__init__.py": "", rel: elif_base})
+    elif_cand = (
+        "def run_elif(x, mask):\n"
+        "    if mask == 1:\n"
+        "        return int(x, base=16)\n"
+        "    elif mask is None:\n"
+        "        return int(x, base=10)\n"
+        "    else:\n"
+        "        return int(x, base=8)\n"
+    )
+    elif_dir = tmp_path / "elif-swap"
+    elif_dir.mkdir()
+    (elif_dir / "engine.patch").write_text(
+        _make_patch_from_repo(elif_repo, elif_commit, {rel: elif_cand}),
+        encoding="utf-8",
+    )
+    (elif_dir / "server.log").write_text(
+        "".join(
+            [
+                tp0 + "Traceback (most recent call last):\n",
+                tp0 + f'  File "{elif_repo / rel}", line 5, in run_elif\n',
+                tp0 + "    return int(x, base=10)\n",
+                tp0 + "ValueError: invalid literal for int() with base 10: 'xx'\n",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert protocol["service_failure"](elif_dir, elif_repo, elif_commit, 0) is None
+
+    replaced_def_base = (
+        "def old_helper():\n"
+        "    return 1\n\n"
+        "def entry(x):\n"
+        "    return x\n"
+    )
+    replaced_def_repo = tmp_path / "repo-replaced-def"
+    replaced_def_commit = _init_git_repo(
+        replaced_def_repo, {"vllm_ascend/__init__.py": "", rel: replaced_def_base}
+    )
+    replaced_def_cand = (
+        "def new_kernel(x):\n"
+        "    return 1 / 0\n\n"
+        "def entry(x):\n"
+        "    return new_kernel(x)\n"
+    )
+    replaced_def_dir = tmp_path / "replaced-def"
+    replaced_def_dir.mkdir()
+    (replaced_def_dir / "engine.patch").write_text(
+        _make_patch_from_repo(replaced_def_repo, replaced_def_commit, {rel: replaced_def_cand}),
+        encoding="utf-8",
+    )
+    (replaced_def_dir / "server.log").write_text(
+        "".join(
+            [
+                tp0 + "Traceback (most recent call last):\n",
+                tp0 + f'  File "{replaced_def_repo / rel}", line 5, in entry\n',
+                tp0 + "    return new_kernel(x)\n",
+                tp0 + f'  File "{replaced_def_repo / rel}", line 2, in new_kernel\n',
+                tp0 + "    return 1 / 0\n",
+                tp0 + "ZeroDivisionError: division by zero\n",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    replaced_def_res = protocol["service_failure"](
+        replaced_def_dir, replaced_def_repo, replaced_def_commit, 0
+    )
+    assert replaced_def_res is not None
+    assert replaced_def_res["diagnostic"] == f"ZeroDivisionError at {rel}:2"
+
     other_branch_trace = single_op_trace.replace("line 11", "line 12")
     other_branch_res, _ = run_case("other-branch-semantic", cross_branch_edit, other_branch_trace)
     assert other_branch_res is not None
