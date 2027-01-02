@@ -749,6 +749,7 @@ def test_first_auto_bind_install_with_reachable_builtins_succeeds(tmp_path, monk
         sys.modules.pop(name, None)
         importlib.invalidate_caches()
 
+
 def test_deleted_builtins_hook_still_fails_when_module_is_instrumented(tmp_path, monkeypatch):
     import builtins
 

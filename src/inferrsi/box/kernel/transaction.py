@@ -627,6 +627,13 @@ class TransactionLog:
             details["class_branches"] = guards
         return changes, self.stack[:keep], details
 
+    @staticmethod
+    def _require_hook_binding():
+        hook = vars(builtins).get(HIT_HOOK, MISSING)
+        if hook is not MISSING and hook is not record_hit:
+            raise BoxError("binding_mismatch", "witness hook binding changed")
+        return hook
+
     def verify(
         self,
         *,
@@ -634,9 +641,7 @@ class TransactionLog:
         extra: Iterable[ManagedModule] = (),
         quiescent_targets=None,
     ) -> None:
-        hook = vars(builtins).get(HIT_HOOK, MISSING)
-        if hook is not MISSING and hook is not record_hit:
-            raise BoxError("binding_mismatch", "witness hook binding changed")
+        self._require_hook_binding()
         modules = {id(module): module for module in (*self.modules.values(), *extra)}
         for module in modules.values():
             if not module.ephemeral or module.module.__name__ in self.modules:
@@ -755,10 +760,7 @@ class TransactionLog:
 
     def checkpoint(self, changes: list[Change]):
         if not any(module.instrumented for module in self.modules.values()):
-            hook = vars(builtins).get(HIT_HOOK, MISSING)
-            if hook is not MISSING and hook is not record_hit:
-                raise BoxError("binding_mismatch", "witness hook binding changed")
-            if hook is MISSING:
+            if self._require_hook_binding() is MISSING:
                 try:
                     ensure_hook()
                 except Exception as exc:
