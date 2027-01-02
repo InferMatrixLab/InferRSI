@@ -1,0 +1,50 @@
+{
+  "attempts": 145,
+  "comparisons": {
+    "R19": {
+      "baseline_spread_pct": 16.79249901949712,
+      "baseline_tps": 45.146726862302486,
+      "candidate_tps": 92.59594169349296,
+      "gain_pct": 105.10001085108689,
+      "meets_rate_gate": true,
+      "paired_pct": [
+        74.78577153073175,
+        223.05748578648135,
+        100.91149130104532
+      ],
+      "qualification": "INCONCLUSIVE",
+      "qualified": false,
+      "reported": {
+        "baseline_tps": 45.146823382496116,
+        "candidate_tps": 92.59560717740301,
+        "gain_pct": 105.09883141258454
+      },
+      "run": "20261130T062534Z-f5594021dd",
+      "sequence_hash": "f900879825c55a64ddfa0f661476534c9eb4e252045b91c6368ad3caa3796e3f",
+      "token_exact": true
+    },
+    "stock-vs-R19": {
+      "baseline_spread_pct": 8.815039175786806,
+      "baseline_tps": 39.770079229454716,
+      "candidate_tps": 103.34665536312623,
+      "gain_pct": 159.86032053611075,
+      "meets_rate_gate": true,
+      "paired_pct": [
+        195.46400509662348,
+        139.20475659606097,
+        156.41274070485645
+      ],
+      "qualification": "INCONCLUSIVE",
+      "qualified": false,
+      "reported": {
+        "baseline_tps": 39.770275535849315,
+        "candidate_tps": 103.34668014249512,
+        "gain_pct": 159.85910016976726
+      },
+      "run": "20261130T102802Z-fe6e9fb3a7",
+      "sequence_hash": "f900879825c55a64ddfa0f661476534c9eb4e252045b91c6368ad3caa3796e3f",
+      "token_exact": true
+    }
+  },
+  "runs": 30
+}
