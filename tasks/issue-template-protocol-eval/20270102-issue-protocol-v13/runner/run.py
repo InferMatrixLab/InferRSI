@@ -12,9 +12,11 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import random
 import shlex
 import subprocess
+import sys
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -199,6 +201,8 @@ def execute_row(
     formal: bool,
     protocol_run_id: str,
     execution_id: str,
+    execution_lock_sha256: str = "",
+    runner_sha256: str = "",
 ) -> dict[str, Any]:
     case_id = row["case_id"]
     row_key = f"{case_id}__{row['arm']}__r{row['repeat']}"
@@ -228,6 +232,8 @@ def execute_row(
             "subagents": False,
             "execution_id": execution_id,
             "protocol_run_id": protocol_run_id,
+            "execution_lock_sha256": execution_lock_sha256,
+            "runner_sha256": runner_sha256,
         }
         isolation_config_path.write_text(
             json.dumps(isolation_config, sort_keys=True, indent=2) + "\n", encoding="utf-8"
@@ -239,6 +245,8 @@ def execute_row(
                 "IRSI_ARM_CONTEXT": str(arm_path),
                 "IRSI_RUN_ID": execution_id,
                 "IRSI_PROTOCOL_RUN_ID": protocol_run_id,
+                "IRSI_EXECUTION_LOCK_SHA256": execution_lock_sha256,
+                "IRSI_RUNNER_SHA256": runner_sha256,
                 "IRSI_CASE_ID": case_id,
                 "IRSI_ARM": row["arm"],
                 "IRSI_REPEAT": str(row["repeat"]),
@@ -332,6 +340,16 @@ def execute_row(
             status = "INCONCLUSIVE"
             runner_status = "isolation_unverified"
             reason = "isolation proof must be a JSON object"
+        workspace_files = sorted(path.name for path in temp.iterdir())
+        restriction_trace = {
+            "cwd": str(temp),
+            "workspace_files": workspace_files,
+            "answer_key_present": (temp / "answer_key.json").exists(),
+            "metrics_present": (temp / "metrics.json").exists(),
+            "network_env": env["IRSI_NETWORK"],
+            "execution_lock_sha256": execution_lock_sha256,
+            "runner_sha256": runner_sha256,
+        }
         if formal:
             expected_proof = read_json(isolation_config_path)
             expected_proof_keys = set(expected_proof)
@@ -350,8 +368,12 @@ def execute_row(
                 status = "INCONCLUSIVE"
                 runner_status = "isolation_unverified"
                 reason = "formal execution requires a verified isolation proof"
-            workspace_files = {path.name for path in temp.iterdir()}
-            if not workspace_files <= {
+            if restriction_trace["answer_key_present"] or restriction_trace["metrics_present"]:
+                proof_mismatch = True
+                status = "INCONCLUSIVE"
+                runner_status = "isolation_violation"
+                reason = "formal workspace contains scorer-only material"
+            if not set(workspace_files) <= {
                 "case.json",
                 "arm_context.json",
                 "isolation_config.json",
@@ -381,6 +403,7 @@ def execute_row(
             "adapter": parsed,
             "partial_adapter": partial_adapter,
             "isolation_proof": proof,
+            "restriction_trace": restriction_trace,
             "status": status,
             "runner_status": runner_status,
             "reason": reason,
@@ -516,6 +539,45 @@ def main() -> int:
         raise SystemExit(f"output directory must be empty: {args.output_dir}")
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "traces").mkdir()
+    command = shlex.split(args.command) if args.command else None
+    runner_sha256 = sha256(Path(__file__))
+    command_fingerprint = {
+        "argv": command,
+        "files": {
+            str(Path(item).resolve()): sha256(Path(item))
+            for item in (command or [])
+            if Path(item).is_file()
+        },
+    }
+    execution_lock = {
+        "execution_id": execution_id,
+        "protocol_run_id": protocol["run_id"],
+        "runner_sha256": runner_sha256,
+        "command": command_fingerprint,
+        "model": args.model,
+        "reasoning_effort": args.reasoning_effort,
+        "workers": args.workers,
+        "timeout_seconds": args.timeout,
+        "environment": {
+            "python": sys.version,
+            "executable": sys.executable,
+            "platform": platform.platform(),
+        },
+        "restrictions": {
+            "answer_key_mounted": False,
+            "metrics_mounted": False,
+            "network": "model_tools_disabled",
+            "provider_access": "adapter_only",
+            "sandbox": "read-only",
+            "subagents": False,
+        },
+    }
+    execution_lock_path = args.output_dir / "execution_lock.json"
+    execution_lock_path.write_text(
+        json.dumps(execution_lock, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    execution_lock_sha256 = sha256(execution_lock_path)
     args.output_dir.joinpath("runner_manifest.json").write_text(
         json.dumps(
             {
@@ -525,7 +587,7 @@ def main() -> int:
                 "seed": args.seed,
                 "scheduled_rows": len(rows),
                 "total_protocol_rows": case_plan["scheduled_rows"],
-                "command": shlex.split(args.command) if args.command else None,
+                "command": command,
                 "workers": args.workers,
                 "timeout_seconds": args.timeout,
                 "model": args.model,
@@ -536,6 +598,9 @@ def main() -> int:
                 "case_plan_sha256": sha256(PLAN / "case_plan.json"),
                 "answer_key_mounted": False,
                 "metrics_mounted": False,
+                "runner_sha256": runner_sha256,
+                "execution_lock_sha256": execution_lock_sha256,
+                "execution_lock": "execution_lock.json",
             },
             indent=2,
         )
@@ -564,7 +629,6 @@ def main() -> int:
             os.environ["IRSI_MODEL"] = args.model
         if args.reasoning_effort:
             os.environ["IRSI_REASONING_EFFORT"] = args.reasoning_effort
-        command = shlex.split(args.command)
         if args.arm_context_dir:
             context_dir = args.arm_context_dir.resolve()
             arm_contexts = {
@@ -586,6 +650,8 @@ def main() -> int:
                     formal=args.formal,
                     protocol_run_id=protocol["run_id"],
                     execution_id=execution_id,
+                    execution_lock_sha256=execution_lock_sha256,
+                    runner_sha256=runner_sha256,
                 ): row
                 for row in rows
             }

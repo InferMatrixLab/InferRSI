@@ -130,6 +130,8 @@ def main() -> int:
         "subagents": False,
         "execution_id": os.environ["IRSI_RUN_ID"],
         "protocol_run_id": os.environ["IRSI_PROTOCOL_RUN_ID"],
+        "execution_lock_sha256": os.environ.get("IRSI_EXECUTION_LOCK_SHA256", ""),
+        "runner_sha256": os.environ.get("IRSI_RUNNER_SHA256", ""),
     }
     if config != expected_config:
         raise SystemExit("isolation config does not match the runner environment")

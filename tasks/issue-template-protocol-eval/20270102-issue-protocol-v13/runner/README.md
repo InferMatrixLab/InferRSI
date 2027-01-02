@@ -43,6 +43,6 @@ python3 tasks/issue-template-protocol-eval/20270102-issue-protocol-v13/runner/ru
   --isolation-attested
 ```
 
-The runner writes `runner_manifest.json`, `raw_observations.jsonl`, `summary.json` and one trace per row. It does not score rows or authorize adoption. Two independent scorers must adjudicate the captured rows against the scorer-only answer key before the Phase 3 metric bars can be computed.
+The runner writes `execution_lock.json`, `runner_manifest.json`, `raw_observations.jsonl`, `summary.json` and one trace per row. Each trace includes a runner-generated restriction receipt with the workspace file set, scorer-only material checks, environment and lock digests. It does not score rows or authorize adoption. Two independent scorers must adjudicate the captured rows against the scorer-only answer key before the Phase 3 metric bars can be computed.
 
 Formal mode requires a new execution ID for the selected model, reasoning effort and environment. It rejects test-only arm-context injection and requires an adapter-produced isolation proof whose fields exactly match the runner-generated isolation configuration. The Codex adapter disables subagents and model tools, keeps the case and arm files in a fresh temporary directory, and records provider access as adapter-side. A row without a valid proof remains `INCONCLUSIVE`.
