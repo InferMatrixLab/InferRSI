@@ -2646,3 +2646,82 @@ def test_pd_lab_prepare_refusal_preserves_worker_diagnostics_and_codes():
     assert res_opaque["code"] == "restart_required"
     assert res_opaque["details"]["aborted"] is True
     assert "refusals" not in res_opaque["details"]
+
+    for bad_code in ([], {}, 42, None):
+        malformed = json.dumps(
+            {"schema_version": 1, "phase": "rejected", "code": bad_code}
+        ).encode("utf-8")
+        res_bad = run_refusal(None, malformed)
+        assert res_bad["code"] == "restart_required"
+        assert res_bad["details"]["aborted"] is True
+        assert "refusals" not in res_bad["details"]
+
+    for order in (
+        (("workers/rank0", "no_change"), ("workers/rank1", "binding_mismatch")),
+        (("workers/rank0", "binding_mismatch"), ("workers/rank1", "no_change")),
+    ):
+        def _side_rejection(cmd, identity, _order=order):
+            from dataclasses import asdict
+
+            from inferrsi.box.repos.vllm_common.participants import Participants
+
+            frames = {}
+            for rank, (label, code) in enumerate(_order):
+                reply = receipt(
+                    cmd,
+                    identity,
+                    code,
+                    phase="rejected",
+                    details={"reason": f"worker-{rank}-{code}"},
+                )
+                frames[label] = {
+                    "rank": rank,
+                    "pid": 200 + rank,
+                    "role": "worker",
+                    "device": f"npu:{rank}",
+                    "operation_id": cmd.operation_id,
+                    "transaction_id": cmd.transaction_id,
+                    "identity": asdict(identity),
+                    "result": {"rejection": encode(reply)},
+                    "error": None,
+                    "phase": "prepare",
+                }
+            stub = object.__new__(Participants)
+            return stub._rejection(cmd, "prepare", frames, field="rejection")
+
+        res_order = run_refusal(
+            mk_refusal("no_change", "prefill unchanged"),
+            _side_rejection,
+        )
+        assert res_order["code"] == "restart_required"
+        assert res_order["details"]["refusals"][P]["code"] == "no_change"
+        assert res_order["details"]["refusals"][D]["code"] == "restart_required"
+        assert res_order["details"]["refusals"][D]["participants"]["workers/rank0"]["code"] == (
+            order[0][1]
+        )
+        assert res_order["details"]["refusals"][D]["participants"]["workers/rank1"]["code"] == (
+            order[1][1]
+        )
+
+    huge_reason = "x" * 20000
+    huge_parts = {
+        f"workers/rank{i}": {
+            "rank": i,
+            "pid": 300 + i,
+            "role": "worker",
+            "device": f"npu:{i}",
+            "code": "restart_required",
+            "phase": "rejected",
+            "extra_blob": "y" * 5000,
+        }
+        for i in range(40)
+    }
+    res_bounded = run_refusal(
+        mk_refusal("restart_required", huge_reason, participants=huge_parts),
+        mk_refusal("restart_required", huge_reason, participants=huge_parts),
+    )
+    assert res_bounded["code"] == "restart_required"
+    assert len(res_bounded["details"]["reason"]) <= 256
+    bounded_d_parts = res_bounded["details"]["refusals"][D]["participants"]
+    assert len(bounded_d_parts) == 32
+    assert "extra_blob" not in bounded_d_parts["workers/rank0"]
