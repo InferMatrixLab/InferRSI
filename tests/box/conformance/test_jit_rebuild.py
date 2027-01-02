@@ -651,3 +651,171 @@ def test_auto_bind_native_jit_user_hook_tamper_rejected_before_measurement(tmp_p
     managed.activate()
     managed.verify(quiescent=True)
     assert send("uninstall", {"patch_id": "p-hook"})["code"] == "ok"
+
+
+def test_jit_reconcile_scope_avoids_hashing_or_comparing_callables_and_tuners(
+    tmp_path, monkeypatch
+):
+    import ast
+
+    from inferrsi.box.endpoint import Endpoint
+    from inferrsi.box.patch import CompoundPatchSpec
+    from inferrsi.box.protocol import Command, Identity, decode
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "vllm_common"))
+    from fake_jit import FakeJit, FakeTuner
+
+    events = {"hash": 0, "eq": 0}
+
+    class SideEffectHashJit(FakeJit):
+        def __hash__(self):
+            events["hash"] += 1
+            if self.hash is None:
+                self.hash = f"lazy:{self.fn.__name__}"
+                self.used_global_vals = {**self.used_global_vals, "hashed": True}
+                for node in ast.walk(self.parse()):
+                    if isinstance(node, ast.Name):
+                        callee = self.fn.__globals__.get(node.id)
+                        if isinstance(callee, SideEffectHashTuner):
+                            callee = callee.fn
+                        if isinstance(callee, SideEffectHashJit) and callee is not self:
+                            hash(callee)
+            return hash(self.hash)
+
+        def __eq__(self, other):
+            events["eq"] += 1
+            return self is other
+
+    class SideEffectHashTuner(FakeTuner):
+        def __hash__(self):
+            events["hash"] += 1
+            return hash(self.fn)
+
+        def __eq__(self, other):
+            events["eq"] += 1
+            return self is other
+
+    helper_source = """\
+from lazy_jit_defs import SideEffectHashJit
+
+@SideEffectHashJit
+def helper(value):
+    return value * 2
+"""
+    base_source = """\
+from lazy_jit_defs import SideEffectHashJit
+from lazy_jit_helper import helper
+
+@SideEffectHashJit
+def kernel(value, delta: int = 1):
+    return helper(value) + delta
+"""
+    caller_source = """\
+from lazy_jit_defs import SideEffectHashJit, SideEffectHashTuner
+from lazy_jit_base import kernel as imported
+
+@SideEffectHashJit
+def near(value, function=imported):
+    alias = function
+    return alias(value)
+
+@SideEffectHashTuner
+@SideEffectHashJit
+def outer(value):
+    return near(value)
+"""
+    defs_mod = type(sys)("lazy_jit_defs")
+    defs_mod.SideEffectHashJit = SideEffectHashJit
+    defs_mod.SideEffectHashTuner = SideEffectHashTuner
+    monkeypatch.setitem(sys.modules, "lazy_jit_defs", defs_mod)
+
+    def load(name, source):
+        path = tmp_path / f"{name}.py"
+        path.write_text(source, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        monkeypatch.setitem(sys.modules, name, module)
+        spec.loader.exec_module(module)
+        return module
+
+    helper_mod = load("lazy_jit_helper", helper_source)
+    base = load("lazy_jit_base", base_source)
+    caller = load("lazy_jit_caller", caller_source)
+    assert helper_mod.helper.hash is None
+    assert helper_mod.helper.used_global_vals == {}
+
+    def resolve(name):
+        mod = {base.__name__: base, caller.__name__: caller}[name]
+        return ManagedModule.inspect(tmp_path, mod, discover_targets(tmp_path, mod))
+
+    identity = Identity("inst-lazy-hash-jit", "lease", "worker-0", 0, "act-0")
+    endpoint = Endpoint(
+        identity, {}, {}, State(), module_resolver=resolve, auto_bind_modules=True
+    )
+
+    def send(op, payload):
+        cmd = Command(
+            op,
+            f"op-{op}-{endpoint.identity.generation}",
+            f"tx-{op}",
+            monotonic() + 5,
+            endpoint.identity,
+            payload,
+        )
+        return decode(endpoint.handle(cmd.wire()))
+
+    layer1_source = base_source.replace("helper(value) + delta", "helper(value) + delta + 4")
+    layer1 = PatchSpec(
+        patch_id="lazy-l1",
+        module=base.__name__,
+        instance_id=identity.instance_id,
+        generation=identity.generation,
+        base_hash=source_hash(base_source),
+        targets=(),
+        source=layer1_source,
+    )
+    res_l1 = send("install", layer1.payload())
+    assert res_l1["code"] == "ok", res_l1
+    assert events == {"hash": 0, "eq": 0}
+    assert helper_mod.helper.hash is None
+    assert helper_mod.helper.used_global_vals == {}
+    assert caller.outer.run(3) == 11
+
+    layer2 = CompoundPatchSpec(
+        "lazy-l2",
+        (
+            PatchSpec(
+                patch_id="lazy-l2-base",
+                module=base.__name__,
+                instance_id=endpoint.identity.instance_id,
+                generation=endpoint.identity.generation,
+                base_hash=source_hash(layer1_source),
+                targets=(),
+                source=base_source.replace("helper(value) + delta", "helper(value) + delta + 9"),
+            ),
+            PatchSpec(
+                patch_id="lazy-l2-caller",
+                module=caller.__name__,
+                instance_id=endpoint.identity.instance_id,
+                generation=endpoint.identity.generation,
+                base_hash=source_hash(caller_source),
+                targets=(),
+                source=caller_source.replace("return alias(value)", "return value + 100"),
+            ),
+        ),
+    )
+    res_l2 = send("install", layer2.payload())
+    assert res_l2["code"] == "ok", res_l2
+    assert events == {"hash": 0, "eq": 0}
+    assert helper_mod.helper.hash is None
+    assert helper_mod.helper.used_global_vals == {}
+    assert caller.outer.run(3) == 103
+
+    undo_l2 = send("uninstall", {"patch_id": "lazy-l2"})
+    assert undo_l2["code"] == "ok", undo_l2
+    undo_l1 = send("uninstall", {"patch_id": "lazy-l1"})
+    assert undo_l1["code"] == "ok", undo_l1
+    assert events == {"hash": 0, "eq": 0}
+    assert helper_mod.helper.hash is None
+    assert helper_mod.helper.used_global_vals == {}
+    assert caller.outer.run(3) == 7
