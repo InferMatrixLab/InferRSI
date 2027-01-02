@@ -252,6 +252,43 @@ MAYBE
     assert "campaign-contract" in codes(audit.audit_object(issue, [], {}, {}, None))
 
 
+@pytest.mark.parametrize("empty_path", ["plan", "results", "patch", "validator"])
+def test_campaign_contract_rejects_each_empty_evidence_path(empty_path):
+    body = """**Current state:** active
+**Decision needed:** none
+**Next action:** run the frozen gate
+
+### Campaign ID
+demo
+### Pinned baseline SHA
+abc
+### Pinned candidate SHA
+def
+### RunSpec snapshot
+repo: demo
+revision: abc123
+backend: cpu
+device: local
+model: fixture
+scenario: smoke
+### Acceptance criteria source and derivation
+pass rate >= 95%
+### Gate checklist (frozen before runs)
+- [ ] frozen
+### Evidence paths
+plan: trace/evidence/demo/plan/
+results: trace/evidence/demo/results/
+patch: trace/evidence/demo/patch/
+validator: trace/evidence/demo/validator/
+### Verdict
+INCONCLUSIVE
+"""
+    body = body.replace(f"{empty_path}: trace/evidence/demo/{empty_path}/", f"{empty_path}:")
+    issue = obj(["area:process", "kind:acceptance", "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body=body)
+    assert "campaign-contract" in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
 def test_closed_issue_with_stale_progress_does_not_trigger_contract_writes():
     fixture = json.loads((FIXTURES / "closed-stale-progress" / "state.json").read_text())
     issue = obj(["area:process", KIND, "status:accepted"], pr=False)
@@ -274,6 +311,10 @@ def test_legacy_issue_keeps_accepted_criteria_until_author_migrates():
     migration = comment(
         44, "I agree to migrate this Issue to the Evaluation metric block.", "owner"
     )
+    assert "ordinary-sections" in codes(audit.audit_object(issue, [migration], {}, {}, None))
+    migration["body"] = "I agree to migrate Issue#8 to the Evaluation metric block."
+    assert "ordinary-sections" not in codes(audit.audit_object(issue, [migration], {}, {}, None))
+    migration["body"] = "I agree to migrate #7 to the Evaluation metric block."
     assert "ordinary-sections" in codes(audit.audit_object(issue, [migration], {}, {}, None))
     for body in (
         "I agree to migrate another Issue to the Evaluation metric block.",
@@ -334,7 +375,11 @@ def test_baseline_fallback_rejects_empty_reason_and_comparator_headers():
 
 
 @pytest.mark.parametrize("anchor", [
-    "`none` or `A1`–`A9` with a reason", "A4, A10: scores", "A4", "A4 — <reason>",
+    "`none` or `A1`–`A9` with a reason",
+    "A4, A10: scores",
+    "A4 and A10 — scores",
+    "A4",
+    "A4 — <reason>",
 ])
 def test_architecture_anchor_requires_one_selected_anchor_with_reason(anchor):
     issue = obj(["area:process", KIND, "status:accepted"], pr=False)

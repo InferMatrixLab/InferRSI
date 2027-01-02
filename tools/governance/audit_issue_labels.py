@@ -147,9 +147,15 @@ def _ordinary_contract(body: str) -> tuple[list[str], list[str], list[str]]:
             ]
             has_reason = any(not _placeholder(value) for value in reason_values)
             has_comparator = any(not _placeholder(value) for value in comparator_values)
-            has_reason = has_reason or bool(re.search(r"\bbecause\b[^;\n]+", fallback_text, re.I))
-            has_comparator = has_comparator or bool(
-                re.search(r"substitute\s+comparator[ \t]*:[ \t]*[^;\n]+", fallback_text, re.I)
+            inline_reasons = re.findall(r"\bbecause\b[ \t:]*([^;\n]+)", fallback_text, re.I)
+            inline_comparators = re.findall(
+                r"substitute\s+comparator[ \t]*:[ \t]*([^;\n]+)",
+                fallback_text,
+                re.I,
+            )
+            has_reason = has_reason or any(not _placeholder(value) for value in inline_reasons)
+            has_comparator = has_comparator or any(
+                not _placeholder(value) for value in inline_comparators
             )
             if not has_reason or not has_comparator:
                 missing_fields.append("Baseline fallback reason and substitute comparator")
@@ -172,7 +178,10 @@ def _ordinary_contract(body: str) -> tuple[list[str], list[str], list[str]]:
             anchor_issues.append("Architecture anchor must be `none` or A1–A9")
         elif match:
             reason = match[2].strip(" -—:")
-            if not reason or _placeholder(reason) or reason.lower() in {
+            anchor_ids = re.findall(r"\bA\d+\b", value, re.I)
+            if len(anchor_ids) != 1 or anchor_ids[0].upper() != match[1].upper():
+                anchor_issues.append("Architecture anchor must name exactly one A1–A9")
+            elif not reason or _placeholder(reason) or reason.lower() in {
                 "reason", "with a reason", "tbd", "todo"
             }:
                 anchor_issues.append("Named architecture anchors require a reason")
@@ -204,22 +213,43 @@ def _campaign_value(name: str, value: str) -> bool:
             for key in required
         )
     if name == "Evidence paths":
-        return all(
-            re.search(rf"(?m)^\s*{segment}:\s*[^\s]+", text)
-            and "<campaign-id>" not in text
-            for segment in ("plan", "results", "patch", "validator")
-        )
+        for segment in ("plan", "results", "patch", "validator"):
+            match = re.search(rf"(?m)^[ \t]*{segment}:[ \t]*([^\s]+)", text)
+            if not match or _placeholder(match[1]) or "<campaign-id>" in match[1]:
+                return False
+        return True
     if name in {"Campaign ID", "Pinned baseline SHA", "Pinned candidate SHA"}:
         return not re.fullmatch(r"<[^>]+>", text)
     return True
 
 
-MIGRATION_AGREEMENT = re.compile(
-    r"\b(?:i\s+)?(?:explicitly\s+)?(?:agree|consent|approve|accept)"
-    r"\w*\b.{0,120}\b(?:migrat\w*|metric\s+block|four\s+sections)\b"
-    r".{0,80}\b(?:this\s+issue|#\d+)\b",
-    re.I | re.S,
+MIGRATION_CONSENT = re.compile(
+    r"\b(?:i\s+)?(?:explicitly\s+)?(?:agree|consent|approve|accept)\w*\b",
+    re.I,
 )
+MIGRATION_MARKER = re.compile(r"\b(?:migrat\w*|metric\s+block|four\s+sections)\b", re.I)
+MIGRATION_NEGATION = re.compile(
+    r"\b(?:do\s+not|don't|not|no|defer|uncertain|maybe)\b", re.I
+)
+
+
+def _migration_agreement_for_issue(body: str, issue_number: int) -> bool:
+    """Require affirmative consent and a target matching this Issue."""
+    normalized = re.sub(r"\s+", " ", own_text(body or "")).strip()
+    for sentence in re.split(r"(?<=[.!?])\s+", normalized):
+        if not MIGRATION_CONSENT.search(sentence):
+            continue
+        if not MIGRATION_MARKER.search(sentence) or MIGRATION_NEGATION.search(sentence):
+            continue
+        if re.search(r"\bthis\s+issue\b", sentence, re.I):
+            return True
+        numbers = {
+            int(value)
+            for value in re.findall(r"(?:\bissue\s*)?#\s*(\d+)", sentence, re.I)
+        }
+        if issue_number in numbers:
+            return True
+    return False
 
 
 def _metric_contract_applies(obj: dict, events: list[dict]) -> bool:
@@ -230,15 +260,11 @@ def _metric_contract_applies(obj: dict, events: list[dict]) -> bool:
     if not author:
         return False
     author = author.lower()
+    issue_number = int(obj.get("number", 0))
     return any(
         event.get("event") in {"commented", "comment"}
         and actor(event) == author
-        and not re.search(
-            r"\b(?:do\s+not|don't|not|no|defer|uncertain|maybe)\b",
-            event.get("body") or "",
-            re.I,
-        )
-        and MIGRATION_AGREEMENT.search(own_text(event.get("body") or ""))
+        and _migration_agreement_for_issue(event.get("body") or "", issue_number)
         for event in events
     )
 
