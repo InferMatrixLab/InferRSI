@@ -586,12 +586,6 @@ class TransactionLog:
         if annotation_writes:
             details = {**details, "annotation_writes": annotation_writes}
         if self.auto_bind_modules:
-            if any(binding.jit_scope is not None for module in enrolled
-                   for binding in module.bindings.values()) or any(
-                code.native is not None for change in changes
-                for code in chain(change.plan.codes.values(), change.plan.additions.values())
-            ):
-                raise BoxError("restart_required", "native JIT instrumentation cannot be paired")
             targets = {
                 change.module.module.__name__: sorted(change.plan.runtime_targets)
                 for change in changes
@@ -1050,11 +1044,6 @@ class TransactionLog:
                             change.plan.removals
                         )
                         journal.attr(module, "_witness_targets", frozenset(targets))
-                        if any(binding.kernel is not None
-                               for binding in module.registered_bindings.values()):
-                            raise BoxError(
-                                "restart_required", "native JIT instrumentation cannot be paired"
-                            )
                     journal.attr(module, "source", change.source)
                 publish_annotations(
                     [update for change in changes

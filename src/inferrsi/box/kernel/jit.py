@@ -191,11 +191,18 @@ class _Launch:
         record_hit(self.site)
 
 
-def arm(scope, key):
+def armed_hooks(scope, key):
+    updates = []
     for kernel in scope.kernels:
         hook = _Launch(key, _site_key(key, kernel))
         if hook not in kernel.pre_run_hooks:
-            kernel.pre_run_hooks = [*kernel.pre_run_hooks, hook]
+            updates.append((kernel, [*kernel.pre_run_hooks, hook]))
+    return tuple(updates)
+
+
+def arm(scope, key):
+    for kernel, hooks in armed_hooks(scope, key):
+        kernel.pre_run_hooks = hooks
 
 
 def disarm(scope, key):
@@ -205,6 +212,22 @@ def disarm(scope, key):
             for hook in kernel.pre_run_hooks
             if not isinstance(hook, _Launch) or hook.target != key
         ]
+
+
+def hooks_match(scope, key, *, armed: bool) -> bool:
+    for kernel in scope.kernels:
+        hook = _Launch(key, _site_key(key, kernel))
+        matching = [
+            item
+            for item in kernel.pre_run_hooks
+            if isinstance(item, _Launch) and item.target == key
+        ]
+        if armed:
+            if matching != [hook]:
+                return False
+        elif matching:
+            return False
+    return True
 
 
 def witness_keys(scope, key):
@@ -355,11 +378,28 @@ class JitSnapshot:
             raise BoxError("in_doubt", "JIT hook members did not restore")
 
 
+def _split_hooks(hooks):
+    user = tuple(hook for hook in hooks if not isinstance(hook, _Launch))
+    box = tuple(hook for hook in hooks if isinstance(hook, _Launch))
+    return user, box
+
+
 def _same_hooks(first, second):
-    return all(
-        len(a) == len(b) and all(x is y for x, y in zip(a, b, strict=True))
-        for a, b in zip(first, second, strict=True)
-    )
+    first, second = tuple(first), tuple(second)
+    if len(first) != len(second):
+        return False
+    for a, b in zip(first, second, strict=True):
+        if len(a) != len(b):
+            return False
+        user_a, box_a = _split_hooks(a)
+        user_b, box_b = _split_hooks(b)
+        if len(user_a) != len(user_b) or any(
+            x is not y for x, y in zip(user_a, user_b, strict=True)
+        ):
+            return False
+        if len(box_a) != len(set(box_a)) or set(box_a) != set(box_b):
+            return False
+    return True
 
 
 def enroll_new(scope, kernel, key):
@@ -376,9 +416,10 @@ def same_source(first, second):
         first.kernel is second.kernel
         and first.text == second.text
         and _same_hooks(first.hooks, second.hooks)
+        and len(first.attributes) == len(second.attributes)
         and all(
-            a is b and x.get("pre_run_hooks") is y.get("pre_run_hooks")
-            for (a, x), (b, y) in zip(first.attributes, second.attributes, strict=True)
+            a is b
+            for (a, _), (b, _) in zip(first.attributes, second.attributes, strict=True)
         )
     )
 

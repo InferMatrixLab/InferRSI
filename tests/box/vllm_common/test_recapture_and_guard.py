@@ -2148,3 +2148,135 @@ def test_stacked_graph_recapture_and_uninstall_stamp_all_active_managed_targets(
         sys.modules.pop(mod_b, None)
         importlib.invalidate_caches()
 
+
+def test_auto_bind_native_jit_graph_recapture_and_instrumentation_toggle(tmp_path, monkeypatch):
+    import importlib
+    import json
+    import sys
+    from pathlib import Path
+    from time import monotonic
+
+    from inferrsi.box.repos.vllm_common.worker_base import WorkerExtension
+
+    monkeypatch.syspath_prepend(str(Path(__file__).parent))
+    mod_name = "box_auto_bind_jit_graph_mod"
+    src = (
+        "from fake_jit import FakeJit\n\n"
+        "@FakeJit\n"
+        "def render_kernel(value):\n"
+        "    return value + 1\n"
+    )
+    (tmp_path / f"{mod_name}.py").write_text(src, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    mod = importlib.import_module(mod_name)
+    target = f"{mod_name}:render_kernel"
+
+    try:
+        assert mod.render_kernel.run(1) == 2
+        old_cache = mod.render_kernel.device_caches
+
+        class JitGraphEngine(FakeGraphEngine):
+            def capture(self, desc):
+                val = mod.render_kernel.run(desc.num_tokens)
+                self.manager.graphs[desc] = Captured(val)
+                self.manager._graphs_captured = True
+
+        worker = SimpleNamespace(
+            rank=0,
+            device=SimpleNamespace(type="cuda", index=0),
+            model_runner=SimpleNamespace(execute_model_state=None),
+            vllm_config=SimpleNamespace(cache_config=SimpleNamespace(enable_prefix_caching=False)),
+            synchronize_device=lambda: None,
+        )
+        backend = FakeCudaBackend()
+        engine = JitGraphEngine(backend, worker)
+        graphs = Recapture(engine)
+        identity = Identity("inst-auto-jit-graph", "lease-0", "workers/rank0", 0, "act-0")
+        class RuntimeGraphConfig(VllmConfig):
+            runtime_graph_binding = True
+
+        config = RuntimeGraphConfig(
+            model="fixture",
+            allowed_modules=None,
+            allowed_targets=None,
+            auto_bind_modules=True,
+            module_prefixes=(mod_name,),
+            source_roots={mod_name: str(tmp_path)},
+        )
+        service = WorkerService(
+            worker,
+            backend,
+            config,
+            identity,
+            native_http=True,
+            graphs=graphs,
+            prefix_cache_enabled=False,
+        )
+        ext = WorkerExtension()
+        ext.rank = 0
+        ext.box_service = service
+
+        def cmd(op, op_id, payload, expected):
+            return Command(op, op_id, f"tx-{op_id}", monotonic() + 5, expected, payload)
+
+        p1 = {
+            **PatchSpec(
+                patch_id="jit-p1",
+                module=mod_name,
+                instance_id=identity.instance_id,
+                generation=identity.generation,
+                base_hash=source_hash(src),
+                targets=(),
+                source=src.replace("value + 1", "value + 9"),
+            ).payload(),
+            "rebuild": ["recapture"],
+            "sizes": [1],
+            "release_old": True,
+        }
+        c1 = cmd("install", "op-1", p1, identity)
+        assert "authorized" in service.prepare(c1, grouped=True)
+        r1 = decode(service.group_commit(c1, False))
+        assert r1["code"] == "ok", r1
+        assert service.group_finalize(c1) is True
+        assert r1["details"]["runtime_targets"] == {mod_name: ["render_kernel"]}
+        assert r1["details"]["graphs"]["recorded_capture_calls"][target] == 1
+        assert r1["details"]["graphs"]["triton"][target]["triton_launches"] == 1
+        assert r1["details"]["graphs"]["triton"][target]["compiled_cache_entries"] == 1
+        id1 = Identity.parse(r1["identity"])
+
+        desc1 = next(iter(engine.graphs))
+        w1 = WitnessWindow((target,), track_graphs=True)
+        assert engine.manager.run_fullgraph(desc1) == 10
+        assert w1.finish()[1][target]["replay_calls"] == 1
+
+        off = ext.box_set_instrumentation_json(
+            json.dumps({"identity": r1["identity"], "enabled": False})
+        )
+        assert off["enabled"] is False
+        assert mod.render_kernel.pre_run_hooks == []
+        assert engine.manager.run_fullgraph(desc1) == 10
+
+        on = ext.box_set_instrumentation_json(
+            json.dumps({"identity": r1["identity"], "enabled": True})
+        )
+        assert on["enabled"] is True
+        assert len(mod.render_kernel.pre_run_hooks) == 1
+
+        c2 = cmd(
+            "uninstall",
+            "op-2",
+            {"patch_id": "jit-p1", "rebuild": ["recapture"], "sizes": [1]},
+            id1,
+        )
+        assert "authorized" in service.prepare(c2, grouped=True)
+        r2 = decode(service.group_commit(c2, False))
+        assert r2["code"] == "ok", r2
+        assert service.group_finalize(c2) is True
+        assert mod.render_kernel.device_caches is old_cache
+        assert mod.render_kernel.pre_run_hooks == []
+        assert engine.manager.run_fullgraph(next(iter(engine.graphs))) == 2
+    finally:
+        sys.modules.pop(mod_name, None)
+        importlib.invalidate_caches()
+
+

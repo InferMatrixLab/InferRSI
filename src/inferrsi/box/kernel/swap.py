@@ -1508,6 +1508,10 @@ class _Binding:
                 and kernel.fn is self.function
                 and self.function.__code__ is self.live_code
                 and kernel._src == self.kernel_text
+                and (
+                    self.jit_scope is None
+                    or jit.hooks_match(self.jit_scope, self.witness_key, armed=instrumented)
+                )
             )
         expected = self.live_code if instrumented else self.canonical_code
         return (
@@ -1725,6 +1729,9 @@ class ManagedModule:
             for binding in self.registered_bindings.values():
                 if binding.kernel is None:
                     binding.journal_code(journal, binding.live_code)
+                elif binding.jit_scope is not None:
+                    for kernel, hooks in jit.armed_hooks(binding.jit_scope, binding.witness_key):
+                        journal.attr(kernel, "pre_run_hooks", hooks)
         except BaseException:
             journal.undo_to(0)
             raise
@@ -1744,7 +1751,6 @@ class ManagedModule:
                 binding.function.__code__ = binding.canonical_code
             elif binding.jit_scope is not None:
                 jit.disarm(binding.jit_scope, binding.witness_key)
-                binding.jit_scope = None
         self._instrumented = False
 
     def verify(self, *, quiescent: bool = False, quiescent_targets=None) -> None:
