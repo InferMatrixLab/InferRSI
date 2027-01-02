@@ -21,6 +21,67 @@ from .participants import _fingerprints, _identity_next
 from .pd_proxy import COMPLETION, PDProxy, matches, native_id, require
 
 P, D = "prefill", "decode"
+_PREPARE_REFUSAL_CODES = frozenset(
+    {
+        "restart_required",
+        "invalid_request",
+        "no_change",
+        "base_mismatch",
+        "binding_mismatch",
+        "unsafe_point",
+        "unknown_patch",
+        "conflict",
+    }
+)
+
+
+def _prepare_refusal_summary(votes) -> tuple[str, dict]:
+    codes: list[str] = []
+    reasons: list[tuple[str, str]] = []
+    refusals: dict[str, dict] = {}
+    unrecognized = False
+    for name, (refusal, _) in votes.items():
+        if refusal is None:
+            continue
+        parsed = None
+        if isinstance(refusal, (bytes, bytearray)):
+            try:
+                parsed = decode(refusal)
+            except (BoxError, ValueError, TypeError, KeyError):
+                parsed = None
+        if (
+            not isinstance(parsed, dict)
+            or parsed.get("phase") != "rejected"
+            or parsed.get("code") not in _PREPARE_REFUSAL_CODES
+        ):
+            unrecognized = True
+            continue
+        side_code = parsed["code"]
+        codes.append(side_code)
+        entry: dict = {"code": side_code}
+        raw_details = parsed.get("details")
+        if isinstance(raw_details, dict):
+            raw_reason = raw_details.get("reason")
+            if isinstance(raw_reason, str) and raw_reason.strip():
+                clean_reason = raw_reason.strip()
+                entry["reason"] = clean_reason
+                reasons.append((name, clean_reason))
+            raw_participants = raw_details.get("participants")
+            if isinstance(raw_participants, dict):
+                entry["participants"] = raw_participants
+        refusals[name] = entry
+    code = codes[0] if not unrecognized and codes and len(set(codes)) == 1 else "restart_required"
+    extra: dict = {}
+    if refusals:
+        extra["refusals"] = refusals
+    if reasons:
+        unique = list(dict.fromkeys(reason for _, reason in reasons))
+        extra["reason"] = (
+            unique[0]
+            if len(unique) == 1
+            else "; ".join(f"{name}: {reason}" for name, reason in reasons)
+        )
+    return code, extra
 
 
 def _is_none_compilation_mode(value) -> bool:
@@ -1045,11 +1106,12 @@ class DisaggregatedPDLab:
             for name, (_, rejected) in votes.items():
                 self.sides[name]._participants.abort_prepare(commands[name], rejected)
             self._resume(command.deadline, serving=serving)
+            refusal_code, refusal_details = _prepare_refusal_summary(votes)
             return receipt(
                 command,
                 self._identity,
-                "restart_required",
-                details={"pd_group": self._group(), "aborted": True},
+                refusal_code,
+                details={"pd_group": self._group(), "aborted": True, **refusal_details},
             )
         prepared = monotonic()
         _remaining(prepare, cancellation)
