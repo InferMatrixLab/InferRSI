@@ -1481,6 +1481,94 @@ def _verify_pd_graph_workers(evidence, workers):
                     raise ValueError("Inconsistent PD Decode graph sizes across ranks or rollback")
 
 
+def _has_positive_replay_buckets(row) -> bool:
+    buckets = row.get("replay_buckets") if isinstance(row, dict) else None
+    return (
+        isinstance(buckets, dict)
+        and bool(buckets)
+        and all(type(count) is int and count > 0 for count in buckets.values())
+    )
+
+
+def _pd_target_witness_proved(key: str, witness, evidence: dict, workers: list[dict]) -> bool:
+    if not isinstance(witness, dict):
+        return False
+    if witness.get("hit") is True and witness.get("policy_satisfied") is True:
+        return True
+    if (
+        witness.get("hit") is not False
+        or type(witness.get("calls")) is not int
+        or witness["calls"] != 0
+        or witness.get("policy_satisfied") is not True
+        or witness.get("graph_capture_proved") is not True
+        or witness.get("witness_uneven", False) is not False
+    ):
+        return False
+    install_parts = ((evidence.get("install") or {}).get("details") or {}).get("participants")
+    check_parts = ((evidence.get("check") or {}).get("details") or {}).get("participants")
+    if not isinstance(install_parts, dict) or not isinstance(check_parts, dict):
+        return False
+    decode_labels = [
+        f"decode/workers/rank0:{w['rank']}" for w in workers if w.get("side") == "decode"
+    ]
+    prefill_labels = [
+        f"prefill/workers/rank0:{w['rank']}" for w in workers if w.get("side") == "prefill"
+    ]
+    if not decode_labels:
+        return False
+    is_triton = "compiled_cache_entries" in witness or "triton_launches" in witness
+    if is_triton and not (
+        type(witness.get("compiled_cache_entries")) is int
+        and witness["compiled_cache_entries"] > 0
+    ):
+        return False
+    for label in decode_labels:
+        inst_row = install_parts.get(label)
+        chk_row = check_parts.get(label)
+        if not isinstance(inst_row, dict) or not isinstance(chk_row, dict):
+            return False
+        graphs = inst_row.get("graphs")
+        recorded = graphs.get("recorded_capture_calls") if isinstance(graphs, dict) else None
+        if not (
+            isinstance(recorded, dict)
+            and type(recorded.get(key)) is int
+            and recorded[key] > 0
+            and _has_positive_replay_buckets(chk_row)
+        ):
+            return False
+        graph_triton = graphs.get("triton") if isinstance(graphs, dict) else None
+        top_triton = inst_row.get("triton")
+        chk_triton = chk_row.get("triton_witnesses")
+        rank_triton = (
+            is_triton
+            or (isinstance(top_triton, dict) and key in top_triton)
+            or (isinstance(graph_triton, dict) and key in graph_triton)
+            or (isinstance(chk_triton, dict) and key in chk_triton)
+        )
+        if rank_triton:
+            g_entry = graph_triton.get(key) if isinstance(graph_triton, dict) else None
+            c_entry = chk_triton.get(key) if isinstance(chk_triton, dict) else None
+            if not (
+                isinstance(g_entry, dict)
+                and type(g_entry.get("triton_launches")) is int
+                and g_entry["triton_launches"] > 0
+                and type(g_entry.get("compiled_cache_entries")) is int
+                and g_entry["compiled_cache_entries"] > 0
+                and isinstance(c_entry, dict)
+                and type(c_entry.get("compiled_cache_entries")) is int
+                and c_entry["compiled_cache_entries"] > 0
+            ):
+                return False
+    for label in prefill_labels:
+        chk_row = check_parts.get(label)
+        if not isinstance(chk_row, dict):
+            return False
+        prefill_calls = (chk_row.get("witnesses") or {}).get(key, 0)
+        if type(prefill_calls) is not int or prefill_calls != 0:
+            return False
+    return True
+
+
 def _verify_box(
     output: Path,
     proof: object,
@@ -1624,9 +1712,8 @@ def _verify_box(
         or evidence["idle_reset"]["identity"] != evidence["handoff"]["identity"]
         or evidence["source_before"] != evidence["source_after"]
         or any(
-            not (
-                witnesses.get(f"{name}:{target}", {}).get("hit") is True
-                and witnesses.get(f"{name}:{target}", {}).get("policy_satisfied") is True
+            not _pd_target_witness_proved(
+                f"{name}:{target}", witnesses.get(f"{name}:{target}"), evidence, workers
             )
             for name, targets in evidence["runtime_targets"].items()
             for target in targets

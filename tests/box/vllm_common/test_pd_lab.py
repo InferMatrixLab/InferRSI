@@ -2024,3 +2024,403 @@ def test_pd_lab_check_role_scoped_witness_satisfaction():
     ])
     assert res_missing_xpyd["code"] == "workload_error"
     assert res_missing_xpyd["details"]["witnesses"][target]["policy_satisfied"] is False
+
+
+def test_pd_graph_capture_proved_batch_gated_targets_and_fail_closed():
+    from inferrsi.box.protocol import Command, Identity, decode, encode, receipt, source_hash
+    from inferrsi.box.repos.vllm_common.pd_lab import _all_rank_graph_captured_targets
+
+    deadline = monotonic() + 10
+    mod = "vllm_ascend.ops.triton.qwen4_exp.hc"
+    target = f"{mod}:_hc_combine_norm_fused4_kernel"
+    digest = source_hash("def _hc_combine_norm_fused4_kernel():\n    pass\n")
+    resources = {"hbm_released": True, "transport_closed": True}
+
+    def decode_install_details(
+        *,
+        r0_rec: int = 2879,
+        r1_rec: int = 2879,
+        triton: bool = True,
+        r0_launches: int = 2879,
+        r1_launches: int = 2879,
+        r0_cache: int = 5,
+        r1_cache: int = 5,
+    ):
+        def make_rank(rank, rec, launches, cache):
+            graphs = {
+                "captured_sizes": [4, 16, 32],
+                "eager_sizes": [],
+                "recorded_capture_calls": {target: rec},
+            }
+            row = {"rank": rank, "pid": 200 + rank, "graphs": graphs}
+            if triton:
+                row["triton"] = {
+                    target: {"triton_launches": 0, "compiled_cache_entries": cache}
+                }
+                graphs["triton"] = {
+                    target: {"triton_launches": launches, "compiled_cache_entries": cache}
+                }
+            return row
+
+        return {
+            "participants": {
+                "workers/rank0:0": make_rank(0, r0_rec, r0_launches, r0_cache),
+                "workers/rank0:1": make_rank(1, r1_rec, r1_launches, r1_cache),
+            }
+        }
+
+    assert target in _all_rank_graph_captured_targets(decode_install_details())
+    assert target not in _all_rank_graph_captured_targets(decode_install_details(r1_rec=0))
+    assert target not in _all_rank_graph_captured_targets(decode_install_details(r1_launches=0))
+    assert target not in _all_rank_graph_captured_targets(decode_install_details(r1_cache=0))
+    assert target in _all_rank_graph_captured_targets(decode_install_details(triton=False))
+
+    def run_check(side_specs):
+        sides = {}
+        prefill_names = []
+        decode_names = []
+        for s_name, role, engine_id, spec in side_specs:
+            if role == P:
+                prefill_names.append(s_name)
+            else:
+                decode_names.append(s_name)
+            is_graph = role == D
+
+            def make_finish(sample, replay_buckets, rank_caches, is_triton):
+                def finish(cmd, output, _policy):
+                    participants = {}
+                    for rank in (0, 1):
+                        row = {"rank": rank, "pid": (100 if not is_graph else 200) + rank}
+                        if replay_buckets is not None:
+                            row["replay_buckets"] = dict(replay_buckets)
+                        if is_triton:
+                            row["triton_witnesses"] = {
+                                target: {
+                                    "triton_launches": 0,
+                                    "compiled_cache_entries": rank_caches[rank],
+                                }
+                            }
+                        participants[f"workers/rank0:{rank}"] = row
+                    return (
+                        encode(
+                            receipt(
+                                cmd,
+                                cmd.expected,
+                                "ok",
+                                phase="observed",
+                                details={
+                                    "output": output,
+                                    "source_hashes": {mod: digest},
+                                    "witnesses": {target: sample},
+                                    "participants": participants,
+                                },
+                            )
+                        ),
+                        cmd.expected,
+                    )
+
+                return finish
+
+            def make_workers_fn(eid):
+                def workers_fn(_d, action=None, prefix=None):
+                    if action == "finish":
+                        return {
+                            0: {
+                                "kv_handoff_witness": [
+                                    {
+                                        "request_id": f"{prefix}-d",
+                                        "remote_request_id": f"{prefix}-p",
+                                        "remote_engine_id": "eng-p",
+                                        "failed": False,
+                                        "tp_rank": 0,
+                                        "bytes_transferred": 1024,
+                                        "num_blocks": 2,
+                                    }
+                                ]
+                            }
+                        }
+                    return {}
+
+                return workers_fn
+
+            cfg_engine_args = (
+                {
+                    "enforce_eager": False,
+                    "compilation_config": {"mode": 0, "cudagraph_mode": "FULL_DECODE_ONLY"},
+                }
+                if is_graph
+                else {"enforce_eager": True}
+            )
+            sides[s_name] = SimpleNamespace(
+                config=SimpleNamespace(
+                    model="m",
+                    allowed_modules=(mod,),
+                    allowed_targets=(target,),
+                    auto_bind_modules=True,
+                    default_sampling_params={"temperature": 0},
+                    prefix_caching_enabled=(role == P),
+                    reset_items=("requests",),
+                    engine_args=cfg_engine_args,
+                ),
+                engine_id=engine_id,
+                _identity=Identity(f"inst-{s_name}", "lease", s_name, 1, f"act-{s_name}"),
+                _uds_path=None,
+                _participants=SimpleNamespace(
+                    arm=lambda *_a, **_k: None,
+                    finish=make_finish(
+                        spec["sample"],
+                        spec.get("replay_buckets"),
+                        spec.get("rank_caches", (5, 5)),
+                        spec.get("is_triton", False),
+                    ),
+                ),
+                pause=lambda _d, eid=engine_id: {"engine_id": eid, "requests": {}, "clean": True},
+                workers=make_workers_fn(engine_id),
+                resume=lambda _d: None,
+                healthy=lambda: True,
+                cleanup=lambda _d: None,
+                cleanup_proof={"domain_empty": True},
+            )
+
+        lab = DisaggregatedPDLab(
+            sides[prefill_names[0]]
+            if len(prefill_names) == 1
+            else {n: sides[n] for n in prefill_names},
+            sides[decode_names[0]]
+            if len(decode_names) == 1
+            else {n: sides[n] for n in decode_names},
+            "lease",
+            timeout=5,
+            cleanup_resources=lambda _: {n: resources for n in sides},
+        )
+        lab._identity = Identity("inst-pd", "lease", "pd", 1, "act-pd")
+        lab.loaded = {n: {mod} for n in sides}
+        lab._sources = {(n, mod): (digest, {}) for n in sides}
+        lab.active = {"p1": tuple(sides)}
+        lab.targets = {target}
+        lab._graph_captured_targets = {
+            s_name: spec.get("captured", frozenset())
+            for s_name, role, _, spec in side_specs
+            if role == D
+        }
+
+        class FakeProxy:
+            state = "DRAINED"
+            epoch = "ep-1"
+            _seq = 0
+            records: list = []
+            thread = SimpleNamespace(is_alive=lambda: True)
+
+            def drain(self, _d):
+                self.state = "DRAINED"
+                return []
+
+            def resume(self, _g, *, serving=True):
+                self.state = "SERVING" if serving else "DRAINED"
+
+            def isolate(self):
+                self.state = "ISOLATED"
+
+            def arm(self, p_name, d_name):
+                self._seq += 1
+                self._pair = (p_name, d_name)
+                return f"k{self._seq}"
+
+            def forward(self, _route, _payload, _d, deliver, probe):
+                p_name, d_name = self._pair
+                deliver(
+                    json.dumps(
+                        {
+                            "id": f"cmpl-{probe}-0",
+                            "choices": [{"text": "ok", "token_ids": [1]}],
+                        }
+                    ).encode(),
+                    False,
+                )
+                return {
+                    "prefill_name": p_name,
+                    "decode_name": d_name,
+                    "p_req_id": f"cmpl-{probe}-0-p",
+                    "d_req_id": f"cmpl-{probe}-0-d",
+                    "d_prefix": f"cmpl-{probe}-0",
+                    "remote_engine_id": "eng-p",
+                    "remote_block_ids": [[0, 1]],
+                }
+
+        lab.proxy = FakeProxy()
+        cmd = Command(
+            "check",
+            "op-chk",
+            "tx-chk",
+            deadline,
+            lab._identity,
+            {"workload": "generate", "input": {"prompt": "hi", "witness_policy": "all_ranks"}},
+        )
+        return decode(lab.exchange(cmd.wire(), deadline, None))
+
+    def mk_sample(calls=0, *, policy_satisfied=False, triton=True, cache=10):
+        row = {
+            "code_hash": digest,
+            "calls": calls,
+            "hit": calls > 0,
+            "policy_satisfied": policy_satisfied,
+            "witness_uneven": False,
+        }
+        if triton:
+            row["triton_launches"] = 0
+            row["compiled_cache_entries"] = cache
+        return row
+
+    res_ok = run_check([
+        (
+            P,
+            P,
+            "eng-p",
+            {
+                "sample": mk_sample(0, triton=True, cache=0),
+                "is_triton": True,
+                "rank_caches": (0, 0),
+            },
+        ),
+        (
+            D,
+            D,
+            "eng-d",
+            {
+                "sample": mk_sample(0, triton=True, cache=10),
+                "is_triton": True,
+                "rank_caches": (5, 5),
+                "replay_buckets": {"4": 5},
+                "captured": _all_rank_graph_captured_targets(decode_install_details()),
+            },
+        ),
+    ])
+    assert res_ok["code"] == "ok" and res_ok["phase"] == "observed"
+    assert res_ok["details"]["completed"] is True
+    w_ok = res_ok["details"]["witnesses"][target]
+    assert w_ok["hit"] is False and w_ok["calls"] == 0
+    assert w_ok["policy_satisfied"] is True
+    assert w_ok["graph_capture_proved"] is True
+
+    res_dead = run_check([
+        (
+            P,
+            P,
+            "eng-p",
+            {
+                "sample": mk_sample(0, triton=True, cache=0),
+                "is_triton": True,
+                "rank_caches": (0, 0),
+            },
+        ),
+        (
+            D,
+            D,
+            "eng-d",
+            {
+                "sample": mk_sample(0, triton=True, cache=10),
+                "is_triton": True,
+                "rank_caches": (5, 5),
+                "replay_buckets": {"4": 5},
+                "captured": frozenset(),
+            },
+        ),
+    ])
+    assert res_dead["code"] == "workload_error"
+    assert res_dead["details"]["witnesses"][target]["policy_satisfied"] is False
+
+    res_no_replay = run_check([
+        (
+            P,
+            P,
+            "eng-p",
+            {"sample": mk_sample(0, triton=False), "is_triton": False},
+        ),
+        (
+            D,
+            D,
+            "eng-d",
+            {
+                "sample": mk_sample(0, triton=False),
+                "is_triton": False,
+                "replay_buckets": {},
+                "captured": frozenset({target}),
+            },
+        ),
+    ])
+    assert res_no_replay["code"] == "workload_error"
+
+    res_zero_rank_cache = run_check([
+        (
+            P,
+            P,
+            "eng-p",
+            {
+                "sample": mk_sample(0, triton=True, cache=0),
+                "is_triton": True,
+                "rank_caches": (0, 0),
+            },
+        ),
+        (
+            D,
+            D,
+            "eng-d",
+            {
+                "sample": mk_sample(0, triton=True, cache=5),
+                "is_triton": True,
+                "rank_caches": (5, 0),
+                "replay_buckets": {"4": 5},
+                "captured": frozenset({target}),
+            },
+        ),
+    ])
+    assert res_zero_rank_cache["code"] == "workload_error"
+
+    res_prefill_skew = run_check([
+        (
+            P,
+            P,
+            "eng-p",
+            {
+                "sample": mk_sample(1, policy_satisfied=False, triton=False),
+                "is_triton": False,
+            },
+        ),
+        (
+            D,
+            D,
+            "eng-d",
+            {
+                "sample": mk_sample(0, triton=False),
+                "is_triton": False,
+                "replay_buckets": {"4": 5},
+                "captured": frozenset({target}),
+            },
+        ),
+    ])
+    assert res_prefill_skew["code"] == "workload_error"
+
+    res_partial_xpyd = run_check([
+        ("prefill", P, "eng-p", {"sample": mk_sample(0, triton=False)}),
+        (
+            "decode-0",
+            D,
+            "eng-d0",
+            {
+                "sample": mk_sample(0, triton=False),
+                "replay_buckets": {"4": 5},
+                "captured": frozenset({target}),
+            },
+        ),
+        (
+            "decode-1",
+            D,
+            "eng-d1",
+            {
+                "sample": mk_sample(0, triton=False),
+                "replay_buckets": {"4": 5},
+                "captured": frozenset(),
+            },
+        ),
+    ])
+    assert res_partial_xpyd["code"] == "workload_error"
