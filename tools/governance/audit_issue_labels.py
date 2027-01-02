@@ -235,12 +235,17 @@ def _campaign_value(name: str, value: str) -> bool:
 
 
 MIGRATION_CONSENT = re.compile(
-    r"\bi\s+(?:explicitly\s+)?(?:agree|consent|approve|accept)\w*\b",
+    r"(?:\bi\s+(?:explicitly\s+)?(?:agree|consent|approve|accept)\w*\b"
+    r"|我\s*(?:明确)?(?:同意|接受|批准))",
     re.I,
 )
-MIGRATION_MARKER = re.compile(r"\b(?:migrat\w*|metric\s+block|four\s+sections)\b", re.I)
+MIGRATION_MARKER = re.compile(
+    r"(?:\b(?:migrat\w*|metric\s+block|four\s+sections)\b|迁移|指标块|四段|四节)",
+    re.I,
+)
 MIGRATION_NEGATION = re.compile(
-    r"\b(?:do\s+not|don't|not|no|defer|uncertain|maybe)\b", re.I
+    r"(?:\b(?:do\s+not|don't|not|no|defer|uncertain|maybe)\b|不同意|不迁移|不要|无法|可能)",
+    re.I,
 )
 
 
@@ -251,18 +256,18 @@ def _migration_agreement_for_issue(body: str, issue_number: int) -> bool:
         consent = MIGRATION_CONSENT.search(sentence)
         if not consent:
             continue
-        if sentence.rstrip().endswith("?"):
+        if sentence.rstrip().endswith(("?", "？")):
             continue
         marker = MIGRATION_MARKER.search(sentence, consent.end())
         if not marker:
             continue
-        clause = sentence[max(0, consent.start() - 24) : marker.end()]
+        clause = sentence[consent.end() : marker.end()]
         if MIGRATION_NEGATION.search(clause):
             continue
         target = re.search(
-            r"\b(?:migrat\w*|metric\s+block|four\s+sections)\b"
+            r"(?:\b(?:migrat\w*|metric\s+block|four\s+sections)\b|迁移|指标块|四段|四节)"
             r"(?:\s+(?:of|for))?\s*"
-            r"(?:this\s+issue|(?:\bissue\s*)?#\s*(\d+))",
+            r"(?:this\s+issue|本(?:\s*issue)?|(?:\bissue\s*)?#\s*(\d+))",
             sentence[consent.end() :],
             re.I,
         )

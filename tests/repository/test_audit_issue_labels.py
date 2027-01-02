@@ -321,6 +321,10 @@ def test_legacy_issue_keeps_accepted_criteria_until_author_migrates():
     assert "ordinary-sections" in codes(audit.audit_object(issue, [migration], {}, {}, None))
     migration["body"] = "I agree to migrate #7 instead of #8."
     assert "ordinary-sections" in codes(audit.audit_object(issue, [migration], {}, {}, None))
+    migration["body"] = "我同意迁移本单。"
+    assert "ordinary-sections" in codes(audit.audit_object(issue, [migration], {}, {}, None))
+    migration["body"] = "No problem, I agree to migrate #7."
+    assert "ordinary-sections" in codes(audit.audit_object(issue, [migration], {}, {}, None))
     for body in (
         "I agree to migrate another Issue to the Evaluation metric block.",
         "I do not agree to migrate this Issue to the Evaluation metric block.",
@@ -328,11 +332,14 @@ def test_legacy_issue_keeps_accepted_criteria_until_author_migrates():
         "Does the owner agree to migrate this Issue?",
         "I agree to migrate #7?",
         "I agree to migrate #8 instead of #7.",
+        "I agree to migrate this Issue. No baseline exists yet.",
+        "我不同意迁移本单。",
+        "我同意迁移本单吗？",
     ):
         migration["body"] = body
-        assert "ordinary-sections" not in codes(
-            audit.audit_object(issue, [migration], {}, {}, None)
-        )
+        expected = body == "I agree to migrate this Issue. No baseline exists yet."
+        findings = codes(audit.audit_object(issue, [migration], {}, {}, None))
+        assert ("ordinary-sections" in findings) is expected
 
 
 def test_new_bug_and_docs_issues_use_the_ordinary_contract():
