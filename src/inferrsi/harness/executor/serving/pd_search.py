@@ -605,7 +605,7 @@ class ManagedPDSearch(NativeVllmBoxSearch):
                     service_cwd,
                     service_env,
                     directory,
-                    expected,
+                    {**(expected or {}), "service_id": self.service_id},
                     on_launch_rejected=launch_rejected,
                     drain_seconds=getattr(self.profile, "drain_seconds", None),
                 ) as owned:

@@ -288,10 +288,32 @@ def _verify_pd_service_owners(
             owner_path, f"Recorded PD instance owner receipt ({name})"
         )
         if owner_receipt is not None:
-            if owner_receipt.get("service_id") != record["service_id"]:
-                raise ValueError(
-                    f"Recorded PD instance owner receipt service_id mismatch ({name})"
+            if "service_id" in owner_receipt:
+                if owner_receipt.get("service_id") != record["service_id"]:
+                    raise ValueError(
+                        f"Recorded PD instance owner receipt service_id mismatch ({name})"
+                    )
+            else:
+                marker_ok = (
+                    isinstance(launch_marker, dict)
+                    and launch_marker.get("instance") == name
+                    and launch_marker.get("service_id") == record["service_id"]
+                    and launch_marker.get("lease_id") == record["lease_id"]
                 )
+                primary_ok = rel_dir != "service" or (
+                    (
+                        record.get("service_pid") is None
+                        or owner_receipt.get("pid") == record.get("service_pid")
+                    )
+                    and (
+                        record.get("service_pgid") is None
+                        or owner_receipt.get("process_group_id") == record.get("service_pgid")
+                    )
+                )
+                if not (marker_ok and primary_ok):
+                    raise ValueError(
+                        f"Recorded PD instance owner receipt service_id mismatch ({name})"
+                    )
             if (
                 owner_receipt.get("launch_status") == "not_spawned"
                 and owner_receipt.get("domain_empty") is True
