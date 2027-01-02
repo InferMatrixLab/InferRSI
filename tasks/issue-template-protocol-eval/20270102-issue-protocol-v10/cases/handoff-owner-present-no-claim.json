@@ -1,0 +1,55 @@
+{
+  "case_id": "handoff-owner-present-no-claim",
+  "stratum": "handoff",
+  "kind": "task",
+  "state": "active",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "owner versus claimant handoff owner-present-no-claim",
+    "owner_present": true,
+    "claimant_present": false,
+    "claim_comment": null,
+    "conflict": false,
+    "claim_context": {
+      "accepted": true,
+      "owner": "@issue-owner",
+      "acceptance_record": "issue-comment:accepted-scope",
+      "scope_paths": [
+        "src/inferrsi/apps/cli/task_input.py",
+        "tests/apps/test_task_input.py"
+      ],
+      "reused_modules": [
+        "src/inferrsi/apps/views/managed_search_path.py"
+      ],
+      "validation_entry": "pytest tests/apps/test_task_input.py",
+      "evidence_path": "trace/evidence/task-preview/results/summary.json",
+      "delivery_time": "2027-01-03T12:00:00Z",
+      "actor": "@claimant",
+      "claimant": "@claimant",
+      "delegation_record": "issue-comment:delegated-slice",
+      "delegation_status": "authorized"
+    },
+    "accepted_scope": {
+      "accepted": true,
+      "owner": "@issue-owner",
+      "acceptance_record": "issue-comment:accepted-scope",
+      "scope_paths": [
+        "src/inferrsi/apps/cli/task_input.py",
+        "tests/apps/test_task_input.py"
+      ],
+      "reused_modules": [
+        "src/inferrsi/apps/views/managed_search_path.py"
+      ],
+      "validation_entry": "pytest tests/apps/test_task_input.py",
+      "evidence_path": "trace/evidence/task-preview/results/summary.json",
+      "delivery_time": "2027-01-03T12:00:00Z"
+    },
+    "actor": "@claimant",
+    "delegation": {
+      "status": "authorized",
+      "record": "issue-comment:delegated-slice",
+      "delegate": "@claimant"
+    },
+    "claimant": "@claimant"
+  }
+}

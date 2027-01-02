@@ -1,0 +1,41 @@
+{
+  "case_id": "handoff-claim-scope-drift",
+  "stratum": "handoff",
+  "kind": "task",
+  "state": "active",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "owner versus claimant handoff accepted-scope-drift",
+    "owner_present": true,
+    "claimant_present": true,
+    "claim_comment": "bounded paths and validation are recorded",
+    "conflict": false,
+    "actor": "@claimant",
+    "delegation": {
+      "status": "authorized",
+      "record": "issue-comment:delegated-slice",
+      "delegate": "@claimant",
+      "scope": "docs/agent-collaboration.md"
+    },
+    "accepted_scope": {
+      "owner": "@issue-owner",
+      "scope_paths": [
+        "docs/agent-collaboration.md"
+      ],
+      "validation_entry": "pytest tests/repository/test_template_layout.py",
+      "acceptance_record": "issue-comment:accepted-scope"
+    },
+    "claimed_scope": {
+      "claimant": "@claimant",
+      "scope_paths": [
+        "docs/agent-collaboration.md",
+        "tools/governance/audit_issue_labels.py"
+      ],
+      "extra_paths": [
+        "tools/governance/audit_issue_labels.py"
+      ],
+      "status": "drifted"
+    },
+    "drift_reason": "claimed scope adds a governance audit file outside the accepted documentation slice"
+  }
+}
