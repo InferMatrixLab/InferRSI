@@ -17,7 +17,7 @@ from ._s0_settings import (
 )
 
 VERSION = 1
-ROUTE_VERSION = "+ascend-triton-v1"
+ROUTE_VERSION = "+source-roles-v2"
 _OFF = {"0", "false", "none", "off", "no", "disabled", "[]"}
 _ON = {"1", "true", "yes", "on", "enabled"}
 _BITS = {
