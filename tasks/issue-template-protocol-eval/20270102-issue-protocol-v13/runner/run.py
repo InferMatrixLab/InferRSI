@@ -60,12 +60,32 @@ def load_arm_context(repo: Path, protocol: dict[str, Any], arm: str) -> dict[str
     files = {}
     for relative in DEFAULT_PROTOCOL_FILES:
         files[relative] = git_show(repo, revision, relative)
-    return {
-        "arm": arm,
-        "revision": revision,
-        "label": protocol["arms"][arm]["label"],
-        "files": files,
-    }
+    # Arm identity and revision stay in the operator trace. The model receives
+    # only the selected protocol files so it cannot be primed with the hypothesis.
+    return {"files": files}
+
+
+def validate_frozen_inputs(protocol: dict[str, Any], case_plan: dict[str, Any]) -> None:
+    manifest = {}
+    for line in (PLAN / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            digest, relative = line.split("  ", 1)
+            manifest[relative] = digest
+    required = {"plan/protocol.json", "plan/case_plan.json"}
+    required.update(case["path"] for case in case_plan["cases"])
+    for relative in required:
+        path = ROOT / relative
+        expected = manifest.get(relative)
+        if expected is None:
+            raise ValueError(f"frozen manifest lacks {relative}")
+        if sha256(path) != expected:
+            raise ValueError(f"frozen input hash mismatch for {relative}")
+    case_ids = {case["case_id"] for case in case_plan["cases"]}
+    case_paths = {case["path"] for case in case_plan["cases"]}
+    if len(case_ids) != len(case_paths) or len(case_ids) != 36:
+        raise ValueError("case plan does not contain the frozen 36 unique cases")
+    if protocol["run_id"] != case_plan["run_id"]:
+        raise ValueError("protocol and case plan run IDs differ")
 
 
 def build_rows(case_plan: dict[str, Any], seed: int) -> list[dict[str, Any]]:
@@ -90,6 +110,14 @@ def as_text(value: str | bytes | None) -> str:
         return ""
     if isinstance(value, bytes):
         return value.decode("utf-8", errors="replace")
+    return value
+
+
+def decode_output(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8")
     return value
 
 
@@ -176,7 +204,8 @@ def execute_row(
             {
                 "IRSI_CASE_INPUT": str(input_path),
                 "IRSI_ARM_CONTEXT": str(arm_path),
-                "IRSI_RUN_ID": protocol["run_id"],
+                "IRSI_RUN_ID": execution_id,
+                "IRSI_PROTOCOL_RUN_ID": protocol_run_id,
                 "IRSI_CASE_ID": case_id,
                 "IRSI_ARM": row["arm"],
                 "IRSI_REPEAT": str(row["repeat"]),
@@ -200,13 +229,22 @@ def execute_row(
                 cwd=temp,
                 env=env,
                 capture_output=True,
-                text=True,
+                text=False,
                 timeout=timeout,
                 check=False,
             )
-            stdout = completed.stdout
-            stderr = completed.stderr
-            if completed.returncode != 0:
+            try:
+                stdout = decode_output(completed.stdout)
+                stderr = decode_output(completed.stderr)
+            except UnicodeDecodeError as exc:
+                stdout = as_text(completed.stdout)
+                stderr = as_text(completed.stderr)
+                status = "INCONCLUSIVE"
+                runner_status = "undecodable_output"
+                reason = f"adapter output is not UTF-8: {exc}"
+            if reason is not None:
+                pass
+            elif completed.returncode != 0:
                 status = "INCONCLUSIVE"
                 runner_status = "failed"
                 reason = f"adapter exit code {completed.returncode}"
@@ -236,6 +274,11 @@ def execute_row(
                 status = "INCONCLUSIVE"
                 runner_status = "isolation_unverified"
                 reason = f"invalid isolation proof: {exc}"
+        if proof is not None and not isinstance(proof, dict):
+            proof = None
+            status = "INCONCLUSIVE"
+            runner_status = "isolation_unverified"
+            reason = "isolation proof must be a JSON object"
         if formal:
             expected_proof = {
                 "repository_access": "none_after_render",
@@ -320,7 +363,7 @@ def main() -> int:
     parser.add_argument(
         "--repo",
         type=Path,
-        default=ROOT.parents[3],
+        default=ROOT.parents[2],
         help="checkout used only to render pinned arm files",
     )
     parser.add_argument(
@@ -337,6 +380,11 @@ def main() -> int:
     )
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--execution-id", default=None, help="immutable execution run ID")
+    parser.add_argument(
+        "--arm-context-dir",
+        type=Path,
+        help="test-only directory containing pre-rendered baseline.json and candidate.json",
+    )
     parser.add_argument(
         "--formal",
         action="store_true",
@@ -359,6 +407,8 @@ def main() -> int:
         parser.error("--workers must be positive")
     if args.timeout < 1:
         parser.error("--timeout must be positive")
+    args.repo = args.repo.resolve()
+    args.output_dir = args.output_dir.resolve()
     execution_id = args.execution_id or args.output_dir.name
     if args.formal:
         missing = [
@@ -379,6 +429,12 @@ def main() -> int:
 
     protocol = read_json(PLAN / "protocol.json")
     case_plan = read_json(PLAN / "case_plan.json")
+    if args.formal and execution_id == protocol["run_id"]:
+        parser.error("formal execution ID must differ from the frozen protocol run ID")
+    try:
+        validate_frozen_inputs(protocol, case_plan)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     cases = {p.stem: read_json(p) for p in CASES.glob("*.json")}
     rows = build_rows(case_plan, args.seed)
     if args.limit is not None:
@@ -390,7 +446,6 @@ def main() -> int:
     args.output_dir.joinpath("runner_manifest.json").write_text(
         json.dumps(
             {
-                "run_id": protocol["run_id"],
                 "run_id": execution_id,
                 "protocol_run_id": protocol["run_id"],
                 "execution_id": execution_id,
@@ -437,9 +492,15 @@ def main() -> int:
         if args.reasoning_effort:
             os.environ["IRSI_REASONING_EFFORT"] = args.reasoning_effort
         command = shlex.split(args.command)
-        arm_contexts = {arm: load_arm_context(args.repo, protocol, arm) for arm in ARMS}
+        if args.arm_context_dir:
+            context_dir = args.arm_context_dir.resolve()
+            arm_contexts = {
+                arm: read_json(context_dir / f"{arm}.json") for arm in ARMS
+            }
+        else:
+            arm_contexts = {arm: load_arm_context(args.repo, protocol, arm) for arm in ARMS}
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            futures = [
+            futures = {
                 pool.submit(
                     execute_row,
                     row,
@@ -452,12 +513,30 @@ def main() -> int:
                     formal=args.formal,
                     protocol_run_id=protocol["run_id"],
                     execution_id=execution_id,
-                )
+                ): row
                 for row in rows
-            ]
+            }
             result_rows = []
             for future in as_completed(futures):
-                result_rows.append(future.result())
+                row = futures[future]
+                try:
+                    result_rows.append(future.result())
+                except Exception as exc:  # keep the scheduled row in the denominator
+                    result_rows.append(
+                        {
+                            "run_id": execution_id,
+                            "protocol_run_id": protocol["run_id"],
+                            "execution_id": execution_id,
+                            "case_id": row["case_id"],
+                            "stratum": row["stratum"],
+                            "arm": row["arm"],
+                            "repeat": row["repeat"],
+                            "status": "INCONCLUSIVE",
+                            "runner_status": "internal_error",
+                            "trace_path": None,
+                            "reason": f"runner internal error: {exc}",
+                        }
+                    )
     result_rows.sort(key=lambda row: (row["case_id"], row["arm"], row["repeat"]))
     (args.output_dir / "raw_observations.jsonl").write_text(
         "".join(

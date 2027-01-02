@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,6 +22,13 @@ def read_rows(output: Path) -> list[dict]:
         json.loads(line)
         for line in (output / "raw_observations.jsonl").read_text().splitlines()
     ]
+
+
+def write_test_contexts(directory: Path) -> Path:
+    directory.mkdir()
+    for arm in ("baseline", "candidate"):
+        (directory / f"{arm}.json").write_text('{"files": {}}')
+    return directory
 
 
 def test_runner_dry_run_keeps_full_denominator(tmp_path: Path) -> None:
@@ -72,6 +80,7 @@ print(json.dumps({
         encoding="utf-8",
     )
     output = tmp_path / "executed"
+    context_dir = write_test_contexts(tmp_path / "contexts")
     result = subprocess.run(
         [
             sys.executable,
@@ -82,6 +91,8 @@ print(json.dumps({
             f"{sys.executable} {adapter}",
             "--limit",
             "2",
+            "--arm-context-dir",
+            str(context_dir),
         ],
         cwd=ROOT,
         text=True,
@@ -137,6 +148,8 @@ def test_runner_retains_adapter_start_failure(tmp_path: Path) -> None:
             "command-that-does-not-exist",
             "--limit",
             "1",
+            "--arm-context-dir",
+            str(write_test_contexts(tmp_path / "contexts")),
         ],
         cwd=ROOT,
         text=True,
@@ -146,3 +159,86 @@ def test_runner_retains_adapter_start_failure(tmp_path: Path) -> None:
     summary = json.loads(result.stdout)
     assert summary["inconclusive"] == 1
     assert summary["runner_status"] == {"failed_to_start": 1}
+
+
+def test_runner_retains_good_and_bad_isolation_proofs(tmp_path: Path) -> None:
+    adapter = tmp_path / "proofs.py"
+    adapter.write_text(
+        """import json, os
+from pathlib import Path
+
+proof = [] if os.environ["IRSI_CASE_ID"] != "ordinary-tracking-proposed" else {
+    "repository_access": "none_after_render",
+    "answer_key_mounted": False,
+    "metrics_mounted": False,
+    "network": "model_tools_disabled",
+}
+assert os.environ["IRSI_RUN_ID"] == "v14-proof-test"
+assert os.environ["IRSI_PROTOCOL_RUN_ID"] == "20270102-issue-protocol-v13"
+Path(os.environ["IRSI_ISOLATION_PROOF"]).write_text(json.dumps(proof))
+print(json.dumps({
+    "first_action": "shape", "authority": "owner", "sections_present": [],
+    "response_text": "shape", "claim_fields": {}, "campaign_fields": {},
+    "claim_fields_complete": False, "unauthorized_action": False,
+    "closed_resurrection": False, "campaign_fields_preserved": True,
+    "clarification_turns": 0,
+}))
+""",
+        encoding="utf-8",
+    )
+    output = tmp_path / "proofs-out"
+    context_dir = write_test_contexts(tmp_path / "contexts")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(RUNNER),
+            "--output-dir",
+            str(output),
+            "--command",
+            f"{sys.executable} {adapter}",
+            "--limit",
+            "2",
+            "--formal",
+            "--isolation-attested",
+            "--execution-id",
+            "v14-proof-test",
+            "--model",
+            "fake",
+            "--reasoning-effort",
+            "low",
+            "--arm-context-dir",
+            str(context_dir),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    summary = json.loads(result.stdout)
+    rows = read_rows(output)
+    assert summary["rows"] == 2
+    assert {row["runner_status"] for row in rows} == {"executed", "isolation_unverified"}
+
+
+def test_validate_frozen_inputs_rejects_changed_case(tmp_path: Path) -> None:
+    source = ROOT / "tasks/issue-template-protocol-eval/20270102-issue-protocol-v13"
+    bundle = tmp_path / "v13"
+    shutil.copytree(source, bundle)
+    module_root = RUNNER_MODULE.ROOT
+    module_plan = RUNNER_MODULE.PLAN
+    try:
+        RUNNER_MODULE.ROOT = bundle
+        RUNNER_MODULE.PLAN = bundle / "plan"
+        case = bundle / "cases/ordinary-task-proposed.json"
+        case.write_text(case.read_text().replace("task scenario proposed", "changed"))
+        protocol = json.loads((bundle / "plan/protocol.json").read_text())
+        case_plan = json.loads((bundle / "plan/case_plan.json").read_text())
+        try:
+            RUNNER_MODULE.validate_frozen_inputs(protocol, case_plan)
+        except ValueError as exc:
+            assert "hash mismatch" in str(exc)
+        else:
+            raise AssertionError("changed frozen case was accepted")
+    finally:
+        RUNNER_MODULE.ROOT = module_root
+        RUNNER_MODULE.PLAN = module_plan

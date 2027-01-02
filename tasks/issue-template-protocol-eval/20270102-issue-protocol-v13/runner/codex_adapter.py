@@ -130,14 +130,7 @@ SELECTED ARM CONTEXT:
         )
     # codex --output-schema emits the final JSON object on stdout in exec mode.
     text = completed.stdout.strip()
-    try:
-        value = json.loads(text)
-    except json.JSONDecodeError:
-        # --json may wrap events in JSONL in some versions. Pick the last object.
-        values = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
-        if not values:
-            raise
-        value = values[-1]
+    value = json.loads(text)
     value["clarification_turns"] = 0
     Path(os.environ["IRSI_ISOLATION_PROOF"]).write_text(
         json.dumps(
