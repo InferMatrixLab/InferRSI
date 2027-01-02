@@ -1,3 +1,4 @@
+import errno
 import math
 import os
 import signal
@@ -173,9 +174,11 @@ def _stop_tree(
 
     Returns the POSIX group membership observed once the kill has landed and before
     this process reaped the orphans it inherited, so a receipt records what the group
-    still held. ``None`` on Windows, where the Job Object is the proof instead.
+    still held, and the refusal name when the group could not be signalled. ``None``
+    members on Windows, where the Job Object is the proof instead.
     """
     bound = _DRAIN_SECONDS if drain_seconds is None else drain_seconds
+    refused = None
     if windows_job is not None:
         windows_job.close(drain_seconds=bound)
     elif os.name != "nt":
@@ -183,6 +186,9 @@ def _stop_tree(
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
+        except PermissionError as error:
+            # macOS returns EPERM while the group's only member is the unreaped leader.
+            refused = errno.errorcode.get(error.errno, str(error.errno))
     try:
         if process.poll() is None:
             process.kill()
@@ -191,11 +197,11 @@ def _stop_tree(
         # The caller records domain_empty from the Job or process group, not by exception.
         pass
     if windows_job is not None:
-        return None
+        return None, refused
     members = _group_members(process.pid)
     if members:
         _reap_own_zombies(members, (process.pid,))
-    return members
+    return members, refused
 
 
 def _group_members(group: int) -> dict[int, str] | None:
@@ -348,7 +354,7 @@ def supervised_service(
     directory.mkdir(parents=True)
     receipt = {**owner, "argv": argv, "cwd": str(cwd), "pid": None,
                "process_group_id": None, "started_at": None, "ended_at": None,
-               "domain_empty": None, "returncode": None}
+               "domain_empty": None, "returncode": None, "termination_signal_refused": None}
     path = directory / "owner.json"
     atomic_write_json(path, receipt)
     process, job, launch_rejected = None, None, False
@@ -378,7 +384,7 @@ def supervised_service(
             yield process, receipt
     finally:
         if process is not None:
-            members = _stop_tree(process, job, drain_seconds=bound)
+            members, refused = _stop_tree(process, job, drain_seconds=bound)
             receipt.update(
                 returncode=process.poll(),
                 ended_at=_utc_now(),
@@ -386,6 +392,7 @@ def supervised_service(
                     job.emptied if job else _group_empty(process.pid, drain_seconds=bound)
                 ),
                 domain_members=members,
+                termination_signal_refused=refused,
             )
         elif job is not None:
             job.close(drain_seconds=bound)
