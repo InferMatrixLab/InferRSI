@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "case_id": "hy4_flash_fp8_l20x_inferrsi_gemini4_neon",
+  "name": "Hy4-Flash-FP8 · 4×L20X · InferRSI + Gemini 4 Neon (Arm D)",
+  "kind": "exploratory",
+  "entrypoint": "README.md",
+  "artifacts": [
+    "case_trace.json"
+  ]
+}

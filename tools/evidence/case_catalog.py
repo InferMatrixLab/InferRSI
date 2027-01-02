@@ -14,6 +14,15 @@ _SCORES = {
     f"rounds/r{n}/score-{phase}.json": (n, phase)
     for n in range(1, 5) for phase in ("evolve", "holdout") if n > 1 or phase == "evolve"
 }
+REVIEWED_SNAPSHOTS = {
+    "hy4_flash_fp8_l20x_inferrsi_codex": (
+        "cf71074a64f84b9b61e2927cc16859db890eacee0043b2029f6b88aa0165528f"
+    ),
+    "hy4_flash_fp8_l20x_inferrsi_gemini4_neon": (
+        "ff9688c893af88be790ad54d3b3cce3bde77ab7d9d722c816c6c0508da77bab0"
+    ),
+}
+_MAX_SNAPSHOT_BYTES = 256 * 1024
 
 
 def _file(repo, relative):
@@ -120,4 +129,21 @@ def http_snapshot(repo, entry):
     approved = "64462f693bfab3f2a9f65117e6fcc5c3a86e7bd5e34105f73982b34aac77abee"
     if hashlib.sha256(raw).hexdigest() != approved:
         raise ValueError("Unreviewed Qwen HTTP snapshot")
+    return parse_json(raw)
+
+
+def reviewed_snapshot(repo, entry):
+    """Allow only hash-pinned, redacted Case Trace snapshots tracked under trace/."""
+    case_id = entry["case_id"]
+    approved = REVIEWED_SNAPSHOTS.get(case_id)
+    if approved is None or entry["artifacts"] != ["case_trace.json"]:
+        raise ValueError("Expected a reviewed Case Trace snapshot")
+    with _file(repo, f"trace/{case_id}/case_trace.json").open("rb") as stream:
+        raw = stream.read(_MAX_SNAPSHOT_BYTES + 1)
+    if len(raw) > _MAX_SNAPSHOT_BYTES:
+        raise ValueError("Oversized Case Trace snapshot")
+    # Normalize checkout line endings without changing JSON content on Windows.
+    raw = raw.replace(b"\r\n", b"\n")
+    if hashlib.sha256(raw).hexdigest() != approved:
+        raise ValueError("Unreviewed Case Trace snapshot")
     return parse_json(raw)
