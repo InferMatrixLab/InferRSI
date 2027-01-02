@@ -7,6 +7,7 @@ from typing import Protocol
 
 from .handoff.candidate_provider import CandidateProvider as CandidateProvider
 from .handoff.evidence_capture import EvidenceCapture as EvidenceCapture
+from .host.targets.history import research_history as research_history
 from .storage.archive import ResourceReader, RunOutput
 from .storage.artifact_reader import AssessmentArtifacts
 from .views.attempt import read_attempt_view as read_attempt_view

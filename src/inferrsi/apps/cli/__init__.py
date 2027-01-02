@@ -1226,6 +1226,20 @@ def _dispatch(args, argument_parser, argv, entry_protocol, bundled_seal, bundle_
 
             _print(report(args))
             return 0
+        if args.command == "research":
+            from ..host.targets.history import report_bytes
+            from .research import report
+
+            raw = report_bytes(report(args))
+            stream = sys.stdout
+            buffer = getattr(stream, "buffer", None)
+            stream.flush()
+            if buffer is None:
+                stream.write(raw.decode("utf-8"))
+            else:
+                buffer.write(raw)
+            stream.flush()
+            return 0
         if args.command == "corsi":
             from .corsi import dispatch
 
