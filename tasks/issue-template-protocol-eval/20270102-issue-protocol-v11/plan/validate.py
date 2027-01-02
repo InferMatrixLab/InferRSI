@@ -1,8 +1,10 @@
 """Read-only integrity checks for the frozen Issue #2120 Phase 3 bundle."""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,8 +111,13 @@ def main() -> int:
 
     bootstrap = read_json("plan/bootstrap_indices.json")
     assert bootstrap["run_id"] == protocol["run_id"] and bootstrap["replicates"] == 10000
+    assert bootstrap["encoding"] == "zlib+base64(json:indices)"
+    encoded = base64.b64decode(bootstrap["indices_compressed"].encode())
+    indices = json.loads(zlib.decompress(encoded).decode())
+    assert set(indices) == set(EXPECTED_STRATA)
+    assert bootstrap["strata_counts"] == EXPECTED_STRATA
     for stratum, count in EXPECTED_STRATA.items():
-        samples = bootstrap["indices"][stratum]
+        samples = indices[stratum]
         assert len(samples) == 10000
         assert all(len(sample) == count and all(0 <= index < count for index in sample) for sample in samples)
 

@@ -1,6 +1,6 @@
 {
-  "run_id": "20270102-issue-protocol-v10",
-  "created_utc": "2027-01-02T09:10:00Z",
+  "run_id": "20270102-issue-protocol-v11",
+  "created_utc": "2027-01-02T09:45:00Z",
   "issue": 2120,
   "purpose": "offline paired evaluation of the ordinary Issue protocol and Bot handoff contract",
   "arms": {
@@ -54,7 +54,8 @@
     "bootstrap_replicates": 10000,
     "bootstrap_seed": 2120,
     "bootstrap_unit": "whole case within stratum, carrying both arms and all repeats",
-    "scoring": "two independent scorers against the frozen answer key; disagreements are retained"
+    "scoring": "two independent scorers against the frozen answer key; disagreements are retained",
+    "bootstrap_encoding": "zlib+base64(json:indices)"
   },
   "metrics": [
     {
