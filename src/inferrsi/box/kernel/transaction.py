@@ -36,7 +36,7 @@ from .swap import (
     validate_method_removals,
     verify_captures,
 )
-from .witness import HIT_HOOK, ensure_hook
+from .witness import HIT_HOOK, ensure_hook, record_hit
 
 _IMPORT_AUDIT_STATE = threading.local()
 _IMPORT_AUDIT_LOCK = threading.Lock()
@@ -634,6 +634,9 @@ class TransactionLog:
         extra: Iterable[ManagedModule] = (),
         quiescent_targets=None,
     ) -> None:
+        hook = vars(builtins).get(HIT_HOOK, MISSING)
+        if hook is not MISSING and hook is not record_hit:
+            raise BoxError("binding_mismatch", "witness hook binding changed")
         modules = {id(module): module for module in (*self.modules.values(), *extra)}
         for module in modules.values():
             if not module.ephemeral or module.module.__name__ in self.modules:
@@ -751,12 +754,18 @@ class TransactionLog:
         return tuple(syntax.raw_namespace(module) for module in modules.values())
 
     def checkpoint(self, changes: list[Change]):
+        if not any(module.instrumented for module in self.modules.values()):
+            hook = vars(builtins).get(HIT_HOOK, MISSING)
+            if hook is not MISSING and hook is not record_hit:
+                raise BoxError("binding_mismatch", "witness hook binding changed")
+            if hook is MISSING:
+                try:
+                    ensure_hook()
+                except Exception as exc:
+                    raise BoxError(
+                        "in_doubt", "could not record request state before mutation"
+                    ) from exc
         try:
-            if (
-                not any(module.instrumented for module in self.modules.values())
-                and HIT_HOOK not in vars(builtins)
-            ):
-                ensure_hook()
             registry = jit.registry()
             namespaces = self._namespaces(changes)
             spaces = (sys.modules, *namespaces, *(() if registry is None else (registry,)))

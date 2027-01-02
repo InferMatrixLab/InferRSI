@@ -749,7 +749,6 @@ def test_first_auto_bind_install_with_reachable_builtins_succeeds(tmp_path, monk
         sys.modules.pop(name, None)
         importlib.invalidate_caches()
 
-
 def test_deleted_builtins_hook_still_fails_when_module_is_instrumented(tmp_path, monkeypatch):
     import builtins
 
@@ -785,3 +784,72 @@ def test_deleted_builtins_hook_still_fails_when_module_is_instrumented(tmp_path,
     )
     rejected = _send(endpoint, "install", p2.payload())
     assert rejected["code"] == "binding_mismatch", rejected
+
+
+@pytest.mark.parametrize("exposes_builtins", [False, True])
+def test_replaced_builtins_hook_rejected_after_uninstall_to_empty(
+    tmp_path, monkeypatch, exposes_builtins
+):
+    import builtins
+    import importlib
+
+    kind = "builtins" if exposes_builtins else "plain"
+    name = f"auto_bind_replaced_hook_{kind}_{uuid4().hex[:8]}"
+    prefix = (
+        "class _Holder:\n"
+        "    def __init__(self, ns):\n"
+        "        self.ns = ns\n\n"
+        "HOLDER = _Holder(globals())\n\n"
+        if exposes_builtins
+        else ""
+    )
+    source = f"{prefix}def compute(value):\n    return value + 1\n"
+    (tmp_path / f"{name}.py").write_text(source, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    module = importlib.import_module(name)
+    try:
+        def resolve(mod_name):
+            assert mod_name == name
+            return ManagedModule.inspect(tmp_path, module, discover_targets(tmp_path, module))
+
+        identity = Identity(f"inst-repl-{exposes_builtins}", "lease", "worker-0", 0, "act-0")
+        endpoint = Endpoint(
+            identity, {}, {}, _DummyState(), module_resolver=resolve, auto_bind_modules=True
+        )
+        p1 = PatchSpec(
+            "p1",
+            name,
+            identity.instance_id,
+            identity.generation,
+            source_hash(source),
+            (),
+            source.replace("return value + 1", "return value + 10"),
+        )
+        assert _send(endpoint, "install", p1.payload())["code"] == "ok"
+        assert module.compute(1) == 11
+        assert _send(endpoint, "uninstall", {"patch_id": "p1"})["code"] == "ok"
+        assert not endpoint.log.modules
+        assert module.compute(1) == 2
+
+        def foreign_hook(_key):
+            return None
+
+        monkeypatch.setattr(builtins, HIT_HOOK, foreign_hook, raising=False)
+        p2 = PatchSpec(
+            "p2",
+            name,
+            endpoint.identity.instance_id,
+            endpoint.identity.generation,
+            source_hash(source),
+            (),
+            source.replace("return value + 1", "return value + 20"),
+        )
+        rejected = _send(endpoint, "install", p2.payload())
+        assert rejected["code"] == "binding_mismatch", rejected
+        assert getattr(builtins, HIT_HOOK) is foreign_hook
+        assert module.compute(1) == 2
+        assert not endpoint.log.modules
+    finally:
+        sys.modules.pop(name, None)
+        importlib.invalidate_caches()
