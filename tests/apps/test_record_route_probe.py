@@ -12,11 +12,12 @@ import pytest
 QUESTION = "How can I verify a recurrent state drafter before enabling speculative decoding?"
 RECORD = "ready.cuda.llm.recurrent_state_drafting"
 GATE = "run-only-on-the-verified-engine"
+PURPOSE = "action"
 
 
-def _candidate_checkout(tmp_path):
+def _route_probe_checkout(tmp_path):
     project = Path(__file__).resolve().parents[2]
-    checkout = tmp_path / "candidate"
+    checkout = tmp_path / "route-probe"
     checkout.mkdir()
     (checkout / "src").mkdir()
     shutil.copy2(project / "pyproject.toml", checkout / "pyproject.toml")
@@ -24,13 +25,73 @@ def _candidate_checkout(tmp_path):
         project / "src" / "inferrsi",
         checkout / "src" / "inferrsi",
     )
-    for relative in (
-        Path("records") / f"{RECORD}.json",
-        Path("tasks") / "inference-task-router/references/routes/performance.json",
+    records = checkout / "src/inferrsi/knowledge/data/skill_library/records"
+    for path in records.glob("*.json"):
+        if path.name != f"{RECORD}.json":
+            path.unlink()
+    # The candidate JSON is staged in the separate candidate PR.  This test
+    # keeps a small synthetic applicability fixture in the isolated checkout
+    # so the implementation PR validates the public task → route → Find → Read
+    # path without duplicating delivery data.
+    record = (
+        checkout
+        / "src/inferrsi/knowledge/data/skill_library/records"
+        / f"{RECORD}.json"
+    )
+    record_document = json.loads(record.read_text(encoding="utf-8"))
+    fixture_when = {
+        "model": "Qwen3.8-27B",
+        "engine": "SGLang",
+        "dtype": "BF16",
+    }
+    for claim in record_document["claims"]:
+        if claim["id"] in {
+            "reported-speedup-is-paper-attributed",
+            "no-state-control-absent-in-repo",
+        }:
+            claim["when"] = {"model": fixture_when["model"]}
+            claim["unrestricted"] = {
+                "engine": "Synthetic route-probe fixture is engine-agnostic."
+            }
+        else:
+            claim["when"] = dict(fixture_when)
+    if not any(
+        recommendation["id"] == GATE
+        for recommendation in record_document["recommendations"]
     ):
-        source = project / "knowledge-candidates" / relative
-        target = checkout / "src/inferrsi/knowledge/data/skill_library" / relative
-        target.write_bytes(source.read_bytes())
+        raise AssertionError(f"missing fixture recommendation: {GATE}")
+    for recommendation in record_document["recommendations"]:
+        if recommendation["id"] in {
+            "attribute-speedup-to-the-paper",
+            "separate-adaptation-from-state-access",
+        }:
+            recommendation["when"] = {"model": fixture_when["model"]}
+            recommendation["unrestricted"] = {
+                "engine": "Synthetic route-probe fixture is engine-agnostic."
+            }
+        else:
+            recommendation["when"] = dict(fixture_when)
+        recommendation["anchor"] = "Synthetic route-probe fixture"
+        recommendation["acceptance"] = "The route probe can read this item."
+    record_document["searchspace"] = [["Accelerator", "Verify"]]
+    record_document["scope_review"] = {
+        "decision": "confirmed",
+        "rechecked_at": "2026-12-31T00:00:00Z",
+        "reason": "Synthetic route-probe applicability fixture.",
+    }
+    for source in record_document["sources"]:
+        source["rechecked_at"] = "2026-12-31"
+    record.write_text(
+        json.dumps(record_document, indent=2) + "\n", encoding="utf-8"
+    )
+    route = (
+        checkout
+        / "src/inferrsi/knowledge/data/skill_library/tasks/inference-task-router"
+        / "references/routes/performance.json"
+    )
+    document = json.loads(route.read_text(encoding="utf-8"))
+    document["record_cells"] = [["Accelerator", "Verify"]]
+    route.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     return checkout
 
 
@@ -86,8 +147,8 @@ def _cli(checkout, *args):
         ),
     ],
 )
-def test_task_route_find_read_uses_candidate_checkout(tmp_path, facts, verdict):
-    checkout = _candidate_checkout(tmp_path)
+def test_task_route_find_read_uses_isolated_checkout(tmp_path, facts, verdict):
+    checkout = _route_probe_checkout(tmp_path)
     task = _cli(checkout, "read", "--task", "task-performance")
     guide = _cli(checkout, "skills", "show", "inference-task-router")
     row, = (
@@ -115,7 +176,7 @@ def test_task_route_find_read_uses_candidate_checkout(tmp_path, facts, verdict):
         "3",
         "--json",
         "--purpose",
-        "action",
+        PURPOSE,
         "--conditions",
         str(conditions),
         "--checkout",
