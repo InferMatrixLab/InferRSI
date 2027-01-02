@@ -60,7 +60,9 @@ and the [working rules](../../../docs/agent-collaboration.md#working-rules).
    For a new ordinary Issue, require `Scope`, `Design`, `Evaluation` and
    `Acceptance`. `Evaluation` must contain a named metric with a formula or
    unit, a baseline or comparator, a target or pass rule, sampling and
-   repetition, a validation entry and an evidence path. Reject activity-only
+   repetition, a validation entry and an evidence path. If no baseline is
+   available, require an explicit reason and a substitute comparator. Reject
+   activity-only
    text such as `run tests` until it is tied to a countable signal. An old Issue
    keeps its accepted criteria unless its author records agreement to migrate,
    after which the same metric block is required. Campaign acceptance uses its

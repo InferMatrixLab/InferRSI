@@ -59,7 +59,8 @@ For a new ordinary Issue, or an old Issue whose author has recorded agreement
 to migrate, read the `Evaluation` metric block with the Scope, Design and
 Acceptance sections before selecting implementation or review. A missing
 metric, baseline/comparator, pass rule, sampling plan, validation entry or
-evidence path is a scope gate for that protocol. A legacy Issue without a
+evidence path is a scope gate for that protocol. If no baseline is available,
+require an explicit reason and a substitute comparator. A legacy Issue without a
 recorded migration decision continues to use its existing accepted criteria
 and validation evidence. Campaign acceptance uses its specialized metric and
 evidence fields.

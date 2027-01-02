@@ -25,9 +25,10 @@ hand formal review to an independent reviewer.
    For a new ordinary Issue, or an old Issue whose author has recorded agreement
    to migrate, compare the PR evidence with the Issue's Evaluation metric block.
    Confirm the named metric, formula or unit, baseline/comparator, target or pass
-   rule, sampling/repetition, validation entry and evidence path. A legacy Issue
-   without a recorded migration decision uses its existing accepted criteria and
-   validation evidence. Report the observed value, denominator and limits. Treat
+   rule, sampling/repetition, validation entry and evidence path. If no baseline
+   is available, require an explicit reason and a substitute comparator. A legacy
+   Issue without a recorded migration decision uses its existing accepted criteria
+   and validation evidence. Report the observed value, denominator and limits. Treat
    a missing metric or missing result as an evidence gap. Campaign acceptance
    follows its specialized gates and evidence fields.
    Compare the Issue's Design `Architecture anchor`, the PR's `Anchors touched`

@@ -464,7 +464,7 @@ record the disposition and destination.
 
 ## Records
 
-- **Issue:** scope/criteria; accountable account and parent agent if assigned; acting contributor if known; acceptance/delegation link; completion/closure owner; and the Evaluation metric block. Unknown fields may remain TBD while proposed, but a new ordinary Issue still declares its metric, comparator, pass rule, sampling and evidence path. Ordinary work starts from the [scoped-task template](../.github/ISSUE_TEMPLATE/scoped-task.md); baseline-vs-candidate campaigns use the [campaign acceptance form](../.github/ISSUE_TEMPLATE/campaign-acceptance.yml), whose specialized fields provide the same metric contract.
+- **Issue:** scope/criteria; accountable account and parent agent if assigned; acting contributor if known; acceptance/delegation link; completion/closure owner; and the Evaluation metric block. Unknown fields may remain TBD while proposed, but a new ordinary Issue still declares its metric, comparator, pass rule, sampling and evidence path. If no baseline is available, it records an explicit reason and a substitute comparator. Ordinary work starts from the [scoped-task template](../.github/ISSUE_TEMPLATE/scoped-task.md); baseline-vs-candidate campaigns use the [campaign acceptance form](../.github/ISSUE_TEMPLATE/campaign-acceptance.yml), whose specialized fields provide the same metric contract.
 - **PR:** governing Issue; delivered artifacts; checks/results/limitations; dependencies and gaps. Add requirement-to-artifact mapping only when useful, and handoff fields only when applicable. No author-prefilled independent approval. Start from the [PR template](../.github/PULL_REQUEST_TEMPLATE.md); the [open PR skill](../.agents/skills/open-pr/SKILL.md) covers the steps.
 - **Commit:** short descriptive subject; why/what when useful. Keep governing Issue references out of commit subjects, bodies and trailers — the PR body carries them. Preserve author identity and the required DCO sign-off (`git commit -s`); never invent a signing identity. Agent-assisted commits identify material agent contributors with `Agent-assisted-by: <actual agent name> (<role>)` trailers; repeat for multiple contributors and retain attribution when squashing. Protected knowledge contributions require the [current-head knowledge declaration](knowledge-model-policy.md) and use `Agent-assisted-by: <tool> / <model-id> [effort=<level>] (<role>)` when known. Unknown values stay truthful and do not satisfy admission; model/version remains optional for other work. The trailer is self-reported provenance, not cryptographic signing, independent review or approval; review attribution belongs on the revision-scoped review record.
 - **Squash merge:** the required integration method. Before an authorized merge, prepare a concise squash message: subject plus a short summary, no governing Issue references, no redundant intermediate-commit messages; preserve the required DCO sign-off and material `Agent-assisted-by` attribution. Never invent identities or sign-offs.
@@ -554,12 +554,13 @@ closure traceable to their respective records.
 
 Every new ordinary Issue has a countable Evaluation metric block. It contains a
 named metric with a formula or unit, a baseline or comparator, a target or pass
-rule, sampling and repetition, a validation entry and an evidence path. A
-performance value, quality score, error count, pass rate, decision accuracy or
-zero-violation count is valid when its denominator and collection method are
-explicit. Documentation, governance and RFC work use the same contract with a
-countable signal such as link-check coverage, fixture coverage or unauthorized
-actions.
+rule, sampling and repetition, a validation entry and an evidence path. If no
+baseline is available, the Issue records an explicit reason and a substitute
+comparator. A performance value, quality score, error count, pass rate, decision
+accuracy or zero-violation count is valid when its denominator and collection
+method are explicit. Documentation, governance and RFC work use the same
+contract with a countable signal such as link-check coverage, fixture coverage or
+unauthorized actions.
 
 `Run tests`, `review manually` and similar activity descriptions do not satisfy
 the metric block by themselves. Thresholds stay in the Issue and frozen

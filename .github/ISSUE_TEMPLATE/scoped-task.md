@@ -40,7 +40,9 @@ satisfies this Issue's own completion condition. -->
 Campaign acceptance uses its specialized fields instead of this block. -->
 
 - **Metric:** name, formula and unit
-- **Baseline or comparator:** current behavior, pinned revision, control case or reference fixture
+- **Baseline or comparator:** current behavior, pinned revision, control case or
+  reference fixture. If no baseline is available, state why and name the
+  substitute comparator.
 - **Target or pass rule:** numeric threshold, exact count, rate or binary rule
 - **Sampling and repetition:** cases/workload, sample count, repetitions and environment
 - **Validation entry:** command, replay, fixture or review artifact
