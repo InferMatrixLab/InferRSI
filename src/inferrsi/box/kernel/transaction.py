@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import os
 import sys
 import threading
@@ -35,6 +36,7 @@ from .swap import (
     validate_method_removals,
     verify_captures,
 )
+from .witness import HIT_HOOK, ensure_hook
 
 _IMPORT_AUDIT_STATE = threading.local()
 _IMPORT_AUDIT_LOCK = threading.Lock()
@@ -750,6 +752,11 @@ class TransactionLog:
 
     def checkpoint(self, changes: list[Change]):
         try:
+            if (
+                not any(module.instrumented for module in self.modules.values())
+                and HIT_HOOK not in vars(builtins)
+            ):
+                ensure_hook()
             registry = jit.registry()
             namespaces = self._namespaces(changes)
             spaces = (sys.modules, *namespaces, *(() if registry is None else (registry,)))

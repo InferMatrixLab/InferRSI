@@ -694,3 +694,94 @@ def test_runtime_binding_widens_only_for_changed_functions(tmp_path, monkeypatch
         finally:
             resume.set()
             active.result(timeout=3)
+
+
+def test_first_auto_bind_install_with_reachable_builtins_succeeds(tmp_path, monkeypatch):
+    import builtins
+    import importlib
+
+    name = "auto_bind_reachable_builtins_fixture"
+    source = (
+        "class _Holder:\n"
+        "    def __init__(self, ns):\n"
+        "        self.ns = ns\n\n"
+        "HOLDER = _Holder(globals())\n\n"
+        "def compute(value):\n"
+        "    return value + 1\n"
+    )
+    (tmp_path / f"{name}.py").write_text(source, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    module = importlib.import_module(name)
+    try:
+        assert type(module.__dict__["__builtins__"]) is dict
+
+        def resolve(mod_name):
+            assert mod_name == name
+            return ManagedModule.inspect(tmp_path, module, discover_targets(tmp_path, module))
+
+        identity = Identity("inst-fresh-builtins", "lease", "worker-0", 0, "act-0")
+        endpoint = Endpoint(
+            identity, {}, {}, _DummyState(), module_resolver=resolve, auto_bind_modules=True
+        )
+
+        monkeypatch.delattr(builtins, HIT_HOOK, raising=False)
+        assert not hasattr(builtins, HIT_HOOK)
+
+        patch = PatchSpec(
+            "p-fresh",
+            name,
+            identity.instance_id,
+            identity.generation,
+            source_hash(source),
+            (),
+            source.replace("return value + 1", "return value + 10"),
+        )
+        installed = _send(endpoint, "install", patch.payload())
+        assert installed["code"] == "ok", installed
+        assert module.compute(1) == 11
+
+        undone = _send(endpoint, "uninstall", {"patch_id": "p-fresh"})
+        assert undone["code"] == "ok", undone
+        assert not endpoint.log.modules
+        assert module.compute(1) == 2
+    finally:
+        sys.modules.pop(name, None)
+        importlib.invalidate_caches()
+
+
+def test_deleted_builtins_hook_still_fails_when_module_is_instrumented(tmp_path, monkeypatch):
+    import builtins
+
+    name = "auto_bind_deleted_hook_fixture"
+    source = "def compute(value):\n    return value + 1\n"
+    monkeypatch.setitem(sys.modules, name, None)
+    module = _load_temp_module(tmp_path, name, source)
+
+    def resolve(mod_name):
+        assert mod_name == name
+        return ManagedModule.inspect(tmp_path, module, discover_targets(tmp_path, module))
+
+    identity = Identity("inst-del-hook", "lease", "worker-0", 0, "act-0")
+    endpoint = Endpoint(
+        identity, {}, {}, _DummyState(), module_resolver=resolve, auto_bind_modules=True
+    )
+    first_source = source.replace("return value + 1", "return value + 2")
+    p1 = PatchSpec(
+        "p1", name, identity.instance_id, identity.generation, source_hash(source), (), first_source
+    )
+    assert _send(endpoint, "install", p1.payload())["code"] == "ok"
+
+    monkeypatch.delattr(builtins, HIT_HOOK, raising=False)
+    second_source = first_source.replace("return value + 2", "return value + 3")
+    p2 = PatchSpec(
+        "p2",
+        name,
+        endpoint.identity.instance_id,
+        endpoint.identity.generation,
+        source_hash(first_source),
+        (),
+        second_source,
+    )
+    rejected = _send(endpoint, "install", p2.payload())
+    assert rejected["code"] == "binding_mismatch", rejected
