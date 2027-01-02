@@ -1,7 +1,7 @@
 {
   "schema": "inferrsi.issue2080.offline_four_arm.v1",
   "scope": "Frozen historical facts only. No performance or quality claim.",
-  "checkout": "p0-2080-b",
+  "checkout": "p0-2080-c-repo",
   "knowledge_record": "knowledge_record.json",
   "knowledge_record_sha256": "a14ec7bb7e2af1cdf69d2b5c074dd09da1281ee470a4644a78f40912b1760329",
   "inputs": {
@@ -1250,6 +1250,7 @@
       "guard.third",
       "guard.second"
     ],
+    "displaced_site": "guard.first",
     "quality_failure_reason": "quality_failed",
     "precheck_failure_reason": "evidence_gap",
     "protected_class": "trial",
@@ -1258,11 +1259,11 @@
       "guard.second",
       "guard.first"
     ],
-    "retained_site": "guard.third",
+    "retained_site": "guard.first",
     "displaced_viable_candidate": true,
     "retained_third_ranked_incumbent": true,
     "quality_passed": false,
-    "reason": "A ready candidate displaced the third-ranked incumbent, then quality failure restored that incumbent."
+    "reason": "A ready candidate displaced the baseline third-ranked incumbent, then quality failure restored that incumbent."
   },
   "limitations": [
     "Historical traces provide preconditions, not an edit result or quality oracle.",

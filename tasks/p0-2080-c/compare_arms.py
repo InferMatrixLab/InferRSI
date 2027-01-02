@@ -51,6 +51,12 @@ CASES = (
     ("queue", "after_manual_review", "adjacent_batch"),
 )
 
+# The snapshot is part of the reviewable input.  A replay with a different
+# Record must be made explicit instead of silently changing the evidence set.
+EXPECTED_RECORD_SHA256 = (
+    "a14ec7bb7e2af1cdf69d2b5c074dd09da1281ee470a4644a78f40912b1760329"
+)
+
 
 def _class(result: Any) -> str:
     if hasattr(result, "kind") and hasattr(result, "action"):
@@ -129,8 +135,13 @@ def _knowledge_gate(advise, verify_method, Observation, candidate, evidence,
     return checked, "knowledge_gate", missing
 
 
+def _item_sha256(item: dict[str, Any]) -> str:
+    encoded = json.dumps(item, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
 def _knowledge_binding(record: dict[str, Any], method: str, revision: str,
-                       MethodEvidence):
+                       MethodEvidence, expected_content: dict[tuple[str, str], str]):
     """Bind an Analyzer method to the delivered Record claim and action."""
     claim_id = CLAIM_FOR_METHOD[method]
     recommendation_id = {
@@ -169,6 +180,13 @@ def _knowledge_binding(record: dict[str, Any], method: str, revision: str,
         review = item.get("review")
         return isinstance(review, dict) and review.get("state") == "active"
 
+    content_matches = (
+        claim is not None
+        and recommendation is not None
+        and _item_sha256(claim) == expected_content.get(("claim", claim_id))
+        and _item_sha256(recommendation)
+        == expected_content.get(("recommendation", recommendation_id))
+    )
     complete_record = (
         record.get("schema_version") == 2
         and isinstance(record.get("sources"), list) and bool(record["sources"])
@@ -179,13 +197,15 @@ def _knowledge_binding(record: dict[str, Any], method: str, revision: str,
                 for source in record["sources"])
     )
     if not complete_record or not complete_item(claim, action=False) \
-            or not complete_item(recommendation, action=True) or not edge_bound:
+            or not complete_item(recommendation, action=True) or not edge_bound \
+            or not content_matches:
         return None, {
             "status": "not_run",
             "claim": claim_id,
             "recommendation": recommendation_id,
             "edge_bound": edge_bound,
-            "reason": "incomplete_record_content",
+            "reason": ("record_content_mismatch" if complete_record and edge_bound
+                        else "incomplete_record_content"),
         }
     declared = (
         f"claim:{claim_id}", f"recommendation:{recommendation_id}",
@@ -201,11 +221,14 @@ def _knowledge_binding(record: dict[str, Any], method: str, revision: str,
 
 def _case_record(observations: dict[str, Any], section: str, name: str,
                  method: str, Candidate, Observation, MethodEvidence,
-                 advise, verify_method, revision: str, record: dict[str, Any]) -> dict[str, Any]:
+                 advise, verify_method, revision: str, record: dict[str, Any],
+                 expected_content: dict[tuple[str, str], str]) -> dict[str, Any]:
     facts = dict(observations[section][name]["facts"])
     site = f"historical.{section}.{name}"
     candidate = _candidate(Candidate, method, facts, site)
-    evidence, binding = _knowledge_binding(record, method, revision, MethodEvidence)
+    evidence, binding = _knowledge_binding(
+        record, method, revision, MethodEvidence, expected_content,
+    )
     remaining = 30.0
     current = advise(Observation((), remaining_seconds=remaining))
     analyzer = advise(Observation((candidate,), remaining_seconds=remaining))
@@ -304,22 +327,31 @@ def _guard_case(Candidate, Observation, Settlement, advise) -> dict[str, Any]:
     assert baseline.advice and baseline.advice.site == "guard.third"
     assert forced.advice and forced.advice.site == "guard.new"
     assert settled.reason == "quality_failed"
+    assert settled.advice and settled.advice.condition == "correctness"
     assert protected.advice and protected.advice.site == "guard.third"
+    baseline_top3 = _top_sites(baseline)
+    forced_top3 = _top_sites(forced)
+    protected_top3 = _top_sites(protected)
+    displaced_sites = [site for site in baseline_top3 if site not in forced_top3]
+    baseline_third = baseline_top3[-1]
+    assert displaced_sites == [baseline_third]
+    assert baseline_third in protected_top3
     return {
         "incumbent_class": _class(baseline),
-        "baseline_top3": _top_sites(baseline),
+        "baseline_top3": baseline_top3,
         "forced_replacement_class": _class(forced),
         "forced_replacement_site": forced.advice.site,
-        "forced_top3": _top_sites(forced),
+        "forced_top3": forced_top3,
+        "displaced_site": displaced_sites[0],
         "quality_failure_reason": settled.reason,
         "precheck_failure_reason": precheck.reason,
         "protected_class": _class(protected),
-        "protected_top3": _top_sites(protected),
-        "retained_site": protected.advice.site,
-        "displaced_viable_candidate": forced.advice.site != protected.advice.site,
-        "retained_third_ranked_incumbent": protected.advice.site == "guard.third",
+        "protected_top3": protected_top3,
+        "retained_site": baseline_third,
+        "displaced_viable_candidate": bool(displaced_sites),
+        "retained_third_ranked_incumbent": baseline_third in protected_top3,
         "quality_passed": False,
-        "reason": "A ready candidate displaced the third-ranked incumbent, then quality failure restored that incumbent.",
+        "reason": "A ready candidate displaced the baseline third-ranked incumbent, then quality failure restored that incumbent.",
     }
 
 
@@ -330,17 +362,30 @@ def run(checkout: Path, observations_path: Path, record_path: Path) -> dict[str,
 
     observations = json.loads(observations_path.read_text())
     revision, record = _load_record(record_path)
+    if revision != EXPECTED_RECORD_SHA256:
+        raise ValueError(
+            "knowledge Record snapshot hash mismatch: "
+            f"expected {EXPECTED_RECORD_SHA256}, got {revision}"
+        )
+    expected_content = {
+        (kind, item["id"]): _item_sha256(item)
+        for kind, items in (("claim", record["claims"]),
+                            ("recommendation", record["recommendations"]))
+        for item in items
+    }
     expected_claims = {claim["id"] for claim in record["claims"]}
     expected_recommendations = {item["id"] for item in record["recommendations"]}
     rows = [
         _case_record(observations, section, name, method, Candidate, Observation,
-                     MethodEvidence, advise, verify_method, revision, record)
+                     MethodEvidence, advise, verify_method, revision, record,
+                     expected_content)
         for section, name, method in CASES
     ]
     empty_record = {"id": record.get("id", "empty"), "claims": [], "recommendations": []}
     ablation_rows = [
         _case_record(observations, section, name, method, Candidate, Observation,
-                     MethodEvidence, advise, verify_method, revision, empty_record)
+                     MethodEvidence, advise, verify_method, revision, empty_record,
+                     expected_content)
         for section, name, method in CASES
     ]
     id_only_record = {
@@ -360,7 +405,8 @@ def run(checkout: Path, observations_path: Path, record_path: Path) -> dict[str,
     }
     content_ablation_rows = [
         _case_record(observations, section, name, method, Candidate, Observation,
-                     MethodEvidence, advise, verify_method, revision, id_only_record)
+                     MethodEvidence, advise, verify_method, revision, id_only_record,
+                     expected_content)
         for section, name, method in CASES
     ]
     classes = {}

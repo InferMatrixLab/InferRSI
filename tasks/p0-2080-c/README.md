@@ -31,10 +31,16 @@ The replay produced `four_arm_result.json`.
   candidates plus one challenger, records the actual top three before and after
   replacement. A quality-failed settlement then reruns the selector on the
   original pool and restores the third-ranked incumbent.
-  `retained_third_ranked_incumbent` is true and the protected top three equals
-  the baseline top three.
+  The displaced site is computed as the set difference between the baseline and
+  forced top three, then checked for return to the protected top three.
+  `displaced_site` is `guard.first`, `retained_site` is the same site, and
+  `retained_third_ranked_incumbent` is true. The protected top three equals the
+  baseline top three.
 - An ID-only Record ablation keeps claim IDs and `requires` edges but removes
   source, scope, item text and prerequisites. It is rejected as `not_run`.
+  The replay also checks each claim and recommendation against its canonical
+  item digest from the included snapshot, so blank or altered content cannot be
+  counted as delivered.
 
 ## Evidence boundary
 
