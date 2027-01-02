@@ -235,7 +235,7 @@ def _campaign_value(name: str, value: str) -> bool:
 
 
 MIGRATION_CONSENT = re.compile(
-    r"\b(?:i\s+)?(?:explicitly\s+)?(?:agree|consent|approve|accept)\w*\b",
+    r"\bi\s+(?:explicitly\s+)?(?:agree|consent|approve|accept)\w*\b",
     re.I,
 )
 MIGRATION_MARKER = re.compile(r"\b(?:migrat\w*|metric\s+block|four\s+sections)\b", re.I)

@@ -323,6 +323,7 @@ def test_legacy_issue_keeps_accepted_criteria_until_author_migrates():
         "I agree to migrate another Issue to the Evaluation metric block.",
         "I do not agree to migrate this Issue to the Evaluation metric block.",
         "Maybe migrate this Issue to the Evaluation metric block later.",
+        "Does the owner agree to migrate this Issue?",
     ):
         migration["body"] = body
         assert "ordinary-sections" not in codes(
