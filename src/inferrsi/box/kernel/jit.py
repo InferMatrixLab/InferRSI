@@ -455,22 +455,39 @@ def record_change(journal, binding, apply):
     return scope
 
 
-def reconcile_scope(journal, binding):
+def reconcile_scope(journal, binding, *, prior_scope=None):
     old_scope = binding.jit_scope
     if binding.kernel is None or old_scope is None:
         return None
     new_scope = discover_callers(binding.value)
-    if new_scope.kernels == old_scope.kernels and new_scope.tuners == old_scope.tuners:
+    previous = JitScope(
+        tuple(
+            dict.fromkeys(
+                (*(prior_scope.kernels if prior_scope is not None else ()), *old_scope.kernels)
+            )
+        ),
+        tuple(
+            dict.fromkeys(
+                (*(prior_scope.tuners if prior_scope is not None else ()), *old_scope.tuners)
+            )
+        ),
+    )
+    if (
+        new_scope.kernels == old_scope.kernels
+        and new_scope.tuners == old_scope.tuners
+        and new_scope.kernels == previous.kernels
+        and new_scope.tuners == previous.tuners
+    ):
         return old_scope
     combined = JitScope(
-        tuple(dict.fromkeys((*old_scope.kernels, *new_scope.kernels))),
-        tuple(dict.fromkeys((*old_scope.tuners, *new_scope.tuners))),
+        tuple(dict.fromkeys((*previous.kernels, *new_scope.kernels))),
+        tuple(dict.fromkeys((*previous.tuners, *new_scope.tuners))),
     )
     old_ids = {id(kernel) for kernel in old_scope.kernels}
     old_tuner_ids = {id(tuner) for tuner in old_scope.tuners}
 
     def apply():
-        disarm(old_scope, binding.witness_key)
+        disarm(previous, binding.witness_key)
         for kernel in new_scope.kernels:
             if id(kernel) not in old_ids:
                 _clear_caches(kernel)

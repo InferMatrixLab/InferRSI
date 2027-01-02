@@ -978,11 +978,13 @@ class TransactionLog:
         except BaseException as exc:
             raise BoxError("in_doubt", "first-time module activation failed") from exc
 
-    def _reconcile_jit_scopes(self, journal):
+    def _reconcile_jit_scopes(self, journal, prior_scopes):
         for module in self.modules.values():
             for binding in module.bindings.values():
                 if binding.kernel is not None and binding.jit_scope is not None:
-                    updated = jit.reconcile_scope(journal, binding)
+                    updated = jit.reconcile_scope(
+                        journal, binding, prior_scope=prior_scopes.get(id(binding))
+                    )
                     if updated is not None and updated is not binding.jit_scope:
                         journal.attr(binding, "jit_scope", updated)
                         journal.attr(binding, "jit_user_hooks", jit.user_hooks(updated))
@@ -1025,6 +1027,12 @@ class TransactionLog:
                 if not self.auto_bind_modules:
                     # Legacy lazy registrations outlive the installed patch.
                     mark = journal.mark()
+                prior_jit_scopes = {
+                    id(binding): binding.jit_scope
+                    for module in self.modules.values()
+                    for binding in module.bindings.values()
+                    if binding.jit_scope is not None
+                }
                 for change in changes:
                     module = change.module
                     if change.creates:
@@ -1054,7 +1062,7 @@ class TransactionLog:
                         )
                         journal.attr(module, "_witness_targets", frozenset(targets))
                     journal.attr(module, "source", change.source)
-                self._reconcile_jit_scopes(journal)
+                self._reconcile_jit_scopes(journal, prior_jit_scopes)
                 publish_annotations(
                     [update for change in changes
                      for update in change.plan.field_annotations.values()],
