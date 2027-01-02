@@ -116,13 +116,16 @@ def _field_values(section: str) -> dict[str, list[str]]:
     )
     current: str | None = None
     for line in section.splitlines():
-        if current and line.startswith(("  ", "\t")) and line.strip():
-            values[current][-1] = f"{values[current][-1]} {line.strip()}".strip()
-            continue
         match = pattern.match(line)
-        if match:
+        indented = line.startswith(("  ", "\t"))
+        bullet = bool(re.match(r"^[ \t]*[-*][ \t]+", line))
+        label = match[1].strip().lower() if match else ""
+        named_subfield = label in {"reason", "substitute comparator", "why"}
+        if match and (not indented or bullet or named_subfield):
             current = match[1].strip()
             values.setdefault(current, []).append(match[2].strip())
+        elif current and indented and line.strip():
+            values[current][-1] = f"{values[current][-1]} {line.strip()}".strip()
     return values
 
 
@@ -273,7 +276,7 @@ MIGRATION_NEGATION = re.compile(
 def _migration_agreement_for_issue(body: str, issue_number: int) -> bool:
     """Require affirmative consent and a target matching this Issue."""
     normalized = re.sub(r"\s+", " ", own_text(body or "")).strip()
-    for sentence in re.split(r"(?<=[.!?])\s+", normalized):
+    for sentence in re.split(r"(?<=[.!?。！？])\s*", normalized):
         consent = MIGRATION_CONSENT.search(sentence)
         if not consent:
             continue

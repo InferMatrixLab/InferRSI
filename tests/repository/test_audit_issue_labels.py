@@ -341,6 +341,7 @@ def test_legacy_issue_keeps_accepted_criteria_until_author_migrates():
         "I agree to migrate this Issue. No baseline exists yet.",
         "我不同意迁移本单。",
         "我同意迁移本单吗？",
+        "我同意迁移本单吗？请确认。",
         "我同意迁移本地数据库。",
     ):
         migration["body"] = body
@@ -436,6 +437,18 @@ def test_baseline_fallback_rejects_empty_reason_and_comparator_headers():
         )
         issue["body"] = body
         assert "evaluation-metric-block" in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def test_baseline_fallback_accepts_indented_reason_subbullets():
+    body = ORDINARY_BODY.replace(
+        "- **Baseline or comparator:** current repository template",
+        "- **Baseline or comparator:** no baseline is available\n"
+        "  - **Reason:** the contract is new\n"
+        "  - **Substitute comparator:** fixture control",
+    )
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body=body)
+    assert "evaluation-metric-block" not in codes(audit.audit_object(issue, [], {}, {}, None))
 
 
 @pytest.mark.parametrize("anchor", [
