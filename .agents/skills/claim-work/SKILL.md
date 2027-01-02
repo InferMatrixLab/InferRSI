@@ -22,6 +22,15 @@ rules and working rules 1, 7 and 8 in
 ## Claim on the Issue
 
 Post one comment on the governing Issue and link its acceptance and delegation.
+Before claiming a new ordinary Issue, or an old Issue whose author has recorded
+agreement to migrate, verify that its `Evaluation` metric block has a named
+signal, baseline or comparator, target or pass rule, sampling and repetition,
+validation entry and evidence path. If no baseline is available, require an
+explicit reason and a substitute comparator. A legacy Issue without a recorded
+migration decision uses its existing accepted criteria and validation evidence.
+The claim comment names the concrete paths, reused modules, metric validation
+entry and delivery time. A Campaign acceptance Issue uses its specialized metric
+and evidence fields.
 
 ```text
 <agent name>, acting for @<human>.
