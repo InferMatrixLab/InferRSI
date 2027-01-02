@@ -313,6 +313,8 @@ def pd_stack_service(
     decode_optional_samples=None,
     fixed_length_text=None,
     throughput_finish_reason="length",
+    quality_finish_reason="stop",
+    quality_reasoning_only=False,
     finish_sequence=None,
     finish_peers=(),
     completion_override=None,
@@ -468,7 +470,7 @@ def pd_stack_service(
                 else:
                     pieces = ["The confirmation code is ", needle, "."]
                 comp_tokens = 12
-                finish = "stop"
+                finish = quality_finish_reason
 
             with lock:
                 if not bypass_prefill:
@@ -490,9 +492,14 @@ def pd_stack_service(
             for p_idx, piece in enumerate(pieces):
                 if p_idx > 0 and itl_delay_s > 0:
                     time.sleep(itl_delay_s)
+                delta = (
+                    {"reasoning_content": piece}
+                    if (not ignore_eos and quality_reasoning_only)
+                    else {"content": piece}
+                )
                 line = (
                     b"data: "
-                    + json.dumps({"choices": [{"index": 0, "delta": {"content": piece}}]}).encode()
+                    + json.dumps({"choices": [{"index": 0, "delta": delta}]}).encode()
                     + b"\n\n"
                 )
                 self.wfile.write(line)
@@ -4189,3 +4196,289 @@ def test_a2_decode_profiler_config_fixed_and_source_hash_handles_csrc(tmp_path):
         {"ASCEND_RT_VISIBLE_DEVICES": "2,3"},
     )
     assert "VLLM_TORCH_PROFILER_DIR" not in child
+
+
+@pytest.mark.parametrize(
+    ("quality_finish_reason", "quality_reasoning_only", "whitespace_only"),
+    [
+        ("length", False, False),
+        ("length", True, False),
+        ("stop", True, False),
+        ("stop", False, True),
+    ],
+)
+def test_quality_probe_non_stop_or_empty_fails_quality_not_service(
+    tmp_path, quality_finish_reason, quality_reasoning_only, whitespace_only
+):
+    gates = {
+        "min_improvement_pct": 10.0,
+        "max_tpot_regression_pct": 15.0,
+        "max_tpot_p95_ms": None,
+        "max_ttft_regression_pct": 15.0,
+        "min_needle_recall": 0.0,
+        "max_repetition_ratio": 0.35,
+    }
+    plan = _prepare_synthetic(tmp_path, name="q-nonstop", gates=gates)
+    base_src = _make_vllm_ascend_dir(tmp_path, "vllm-base", "v = 1\n")
+    cand_src = _make_vllm_ascend_dir(tmp_path, "vllm-cand", "v = 2\n")
+    base = tmp_path / "base"
+    cand = tmp_path / "cand"
+
+    with pd_stack_service(ttft_delay_s=0.008, itl_delay_s=0.003) as base_stack:
+        bi = _write_identity(
+            plan, tmp_path, "bi.json",
+            proxy_port=base_stack["proxy_port"], prefill_port=base_stack["prefill_port"],
+            decode_port=base_stack["decode_port"], vllm_ascend_dir=base_src,
+        )
+        base_doc = _collect_live(
+            plan, base, endpoint=base_stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=bi, trial_nonce="b-clean",
+        )
+        assert base_doc["status"] == "collected"
+
+    stack_kwargs = {
+        "ttft_delay_s": 0.006,
+        "itl_delay_s": 0.001,
+        "quality_finish_reason": quality_finish_reason,
+        "quality_reasoning_only": quality_reasoning_only,
+    }
+    if whitespace_only:
+        stack_kwargs["needle_response"] = lambda _code: "   \n\t   "
+    with pd_stack_service(**stack_kwargs) as cand_stack:
+        ci = _write_identity(
+            plan, tmp_path, "ci.json",
+            proxy_port=cand_stack["proxy_port"], prefill_port=cand_stack["prefill_port"],
+            decode_port=cand_stack["decode_port"], vllm_ascend_dir=cand_src,
+            git_dirty=True,
+        )
+        cand_doc = _collect_live(
+            plan, cand, endpoint=cand_stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=ci, trial_nonce="c-nonstop",
+        )
+        assert cand_doc["status"] == "collected"
+
+    q_rows = cand_doc["quality_probe"]["requests"]
+    assert all(r["success"] is True for r in q_rows)
+    assert all(r["finish_reason"] == quality_finish_reason for r in q_rows)
+    assert all(r["needle_matched"] is False for r in q_rows)
+    assert cand_doc["quality_probe"]["metrics"]["needle_recall"] == 0.0
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "FAIL", report
+    assert report["quality"]["candidate"]["clean_stop_count"] == 0
+    assert any("finish_reason='stop'" in reason for reason in report["reasons"])
+    _assert_iterative_quality(report, qwen4_pd.load_prepared(plan)[0], False)
+
+    ci_doc = qwen4_pd.read(ci)
+    ci_clean = _write_identity(
+        plan, tmp_path, "ci-clean.json",
+        proxy_port=ci_doc["proxy_port"],
+        prefill_port=ci_doc["prefill_port"],
+        decode_port=ci_doc["decode_port"],
+        vllm_ascend_dir=base_src,
+        git_dirty=False,
+    )
+    bad_base = tmp_path / "bad-base"
+    shutil.copytree(cand, bad_base)
+    _rewrite_copied_trial(bad_base, "b-nonstop", ci_clean)
+    with pytest.raises(ValueError, match="finish_reason='stop'"):
+        qwen4_pd.verify_baseline(plan, bad_base, ci_clean)
+
+    bad_base_report = qwen4_pd.assess(
+        plan, bad_base, base, baseline_identity=ci_clean, candidate_identity=bi
+    )
+    assert bad_base_report["verdict"] == "INCONCLUSIVE"
+    assert any("finish_reason='stop'" in reason for reason in bad_base_report["reasons"])
+
+    tampered = tmp_path / "tampered"
+    shutil.copytree(cand, tampered)
+    t_doc = qwen4_pd.read(tampered / "result.json")
+    t_row = t_doc["quality_probe"]["requests"][0]
+    t_row["needle_matched"] = True
+    t_doc["quality_probe"]["metrics"] = qwen4_pd.summarize_quality(
+        t_doc["quality_probe"]["requests"]
+    )
+    qwen4_pd.write(tampered / (t_row["id"] + ".json"), t_row)
+    qwen4_pd.write(tampered / "result.json", t_doc)
+    tampered_report = qwen4_pd.assess(
+        plan, base, tampered, baseline_identity=bi, candidate_identity=ci
+    )
+    assert tampered_report["verdict"] == "INCONCLUSIVE"
+    assert any("Inconsistent needle_matched flag" in r for r in tampered_report["reasons"])
+
+
+def test_quality_probe_partial_length_fails_even_when_min_recall_met(tmp_path):
+    gates = {
+        "min_improvement_pct": 5.0,
+        "max_tpot_regression_pct": 15.0,
+        "max_tpot_p95_ms": None,
+        "max_ttft_regression_pct": 15.0,
+        "min_needle_recall": 0.5,
+        "max_repetition_ratio": 0.35,
+    }
+    plan, base, cand, bi, ci = _comparison(tmp_path, gates=gates)
+    _set_trial_timings(base, ttft_ms=50.0, tpot_ms=10.0, decode_span_s=2.0, wall_s=2.2)
+    _set_trial_timings(cand, ttft_ms=48.0, tpot_ms=9.0, decode_span_s=1.0, wall_s=1.2)
+    doc = qwen4_pd.read(cand / "result.json")
+    row = doc["quality_probe"]["requests"][0]
+    row["finish_reason"] = "length"
+    row["needle_matched"] = False
+    doc["quality_probe"]["metrics"] = qwen4_pd.summarize_quality(doc["quality_probe"]["requests"])
+    qwen4_pd.write(cand / (row["id"] + ".json"), row)
+    qwen4_pd.write(cand / "result.json", doc)
+
+    report = qwen4_pd.assess(plan, base, cand, baseline_identity=bi, candidate_identity=ci)
+    assert report["verdict"] == "FAIL", report
+    assert report["quality"]["candidate"]["needle_recall"] == pytest.approx(5 / 6)
+    assert report["quality"]["candidate"]["clean_stop_count"] == 5
+    _assert_iterative_quality(report, qwen4_pd.load_prepared(plan)[0], False)
+
+
+def test_quality_probe_length_preserves_resident_box_without_teardown(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="box-q-length", profile="a2-box")
+    repo = _make_vllm_ascend_dir(tmp_path, "box-repo", "v = 1\n")
+    model = tmp_path / "model"
+    model.mkdir()
+    asset = model / "config.json"
+    asset_bytes = b'{"model_type":"qwen4"}\n'
+    asset.write_bytes(asset_bytes)
+    manifest = qwen4_pd.read(plan / "model-assets.json")
+    manifest["files"] = [
+        {"path": "config.json", "bytes": len(asset_bytes), "sha256": qwen4_pd.sha(asset_bytes)}
+    ]
+    qwen4_pd.write(plan / "model-assets.json", manifest)
+    policy_doc = qwen4_pd.read(plan / "policy.json")
+    policy_doc["model_assets_sha256"] = qwen4_pd.sha((plan / "model-assets.json").read_bytes())
+    qwen4_pd.write(plan / "policy.json", policy_doc)
+    out = tmp_path / "out"
+    out.mkdir()
+    exit_exc: list[object] = []
+
+    with pd_stack_service(quality_finish_reason="length") as stack:
+        base_ident = _write_identity(
+            plan, tmp_path, "box-base-ident.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"], vllm_ascend_dir=repo,
+            profile="a2-box",
+        )
+        ident_doc = qwen4_pd.read(base_ident)
+        ident_doc["service_lifetime"] = "box"
+        ident_doc["proxy_mode"] = "box_pd_proxy"
+        ident_doc["proxy_implementation"] = "in_process_pd_proxy"
+        ident_doc["box_proxy_sha256"] = "a" * 64
+        ident_doc["proxy_concurrency_model"] = "threaded"
+        ident_doc["proxy_workers"] = None
+        qwen4_pd.write(base_ident, ident_doc)
+
+        class _StandInBox:
+            profiling = False
+
+            @contextlib.contextmanager
+            def open(self, *_args, **_kwargs):
+                try:
+                    yield {
+                        "endpoint": f"http://127.0.0.1:{stack['proxy_port']}",
+                        "pd_side_urls": {
+                            "prefill": f"http://127.0.0.1:{stack['prefill_port']}",
+                            "decode": f"http://127.0.0.1:{stack['decode_port']}",
+                        },
+                        "pd_pids": {
+                            "prefill": os.getpid(),
+                            "decode": os.getpid(),
+                            "proxy": os.getpid(),
+                        },
+                        "started_utc": "2026-01-01T00:00:00Z",
+                        "pd_proxy": {
+                            "mode": "box_pd_proxy",
+                            "implementation": "in_process_pd_proxy",
+                            "sha256": "a" * 64,
+                            "concurrency_model": "threaded",
+                        },
+                        "receipt": {"route": "hot_patch", "verdict": "ok"},
+                    }
+                except BaseException as exc:
+                    exit_exc.append(exc)
+                    raise
+                else:
+                    exit_exc.append(None)
+
+        ident_path, rc = qwen4_pd._measure_box(
+            _StandInBox(),
+            plan,
+            repo,
+            repo,
+            model,
+            out,
+            reference_identity=base_ident,
+            tree="b" * 40,
+            proxy_workers=2,
+            prefill_devices="0,1",
+            decode_devices="2,3",
+            tokenizer_path=None,
+            max_model_len=None,
+            collect_timeout_seconds=10.0,
+        )
+
+    assert rc is None
+    assert ident_path.is_file()
+    assert exit_exc == [None]
+    assert (out / "box-receipt.json").is_file()
+    collected = qwen4_pd.read(out / "candidate" / "result.json")
+    assert collected["status"] == "collected"
+    assert collected["quality_probe"]["metrics"]["needle_recall"] == 0.0
+
+
+def test_quality_probe_non_stop_preserves_fail_closed_controls(tmp_path):
+    plan = _prepare_synthetic(tmp_path, name="q-controls")
+    with pd_stack_service(quality_finish_reason="other") as stack:
+        ident = _write_identity(
+            plan, tmp_path, "ident-other.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"],
+        )
+        doc = _collect_live(
+            plan, tmp_path / "trial-other", endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=ident, trial_nonce="other",
+        )
+        assert doc["status"] == "request_failure"
+        assert "finish_reason" in doc["quality_probe"]["requests"][0]["error_detail"]
+
+    with pd_stack_service(fixed_length_text="   \n  ") as stack:
+        ident = _write_identity(
+            plan, tmp_path, "ident-empty-tp.json",
+            proxy_port=stack["proxy_port"], prefill_port=stack["prefill_port"],
+            decode_port=stack["decode_port"],
+        )
+        doc = _collect_live(
+            plan, tmp_path / "trial-empty-tp", endpoint=stack["proxy_url"], model="Qwen4-35B-A3B",
+            timeout=5, service_identity=ident, trial_nonce="empty-tp",
+        )
+        assert doc["status"] == "request_failure"
+        assert doc["warmups"][0]["error_detail"] == "Decoded content output is empty"
+
+    policy = qwen4_pd.load_prepared(plan)[0]
+    for bad_quality in (
+        {"request_count": 6, "needle_recall": 1.0, "max_repetition_ratio": 0.0},
+        {
+            "request_count": 6,
+            "clean_stop_count": True,
+            "needle_recall": 1.0,
+            "max_repetition_ratio": 0.0,
+        },
+    ):
+        report = {
+            "verdict": "PASS",
+            "quality": {"candidate": bad_quality},
+            "cases": [
+                {
+                    "baseline": {"tpot_median_ms": 12.0, "ttft_p95_ms": 100.0},
+                    "candidate": {
+                        "max_repetition_ratio": 0.0,
+                        "tpot_median_ms": 12.0,
+                        "ttft_p95_ms": 100.0,
+                    },
+                }
+                for _ in policy["concurrencies"]
+            ],
+        }
+        _assert_iterative_quality(report, policy, False)
