@@ -1470,6 +1470,7 @@ class _Binding:
     kernel: object | None = None
     kernel_text: str | None = None
     jit_scope: jit.JitScope | None = None
+    jit_user_hooks: tuple[tuple[object, tuple[object, ...]], ...] | None = None
     origin: str = "base"
     capture_checked: bool = False
     context_decorators: tuple[ast.expr, ...] = ()
@@ -1497,6 +1498,7 @@ class _Binding:
             scope = jit.discover_callers(self.value)
             jit.arm(scope, self.witness_key)
             self.jit_scope = scope
+            self.jit_user_hooks = jit.user_hooks(scope)
         return jit.witness_keys(self.jit_scope, self.witness_key)
 
     def live_matches(self, value, instrumented):
@@ -1510,7 +1512,12 @@ class _Binding:
                 and kernel._src == self.kernel_text
                 and (
                     self.jit_scope is None
-                    or jit.hooks_match(self.jit_scope, self.witness_key, armed=instrumented)
+                    or jit.hooks_match(
+                        self.jit_scope,
+                        self.witness_key,
+                        armed=instrumented,
+                        expected_user_hooks=self.jit_user_hooks,
+                    )
                 )
             )
         expected = self.live_code if instrumented else self.canonical_code
@@ -2547,6 +2554,7 @@ class ManagedModule:
             binding.jit_scope = jit.record_change(
                 journal, binding, lambda scope: jit.enroll_new(scope, kernel, binding.witness_key)
             )
+            binding.jit_user_hooks = jit.user_hooks(binding.jit_scope)
         journal.mapping(self.bindings, name, binding)
 
     def _apply_code(self, name, compiled, journal, run, *, added_keywords=False):
@@ -2556,6 +2564,7 @@ class ManagedModule:
                 journal, binding, lambda scope: compiled.native.apply(scope, binding.witness_key)
             )
             journal.attr(binding, "jit_scope", scope)
+            journal.attr(binding, "jit_user_hooks", jit.user_hooks(scope))
             journal.attr(binding, "kernel_text", binding.kernel._src)
         else:
             function = binding.function

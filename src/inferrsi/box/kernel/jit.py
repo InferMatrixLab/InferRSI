@@ -214,7 +214,27 @@ def disarm(scope, key):
         ]
 
 
-def hooks_match(scope, key, *, armed: bool) -> bool:
+def user_hooks(scope):
+    return tuple(
+        (kernel, _split_hooks(kernel.pre_run_hooks)[0])
+        for kernel in scope.kernels
+    )
+
+
+def hooks_match(scope, key, *, armed: bool, expected_user_hooks=None) -> bool:
+    if expected_user_hooks is not None:
+        if len(expected_user_hooks) != len(scope.kernels):
+            return False
+        for kernel, (expected_kernel, expected_user) in zip(
+            scope.kernels, expected_user_hooks, strict=True
+        ):
+            if kernel is not expected_kernel:
+                return False
+            actual_user = _split_hooks(kernel.pre_run_hooks)[0]
+            if len(actual_user) != len(expected_user) or any(
+                x is not y for x, y in zip(actual_user, expected_user, strict=True)
+            ):
+                return False
     for kernel in scope.kernels:
         hook = _Launch(key, _site_key(key, kernel))
         matching = [
@@ -433,6 +453,39 @@ def record_change(journal, binding, apply):
         same=same_source,
     )
     return scope
+
+
+def reconcile_scope(journal, binding):
+    old_scope = binding.jit_scope
+    if binding.kernel is None or old_scope is None:
+        return None
+    new_scope = discover_callers(binding.value)
+    if new_scope.kernels == old_scope.kernels and new_scope.tuners == old_scope.tuners:
+        return old_scope
+    combined = JitScope(
+        tuple(dict.fromkeys((*old_scope.kernels, *new_scope.kernels))),
+        tuple(dict.fromkeys((*old_scope.tuners, *new_scope.tuners))),
+    )
+    old_ids = {id(kernel) for kernel in old_scope.kernels}
+    old_tuner_ids = {id(tuner) for tuner in old_scope.tuners}
+
+    def apply():
+        disarm(old_scope, binding.witness_key)
+        for kernel in new_scope.kernels:
+            if id(kernel) not in old_ids:
+                _clear_caches(kernel)
+        for tuner in new_scope.tuners:
+            if id(tuner) not in old_tuner_ids:
+                tuner.cache = {}
+        arm(new_scope, binding.witness_key)
+
+    journal.change(
+        lambda: JitSnapshot.take(binding.kernel, combined),
+        JitSnapshot.restore,
+        apply,
+        same=same_source,
+    )
+    return new_scope
 
 
 def registry():

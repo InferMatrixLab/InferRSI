@@ -2172,6 +2172,13 @@ def test_auto_bind_native_jit_graph_recapture_and_instrumentation_toggle(tmp_pat
     target = f"{mod_name}:render_kernel"
 
     try:
+        def user_hook(*_):
+            pass
+
+        def rogue_hook(*_):
+            pass
+
+        mod.render_kernel.pre_run_hooks.append(user_hook)
         assert mod.render_kernel.run(1) == 2
         old_cache = mod.render_kernel.device_caches
 
@@ -2249,18 +2256,30 @@ def test_auto_bind_native_jit_graph_recapture_and_instrumentation_toggle(tmp_pat
         assert engine.manager.run_fullgraph(desc1) == 10
         assert w1.finish()[1][target]["replay_calls"] == 1
 
+        saved_hooks = list(mod.render_kernel.pre_run_hooks)
+        mod.render_kernel.pre_run_hooks = [
+            rogue_hook if hook is user_hook else hook for hook in saved_hooks
+        ]
+        with pytest.raises(BoxError) as tampered:
+            ext.box_set_instrumentation_json(
+                json.dumps({"identity": r1["identity"], "enabled": False})
+            )
+        assert tampered.value.code == "binding_mismatch"
+        mod.render_kernel.pre_run_hooks = saved_hooks
+
         off = ext.box_set_instrumentation_json(
             json.dumps({"identity": r1["identity"], "enabled": False})
         )
         assert off["enabled"] is False
-        assert mod.render_kernel.pre_run_hooks == []
+        assert mod.render_kernel.pre_run_hooks == [user_hook]
         assert engine.manager.run_fullgraph(desc1) == 10
 
         on = ext.box_set_instrumentation_json(
             json.dumps({"identity": r1["identity"], "enabled": True})
         )
         assert on["enabled"] is True
-        assert len(mod.render_kernel.pre_run_hooks) == 1
+        assert len(mod.render_kernel.pre_run_hooks) == 2
+        assert mod.render_kernel.pre_run_hooks[0] is user_hook
 
         c2 = cmd(
             "uninstall",
@@ -2273,10 +2292,9 @@ def test_auto_bind_native_jit_graph_recapture_and_instrumentation_toggle(tmp_pat
         assert r2["code"] == "ok", r2
         assert service.group_finalize(c2) is True
         assert mod.render_kernel.device_caches is old_cache
-        assert mod.render_kernel.pre_run_hooks == []
+        assert mod.render_kernel.pre_run_hooks == [user_hook]
         assert engine.manager.run_fullgraph(next(iter(engine.graphs))) == 2
     finally:
         sys.modules.pop(mod_name, None)
         importlib.invalidate_caches()
-
 
