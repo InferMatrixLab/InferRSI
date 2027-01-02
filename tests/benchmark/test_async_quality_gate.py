@@ -45,3 +45,12 @@ def test_async_quality_gate_requires_safe_cold_fallback():
     value["fallback"]["score_eligible"] = True
     with pytest.raises(ValueError, match="Cold fallback"):
         validate_async_quality_receipt(value)
+
+
+@pytest.mark.parametrize("mode", ["none", "hot"])
+def test_async_quality_gate_failed_fallback_cannot_score(mode):
+    value = receipt()
+    value["fallback"] = {"mode": mode, "status": "failed", "score_eligible": True}
+    result = validate_async_quality_receipt(value)
+    assert result["verdict"] == "FAIL"
+    assert not result["model_performance_score_eligible"]

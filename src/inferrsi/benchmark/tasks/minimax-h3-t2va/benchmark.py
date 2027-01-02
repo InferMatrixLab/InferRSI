@@ -223,7 +223,10 @@ def server_environment(engine, log_path, backend, ipc_root):
         # request into an opaque ACL 500. Make the path usable before launch
         # and keep the default inside the isolated run root.
         configured_cache = env.get("ASCEND_CACHE_PATH", "").strip()
-        cache_path = Path(configured_cache) if configured_cache else ipc_root / "ascend-cache"
+        cache_path = (
+            Path(configured_cache).expanduser()
+            if configured_cache else Path(ipc_root) / "ascend-cache"
+        ).resolve()
         try:
             cache_path.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(

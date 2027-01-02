@@ -231,6 +231,22 @@ def test_server_environment_fails_closed_when_ascend_cache_is_unwritable(
                                  "ascend", tmp_path / "h3-short")
 
 
+def test_server_environment_resolves_relative_cache_for_child_cwd(tmp_path, monkeypatch, bench):
+    parent = tmp_path / "parent"
+    child = tmp_path / "child"
+    parent.mkdir()
+    child.mkdir()
+    monkeypatch.chdir(parent)
+    monkeypatch.setenv("ASCEND_CACHE_PATH", "relative-cache")
+
+    env = bench.server_environment(child, child / "logs" / "server.log", "ascend",
+                                   tmp_path / "h3-short")
+    expected = (parent / "relative-cache").resolve()
+    assert env["ASCEND_CACHE_PATH"] == str(expected)
+    assert expected.is_dir()
+    assert not (child / "relative-cache").exists()
+
+
 def test_short_ipc_root_is_short(tmp_path, bench):
     root = bench._short_ipc_root()
     try:

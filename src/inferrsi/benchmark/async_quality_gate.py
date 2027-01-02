@@ -82,7 +82,9 @@ def validate_async_quality_receipt(
         raise ValueError("Invalid execution acceleration")
     if receipt["status"] not in {"completed", "failed", "fallback"}:
         raise ValueError("Invalid asynchronous status")
-    quality = receipt["status"] == "completed" and events["completed"] == events["expected"]
+    quality = (receipt["status"] == "completed"
+               and fallback["status"] != "failed"
+               and events["completed"] == events["expected"])
     quality = quality and parity
     return {
         "verdict": "PASS" if quality else "FAIL",
