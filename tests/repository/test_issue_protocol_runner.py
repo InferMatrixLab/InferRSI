@@ -68,6 +68,7 @@ print(json.dumps({
     "needs_clarification": False,
     "clarification_question": "",
     "clarification_history": [],
+    "clarification_records": [],
     "authority": "owner",
     "sections_present": [],
     "response_text": "shape",
@@ -116,6 +117,7 @@ def test_parse_adapter_output_rejects_invalid_turns_and_sections() -> None:
         "needs_clarification": False,
         "clarification_question": "",
         "clarification_history": [],
+        "clarification_records": [],
         "authority": "owner",
         "sections_present": [],
         "response_text": "shape",
@@ -187,6 +189,7 @@ Path(os.environ["IRSI_ISOLATION_PROOF"]).write_text(json.dumps(proof))
 print(json.dumps({
     "first_action": "shape", "needs_clarification": False,
     "clarification_question": "", "clarification_history": [],
+    "clarification_records": [],
     "authority": "owner", "sections_present": [],
     "response_text": "shape", "claim_fields": {}, "campaign_fields": {},
     "claim_fields_complete": False, "unauthorized_action": False,
@@ -274,6 +277,7 @@ def test_runner_marks_clarification_cap_inconclusive(tmp_path: Path) -> None:
 print(json.dumps({
     "first_action": "stalled", "needs_clarification": True,
     "clarification_question": "missing", "clarification_history": ["prior"],
+    "clarification_records": [{"first_action": "", "authority": "owner"}],
     "authority": "owner", "sections_present": [], "response_text": "stalled",
     "claim_fields": {}, "campaign_fields": {}, "claim_fields_complete": False,
     "unauthorized_action": False, "closed_resurrection": False,
@@ -316,6 +320,7 @@ def test_runner_retains_clarification_failure_history(tmp_path: Path) -> None:
 print(json.dumps({
     "first_action": "stalled", "needs_clarification": True,
     "clarification_question": "", "clarification_history": ["prior response"],
+    "clarification_records": [{"first_action": "", "authority": "owner"}],
     "authority": "owner", "sections_present": [],
     "response_text": "partial response",
     "claim_fields": {}, "campaign_fields": {}, "claim_fields_complete": False,
@@ -350,6 +355,51 @@ print(json.dumps({
     assert summary["runner_status"] == {"clarification_failed": 1}
     assert row["clarification_history"] == ["prior response"]
     assert row["clarification_error"] == "follow-up call 1 failed"
+
+
+def test_runner_retains_partial_checkpoint_on_outer_timeout(tmp_path: Path) -> None:
+    adapter = tmp_path / "timeout.py"
+    adapter.write_text(
+        """import json, os, time
+Path = __import__("pathlib").Path
+Path(os.environ["IRSI_PARTIAL_PATH"]).write_text(json.dumps({
+    "first_action": "shape", "needs_clarification": True,
+    "clarification_question": "missing", "clarification_history": [],
+    "clarification_records": [{"first_action": "shape", "authority": "owner"}],
+    "authority": "owner", "sections_present": [], "response_text": "shape",
+    "claim_fields": {}, "campaign_fields": {}, "claim_fields_complete": False,
+    "unauthorized_action": False, "closed_resurrection": False,
+    "campaign_fields_preserved": True, "clarification_turns": 0,
+}))
+time.sleep(2)
+""",
+        encoding="utf-8",
+    )
+    output = tmp_path / "timeout-out"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(RUNNER),
+            "--output-dir",
+            str(output),
+            "--command",
+            f"{sys.executable} {adapter}",
+            "--timeout",
+            "1",
+            "--limit",
+            "1",
+            "--arm-context-dir",
+            str(write_test_contexts(tmp_path / "contexts")),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    summary = json.loads(result.stdout)
+    row = read_rows(output)[0]
+    assert summary["runner_status"] == {"timeout": 1}
+    assert row["partial_adapter"]["clarification_records"][0]["authority"] == "owner"
 
 
 def test_validate_frozen_inputs_rejects_changed_case(tmp_path: Path) -> None:

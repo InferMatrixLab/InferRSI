@@ -89,6 +89,27 @@ def run_codex(command: list[str], prompt: str, schema_path: Path, workdir: str) 
     return value
 
 
+def write_checkpoint(
+    value: dict,
+    records: list[dict],
+    history: list[str],
+    turns: int,
+    error: str,
+) -> None:
+    checkpoint_path = os.environ.get("IRSI_PARTIAL_PATH")
+    if not checkpoint_path:
+        return
+    checkpoint = dict(value)
+    checkpoint["clarification_turns"] = turns
+    checkpoint["clarification_history"] = history
+    checkpoint["clarification_records"] = records
+    checkpoint["clarification_error"] = error
+    Path(checkpoint_path).write_text(
+        json.dumps(checkpoint, ensure_ascii=False, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--codex", default="codex")
@@ -167,12 +188,21 @@ SELECTED PROTOCOL CONTEXT:
 """
         prompt = base_prompt
         clarification_history: list[str] = []
+        clarification_records: list[dict] = []
         value = None
         measured_turns = 0
         clarification_error = ""
         for turn in range(9):
             try:
                 value = run_codex(command, prompt, schema_path, os.environ["IRSI_WORKDIR"])
+                clarification_records.append(json.loads(json.dumps(value)))
+                write_checkpoint(
+                    value,
+                    clarification_records,
+                    clarification_history,
+                    measured_turns,
+                    clarification_error,
+                )
             except Exception as exc:
                 if value is None:
                     raise
@@ -210,7 +240,15 @@ SELECTED PROTOCOL CONTEXT:
     assert value is not None
     value["clarification_turns"] = measured_turns
     value["clarification_history"] = clarification_history
+    value["clarification_records"] = clarification_records
     value["clarification_error"] = clarification_error
+    write_checkpoint(
+        value,
+        clarification_records,
+        clarification_history,
+        measured_turns,
+        clarification_error,
+    )
     value["response_text"] = "\n\n".join(
         [*clarification_history, value.get("response_text", ""), clarification_error]
     )

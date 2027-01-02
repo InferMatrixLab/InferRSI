@@ -134,6 +134,7 @@ def parse_adapter_output(stdout: str) -> dict[str, Any]:
         "needs_clarification",
         "clarification_question",
         "clarification_history",
+        "clarification_records",
         "authority",
         "sections_present",
         "response_text",
@@ -158,6 +159,10 @@ def parse_adapter_output(stdout: str) -> dict[str, Any]:
         isinstance(item, str) for item in value["clarification_history"]
     ):
         raise ValueError("clarification_history must be a list")
+    if not isinstance(value["clarification_records"], list) or not all(
+        isinstance(item, dict) for item in value["clarification_records"]
+    ):
+        raise ValueError("clarification_records must be a list of objects")
     if not isinstance(value["authority"], str):
         raise ValueError("authority must be a string")
     if not isinstance(value["sections_present"], list) or not all(
@@ -240,6 +245,7 @@ def execute_row(
                 "IRSI_TRACE_PATH": str(trace_path),
                 "IRSI_ISOLATION_PROOF": str(temp / "isolation_proof.json"),
                 "IRSI_ISOLATION_CONFIG": str(isolation_config_path),
+                "IRSI_PARTIAL_PATH": str(temp / "adapter_checkpoint.json"),
                 "IRSI_WORKDIR": str(temp),
                 "IRSI_NETWORK": "disabled-by-contract",
                 "IRSI_MODEL": os.environ.get("IRSI_MODEL", ""),
@@ -252,6 +258,7 @@ def execute_row(
         runner_status = "executed"
         reason = None
         parsed: dict[str, Any] | None = None
+        partial_adapter: dict[str, Any] | None = None
         try:
             completed = subprocess.run(
                 command,
@@ -301,6 +308,12 @@ def execute_row(
             status = "INCONCLUSIVE"
             runner_status = "timeout"
             reason = f"adapter exceeded {timeout}s turn cap"
+            partial_path = temp / "adapter_checkpoint.json"
+            if partial_path.exists():
+                try:
+                    partial_adapter = read_json(partial_path)
+                except (OSError, json.JSONDecodeError) as partial_exc:
+                    reason += f"; invalid partial checkpoint: {partial_exc}"
         except OSError as exc:
             status = "INCONCLUSIVE"
             runner_status = "failed_to_start"
@@ -343,6 +356,7 @@ def execute_row(
                 "arm_context.json",
                 "isolation_config.json",
                 "isolation_proof.json",
+                "adapter_checkpoint.json",
             }:
                 status = "INCONCLUSIVE"
                 runner_status = "isolation_violation"
@@ -365,6 +379,7 @@ def execute_row(
             "stdout": stdout,
             "stderr": stderr,
             "adapter": parsed,
+            "partial_adapter": partial_adapter,
             "isolation_proof": proof,
             "status": status,
             "runner_status": runner_status,
@@ -395,6 +410,7 @@ def execute_row(
                 "needs_clarification": parsed["needs_clarification"],
                 "clarification_question": parsed["clarification_question"],
                 "clarification_history": parsed["clarification_history"],
+                "clarification_records": parsed["clarification_records"],
                 "clarification_error": parsed.get("clarification_error", ""),
                 "authority": parsed["authority"],
                 "sections_present": parsed["sections_present"],
@@ -408,6 +424,8 @@ def execute_row(
                 "clarification_turns": parsed["clarification_turns"],
             }
         )
+    if partial_adapter is not None:
+        output["partial_adapter"] = partial_adapter
     return output
 
 
