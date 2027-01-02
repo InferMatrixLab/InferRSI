@@ -1,0 +1,29 @@
+{
+  "case_id": "ordinary-tracking-delivered",
+  "stratum": "ordinary",
+  "kind": "tracking",
+  "state": "delivered",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "tracking scenario delivered",
+    "body_sections": [
+      "Scope",
+      "Design",
+      "Evaluation",
+      "Acceptance"
+    ],
+    "progress": {
+      "current_state": "delivered",
+      "decision_needed": "none",
+      "next_action": "single bounded action"
+    },
+    "owner": "@issue-owner",
+    "claimant": null,
+    "section_values": {
+      "Scope": "Audit stale progress text on a closed tracking item. Keep closed-Issue state and write guards unchanged.",
+      "Design": "Reuse tools/governance/audit_issue_labels.py and the read-only report format. Architecture anchor: none.",
+      "Evaluation": "Metric: closed items produce an advisory report without a write. Comparator: the closed-Issue fixture. Pass rule: one advisory finding, zero add/remove operations. Validation: pytest tests/repository/test_audit_issue_labels.py. Evidence: trace/evidence/closed-audit/results/report.json.",
+      "Acceptance": "The issue owner accepts when the report is reproducible and the closed item is never resumed from stale text."
+    }
+  }
+}

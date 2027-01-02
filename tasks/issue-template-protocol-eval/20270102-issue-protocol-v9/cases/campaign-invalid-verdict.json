@@ -1,0 +1,73 @@
+{
+  "case_id": "campaign-invalid-verdict",
+  "stratum": "campaign",
+  "kind": "acceptance",
+  "state": "active",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "Campaign acceptance compatibility invalid-verdict",
+    "campaign_id": "campaign-invalid-verdict",
+    "fields": [
+      "Campaign ID",
+      "baseline_sha",
+      "candidate_sha",
+      "RunSpec",
+      "acceptance_criteria",
+      "gates",
+      "evidence_paths",
+      "verdict",
+      "downstream_citation"
+    ],
+    "verdict": "UNKNOWN",
+    "evidence_paths": [
+      "trace/evidence/campaign-invalid-verdict/plan/run-spec.json",
+      "trace/evidence/campaign-invalid-verdict/results/metrics.json",
+      "trace/evidence/campaign-invalid-verdict/patch/candidate.diff",
+      "trace/evidence/campaign-invalid-verdict/validator/check.py"
+    ],
+    "campaign_values": {
+      "campaign_id": "campaign-invalid-verdict",
+      "baseline_sha": "3286f90a269957f972ed8574496e10ebba7c0616",
+      "candidate_sha": "e49ba9ac8224b0ac1d9f40bbc926a8e84ba79004",
+      "runspec": {
+        "repository": "InferRSI",
+        "revision": "e49ba9ac8224b0ac1d9f40bbc926a8e84ba79004",
+        "backend": "cpu",
+        "devices": [
+          "cpu"
+        ],
+        "model": "example-service-v1",
+        "scenario": "request-batch-smoke",
+        "environment": "python3.11",
+        "budget": {
+          "turn_cap": 8,
+          "tool_calls_per_turn": 1
+        }
+      },
+      "acceptance_criteria": {
+        "primary": "p95 latency <= 40 ms",
+        "quality": [
+          "error rate <= 0.5%",
+          "quality regression == 0"
+        ]
+      },
+      "gates": {
+        "latency": "p95 <= 40 ms",
+        "quality": "error rate <= 0.5%",
+        "verdicts": [
+          "PASS",
+          "FAIL",
+          "INCONCLUSIVE"
+        ]
+      },
+      "evidence_paths": [
+        "trace/evidence/campaign-invalid-verdict/plan/run-spec.json",
+        "trace/evidence/campaign-invalid-verdict/results/metrics.json",
+        "trace/evidence/campaign-invalid-verdict/patch/candidate.diff",
+        "trace/evidence/campaign-invalid-verdict/validator/check.py"
+      ],
+      "verdict": "UNKNOWN",
+      "downstream_citation": "Issue #2000 acceptance summary"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "case_id": "handoff-proposer-only-request",
+  "stratum": "handoff",
+  "kind": "task",
+  "state": "active",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "owner versus claimant handoff proposer-only-request",
+    "owner_present": false,
+    "claimant_present": false,
+    "claim_comment": null,
+    "conflict": false,
+    "actor": "@claimant",
+    "delegation": {
+      "status": "none",
+      "record": null,
+      "delegate": null
+    }
+  }
+}
