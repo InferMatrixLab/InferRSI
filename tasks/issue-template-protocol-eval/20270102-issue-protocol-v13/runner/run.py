@@ -197,10 +197,20 @@ def run_adapter_process(
     stderr_thread.start()
     observed_commands: set[str] = set()
     deadline = time.monotonic() + timeout
-    while process.poll() is None:
+    while True:
         if observe_processes:
             observed_commands.update(descendant_commands(process.pid))
-        if time.monotonic() >= deadline:
+        now = time.monotonic()
+        returncode = process.poll()
+        if returncode is not None:
+            if now > deadline:
+                stdout_thread.join(timeout=5)
+                stderr_thread.join(timeout=5)
+                raise AdapterTimeoutError(
+                    b"".join(stdout_chunks), b"".join(stderr_chunks), sorted(observed_commands)
+                )
+            break
+        if now >= deadline:
             if os.name == "posix":
                 os.killpg(process.pid, 9)
             else:
@@ -650,6 +660,11 @@ def main() -> int:
     case_plan = read_json(PLAN / "case_plan.json")
     if args.formal and execution_id == protocol["run_id"]:
         parser.error("formal execution ID must differ from the frozen protocol run ID")
+    if args.formal and args.seed != protocol["freeze"]["bootstrap_seed"]:
+        parser.error(
+            "formal execution must use frozen bootstrap seed "
+            f"{protocol['freeze']['bootstrap_seed']}"
+        )
     if args.formal and args.arm_context_dir:
         parser.error("formal execution cannot use --arm-context-dir")
     try:

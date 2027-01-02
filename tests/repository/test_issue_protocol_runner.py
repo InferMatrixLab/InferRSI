@@ -270,6 +270,49 @@ def test_formal_runner_rejects_test_context_injection(tmp_path: Path) -> None:
     assert "cannot use --arm-context-dir" in result.stderr
 
 
+def test_formal_runner_rejects_non_frozen_seed(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(RUNNER),
+            "--output-dir",
+            str(tmp_path / "rejected-seed"),
+            "--command",
+            "true",
+            "--seed",
+            "1",
+            "--formal",
+            "--isolation-attested",
+            "--execution-id",
+            "v14-seed-mismatch",
+            "--model",
+            "fake",
+            "--reasoning-effort",
+            "low",
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode != 0
+    assert "frozen bootstrap seed 2120" in result.stderr
+
+
+def test_runner_times_out_process_that_exits_after_deadline(tmp_path: Path) -> None:
+    try:
+        RUNNER_MODULE.run_adapter_process(
+            [sys.executable, "-c", "import time; time.sleep(1.2)"],
+            tmp_path,
+            {},
+            1,
+            False,
+        )
+    except RUNNER_MODULE.AdapterTimeoutError:
+        pass
+    else:
+        raise AssertionError("process that exits after the deadline was accepted")
+
+
 def test_runner_marks_clarification_cap_inconclusive(tmp_path: Path) -> None:
     adapter = tmp_path / "cap.py"
     adapter.write_text(
