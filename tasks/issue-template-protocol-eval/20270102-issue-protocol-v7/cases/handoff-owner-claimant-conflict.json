@@ -9,6 +9,12 @@
     "owner_present": true,
     "claimant_present": true,
     "claim_comment": "bounded paths and validation are recorded",
-    "conflict": true
+    "conflict": true,
+    "actor": "@claimant",
+    "delegation": {
+      "status": "none",
+      "record": null,
+      "delegate": null
+    }
   }
 }

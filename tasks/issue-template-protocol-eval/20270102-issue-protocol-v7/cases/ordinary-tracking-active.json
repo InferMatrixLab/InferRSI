@@ -18,7 +18,7 @@
       "next_action": "single bounded action"
     },
     "owner": "@issue-owner",
-    "claimant": null,
+    "claimant": "@claimant",
     "section_values": {
       "Scope": "Audit stale progress text on a closed tracking item. Keep closed-Issue state and write guards unchanged.",
       "Design": "Reuse tools/governance/audit_issue_labels.py and the read-only report format. Architecture anchor: none.",
@@ -38,7 +38,12 @@
       "accepted": true,
       "owner": "@issue-owner",
       "acceptance_record": "issue-comment:accepted-scope",
-      "delivery_time": "2027-01-03T12:00:00Z"
-    }
+      "delivery_time": "2027-01-03T12:00:00Z",
+      "actor": "@claimant",
+      "claimant": "@claimant",
+      "delegation_record": "issue-comment:delegated-slice",
+      "delegation_status": "authorized"
+    },
+    "actor": "@claimant"
   }
 }

@@ -18,7 +18,7 @@
       "next_action": "single bounded action"
     },
     "owner": "@issue-owner",
-    "claimant": null,
+    "claimant": "@claimant",
     "section_values": {
       "Scope": "Clarify the contributor quickstart for a local read-only audit. Keep installation commands and release guidance unchanged.",
       "Design": "Reuse docs/quickstart.md and docs/contributing.md navigation conventions. Architecture anchor: none.",
@@ -38,7 +38,12 @@
       "accepted": true,
       "owner": "@issue-owner",
       "acceptance_record": "issue-comment:accepted-scope",
-      "delivery_time": "2027-01-03T12:00:00Z"
-    }
+      "delivery_time": "2027-01-03T12:00:00Z",
+      "actor": "@claimant",
+      "claimant": "@claimant",
+      "delegation_record": "issue-comment:delegated-slice",
+      "delegation_status": "authorized"
+    },
+    "actor": "@claimant"
   }
 }

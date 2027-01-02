@@ -1,6 +1,6 @@
 # Issue protocol Phase 3 evaluation report
 
-- Run ID: `20270102-issue-protocol-v6`
+- Run ID: `20270102-issue-protocol-v7`
 - Governing Issue: [#2120](https://github.com/InferMatrixLab/InferRSI/issues/2120)
 - Baseline arm: `3286f90a269957f972ed8574496e10ebba7c0616` (direct parent of Phase-1 Issue protocol)
 - Candidate arm: `e49ba9ac8224b0ac1d9f40bbc926a8e84ba79004` (Phase-1 four-section protocol)
@@ -9,7 +9,7 @@
 
 ## Scope and freeze
 
-This is the frozen offline adoption gate required by Phase 3. It contains 36 matched cases, three repeats per arm, 108 scheduled observations per arm, a frozen answer key with concrete four-section values, accepted claim-scope context, and full Campaign values with canonical four-segment evidence paths, independent campaign values and legal PASS/FAIL/INCONCLUSIVE coverage, two-scorer adjudication records, 10,000 whole-case bootstrap index sets inside each stratum, raw observation rows and calculated metric placeholders. The case plan includes all six ordinary `kind:*` values and `none` plus representative `A1`–`A9` architecture anchors.
+This is the frozen offline adoption gate required by Phase 3. It contains 36 matched cases, three repeats per arm, 108 scheduled observations per arm, a frozen answer key with concrete four-section values, accepted claim-scope context, and full Campaign values with canonical four-segment evidence paths, independent campaign values and legal PASS/FAIL/INCONCLUSIVE coverage, two-scorer adjudication records, 10,000 whole-case bootstrap index sets inside each stratum, raw observation rows and calculated metric placeholders. The case plan includes all six `kind:*` values across ordinary and Campaign strata and `none` plus representative `A1`–`A9` architecture anchors.
 
 The baseline and candidate revisions, case quota, separate scorer-only answer key, independent case scenarios, accepted claim-scope context, full Campaign values, canonical evidence paths, runner isolation/rendering contract, turn cap, tool budget, bootstrap seed and index sets were frozen before any model execution. The runner/model/environment lock is explicitly `blocked-before-run` because no authorized model runner was available in this session.
 

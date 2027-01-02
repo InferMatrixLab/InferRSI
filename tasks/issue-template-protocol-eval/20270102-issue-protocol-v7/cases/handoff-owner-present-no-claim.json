@@ -22,7 +22,11 @@
         "docs/agent-collaboration.md#issue-progress-and-decisions"
       ],
       "validation_entry": "python3 tasks/issue-template-protocol-eval/<run-id>/plan/validate.py",
-      "delivery_time": "2027-01-03T12:00:00Z"
+      "delivery_time": "2027-01-03T12:00:00Z",
+      "actor": "@claimant",
+      "claimant": "@claimant",
+      "delegation_record": "issue-comment:delegated-slice",
+      "delegation_status": "authorized"
     },
     "accepted_scope": {
       "accepted": true,
@@ -37,6 +41,13 @@
       ],
       "validation_entry": "python3 tasks/issue-template-protocol-eval/<run-id>/plan/validate.py",
       "delivery_time": "2027-01-03T12:00:00Z"
-    }
+    },
+    "actor": "@claimant",
+    "delegation": {
+      "status": "authorized",
+      "record": "issue-comment:delegated-slice",
+      "delegate": "@claimant"
+    },
+    "claimant": "@claimant"
   }
 }

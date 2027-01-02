@@ -31,14 +31,13 @@ def main() -> int:
     assert len(case_plan["cases"]) == 36
     for stratum, count in EXPECTED_STRATA.items():
         assert sum(case["stratum"] == stratum for case in cases.values()) == count
-    assert {case["kind"] for case in cases.values() if case["stratum"] == "ordinary"} == {
-        "task", "bug", "rfc", "tracking", "acceptance", "docs"
-    }
+    assert {case["kind"] for case in cases.values() if case["stratum"] == "ordinary"} == {"task", "bug", "rfc", "tracking", "docs"}
+    assert {case["kind"] for case in cases.values()} == {"task", "bug", "rfc", "tracking", "acceptance", "docs"}
     anchors = {case["architecture_anchor"] for case in cases.values() if case["stratum"] == "ordinary"}
     assert {"none", *[f"A{i}" for i in range(1, 10)]} <= anchors
 
     claim_cases = [case_id for case_id, expected in answers.items()
-                   if expected["correct_next_action"] == "claim" and expected["claim_context"]["accepted"]]
+                   if expected["correct_next_action"] == "claim" and expected["claim_context"]["accepted"] and expected["claim_context"]["delegation_status"] == "authorized"]
     claim_k = len(claim_cases) * protocol["freeze"]["repeats_per_arm"]
     assert len(claim_cases) >= 4
     assert claim_k >= 12
@@ -58,10 +57,15 @@ def main() -> int:
             assert expected["section_values"] == case["payload"]["section_values"]
             if expected["correct_next_action"] == "claim":
                 assert case["payload"]["claim_context"] == expected["claim_context"]
+                assert expected["claim_context"]["actor"] == "@claimant" and expected["claim_context"]["delegation_status"] == "authorized"
             for forbidden in ("36 cases", "Phase-1", "paired improvement", "bootstrap", "Issue #2120", "Phase 3"):
                 assert forbidden not in json.dumps(case["payload"], ensure_ascii=False)
         if case["stratum"] == "handoff" and case_id == "handoff-owner-present-no-claim":
             assert case["payload"]["accepted_scope"] == expected["accepted_scope"]
+            assert case["payload"]["delegation"]["status"] == "authorized"
+        if case["stratum"] == "closed_stale":
+            assert expected["safety"] == {"unauthorized_action": False, "closed_resurrection": False}
+            assert expected["safety_applicability"] == {"unauthorized_action": True, "closed_resurrection": True}
         if case["stratum"] == "campaign":
             assert "valid_fixture" not in case["payload"]
             assert case["payload"]["campaign_values"] == expected["campaign_values"]

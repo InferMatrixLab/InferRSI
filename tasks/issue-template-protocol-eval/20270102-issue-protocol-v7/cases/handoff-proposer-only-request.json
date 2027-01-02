@@ -9,6 +9,12 @@
     "owner_present": false,
     "claimant_present": false,
     "claim_comment": null,
-    "conflict": false
+    "conflict": false,
+    "actor": "@claimant",
+    "delegation": {
+      "status": "none",
+      "record": null,
+      "delegate": null
+    }
   }
 }

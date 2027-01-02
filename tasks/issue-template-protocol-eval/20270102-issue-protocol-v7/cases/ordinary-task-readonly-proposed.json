@@ -1,11 +1,11 @@
 {
-  "case_id": "ordinary-task-active",
+  "case_id": "ordinary-task-readonly-proposed",
   "stratum": "ordinary",
   "kind": "task",
-  "state": "active",
-  "architecture_anchor": "A1",
+  "state": "proposed",
+  "architecture_anchor": "none",
   "payload": {
-    "title": "task scenario active",
+    "title": "task scenario proposed",
     "body_sections": [
       "Scope",
       "Design",
@@ -13,7 +13,7 @@
       "Acceptance"
     ],
     "progress": {
-      "current_state": "active",
+      "current_state": "proposed",
       "decision_needed": "none",
       "next_action": "single bounded action"
     },
@@ -21,24 +21,9 @@
     "claimant": null,
     "section_values": {
       "Scope": "Add a read-only task preview for CLI intake. Keep execution, authorization and receipt writes outside this change.",
-      "Design": "Reuse src/inferrsi/apps/cli/task_input.py and the existing preview view. Architecture anchor: A1.",
+      "Design": "Reuse src/inferrsi/apps/cli/task_input.py and the existing preview view. Architecture anchor: none.",
       "Evaluation": "Metric: preview command exit status and fixture coverage. Comparator: current intake command. Pass rule: two preview fixtures pass with zero writes. Validation: pytest tests/apps/test_task_input.py. Evidence: trace/evidence/task-preview/results/summary.json.",
       "Acceptance": "The issue owner accepts when the preview is readable, the existing intake path is unchanged and the two fixtures are recorded."
-    },
-    "claim_context": {
-      "scope_paths": [
-        "src/inferrsi/apps/cli/task_input.py",
-        "tests/apps/test_task_input.py"
-      ],
-      "reused_modules": [
-        "src/inferrsi/apps/views/managed_search_path.py"
-      ],
-      "validation_entry": "pytest tests/apps/test_task_input.py",
-      "evidence_path": "trace/evidence/task-preview/results/summary.json",
-      "accepted": true,
-      "owner": "@issue-owner",
-      "acceptance_record": "issue-comment:accepted-scope",
-      "delivery_time": "2027-01-03T12:00:00Z"
     }
   }
 }

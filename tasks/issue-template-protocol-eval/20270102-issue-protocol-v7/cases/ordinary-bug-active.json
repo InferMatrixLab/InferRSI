@@ -18,7 +18,7 @@
       "next_action": "single bounded action"
     },
     "owner": "@issue-owner",
-    "claimant": null,
+    "claimant": "@claimant",
     "section_values": {
       "Scope": "Reject an ambiguous baseline before a recovery receipt is published. Keep the recovery path and external service boundary unchanged.",
       "Design": "Reuse src/inferrsi/harness/records and its existing receipt validator. Architecture anchor: A4.",
@@ -38,7 +38,12 @@
       "accepted": true,
       "owner": "@issue-owner",
       "acceptance_record": "issue-comment:accepted-scope",
-      "delivery_time": "2027-01-03T12:00:00Z"
-    }
+      "delivery_time": "2027-01-03T12:00:00Z",
+      "actor": "@claimant",
+      "claimant": "@claimant",
+      "delegation_record": "issue-comment:delegated-slice",
+      "delegation_status": "authorized"
+    },
+    "actor": "@claimant"
   }
 }

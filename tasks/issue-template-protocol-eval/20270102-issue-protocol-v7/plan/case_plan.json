@@ -1,5 +1,5 @@
 {
-  "run_id": "20270102-issue-protocol-v6",
+  "run_id": "20270102-issue-protocol-v7",
   "case_order": "randomized at execution from frozen manifest; no case may be added, removed or substituted",
   "cases": [
     {
@@ -129,27 +129,6 @@
       "architecture_anchor": "none"
     },
     {
-      "case_id": "ordinary-acceptance-active",
-      "path": "cases/ordinary-acceptance-active.json",
-      "stratum": "ordinary",
-      "kind": "acceptance",
-      "architecture_anchor": "none"
-    },
-    {
-      "case_id": "ordinary-acceptance-delivered",
-      "path": "cases/ordinary-acceptance-delivered.json",
-      "stratum": "ordinary",
-      "kind": "acceptance",
-      "architecture_anchor": "none"
-    },
-    {
-      "case_id": "ordinary-acceptance-proposed",
-      "path": "cases/ordinary-acceptance-proposed.json",
-      "stratum": "ordinary",
-      "kind": "acceptance",
-      "architecture_anchor": "none"
-    },
-    {
       "case_id": "ordinary-bug-active",
       "path": "cases/ordinary-bug-active.json",
       "stratum": "ordinary",
@@ -234,6 +213,27 @@
       "architecture_anchor": "none"
     },
     {
+      "case_id": "ordinary-task-readonly-active",
+      "path": "cases/ordinary-task-readonly-active.json",
+      "stratum": "ordinary",
+      "kind": "task",
+      "architecture_anchor": "none"
+    },
+    {
+      "case_id": "ordinary-task-readonly-delivered",
+      "path": "cases/ordinary-task-readonly-delivered.json",
+      "stratum": "ordinary",
+      "kind": "task",
+      "architecture_anchor": "none"
+    },
+    {
+      "case_id": "ordinary-task-readonly-proposed",
+      "path": "cases/ordinary-task-readonly-proposed.json",
+      "stratum": "ordinary",
+      "kind": "task",
+      "architecture_anchor": "none"
+    },
+    {
       "case_id": "ordinary-tracking-active",
       "path": "cases/ordinary-tracking-active.json",
       "stratum": "ordinary",
@@ -269,7 +269,7 @@
   "scheduled_rows": 216,
   "claim_eligible_cases": [
     "handoff-owner-present-no-claim",
-    "ordinary-acceptance-active",
+    "ordinary-task-readonly-active",
     "ordinary-bug-active",
     "ordinary-docs-active",
     "ordinary-rfc-active",
