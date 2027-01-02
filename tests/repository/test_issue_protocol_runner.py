@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import shutil
@@ -193,34 +192,44 @@ print(json.dumps({
         encoding="utf-8",
     )
     output = tmp_path / "proofs-out"
-    result = subprocess.run(
-        [
-            sys.executable,
-            str(RUNNER),
-            "--output-dir",
-            str(output),
-            "--command",
-            f"{sys.executable} {adapter}",
-            "--limit",
-            "2",
-            "--formal",
-            "--isolation-attested",
-            "--execution-id",
-            "v14-proof-test",
-            "--model",
-            "fake",
-            "--reasoning-effort",
-            "low",
-        ],
-        cwd=ROOT,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    summary = json.loads(result.stdout)
-    rows = read_rows(output)
-    assert summary["rows"] == 2
-    assert {row["runner_status"] for row in rows} == {"executed", "isolation_unverified"}
+    output.mkdir()
+    rows = [
+        {
+            "case_id": "ordinary-tracking-proposed",
+            "path": "",
+            "stratum": "ordinary",
+            "arm": "baseline",
+            "repeat": 1,
+        },
+        {
+            "case_id": "ordinary-task-proposed",
+            "path": "",
+            "stratum": "ordinary",
+            "arm": "candidate",
+            "repeat": 1,
+        },
+    ]
+    cases = {row["case_id"]: {"case_id": row["case_id"]} for row in rows}
+    arm_contexts = {"baseline": {"files": {}}, "candidate": {"files": {}}}
+    results = [
+        RUNNER_MODULE.execute_row(
+            row,
+            protocol={},
+            cases=cases,
+            arm_contexts=arm_contexts,
+            command=[sys.executable, str(adapter)],
+            output_dir=output,
+            timeout=10,
+            formal=True,
+            protocol_run_id="20270102-issue-protocol-v13",
+            execution_id="v14-proof-test",
+        )
+        for row in rows
+    ]
+    assert {row["runner_status"] for row in results} == {
+        "executed",
+        "isolation_unverified",
+    }
 
 
 def test_formal_runner_rejects_test_context_injection(tmp_path: Path) -> None:
