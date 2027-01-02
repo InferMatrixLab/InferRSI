@@ -66,6 +66,66 @@ def _triton_roles(tree: ast.Module, *, package=False):
     return roles
 
 
+def _operator_roles(tree: ast.Module, *, triton=False, package=False):
+    """Infer operator/model roles from source evidence, independent of model names.
+
+    Directory names provide useful hints but are not an identity proof.  Generic
+    operator packages therefore stay unresolved unless the source contains a
+    callable forward path, a typed tensor contract, a tensor/custom-op call, or
+    the existing Triton evidence.  Plain imports alone deliberately do not pass.
+    """
+    # Keep the established Triton classifier's reverse-check semantics stable.
+    # The source-evidence extension is for generic operator packages that have
+    # no vendor/model-specific classifier yet.
+    if triton:
+        return _triton_roles(tree, package=package)
+    roles = set()
+    tensor_aliases = {"torch", "torch_npu", "npu"}
+    tensor_evidence = False
+    forward_evidence = False
+    registration_evidence = False
+
+    def root_name(node):
+        while isinstance(node, ast.Attribute):
+            node = node.value
+        return node.id if isinstance(node, ast.Name) else None
+
+    def annotation_has_tensor(node):
+        if node is None:
+            return False
+        for item in ast.walk(node):
+            if isinstance(item, ast.Name) and item.id == "Tensor":
+                return True
+            if isinstance(item, ast.Attribute) and item.attr == "Tensor":
+                return True
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name in {"forward", "dispatch", "apply", "launch", "run"}:
+                forward_evidence = True
+            if any(annotation_has_tensor(arg.annotation) for arg in node.args.args
+                   if arg.annotation is not None) or annotation_has_tensor(node.returns):
+                tensor_evidence = True
+        elif isinstance(node, ast.Call):
+            root = root_name(node.func)
+            if root in tensor_aliases:
+                tensor_evidence = True
+            if isinstance(node.func, ast.Attribute) and node.func.attr in {
+                "custom_op", "register_fake", "register_autograd", "register_impl",
+            }:
+                registration_evidence = True
+        elif isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if any(annotation_has_tensor(base) for base in node.bases):
+                tensor_evidence = True
+
+    if tensor_evidence or forward_evidence:
+        roles.add("R3_model_graph")
+    if registration_evidence:
+        roles.add("R1_kernel")
+    return roles
+
+
 def _route(route, changes, revisions):
     policy = gate.DEFAULT_ROUTER_POLICY
     files = route["file_buckets"]
@@ -97,10 +157,15 @@ def _route(route, changes, revisions):
 def _findings(contents, policy: dict, changes, revisions):
     def settings(path, oid):
         source = contents[oid]
-        if (revisions is not None and path.startswith("vllm_ascend/ops/triton/")
-                and path.endswith(".py")):
+        parts = Path(path).parts if path else ()
+        operator_path = path and path.endswith(".py") and "ops" in parts
+        if revisions is not None and operator_path:
             tree = ast.parse(source)
-            revisions[path, oid] = _triton_roles(tree, package=path.endswith("/__init__.py"))
+            revisions[path, oid] = _operator_roles(
+                tree,
+                triton="triton" in parts,
+                package=path.endswith("/__init__.py"),
+            )
             return _s0_settings.python_settings(tree)
         return _s0_settings.extract(path, source)
 

@@ -87,6 +87,46 @@ def test_ascend_triton_roles(source, roles):
     assert _s0_worker._triton_roles(ast.parse(source)) == roles
 
 
+@pytest.mark.parametrize("source, roles", [
+    ("class Layer:\n    def forward(self, x: torch.Tensor):\n        return x\n",
+     {"R3_model_graph"}),
+    ("def dispatch(x):\n    return torch.matmul(x, x)\n", {"R3_model_graph"}),
+    ("@torch.library.custom_op('pkg.op', mutates_args=())\n"
+     "def op(x: torch.Tensor):\n    return x\n", {"R1_kernel", "R3_model_graph"}),
+    ("from .helpers import choose\ndef helper(x):\n    return choose(x)\n", set()),
+])
+def test_generic_operator_roles_use_source_evidence(source, roles):
+    assert _s0_worker._operator_roles(ast.parse(source)) == roles
+
+
+def test_generic_ops_path_is_classified_without_model_or_leaf_name(tmp_path):
+    path = "vendor_runtime/ops/fused_moe/dispatch_impl.py"
+    base = {path: "def helper(x):\n    return x\n"}
+    candidate = {path: (
+        "import torch\n"
+        "class Router:\n"
+        "    def forward(self, x: torch.Tensor):\n"
+        "        return torch.matmul(x, x)\n"
+    )}
+    handoff, *_ = _inspect_handoff(tmp_path, base, candidate)
+    handoff["rules_version"] = _s0_precision.rules_version()
+    _s0_worker._extend(tmp_path / "scan.git", handoff, {"version": 1, "allow": []})
+    route = handoff["route"]
+    assert route["unclassified_files"] == []
+    assert route["direct_buckets"][path] == ["R3_model_graph"]
+
+
+def test_generic_ops_helper_without_operator_evidence_stays_unclassified(tmp_path):
+    path = "vendor_runtime/ops/helpers.py"
+    handoff, *_ = _inspect_handoff(
+        tmp_path, {path: "def helper(x):\n    return x\n"},
+        {path: "def helper(x):\n    return x + 1\n"},
+    )
+    handoff["rules_version"] = _s0_precision.rules_version()
+    _s0_worker._extend(tmp_path / "scan.git", handoff, {"version": 1, "allow": []})
+    assert handoff["route"]["unclassified_files"] == [path]
+
+
 @pytest.mark.parametrize("old, new", [
     ("", "register_dynamic_ops()\n"),
     ("from .ops import launch\n", "register_dynamic_ops()\n"),
