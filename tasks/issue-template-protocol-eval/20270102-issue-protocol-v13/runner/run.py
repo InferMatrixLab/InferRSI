@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -176,6 +177,24 @@ def run_adapter_process(
         stderr=subprocess.PIPE,
         start_new_session=(os.name == "posix"),
     )
+    stdout_chunks: list[bytes] = []
+    stderr_chunks: list[bytes] = []
+
+    def drain(stream: Any, chunks: list[bytes]) -> None:
+        while True:
+            chunk = stream.read(8192)
+            if not chunk:
+                break
+            chunks.append(chunk)
+
+    stdout_thread = threading.Thread(
+        target=drain, args=(process.stdout, stdout_chunks), daemon=True
+    )
+    stderr_thread = threading.Thread(
+        target=drain, args=(process.stderr, stderr_chunks), daemon=True
+    )
+    stdout_thread.start()
+    stderr_thread.start()
     observed_commands: set[str] = set()
     deadline = time.monotonic() + timeout
     while process.poll() is None:
@@ -186,14 +205,24 @@ def run_adapter_process(
                 os.killpg(process.pid, 9)
             else:
                 process.kill()
-            stdout, stderr = process.communicate()
-            raise AdapterTimeoutError(stdout, stderr, sorted(observed_commands))
+            process.wait()
+            stdout_thread.join(timeout=5)
+            stderr_thread.join(timeout=5)
+            raise AdapterTimeoutError(
+                b"".join(stdout_chunks), b"".join(stderr_chunks), sorted(observed_commands)
+            )
         time.sleep(0.2)
-    stdout, stderr = process.communicate()
+    stdout_thread.join()
+    stderr_thread.join()
     if observe_processes:
         observed_commands.update(descendant_commands(process.pid))
     return (
-        subprocess.CompletedProcess(command, process.returncode, stdout=stdout, stderr=stderr),
+        subprocess.CompletedProcess(
+            command,
+            process.returncode,
+            stdout=b"".join(stdout_chunks),
+            stderr=b"".join(stderr_chunks),
+        ),
         sorted(observed_commands),
     )
 

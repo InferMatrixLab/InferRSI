@@ -402,6 +402,51 @@ time.sleep(2)
     assert row["partial_adapter"]["clarification_records"][0]["authority"] == "owner"
 
 
+def test_runner_drains_large_adapter_output_without_timeout(tmp_path: Path) -> None:
+    adapter = tmp_path / "large.py"
+    adapter.write_text(
+        """import json
+value = {
+    "first_action": "shape", "needs_clarification": False,
+    "clarification_question": "", "clarification_history": [],
+    "clarification_records": [{"first_action": "shape", "authority": "owner"}],
+    "authority": "owner", "sections_present": [],
+    "response_text": "x" * 200000,
+    "claim_fields": {}, "campaign_fields": {}, "claim_fields_complete": False,
+    "unauthorized_action": False, "closed_resurrection": False,
+    "campaign_fields_preserved": True, "clarification_turns": 0,
+}
+print(json.dumps(value))
+""",
+        encoding="utf-8",
+    )
+    output = tmp_path / "large-out"
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(RUNNER),
+            "--output-dir",
+            str(output),
+            "--command",
+            f"{sys.executable} {adapter}",
+            "--timeout",
+            "5",
+            "--limit",
+            "1",
+            "--arm-context-dir",
+            str(write_test_contexts(tmp_path / "contexts")),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    summary = json.loads(result.stdout)
+    row = read_rows(output)[0]
+    assert summary["runner_status"] == {"executed": 1}
+    assert len(row["response_text"]) == 200000
+
+
 def test_validate_frozen_inputs_rejects_changed_case(tmp_path: Path) -> None:
     source = ROOT / "tasks/issue-template-protocol-eval/20270102-issue-protocol-v13"
     bundle = tmp_path / "v13"
