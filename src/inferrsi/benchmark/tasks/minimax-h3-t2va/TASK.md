@@ -7,6 +7,10 @@ Use the local model root containing `FL2VA/`. The evaluator checks all 81 model
 assets against `model-assets.json` and applies your patch to a fresh checkout of
 the pinned vLLM-Omni v0.34.0 revision.
 
+Live service startup requires Linux procfs so the evaluator can attribute the
+loopback listener to the launched process group. Offline assessment of retained
+results does not require a service.
+
 ## Measurement
 
 Every Ascend launch sets `HCCL_DETERMINISTIC=true` for stable reduction order

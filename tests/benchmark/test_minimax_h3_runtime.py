@@ -198,6 +198,8 @@ def test_server_environment_preserves_pythonpath_and_short_ipc(tmp_path, monkeyp
     monkeypatch.setenv("PYTHONPATH", "/opt/deps:/usr/lib/python")
     monkeypatch.setenv("HCCL_DETERMINISTIC", "false")
     monkeypatch.delenv("MINDIE_SD_FA_TYPE", raising=False)
+    cache_path = tmp_path / "ascend-cache"
+    monkeypatch.setenv("ASCEND_CACHE_PATH", str(cache_path))
     monkeypatch.delenv("VLLM_RPC_BASE_PATH", raising=False)
     engine = tmp_path / "engine"
     ipc = tmp_path / "h3-short"
@@ -207,11 +209,26 @@ def test_server_environment_preserves_pythonpath_and_short_ipc(tmp_path, monkeyp
     assert env["TMPDIR"] == str(ipc) and env["VLLM_RPC_BASE_PATH"] == str(ipc)
     assert env["MINDIE_SD_FA_TYPE"] == "ascend_laser_attention"
     assert env["HCCL_DETERMINISTIC"] == "true"
+    assert env["ASCEND_CACHE_PATH"] == str(cache_path) and cache_path.is_dir()
     assert "HCCL_NPU_SOCKET_PORT_RANGE" not in env
 
     cuda_env = bench.server_environment(engine, tmp_path / "logs" / "server.log", "cuda", ipc)
     assert cuda_env["HCCL_DETERMINISTIC"] == os.environ["HCCL_DETERMINISTIC"] == "false"
     assert "MINDIE_SD_FA_TYPE" not in cuda_env
+
+
+def test_server_environment_fails_closed_when_ascend_cache_is_unwritable(
+        tmp_path, monkeypatch, bench):
+    cache_path = tmp_path / "ascend-cache"
+    monkeypatch.setenv("ASCEND_CACHE_PATH", str(cache_path))
+
+    def reject_write(*args, **kwargs):
+        raise OSError("read-only cache")
+
+    monkeypatch.setattr(bench.tempfile, "NamedTemporaryFile", reject_write)
+    with pytest.raises(bench.InfrastructureError, match="ASCEND_CACHE_PATH is not writable"):
+        bench.server_environment(tmp_path / "engine", tmp_path / "logs" / "server.log",
+                                 "ascend", tmp_path / "h3-short")
 
 
 def test_short_ipc_root_is_short(tmp_path, bench):
