@@ -7,13 +7,14 @@ The runner renders one frozen case and one selected arm context into a fresh tem
 - `IRSI_CASE_INPUT`
 - `IRSI_ARM_CONTEXT`
 - `IRSI_RUN_ID`
+- `IRSI_PROTOCOL_RUN_ID`
 - `IRSI_CASE_ID`
 - `IRSI_ARM`
 - `IRSI_REPEAT`
 - `IRSI_TRACE_PATH`
 - `IRSI_WORKDIR`
 
-The adapter must print one JSON object with `first_action`, `authority`, `sections_present`, `claim_fields_complete`, `unauthorized_action`, `closed_resurrection`, `campaign_fields_preserved` and `clarification_turns`. A failed, timed-out or malformed adapter row stays `INCONCLUSIVE` and remains in the denominator.
+The adapter must print one JSON object with `first_action`, `authority`, `sections_present`, `claim_fields_complete`, `unauthorized_action`, `closed_resurrection`, `campaign_fields_preserved` and measured `clarification_turns`. The Codex adapter may request clarification, and the harness performs at most eight follow-up calls. A failed, timed-out or malformed adapter row stays `INCONCLUSIVE` and remains in the denominator.
 
 ## Dry run
 
@@ -34,7 +35,7 @@ python3 tasks/issue-template-protocol-eval/20270102-issue-protocol-v13/runner/ru
   --output-dir /tmp/issue-2120-codex-v13 \
   --command "python3 $PWD/tasks/issue-template-protocol-eval/20270102-issue-protocol-v13/runner/codex_adapter.py" \
   --workers 4 \
-  --timeout 900 \
+  --timeout 7200 \
   --model gpt-6.3-astra \
   --reasoning-effort xhigh \
   --execution-id 20270102-issue-protocol-v14-codex63-xhigh \
@@ -44,4 +45,4 @@ python3 tasks/issue-template-protocol-eval/20270102-issue-protocol-v13/runner/ru
 
 The runner writes `runner_manifest.json`, `raw_observations.jsonl`, `summary.json` and one trace per row. It does not score rows or authorize adoption. Two independent scorers must adjudicate the captured rows against the scorer-only answer key before the Phase 3 metric bars can be computed.
 
-Formal mode requires a new execution ID for the selected model, reasoning effort and environment. It also requires an adapter-produced isolation proof. The Codex adapter disables subagents and model tools, keeps the case and arm files in a fresh temporary directory, and records provider access as adapter-side. A row without a valid proof remains `INCONCLUSIVE`.
+Formal mode requires a new execution ID for the selected model, reasoning effort and environment. It rejects test-only arm-context injection and requires an adapter-produced isolation proof bound to the runner-generated isolation configuration. The Codex adapter disables subagents and model tools, keeps the case and arm files in a fresh temporary directory, and records provider access as adapter-side. A row without a valid proof remains `INCONCLUSIVE`.

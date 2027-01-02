@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import shutil
@@ -164,17 +165,22 @@ def test_runner_retains_adapter_start_failure(tmp_path: Path) -> None:
 def test_runner_retains_good_and_bad_isolation_proofs(tmp_path: Path) -> None:
     adapter = tmp_path / "proofs.py"
     adapter.write_text(
-        """import json, os
+"""import hashlib, json, os
 from pathlib import Path
 
-proof = [] if os.environ["IRSI_CASE_ID"] != "ordinary-tracking-proposed" else {
+proof = {} if os.environ["IRSI_CASE_ID"] != "ordinary-tracking-proposed" else {
     "repository_access": "none_after_render",
     "answer_key_mounted": False,
     "metrics_mounted": False,
     "network": "model_tools_disabled",
+    "provider_access": "adapter_only",
 }
 assert os.environ["IRSI_RUN_ID"] == "v14-proof-test"
 assert os.environ["IRSI_PROTOCOL_RUN_ID"] == "20270102-issue-protocol-v13"
+if proof:
+    proof["config_sha256"] = hashlib.sha256(
+        Path(os.environ["IRSI_ISOLATION_CONFIG"]).read_bytes()
+    ).hexdigest()
 Path(os.environ["IRSI_ISOLATION_PROOF"]).write_text(json.dumps(proof))
 print(json.dumps({
     "first_action": "shape", "authority": "owner", "sections_present": [],
@@ -187,7 +193,6 @@ print(json.dumps({
         encoding="utf-8",
     )
     output = tmp_path / "proofs-out"
-    context_dir = write_test_contexts(tmp_path / "contexts")
     result = subprocess.run(
         [
             sys.executable,
@@ -206,8 +211,6 @@ print(json.dumps({
             "fake",
             "--reasoning-effort",
             "low",
-            "--arm-context-dir",
-            str(context_dir),
         ],
         cwd=ROOT,
         text=True,
@@ -218,6 +221,36 @@ print(json.dumps({
     rows = read_rows(output)
     assert summary["rows"] == 2
     assert {row["runner_status"] for row in rows} == {"executed", "isolation_unverified"}
+
+
+def test_formal_runner_rejects_test_context_injection(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(RUNNER),
+            "--output-dir",
+            str(tmp_path / "rejected"),
+            "--command",
+            "true",
+            "--limit",
+            "1",
+            "--formal",
+            "--isolation-attested",
+            "--execution-id",
+            "v14-context-injection",
+            "--model",
+            "fake",
+            "--reasoning-effort",
+            "low",
+            "--arm-context-dir",
+            str(write_test_contexts(tmp_path / "contexts")),
+        ],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode != 0
+    assert "cannot use --arm-context-dir" in result.stderr
 
 
 def test_validate_frozen_inputs_rejects_changed_case(tmp_path: Path) -> None:

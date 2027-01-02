@@ -199,6 +199,21 @@ def execute_row(
             json.dumps(arm_contexts[row["arm"]], ensure_ascii=False, sort_keys=True),
             encoding="utf-8",
         )
+        isolation_config_path = temp / "isolation_config.json"
+        isolation_config = {
+            "repository_access": "none_after_render",
+            "answer_key_mounted": False,
+            "metrics_mounted": False,
+            "network": "model_tools_disabled",
+            "provider_access": "adapter_only",
+            "sandbox": "read-only",
+            "subagents": False,
+            "execution_id": execution_id,
+            "protocol_run_id": protocol_run_id,
+        }
+        isolation_config_path.write_text(
+            json.dumps(isolation_config, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+        )
         env = os.environ.copy()
         env.update(
             {
@@ -211,6 +226,7 @@ def execute_row(
                 "IRSI_REPEAT": str(row["repeat"]),
                 "IRSI_TRACE_PATH": str(trace_path),
                 "IRSI_ISOLATION_PROOF": str(temp / "isolation_proof.json"),
+                "IRSI_ISOLATION_CONFIG": str(isolation_config_path),
                 "IRSI_WORKDIR": str(temp),
                 "IRSI_NETWORK": "disabled-by-contract",
                 "IRSI_MODEL": os.environ.get("IRSI_MODEL", ""),
@@ -285,16 +301,24 @@ def execute_row(
                 "answer_key_mounted": False,
                 "metrics_mounted": False,
                 "network": "model_tools_disabled",
+                "provider_access": "adapter_only",
             }
             proof_mismatch = proof is None or any(
                 proof.get(key) != value for key, value in expected_proof.items()
             )
+            if proof is not None and proof.get("config_sha256") != sha256(isolation_config_path):
+                proof_mismatch = True
             if proof_mismatch:
                 status = "INCONCLUSIVE"
                 runner_status = "isolation_unverified"
                 reason = "formal execution requires a verified isolation proof"
             workspace_files = {path.name for path in temp.iterdir()}
-            if not workspace_files <= {"case.json", "arm_context.json", "isolation_proof.json"}:
+            if not workspace_files <= {
+                "case.json",
+                "arm_context.json",
+                "isolation_config.json",
+                "isolation_proof.json",
+            }:
                 status = "INCONCLUSIVE"
                 runner_status = "isolation_violation"
                 reason = f"unexpected files in model workspace: {sorted(workspace_files)}"
@@ -431,6 +455,8 @@ def main() -> int:
     case_plan = read_json(PLAN / "case_plan.json")
     if args.formal and execution_id == protocol["run_id"]:
         parser.error("formal execution ID must differ from the frozen protocol run ID")
+    if args.formal and args.arm_context_dir:
+        parser.error("formal execution cannot use --arm-context-dir")
     try:
         validate_frozen_inputs(protocol, case_plan)
     except (OSError, ValueError) as exc:
