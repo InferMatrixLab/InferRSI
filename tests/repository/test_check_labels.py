@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from tools.governance import audit_issue_labels as audit
 from tools.governance import check_labels as check
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +36,45 @@ def test_templates_and_configs_reference_only_listed_labels():
     assert references[".github/ISSUE_TEMPLATE/campaign-acceptance.yml"] == ["kind:acceptance"]
     assert references["tools/skill_eval/pr/auto_config.json"] == ["skill-eval:execute"]
     assert check.drift(MANIFEST, LIVE, references, EXTERNAL_NAMES) == []
+
+
+def test_protocol_templates_route_to_one_kind_label_each():
+    references = check.referenced_labels(ROOT)
+    assert references[".github/ISSUE_TEMPLATE/scoped-task.md"] == ["kind:task"]
+    assert references[".github/ISSUE_TEMPLATE/campaign-acceptance.yml"] == ["kind:acceptance"]
+
+
+def test_issue_kind_manifest_has_six_purposes_and_a_single_kind_is_valid():
+    assert {entry["name"] for entry in MANIFEST if entry["group"] == "kind"} == {
+        "kind:task", "kind:bug", "kind:rfc", "kind:tracking", "kind:acceptance", "kind:docs",
+    }
+    item = {
+        "number": 1,
+        "html_url": "https://github.com/InferMatrixLab/InferRSI/issues/1",
+        "state": "open",
+        "created_at": audit.METRIC_RULE_AT,
+        "updated_at": audit.METRIC_RULE_AT,
+        "labels": [{"name": "kind:task"}, {"name": "area:process"}],
+        "body": "",
+        "user": {"login": "owner"},
+    }
+    findings = audit.audit_object(item, [], {}, {}, None)["findings"]
+    assert not any(row["code"] == "issue-kind-count" for row in findings)
+
+
+def test_conflicting_issue_kinds_are_reported_after_the_kind_rule():
+    item = {
+        "number": 2,
+        "html_url": "https://github.com/InferMatrixLab/InferRSI/issues/2",
+        "state": "open",
+        "created_at": audit.METRIC_RULE_AT,
+        "updated_at": audit.METRIC_RULE_AT,
+        "labels": [{"name": "kind:task"}, {"name": "kind:bug"}, {"name": "area:process"}],
+        "body": "",
+        "user": {"login": "owner"},
+    }
+    findings = audit.audit_object(item, [], {}, {}, None)["findings"]
+    assert any(row["code"] == "issue-kind-count" for row in findings)
 
 
 @pytest.mark.parametrize("bad, message", [

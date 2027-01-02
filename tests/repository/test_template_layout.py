@@ -3,6 +3,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from tests.repository.test_architecture_anchors import _heading_ids
+from tools.governance.audit_issue_labels import CAMPAIGN_FIELDS, EVALUATION_FIELDS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -11,6 +12,28 @@ def test_evidence_template_segments() -> None:
     base = REPO_ROOT / "trace" / "evidence" / "_template"
     for seg in ("plan", "results", "patch", "validator"):
         assert (base / seg / "README.md").is_file()
+
+
+def test_issue_templates_declare_the_two_protocol_routes() -> None:
+    scoped = (REPO_ROOT / ".github/ISSUE_TEMPLATE/scoped-task.md").read_text(encoding="utf-8")
+    assert all(
+        scoped.count(f"## {section}") == 1
+        for section in ("Scope", "Design", "Evaluation", "Acceptance")
+    )
+    assert all(f"**{field}:**" in scoped for field in EVALUATION_FIELDS)
+    assert "**Architecture anchor:**" in scoped
+
+    campaign = (REPO_ROOT / ".github/ISSUE_TEMPLATE/campaign-acceptance.yml").read_text(
+        encoding="utf-8"
+    )
+    assert all(field in campaign for field in CAMPAIGN_FIELDS)
+    assert all(
+        f"id: {field}" in campaign
+        for field in (
+            "campaign_id", "baseline_sha", "candidate_sha", "runspec", "criteria_source",
+            "gates", "evidence_paths", "verdict",
+        )
+    )
 
 
 def test_sias_readmes() -> None:

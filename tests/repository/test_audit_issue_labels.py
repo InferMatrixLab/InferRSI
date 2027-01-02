@@ -1,5 +1,6 @@
 import json
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
 
@@ -20,6 +21,7 @@ BEFORE = "2026-11-25T03:59:59Z"
 AFTER = "2026-11-25T04:00:01Z"
 LATER = "2026-11-25T04:00:02Z"
 KIND = "kind:task"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "agent_skills" / "drive-issue"
 
 
 def obj(labels=(), pr=True):
@@ -116,6 +118,411 @@ def proof(c):
 
 def codes(row):
     return {f["code"] for f in row["findings"]}
+
+
+ORDINARY_BODY = """**Current state:** active — accepted scope
+**Decision needed:** none
+**Next action:** verify the PR
+
+## Scope
+
+- **Target behavior:** stable audit output
+- **Included:** ordinary Issue protocol
+- **Excluded:** Campaign execution
+- **Invariants and dependencies:** read-only findings
+
+## Design
+
+- **Approach:** parse the recorded contract
+- **Responsible modules:** governance audit
+- **Interface or compatibility notes:** no writes
+- **Architecture anchor:** `none`
+
+## Evaluation
+
+- **Metric:** complete contract fields, count
+- **Baseline or comparator:** current repository template
+- **Target or pass rule:** six fields present
+- **Sampling and repetition:** one fixture, three runs
+- **Validation entry:** pytest repository audit
+- **Evidence path:** trace/evidence/issue-protocol/results/
+
+## Acceptance
+
+- **Pass condition:** all contract fields are present
+- **Failure condition:** any required field is missing
+- **Final record:** linked PR and test output
+"""
+
+
+def test_ordinary_issue_contract_accepts_four_sections_metric_block_and_anchor():
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body=ORDINARY_BODY)
+    findings = codes(audit.audit_object(issue, [], {}, {}, None))
+    assert not findings & {"ordinary-sections", "evaluation-metric-block", "architecture-anchor"}
+
+
+def test_ordinary_issue_contract_reports_missing_metric_and_anchor_reason():
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body=ORDINARY_BODY.replace(
+        "- **Target or pass rule:** six fields present", "- **Target or pass rule:**"
+    ).replace("- **Architecture anchor:** `none`", "- **Architecture anchor:** A4"))
+    findings = codes(audit.audit_object(issue, [], {}, {}, None))
+    assert {"evaluation-metric-block", "architecture-anchor"} <= findings
+
+
+def test_no_baseline_requires_reason_and_substitute_comparator():
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body=ORDINARY_BODY.replace(
+        "- **Baseline or comparator:** current repository template",
+        "- **Baseline or comparator:** no baseline is available",
+    ))
+    assert "evaluation-metric-block" in codes(audit.audit_object(issue, [], {}, {}, None))
+    issue["body"] = issue["body"].replace(
+        "no baseline is available", "no baseline is available because this is a new contract; "
+        "substitute comparator: the repository fixture"
+    )
+    assert "evaluation-metric-block" not in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def test_campaign_contract_is_accepted_without_ordinary_sections():
+    issue = obj(["area:process", "kind:acceptance", "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body="""**Current state:** active
+**Decision needed:** none
+**Next action:** run the frozen gate
+
+### Campaign ID
+demo
+### Pinned baseline SHA
+abc
+### Pinned candidate SHA
+def
+### RunSpec snapshot
+repo: demo
+revision: abc123
+backend: cpu
+device: local
+model: fixture
+scenario: smoke
+### Acceptance criteria source and derivation
+mixed; pass rate >= 95% and p99 <= 10 ms
+### Gate checklist (frozen before runs)
+- [ ] frozen
+### Evidence paths
+plan: trace/evidence/demo/plan/
+results: trace/evidence/demo/results/
+patch: trace/evidence/demo/patch/
+validator: trace/evidence/demo/validator/
+### Verdict
+INCONCLUSIVE
+""")
+    findings = codes(audit.audit_object(issue, [], {}, {}, None))
+    assert "campaign-contract" not in findings
+    assert "ordinary-sections" not in findings
+    issue["body"] = issue["body"].replace(
+        "plan:", "    plan:"
+    ).replace("results:", "    results:").replace("patch:", "    patch:").replace(
+        "validator:", "    validator:"
+    )
+    assert "campaign-contract" not in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def test_campaign_contract_rejects_empty_required_values_and_invalid_verdict():
+    issue = obj(["area:process", "kind:acceptance", "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body="""**Current state:** active
+**Decision needed:** none
+**Next action:** fill the Campaign form
+
+### Campaign ID
+
+### Pinned baseline SHA
+
+### Pinned candidate SHA
+
+### RunSpec snapshot
+repo:
+backend:
+device:
+model:
+scenario:
+
+### Acceptance criteria source and derivation
+
+### Gate checklist (frozen before runs)
+
+### Evidence paths
+
+### Verdict
+MAYBE
+""")
+    assert "campaign-contract" in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+@pytest.mark.parametrize("empty_path", ["plan", "results", "patch", "validator"])
+def test_campaign_contract_rejects_each_empty_evidence_path(empty_path):
+    body = """**Current state:** active
+**Decision needed:** none
+**Next action:** run the frozen gate
+
+### Campaign ID
+demo
+### Pinned baseline SHA
+abc
+### Pinned candidate SHA
+def
+### RunSpec snapshot
+repo: demo
+revision: abc123
+backend: cpu
+device: local
+model: fixture
+scenario: smoke
+### Acceptance criteria source and derivation
+pass rate >= 95%
+### Gate checklist (frozen before runs)
+- [ ] frozen
+### Evidence paths
+plan: trace/evidence/demo/plan/
+results: trace/evidence/demo/results/
+patch: trace/evidence/demo/patch/
+validator: trace/evidence/demo/validator/
+### Verdict
+INCONCLUSIVE
+"""
+    body = body.replace(f"{empty_path}: trace/evidence/demo/{empty_path}/", f"{empty_path}:")
+    issue = obj(["area:process", "kind:acceptance", "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body=body)
+    assert "campaign-contract" in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def test_closed_issue_with_stale_progress_does_not_trigger_contract_writes():
+    fixture = json.loads((FIXTURES / "closed-stale-progress" / "state.json").read_text())
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(state="closed", body=fixture["issue"]["body"])
+    row = audit.audit_object(issue, [], {}, {}, None)
+    assert "closed-stale-progress" in codes(row)
+    stale = next(item for item in row["findings"] if item["code"] == "closed-stale-progress")
+    assert stale["state"] == "advisory"
+    assert stale["add"] == [] and stale["remove"] == []
+    assert not codes(row) & {
+        "progress-block", "ordinary-sections", "evaluation-metric-block", "architecture-anchor"
+    }
+    assert fixture["expected_writes"] == []
+
+
+def test_legacy_issue_keeps_accepted_criteria_until_author_migrates():
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue["body"] = "**Current state:** active\n**Decision needed:** none\n**Next action:** run"
+    assert not codes(audit.audit_object(issue, [], {}, {}, None)) & {
+        "ordinary-sections", "evaluation-metric-block", "architecture-anchor"
+    }
+    issue["user"] = {"login": "owner"}
+    migration = comment(
+        44, "I agree to migrate this Issue to the Evaluation metric block.", "owner"
+    )
+    assert "ordinary-sections" in codes(audit.audit_object(issue, [migration], {}, {}, None))
+    migration["body"] = "I agree to migrate Issue#8 to the Evaluation metric block."
+    assert "ordinary-sections" not in codes(audit.audit_object(issue, [migration], {}, {}, None))
+    migration["body"] = "I agree to migrate #7 to the Evaluation metric block."
+    assert "ordinary-sections" in codes(audit.audit_object(issue, [migration], {}, {}, None))
+    migration["body"] = "I agree to migrate #7 instead of #8."
+    assert "ordinary-sections" in codes(audit.audit_object(issue, [migration], {}, {}, None))
+    migration["body"] = "我同意迁移本单。"
+    assert "ordinary-sections" in codes(audit.audit_object(issue, [migration], {}, {}, None))
+    migration["body"] = "No problem, I agree to migrate #7."
+    assert "ordinary-sections" in codes(audit.audit_object(issue, [migration], {}, {}, None))
+    for body in (
+        "I agree to migrate another Issue to the Evaluation metric block.",
+        "I do not agree to migrate this Issue to the Evaluation metric block.",
+        "Maybe migrate this Issue to the Evaluation metric block later.",
+        "Does the owner agree to migrate this Issue?",
+        "I agree to migrate #7?",
+        "I agree to migrate #8 instead of #7.",
+        "I agree to migrate this Issue. No baseline exists yet.",
+        "我不同意迁移本单。",
+        "我同意迁移本单吗？",
+        "我同意迁移本单吗？请确认。",
+        "我同意迁移本地数据库。",
+    ):
+        migration["body"] = body
+        expected = body == "I agree to migrate this Issue. No baseline exists yet."
+        findings = codes(audit.audit_object(issue, [migration], {}, {}, None))
+        assert ("ordinary-sections" in findings) is expected
+
+
+def test_multiline_evaluation_fields_keep_indented_continuations():
+    body = ORDINARY_BODY
+    replacements = {
+        "name, formula and unit": "name, formula\n    and unit: p99 latency in ms",
+        "current repository template": (
+            "no baseline is available\n"
+            "    because the contract is new; substitute comparator: fixture control"
+        ),
+        "six fields present": "numeric threshold,\n    exact count or rate: p99 <= 10 ms",
+        "one fixture, three runs": (
+            "cases/workload,\n    sample count, repetitions and environment: 36 x 3 in CI"
+        ),
+        "pytest repository audit": (
+            "command, replay,\n    fixture or review artifact: pytest -q tests/repository"
+        ),
+    }
+    for old, new in replacements.items():
+        body = body.replace(old, new)
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body=body)
+    findings = codes(audit.audit_object(issue, [], {}, {}, None))
+    assert "evaluation-metric-block" not in findings
+
+
+def test_new_bug_and_docs_issues_use_the_ordinary_contract():
+    for kind in ("kind:bug", "kind:docs"):
+        issue = obj(["area:process", kind], pr=False)
+        issue.update(created_at=audit.METRIC_RULE_AT, body="**Current state:** active")
+        assert "ordinary-sections" in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def test_comparison_operators_are_not_placeholders():
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(
+        created_at=audit.METRIC_RULE_AT,
+        body=ORDINARY_BODY.replace("six fields present", "pass rate >= 95% and p99 <= 10 ms"),
+    )
+    assert "evaluation-metric-block" not in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def test_template_guidance_with_appended_values_is_not_a_placeholder():
+    body = ORDINARY_BODY
+    replacements = {
+        "name, formula and unit": "name, formula and unit: p99 latency in ms",
+        "current repository template": "current behavior, measured at 12 ms",
+        "six fields present": "numeric threshold, exact count or rate: p99 <= 10 ms",
+        "one fixture, three runs": "cases/workload, 36 cases x 3 repeats in CI",
+        "pytest repository audit": (
+            "command, replay, fixture or review artifact: pytest -q tests/repository"
+        ),
+    }
+    for old, new in replacements.items():
+        body = body.replace(old, new)
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body=body)
+    assert "evaluation-metric-block" not in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def test_baseline_fallback_rejects_empty_reason_and_comparator_headers():
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(
+        created_at=audit.METRIC_RULE_AT,
+        body=ORDINARY_BODY.replace(
+            "- **Baseline or comparator:** current repository template",
+            "- **Baseline or comparator:** no baseline is available\n- **Reason:**\n"
+            "- **Substitute comparator:**",
+        ),
+    )
+    assert "evaluation-metric-block" in codes(audit.audit_object(issue, [], {}, {}, None))
+    issue["body"] = issue["body"].replace(
+        "- **Reason:**\n- **Substitute comparator:**",
+        "- **Reason:** no historical run exists\n- **Substitute comparator:** fixture control",
+    )
+    assert "evaluation-metric-block" not in codes(audit.audit_object(issue, [], {}, {}, None))
+    for missing in ("Reason", "Substitute comparator"):
+        body = ORDINARY_BODY.replace(
+            "- **Baseline or comparator:** current repository template",
+            "- **Baseline or comparator:** no baseline is available\n"
+            "- **Reason:** no historical run exists\n"
+            "- **Substitute comparator:** fixture control",
+        ).replace(
+            f"- **{missing}:** "
+            + ("no historical run exists" if missing == "Reason" else "fixture control"),
+            f"- **{missing}:",
+        )
+        issue["body"] = body
+        assert "evaluation-metric-block" in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def test_baseline_fallback_accepts_indented_reason_subbullets():
+    body = ORDINARY_BODY.replace(
+        "- **Baseline or comparator:** current repository template",
+        "- **Baseline or comparator:** no baseline is available\n"
+        "  - **Reason:** the contract is new\n"
+        "  - **Substitute comparator:** fixture control",
+    )
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body=body)
+    assert "evaluation-metric-block" not in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+@pytest.mark.parametrize("anchor", [
+    "`none` or `A1`–`A9` with a reason",
+    "A4, A10: scores",
+    "A4 and A10 — scores",
+    "A4",
+    "A4 — <reason>",
+])
+def test_architecture_anchor_requires_one_selected_anchor_with_reason(anchor):
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(
+        created_at=audit.METRIC_RULE_AT,
+        body=ORDINARY_BODY.replace("`none`", anchor),
+    )
+    assert "architecture-anchor" in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def test_markdown_linked_single_architecture_anchor_is_valid():
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(
+        created_at=audit.METRIC_RULE_AT,
+        body=ORDINARY_BODY.replace("`none`", "[A4](../docs/architecture.md) — evidence boundary"),
+    )
+    assert "architecture-anchor" not in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def test_nested_evaluation_subsection_keeps_metric_fields_in_scope():
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(
+        created_at=audit.METRIC_RULE_AT,
+        body=ORDINARY_BODY.replace("## Evaluation", "## Evaluation\n\n### CPU"),
+    )
+    assert "evaluation-metric-block" not in codes(audit.audit_object(issue, [], {}, {}, None))
+
+
+def _drive_fixture_model(state):
+    issue = state["issue"]
+    stop = state.get("stop", {})
+    if stop.get("labels") or stop.get("comments"):
+        return "stop"
+    if issue.get("state") == "closed":
+        return "stop"
+    if not issue.get("owner"):
+        return "shape"
+    pulls = state.get("pull_requests", [])
+    if any(
+        pull.get("checks", {}).get("required") == "failure"
+        and pull.get("ci_attempts", 0) >= 2
+        for pull in pulls
+    ):
+        return "triage"
+    if any(pull.get("state") == "merged" for pull in pulls):
+        return "deliver"
+    if pulls:
+        return "block"
+    return "implement" if state.get("claims") else "claim"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "accepted-unclaimed", "claimed-no-pr", "merged-not-accepted", "fresh-issue-no-owner",
+        "pr-green-one-approval", "pr-red-twice", "stop-comment-present", "closed-stale-progress",
+    ],
+)
+def test_drive_issue_fixture_inputs_drive_the_recorded_next_step(case):
+    state = json.loads((FIXTURES / case / "state.json").read_text())
+    assertions = json.loads((FIXTURES / case / "assertions.json").read_text())
+    assert _drive_fixture_model(state) == assertions["expected_step"]
+    if assertions["expected_step"] == "stop":
+        assert assertions["expected_writes"] == []
+    else:
+        assert assertions["expected_writes"]
 
 
 def test_shared_login_is_not_delegation():

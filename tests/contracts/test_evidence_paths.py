@@ -88,6 +88,19 @@ def test_segments_and_subpaths_are_unchanged(tmp_path: Path) -> None:
     assert evidence_subpaths(root) is not paths
 
 
+def test_campaign_issue_template_lists_the_canonical_evidence_segments() -> None:
+    template = (
+        Path(__file__).resolve().parents[2]
+        / ".github"
+        / "ISSUE_TEMPLATE"
+        / "campaign-acceptance.yml"
+    ).read_text(encoding="utf-8")
+    assert all(
+        f"trace/evidence/<campaign-id>/{segment}/" in template
+        for segment in EVIDENCE_SEGMENTS
+    )
+
+
 @pytest.mark.parametrize(
     "repo_root,campaign_id",
     [

@@ -95,3 +95,11 @@ def test_architecture_anchors_resolve_to_existing_sources_and_checks():
             cwd=ROOT, capture_output=True, text=True, check=False,
         )
         assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_scoped_task_template_exposes_the_architecture_anchor_contract():
+    template = (ROOT / ".github" / "ISSUE_TEMPLATE" / "scoped-task.md").read_text(
+        encoding="utf-8"
+    )
+    line = next(line for line in template.splitlines() if "Architecture anchor" in line)
+    assert "none" in line and "A1" in line and "A9" in line and "reason" in line
