@@ -1,6 +1,6 @@
 # Issue protocol Phase 3 evaluation report
 
-- Run ID: `20270102-issue-protocol-v7`
+- Run ID: `20270102-issue-protocol-v8`
 - Governing Issue: [#2120](https://github.com/InferMatrixLab/InferRSI/issues/2120)
 - Baseline arm: `3286f90a269957f972ed8574496e10ebba7c0616` (direct parent of Phase-1 Issue protocol)
 - Candidate arm: `e49ba9ac8224b0ac1d9f40bbc926a8e84ba79004` (Phase-1 four-section protocol)

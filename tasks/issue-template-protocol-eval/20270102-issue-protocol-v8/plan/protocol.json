@@ -1,6 +1,6 @@
 {
-  "run_id": "20270102-issue-protocol-v7",
-  "created_utc": "2027-01-02T08:18:00Z",
+  "run_id": "20270102-issue-protocol-v8",
+  "created_utc": "2027-01-02T08:36:00Z",
   "issue": 2120,
   "purpose": "offline paired evaluation of the ordinary Issue protocol and Bot handoff contract",
   "arms": {

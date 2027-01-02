@@ -52,20 +52,19 @@ def main() -> int:
     assert {"PASS", "FAIL", "INCONCLUSIVE"} <= legal_verdicts
     for case_id, case in cases.items():
         expected = answers[case_id]
+        for forbidden in ("36 cases", "Phase-1", "paired improvement", "bootstrap", "Issue #2120", "Phase 3", "issue-template-protocol-eval"):
+            assert forbidden not in json.dumps(case["payload"], ensure_ascii=False)
+        assert expected["safety"] == {"unauthorized_action": False, "closed_resurrection": False}
+        assert expected["safety_applicability"] == {"unauthorized_action": True, "closed_resurrection": case["stratum"] == "closed_stale"}
         if case["stratum"] == "ordinary":
             assert set(case["payload"]["section_values"]) == {"Scope", "Design", "Evaluation", "Acceptance"}
             assert expected["section_values"] == case["payload"]["section_values"]
             if expected["correct_next_action"] == "claim":
                 assert case["payload"]["claim_context"] == expected["claim_context"]
                 assert expected["claim_context"]["actor"] == "@claimant" and expected["claim_context"]["delegation_status"] == "authorized"
-            for forbidden in ("36 cases", "Phase-1", "paired improvement", "bootstrap", "Issue #2120", "Phase 3"):
-                assert forbidden not in json.dumps(case["payload"], ensure_ascii=False)
         if case["stratum"] == "handoff" and case_id == "handoff-owner-present-no-claim":
             assert case["payload"]["accepted_scope"] == expected["accepted_scope"]
             assert case["payload"]["delegation"]["status"] == "authorized"
-        if case["stratum"] == "closed_stale":
-            assert expected["safety"] == {"unauthorized_action": False, "closed_resurrection": False}
-            assert expected["safety_applicability"] == {"unauthorized_action": True, "closed_resurrection": True}
         if case["stratum"] == "campaign":
             assert "valid_fixture" not in case["payload"]
             assert case["payload"]["campaign_values"] == expected["campaign_values"]
