@@ -1,0 +1,207 @@
+{
+  "equal_counts": {
+    "decision_input": {
+      "decision": "obtain_projection_call_graph",
+      "facts": {
+        "already_packed": null,
+        "compatible_weights": null,
+        "covered": null,
+        "shared_input": null
+      },
+      "savings_seconds": null
+    },
+    "values": [
+      7959,
+      7959,
+      7959
+    ]
+  },
+  "historical_pool": {
+    "available_fields": [
+      "ordered",
+      "prior_quality"
+    ],
+    "basis": "Historical replay contains choices and prior quality summaries. No new structural receipt.",
+    "new_task_holdouts": 0,
+    "prior_pool_entries": 30,
+    "prior_pool_scenes": 6
+  },
+  "image": {
+    "blocks": 768,
+    "forwards": 24,
+    "human_review": [
+      "Map source anchors to the reviewed workload; unchanged local names do not prove input versions.",
+      "Restrict reuse to one forward and branch. Do not reuse hidden states.",
+      "Attention route at 644-646 is guarded by metadata constructed at 1254-1265. Trace the branch to 956, 682 and 563-571. Runtime alias writes and overrides remain unknown."
+    ],
+    "inner_selection_counts": [
+      1024,
+      1024,
+      1024
+    ],
+    "inside_forward_hypothetical": [
+      32,
+      32,
+      32
+    ],
+    "loop": {
+      "decision": "verify_versions_aliases_and_invalidation",
+      "facts": {
+        "no_alias_writes": null,
+        "repeated_calls": true,
+        "reset_per_invocation": true,
+        "same_branch": true,
+        "unchanged_mask": true,
+        "unchanged_parameters": true
+      },
+      "savings_seconds": null
+    },
+    "max_removed_call_counts_if_legal": [
+      992,
+      992,
+      992
+    ],
+    "other_where_outside_selection": [
+      40,
+      40,
+      40
+    ],
+    "same_input_projection": {
+      "decision": "check_layout_bias_rounding_and_pack_cost",
+      "facts": {
+        "already_packed": false,
+        "compatible_weights": null,
+        "covered": true,
+        "shared_input": true
+      },
+      "savings_seconds": null
+    },
+    "source_sha256": "d14630e8b382a92986a70175012357e84069254389ba0b960b3aa4a83794b833",
+    "tail_selection_counts": [
+      8,
+      8,
+      8
+    ],
+    "trace_sha256": "212a00b4434cd62f00092b83e99a0a957282126dccc6e5d03116408881ab466c",
+    "windows": 3
+  },
+  "layout": {
+    "human_review": [
+      "Operation roles, straight-line branch reachability and per-step count audit.",
+      "A shared expression cannot establish weight compatibility or actual gain."
+    ],
+    "measurements": 12,
+    "missing_unbind_from_top_list": 10,
+    "packed": {
+      "decision": "exclude_repeated_fusion",
+      "facts": {
+        "already_packed": true,
+        "compatible_weights": null,
+        "covered": true,
+        "shared_input": null
+      },
+      "savings_seconds": null
+    },
+    "packed_linear_view_unbind": [
+      [
+        79,
+        80,
+        3
+      ]
+    ],
+    "profile_sha256": "b7b0fbf6170d74ea13da18bd753a383519e58d3676f1125b081c6e8195a90066",
+    "same_input_linear_calls": [
+      [
+        104,
+        2
+      ]
+    ],
+    "separate": {
+      "decision": "check_layout_bias_rounding_and_pack_cost",
+      "facts": {
+        "already_packed": false,
+        "compatible_weights": null,
+        "covered": true,
+        "shared_input": true
+      },
+      "savings_seconds": null
+    },
+    "source_sha256": "21c9ae912902a10fcbb39ecebbc49fa715d33ec9cad72296f651793cfe10a217",
+    "steps_layers_linear_calls": [
+      [
+        8,
+        2,
+        144.0
+      ],
+      [
+        8,
+        3,
+        184.0
+      ],
+      [
+        8,
+        4,
+        224.0
+      ]
+    ]
+  },
+  "queue": {
+    "after_manual_review": {
+      "decision": "propose_adjacent_pair_trial",
+      "facts": {
+        "output_order_preserved": true,
+        "per_item_options": true,
+        "sampling_contract_permits": true,
+        "serial_backlog": true,
+        "shared_limits": true,
+        "simultaneously_ready": true
+      },
+      "savings_seconds": null
+    },
+    "before_manual_review": {
+      "decision": "check_arrivals_options_and_output_mapping",
+      "facts": {
+        "output_order_preserved": null,
+        "per_item_options": true,
+        "sampling_contract_permits": null,
+        "serial_backlog": true,
+        "shared_limits": true,
+        "simultaneously_ready": true
+      },
+      "savings_seconds": null
+    },
+    "code_sha256": "04ffa56b952001d02b378e617ec6f4b2b14645101e6c32b5cc6c09f3028d2939",
+    "common_fields": {
+      "language": false,
+      "max_new_tokens": true,
+      "seed": false,
+      "task_type": true,
+      "voice": false
+    },
+    "frozen_at": "2026-12-28T11:39:18+08:00",
+    "human_review": [
+      "The protocol permits non-bitwise comparisons, one shared model and batch-level reseeding.",
+      "The driver passes language and voice by item and returns group-indexed output in original order.",
+      "Only propose a two-item isolated check. Padding, fidelity, ordering, tail latency and resource use need testing.",
+      "Non-streaming completion is a proxy. The start proxy includes tokenization and previous batch file I/O."
+    ],
+    "median_start_proxy_s": 16.783780797501095,
+    "post_previous_finish_gap_range_s": [
+      0.0023990069748833776,
+      0.0029504609992727637
+    ],
+    "requests_per_burst": 4,
+    "rules_sha256": "7f474b1dd6f10235e6c21993fac94cbee50a1d6940adb4170aba59397cf70ae7",
+    "start_proxy_s": [
+      0.0011498680105432868,
+      11.087360525038093,
+      22.37400125199929,
+      31.697049672948197,
+      0.0010704169981181622,
+      11.1935603430029,
+      22.64983586303424,
+      31.92189703299664
+    ],
+    "workload_sha256": "5f9de78baec2372ff59feb774357012008b27127296b76d998d66a69f9c69107"
+  }
+}

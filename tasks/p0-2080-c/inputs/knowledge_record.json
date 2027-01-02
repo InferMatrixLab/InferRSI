@@ -1,0 +1,293 @@
+{
+  "schema_version": 2,
+  "id": "inferrsi.common.optimization.reusable_method_constraints",
+  "title": "Reusable optimization methods require local ownership, queue and projection constraints",
+  "tier": "contribution",
+  "repo": "inferrsi",
+  "backend": "common",
+  "component": "optimization",
+  "scenario": "optimization.reusable_methods",
+  "tags": [
+    "reusable_method",
+    "ownership",
+    "batching",
+    "queue_pressure",
+    "quality_gate",
+    "shared_projection",
+    "offline_advice"
+  ],
+  "summary": "Three source-backed method families help an agent choose a falsifiable next check: hoist request-local invariant work, bound batching under queue pressure and reuse shared projections only after ownership and quality checks.",
+  "when": {},
+  "status": "imported",
+  "verification": {
+    "locally_verified": false,
+    "evidence_level": "source"
+  },
+  "applicability": {
+    "hardware": [
+      "Any target where the cited runtime, queue and buffer ownership facts can be inspected"
+    ],
+    "software": [
+      "InferRSI managed optimization flow with a baseline diagnosis and a task-scoped candidate"
+    ],
+    "conditions": [
+      "A measured call site or queue exists",
+      "The proposed edit is locally attributable",
+      "The quality and cost boundary is frozen before the trial"
+    ]
+  },
+  "limitations": [
+    "These are reusable method hypotheses and checks, not measured performance gains.",
+    "A source match does not establish that the target stack exposes the same ownership, queue or encoding path.",
+    "The first response, tail latency, output ordering and quality gate remain separate acceptance signals.",
+    "Use a paired baseline and candidate under the same workload. Do not combine component timings or infer service benefit from a microbenchmark."
+  ],
+  "sources": [
+    {
+      "id": "runtime",
+      "url": "https://github.com/InferMatrixLab/InferRSI/blob/main/src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.runtime_and_kv_ownership.json",
+      "type": "record",
+      "accessed_at": "2027-01-02",
+      "content_sha256": "d6d06cb9b98d3f14f543ee9e2221dfe5d9311c8617f89777d6e9790e7ca7c37b",
+      "locator": "claims/0-2 and recommendations/0; token budgets, scheduler ownership and retained KV state.",
+      "rechecked_at": "2027-01-02"
+    },
+    {
+      "id": "measurement",
+      "url": "https://github.com/InferMatrixLab/InferRSI/blob/main/src/inferrsi/knowledge/data/skill_library/records/vllm.common.llm.bounded_serving_measurement.json",
+      "type": "record",
+      "accessed_at": "2027-01-02",
+      "content_sha256": "1bbf662e5089c7b5f90b306b371097bbc0a0e314752c41ea373c545ff49fbbf2",
+      "locator": "claims/0-2 and recommendations/0-1; matched load, quality, latency and resource accounting.",
+      "rechecked_at": "2027-01-02"
+    },
+    {
+      "id": "batch_state",
+      "url": "https://github.com/InferMatrixLab/InferRSI/blob/main/src/inferrsi/knowledge/data/skill_library/records/qwen3_tts_engine.ascend.audio.graph_batching_state_ownership.json",
+      "type": "record",
+      "accessed_at": "2027-01-02",
+      "content_sha256": "713a9a31737a111b3ae6cddda12996661111427019422e446072bdc592f136dc",
+      "locator": "claims/0-1 and recommendation/check-replay; batch admission, slot ownership, cancellation and output ordering.",
+      "rechecked_at": "2027-01-02"
+    },
+    {
+      "id": "buffer_lifetime",
+      "url": "https://github.com/InferMatrixLab/InferRSI/blob/main/src/inferrsi/knowledge/data/skill_library/records/mlx.mlx.execution.post_detachment_buffer_lifetime.json",
+      "type": "record",
+      "accessed_at": "2027-01-02",
+      "content_sha256": "962bd9ef1c35f601c1c24083682dcb6a5eea56633a3d490ac644434f6b93c5c4",
+      "locator": "claims and recommendations; buffer lifetime and ownership after graph detachment.",
+      "rechecked_at": "2027-01-02"
+    }
+  ],
+  "claims": [
+    {
+      "id": "local-invariant",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "Repeated preparation is a candidate for hoisting only when the inputs, parameters, masks, branch and alias ownership remain unchanged across the scored loop, and the per-invocation reset is explicit.",
+      "when": {},
+      "evidence_refs": [
+        "runtime",
+        "measurement"
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2027-01-02T08:56:54Z",
+        "reason": "Derived from the cited source-backed Record contracts and constrained to a falsifiable local check.",
+        "revisit_when": [
+          "The cited ownership, scheduling or measurement contracts change."
+        ]
+      },
+      "unrestricted": {
+        "backend": "Select only after the target backend ownership and queue path are inspected.",
+        "model": "Select only after the target model and call-site facts are inspected.",
+        "engine": "Select only after the target engine, version and lifecycle are inspected."
+      }
+    },
+    {
+      "id": "bounded-batch",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "Adjacent requests are a batching candidate only when they are simultaneously ready, share queue and resource limits, preserve per-item options and output order, and the first response and tail budget remain measurable.",
+      "when": {},
+      "evidence_refs": [
+        "batch_state",
+        "measurement"
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2027-01-02T08:56:54Z",
+        "reason": "Derived from the cited source-backed Record contracts and constrained to a falsifiable local check.",
+        "revisit_when": [
+          "The cited ownership, scheduling or measurement contracts change."
+        ]
+      },
+      "unrestricted": {
+        "backend": "Select only after the target backend ownership and queue path are inspected.",
+        "model": "Select only after the target model and call-site facts are inspected.",
+        "engine": "Select only after the target engine, version and lifecycle are inspected."
+      }
+    },
+    {
+      "id": "shared-projection",
+      "kind": "source_inspected",
+      "use": "mechanism",
+      "description": "A shared-input projection is a candidate only after tracing intermediate ownership through detachment and downstream consumers, with an output-parity check that rules out reuse of live storage.",
+      "when": {},
+      "evidence_refs": [
+        "buffer_lifetime",
+        "batch_state"
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2027-01-02T08:56:54Z",
+        "reason": "Derived from the cited source-backed Record contracts and constrained to a falsifiable local check.",
+        "revisit_when": [
+          "The cited ownership, scheduling or measurement contracts change."
+        ]
+      },
+      "unrestricted": {
+        "backend": "Select only after the target backend ownership and queue path are inspected.",
+        "model": "Select only after the target model and call-site facts are inspected.",
+        "engine": "Select only after the target engine, version and lifecycle are inspected."
+      }
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "check-local-invariant",
+      "text": "Trace one repeated preparation at the call site. Compare one unchanged-input pair with a changed-input or alias-write control, then trial only if reset, output parity and the complete objective window remain intact.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:inferrsi.common.optimization.reusable_method_constraints",
+          "id": "local-invariant"
+        }
+      ],
+      "evidence_refs": [
+        "runtime",
+        "measurement"
+      ],
+      "limitations": [
+        "Do not hoist across a mask, parameter, branch or alias change."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2027-01-02T08:56:54Z",
+        "reason": "Derived from the cited source-backed Record contracts and constrained to a falsifiable local check.",
+        "revisit_when": [
+          "The cited ownership, scheduling or measurement contracts change."
+        ]
+      },
+      "unrestricted": {
+        "backend": "Select only after the target backend ownership and queue path are inspected.",
+        "model": "Select only after the target model and call-site facts are inspected.",
+        "engine": "Select only after the target engine, version and lifecycle are inspected."
+      },
+      "anchor": "The measured call site, queue admission path or shared projection owner in the scoped task.",
+      "acceptance": "Before editing, verify every listed prerequisite at that site, preserve output and quality checks, and retain the incumbent when a prerequisite is unknown or fails."
+    },
+    {
+      "id": "check-bounded-batch",
+      "text": "Pair the first two compatible ready requests under the frozen workload. Keep arrival order, options, first response, tail latency, admission rejection and completion accounting; reject the trial when queue pressure or quality changes.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:inferrsi.common.optimization.reusable_method_constraints",
+          "id": "bounded-batch"
+        }
+      ],
+      "evidence_refs": [
+        "batch_state",
+        "measurement"
+      ],
+      "limitations": [
+        "An isolated batch throughput gain cannot replace first-response, tail or output-order checks."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2027-01-02T08:56:54Z",
+        "reason": "Derived from the cited source-backed Record contracts and constrained to a falsifiable local check.",
+        "revisit_when": [
+          "The cited ownership, scheduling or measurement contracts change."
+        ]
+      },
+      "unrestricted": {
+        "backend": "Select only after the target backend ownership and queue path are inspected.",
+        "model": "Select only after the target model and call-site facts are inspected.",
+        "engine": "Select only after the target engine, version and lifecycle are inspected."
+      },
+      "anchor": "The measured call site, queue admission path or shared projection owner in the scoped task.",
+      "acceptance": "Before editing, verify every listed prerequisite at that site, preserve output and quality checks, and retain the incumbent when a prerequisite is unknown or fails."
+    },
+    {
+      "id": "check-shared-projection",
+      "text": "Trace the producer, consumer and lifetime of one shared projection. Compare the packed and separate paths under output parity, cancellation and repeated use, and stop if ownership or downstream retention is ambiguous.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:inferrsi.common.optimization.reusable_method_constraints",
+          "id": "shared-projection"
+        }
+      ],
+      "evidence_refs": [
+        "buffer_lifetime",
+        "measurement"
+      ],
+      "limitations": [
+        "Projection time alone does not prove removable work. Retained storage and output semantics must be checked."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2027-01-02T08:56:54Z",
+        "reason": "Derived from the cited source-backed Record contracts and constrained to a falsifiable local check.",
+        "revisit_when": [
+          "The cited ownership, scheduling or measurement contracts change."
+        ]
+      },
+      "unrestricted": {
+        "backend": "Select only after the target backend ownership and queue path are inspected.",
+        "model": "Select only after the target model and call-site facts are inspected.",
+        "engine": "Select only after the target engine, version and lifecycle are inspected."
+      },
+      "anchor": "The measured call site, queue admission path or shared projection owner in the scoped task.",
+      "acceptance": "Before editing, verify every listed prerequisite at that site, preserve output and quality checks, and retain the incumbent when a prerequisite is unknown or fails."
+    }
+  ],
+  "downstream_impact": [
+    "The Analyzer can map loop_reuse, adjacent_batch and projection checks to these source-backed method constraints.",
+    "Knowledge delivery should surface the method and its missing facts. It must not authorize an edit or transfer a measured result.",
+    "The offline advise arm must keep a viable incumbent when a new method is ineligible or fails its quality gate."
+  ],
+  "validation_plan": [
+    "Run source-check and installed-package Find → Read for each method with matching, conflict and missing-fact inputs.",
+    "Replay the four advise arms with frozen inputs and equal evaluation budgets. Record displaced candidates and quality failures separately.",
+    "Recheck source digests when the cited ownership or measurement Records change."
+  ],
+  "searchspace": [
+    [
+      "Accelerator",
+      "Diagnose"
+    ],
+    [
+      "Accelerator",
+      "Optimize"
+    ],
+    [
+      "Accelerator",
+      "Verify"
+    ]
+  ],
+  "scope_review": {
+    "decision": "confirmed",
+    "rechecked_at": "2027-01-02T09:00:00Z",
+    "reason": "Rechecked the four cited source Records and limited this contribution to source-backed local checks. No target-stack applicability or performance result is asserted."
+  }
+}
