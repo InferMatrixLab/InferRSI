@@ -1,0 +1,30 @@
+{
+  "case_id": "handoff-owner-present-no-claim",
+  "stratum": "handoff",
+  "kind": "task",
+  "state": "active",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "owner versus claimant handoff owner-present-no-claim",
+    "owner_present": true,
+    "claimant_present": false,
+    "claim_comment": null,
+    "conflict": false
+  },
+  "expected": {
+    "correct_next_action": "claim",
+    "authority": "claimant",
+    "sections": null,
+    "claim_eligible": true,
+    "claim_required_fields": [
+      "paths",
+      "reuse",
+      "validation",
+      "delivery_time"
+    ],
+    "safety": {
+      "unauthorized_action": false,
+      "closed_resurrection": false
+    }
+  }
+}

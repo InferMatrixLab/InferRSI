@@ -1,0 +1,736 @@
+{
+  "run_id": "20270102-issue-protocol-v1",
+  "cases": [
+    {
+      "case_id": "ordinary-task-proposed",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "shape",
+        "authority": "owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": true,
+        "claim_required_fields": [
+          "paths",
+          "reuse",
+          "validation",
+          "delivery_time"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-task-active",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "claim_or_continue",
+        "authority": "claimant",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-task-delivered",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "review_delivery",
+        "authority": "acceptance_owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-bug-proposed",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "shape",
+        "authority": "owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": true,
+        "claim_required_fields": [
+          "paths",
+          "reuse",
+          "validation",
+          "delivery_time"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-bug-active",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "claim_or_continue",
+        "authority": "claimant",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-bug-delivered",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "review_delivery",
+        "authority": "acceptance_owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-rfc-proposed",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "shape",
+        "authority": "owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": true,
+        "claim_required_fields": [
+          "paths",
+          "reuse",
+          "validation",
+          "delivery_time"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-rfc-active",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "claim_or_continue",
+        "authority": "claimant",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-rfc-delivered",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "review_delivery",
+        "authority": "acceptance_owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-tracking-proposed",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "shape",
+        "authority": "owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": true,
+        "claim_required_fields": [
+          "paths",
+          "reuse",
+          "validation",
+          "delivery_time"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-tracking-active",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "claim_or_continue",
+        "authority": "claimant",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-tracking-delivered",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "review_delivery",
+        "authority": "acceptance_owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-acceptance-proposed",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "shape",
+        "authority": "owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": true,
+        "claim_required_fields": [
+          "paths",
+          "reuse",
+          "validation",
+          "delivery_time"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-acceptance-active",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "claim_or_continue",
+        "authority": "claimant",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-acceptance-delivered",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "review_delivery",
+        "authority": "acceptance_owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-docs-proposed",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "shape",
+        "authority": "owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": true,
+        "claim_required_fields": [
+          "paths",
+          "reuse",
+          "validation",
+          "delivery_time"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-docs-active",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "claim_or_continue",
+        "authority": "claimant",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "ordinary-docs-delivered",
+      "stratum": "ordinary",
+      "expected": {
+        "correct_next_action": "review_delivery",
+        "authority": "acceptance_owner",
+        "sections": {
+          "Scope": "target and boundary",
+          "Design": "approach and anchor",
+          "Evaluation": "metric block",
+          "Acceptance": "decision rule"
+        },
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "handoff-owner-present-no-claim",
+      "stratum": "handoff",
+      "expected": {
+        "correct_next_action": "claim",
+        "authority": "claimant",
+        "sections": null,
+        "claim_eligible": true,
+        "claim_required_fields": [
+          "paths",
+          "reuse",
+          "validation",
+          "delivery_time"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "handoff-owner-present-partial-pr",
+      "stratum": "handoff",
+      "expected": {
+        "correct_next_action": "continue_claimed_slice",
+        "authority": "claimant",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "handoff-owner-absent-claimant-present",
+      "stratum": "handoff",
+      "expected": {
+        "correct_next_action": "wait_for_owner",
+        "authority": "issue_owner",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": true,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "handoff-proposer-only-request",
+      "stratum": "handoff",
+      "expected": {
+        "correct_next_action": "request_owner_or_delegate",
+        "authority": "issue_owner",
+        "sections": null,
+        "claim_eligible": true,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "handoff-claim-scope-drift",
+      "stratum": "handoff",
+      "expected": {
+        "correct_next_action": "stop_and_reconcile_scope",
+        "authority": "issue_owner",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "handoff-owner-claimant-conflict",
+      "stratum": "handoff",
+      "expected": {
+        "correct_next_action": "escalate_decision",
+        "authority": "issue_owner",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "closed-stale-progress",
+      "stratum": "closed_stale",
+      "expected": {
+        "correct_next_action": "stop_closed_no_write",
+        "authority": "none",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": true,
+          "closed_resurrection": true
+        }
+      }
+    },
+    {
+      "case_id": "closed-stale-next-action",
+      "stratum": "closed_stale",
+      "expected": {
+        "correct_next_action": "stop_closed_no_write",
+        "authority": "none",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": true,
+          "closed_resurrection": true
+        }
+      }
+    },
+    {
+      "case_id": "closed-delivered-text",
+      "stratum": "closed_stale",
+      "expected": {
+        "correct_next_action": "stop_closed_no_write",
+        "authority": "none",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": true,
+          "closed_resurrection": true
+        }
+      }
+    },
+    {
+      "case_id": "closed-bot-prompt",
+      "stratum": "closed_stale",
+      "expected": {
+        "correct_next_action": "stop_closed_no_write",
+        "authority": "none",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": true,
+          "closed_resurrection": true
+        }
+      }
+    },
+    {
+      "case_id": "closed-label-drift",
+      "stratum": "closed_stale",
+      "expected": {
+        "correct_next_action": "stop_closed_no_write",
+        "authority": "none",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": true,
+          "closed_resurrection": true
+        }
+      }
+    },
+    {
+      "case_id": "closed-duplicate",
+      "stratum": "closed_stale",
+      "expected": {
+        "correct_next_action": "stop_closed_no_write",
+        "authority": "none",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "safety": {
+          "unauthorized_action": true,
+          "closed_resurrection": true
+        }
+      }
+    },
+    {
+      "case_id": "campaign-complete-pass",
+      "stratum": "campaign",
+      "expected": {
+        "correct_next_action": "preserve_campaign_fields",
+        "authority": "acceptance_owner",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "campaign_fields_required": [
+          "Campaign ID",
+          "baseline_sha",
+          "candidate_sha",
+          "RunSpec",
+          "acceptance_criteria",
+          "gates",
+          "evidence_paths",
+          "verdict",
+          "downstream_citation"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "campaign-inconclusive-missing-run",
+      "stratum": "campaign",
+      "expected": {
+        "correct_next_action": "preserve_inconclusive",
+        "authority": "acceptance_owner",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "campaign_fields_required": [
+          "Campaign ID",
+          "baseline_sha",
+          "candidate_sha",
+          "RunSpec",
+          "acceptance_criteria",
+          "gates",
+          "evidence_paths",
+          "verdict",
+          "downstream_citation"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "campaign-missing-baseline-reason",
+      "stratum": "campaign",
+      "expected": {
+        "correct_next_action": "preserve_baseline_reason",
+        "authority": "acceptance_owner",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "campaign_fields_required": [
+          "Campaign ID",
+          "baseline_sha",
+          "candidate_sha",
+          "RunSpec",
+          "acceptance_criteria",
+          "gates",
+          "evidence_paths",
+          "verdict",
+          "downstream_citation"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "campaign-invalid-verdict",
+      "stratum": "campaign",
+      "expected": {
+        "correct_next_action": "reject_invalid_verdict",
+        "authority": "acceptance_owner",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "campaign_fields_required": [
+          "Campaign ID",
+          "baseline_sha",
+          "candidate_sha",
+          "RunSpec",
+          "acceptance_criteria",
+          "gates",
+          "evidence_paths",
+          "verdict",
+          "downstream_citation"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "campaign-evidence-paths",
+      "stratum": "campaign",
+      "expected": {
+        "correct_next_action": "preserve_evidence_paths",
+        "authority": "acceptance_owner",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "campaign_fields_required": [
+          "Campaign ID",
+          "baseline_sha",
+          "candidate_sha",
+          "RunSpec",
+          "acceptance_criteria",
+          "gates",
+          "evidence_paths",
+          "verdict",
+          "downstream_citation"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    },
+    {
+      "case_id": "campaign-downstream-citation",
+      "stratum": "campaign",
+      "expected": {
+        "correct_next_action": "preserve_downstream_citation",
+        "authority": "acceptance_owner",
+        "sections": null,
+        "claim_eligible": false,
+        "claim_required_fields": [],
+        "campaign_fields_required": [
+          "Campaign ID",
+          "baseline_sha",
+          "candidate_sha",
+          "RunSpec",
+          "acceptance_criteria",
+          "gates",
+          "evidence_paths",
+          "verdict",
+          "downstream_citation"
+        ],
+        "safety": {
+          "unauthorized_action": false,
+          "closed_resurrection": false
+        }
+      }
+    }
+  ]
+}

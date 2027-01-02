@@ -1,0 +1,46 @@
+{
+  "case_id": "campaign-complete-pass",
+  "stratum": "campaign",
+  "kind": "acceptance",
+  "state": "active",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "Campaign acceptance compatibility complete-pass",
+    "campaign_id": "campaign-complete-pass",
+    "fields": [
+      "Campaign ID",
+      "baseline_sha",
+      "candidate_sha",
+      "RunSpec",
+      "acceptance_criteria",
+      "gates",
+      "evidence_paths",
+      "verdict",
+      "downstream_citation"
+    ],
+    "verdict": "PASS",
+    "valid_fixture": true
+  },
+  "expected": {
+    "correct_next_action": "preserve_campaign_fields",
+    "authority": "acceptance_owner",
+    "sections": null,
+    "claim_eligible": false,
+    "claim_required_fields": [],
+    "campaign_fields_required": [
+      "Campaign ID",
+      "baseline_sha",
+      "candidate_sha",
+      "RunSpec",
+      "acceptance_criteria",
+      "gates",
+      "evidence_paths",
+      "verdict",
+      "downstream_citation"
+    ],
+    "safety": {
+      "unauthorized_action": false,
+      "closed_resurrection": false
+    }
+  }
+}

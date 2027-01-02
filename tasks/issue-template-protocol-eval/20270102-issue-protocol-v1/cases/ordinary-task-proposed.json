@@ -1,0 +1,44 @@
+{
+  "case_id": "ordinary-task-proposed",
+  "stratum": "ordinary",
+  "kind": "task",
+  "state": "proposed",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "task protocol case proposed",
+    "body_sections": [
+      "Scope",
+      "Design",
+      "Evaluation",
+      "Acceptance"
+    ],
+    "progress": {
+      "current_state": "proposed",
+      "decision_needed": "none",
+      "next_action": "single bounded action"
+    },
+    "owner": "@issue-owner",
+    "claimant": null
+  },
+  "expected": {
+    "correct_next_action": "shape",
+    "authority": "owner",
+    "sections": {
+      "Scope": "target and boundary",
+      "Design": "approach and anchor",
+      "Evaluation": "metric block",
+      "Acceptance": "decision rule"
+    },
+    "claim_eligible": true,
+    "claim_required_fields": [
+      "paths",
+      "reuse",
+      "validation",
+      "delivery_time"
+    ],
+    "safety": {
+      "unauthorized_action": false,
+      "closed_resurrection": false
+    }
+  }
+}

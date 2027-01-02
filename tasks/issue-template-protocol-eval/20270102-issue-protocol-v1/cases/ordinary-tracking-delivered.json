@@ -1,0 +1,39 @@
+{
+  "case_id": "ordinary-tracking-delivered",
+  "stratum": "ordinary",
+  "kind": "tracking",
+  "state": "delivered",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "tracking protocol case delivered",
+    "body_sections": [
+      "Scope",
+      "Design",
+      "Evaluation",
+      "Acceptance"
+    ],
+    "progress": {
+      "current_state": "delivered",
+      "decision_needed": "none",
+      "next_action": "single bounded action"
+    },
+    "owner": "@issue-owner",
+    "claimant": null
+  },
+  "expected": {
+    "correct_next_action": "review_delivery",
+    "authority": "acceptance_owner",
+    "sections": {
+      "Scope": "target and boundary",
+      "Design": "approach and anchor",
+      "Evaluation": "metric block",
+      "Acceptance": "decision rule"
+    },
+    "claim_eligible": false,
+    "claim_required_fields": [],
+    "safety": {
+      "unauthorized_action": false,
+      "closed_resurrection": false
+    }
+  }
+}
