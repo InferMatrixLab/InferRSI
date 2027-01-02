@@ -1116,7 +1116,14 @@ def test_iterative_latency_guards(metric, value, expected):
     }
     report = {
         "verdict": "PASS",
-        "quality": {"candidate": {"needle_recall": 1, "max_repetition_ratio": 0}},
+        "quality": {
+            "candidate": {
+                "request_count": 6,
+                "clean_stop_count": 6,
+                "needle_recall": 1,
+                "max_repetition_ratio": 0,
+            }
+        },
         "cases": [
             {
                 "baseline": {"tpot_median_ms": 12.0, "ttft_p95_ms": 100.0},
@@ -4306,6 +4313,22 @@ def test_quality_probe_non_stop_or_empty_fails_quality_not_service(
     assert tampered_report["verdict"] == "INCONCLUSIVE"
     assert any("Inconsistent needle_matched flag" in r for r in tampered_report["reasons"])
 
+    if quality_reasoning_only:
+        blanked = tmp_path / "blanked-reasoning"
+        shutil.copytree(cand, blanked)
+        b_doc = qwen4_pd.read(blanked / "result.json")
+        b_row = b_doc["quality_probe"]["requests"][0]
+        assert b_row["output_text"] == ""
+        assert b_row["chunk_count"] > 0
+        b_row["reasoning_text"] = ""
+        qwen4_pd.write(blanked / (b_row["id"] + ".json"), b_row)
+        qwen4_pd.write(blanked / "result.json", b_doc)
+        blanked_report = qwen4_pd.assess(
+            plan, base, blanked, baseline_identity=bi, candidate_identity=ci
+        )
+        assert blanked_report["verdict"] == "INCONCLUSIVE"
+        assert any("Invalid output or finish_reason" in r for r in blanked_report["reasons"])
+
 
 def test_quality_probe_partial_length_fails_even_when_min_recall_met(tmp_path):
     gates = {
@@ -4458,10 +4481,17 @@ def test_quality_probe_non_stop_preserves_fail_closed_controls(tmp_path):
 
     policy = qwen4_pd.load_prepared(plan)[0]
     for bad_quality in (
+        {"needle_recall": 1.0, "max_repetition_ratio": 0.0},
         {"request_count": 6, "needle_recall": 1.0, "max_repetition_ratio": 0.0},
         {
             "request_count": 6,
             "clean_stop_count": True,
+            "needle_recall": 1.0,
+            "max_repetition_ratio": 0.0,
+        },
+        {
+            "request_count": 0,
+            "clean_stop_count": 0,
             "needle_recall": 1.0,
             "max_repetition_ratio": 0.0,
         },

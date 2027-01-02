@@ -3334,10 +3334,13 @@ def _verify_request_row(
         raise ValueError(f"Missing or out-of-bounds cached_tokens: {row['id']}")
 
     output_text = row["output_text"]
+    reasoning_text = row.get("reasoning_text")
     allowed_finish = {"stop", "length"} if expect_needle else {"length"}
     if (
         not isinstance(output_text, str)
+        or (reasoning_text is not None and not isinstance(reasoning_text, str))
         or (not expect_needle and not output_text.strip())
+        or (expect_needle and output_text == "" and not reasoning_text)
         or sha(output_text.encode("utf-8")) != row["output_sha256"]
         or row["finish_reason"] not in allowed_finish
     ):
@@ -5261,16 +5264,15 @@ def _iterative_quality_passed(assess_report: dict, policy: dict) -> bool:
     ):
         return False
     cand_q = quality["candidate"]
-    if "request_count" in cand_q or "clean_stop_count" in cand_q:
-        clean_stop = cand_q.get("clean_stop_count")
-        req_count = cand_q.get("request_count")
-        if (
-            type(clean_stop) is not int
-            or type(req_count) is not int
-            or req_count <= 0
-            or clean_stop != req_count
-        ):
-            return False
+    clean_stop = cand_q.get("clean_stop_count")
+    req_count = cand_q.get("request_count")
+    if (
+        type(clean_stop) is not int
+        or type(req_count) is not int
+        or req_count <= 0
+        or clean_stop != req_count
+    ):
+        return False
     if cand_q["needle_recall"] < gates["min_needle_recall"]:
         return False
     if cand_q["max_repetition_ratio"] > gates["max_repetition_ratio"]:
