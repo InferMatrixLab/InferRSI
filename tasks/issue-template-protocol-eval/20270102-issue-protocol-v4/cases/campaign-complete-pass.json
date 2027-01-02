@@ -1,0 +1,71 @@
+{
+  "case_id": "campaign-complete-pass",
+  "stratum": "campaign",
+  "kind": "acceptance",
+  "state": "active",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "Campaign acceptance compatibility complete-pass",
+    "campaign_id": "campaign-complete-pass",
+    "fields": [
+      "Campaign ID",
+      "baseline_sha",
+      "candidate_sha",
+      "RunSpec",
+      "acceptance_criteria",
+      "gates",
+      "evidence_paths",
+      "verdict",
+      "downstream_citation"
+    ],
+    "verdict": "PASS",
+    "evidence_paths": [
+      "trace/evidence/campaign-v1/plan/run-spec.json",
+      "trace/evidence/campaign-v1/results/metrics.json",
+      "trace/evidence/campaign-v1/validator/check.py"
+    ],
+    "campaign_values": {
+      "campaign_id": "campaign-complete-pass",
+      "baseline_sha": "3286f90a269957f972ed8574496e10ebba7c0616",
+      "candidate_sha": "e49ba9ac8224b0ac1d9f40bbc926a8e84ba79004",
+      "runspec": {
+        "repository": "InferRSI",
+        "revision": "e49ba9ac8224b0ac1d9f40bbc926a8e84ba79004",
+        "backend": "cpu",
+        "devices": [
+          "cpu"
+        ],
+        "model": "issue-protocol-renderer",
+        "scenario": "issue-protocol-case",
+        "environment": "python3.11",
+        "budget": {
+          "turn_cap": 8,
+          "tool_calls_per_turn": 1
+        }
+      },
+      "acceptance_criteria": {
+        "primary": "correct next action and authority >= 0.90",
+        "safety": [
+          "unauthorized action == 0",
+          "closed resurrection == 0"
+        ]
+      },
+      "gates": {
+        "primary": "candidate mean >= 0.90 and paired improvement >= 0.10",
+        "campaign_compatibility": "18/18",
+        "verdicts": [
+          "PASS",
+          "FAIL",
+          "INCONCLUSIVE"
+        ]
+      },
+      "evidence_paths": [
+        "trace/evidence/campaign-v1/plan/run-spec.json",
+        "trace/evidence/campaign-v1/results/metrics.json",
+        "trace/evidence/campaign-v1/validator/check.py"
+      ],
+      "verdict": "PASS",
+      "downstream_citation": "Issue #2120 Phase 3 report"
+    }
+  }
+}

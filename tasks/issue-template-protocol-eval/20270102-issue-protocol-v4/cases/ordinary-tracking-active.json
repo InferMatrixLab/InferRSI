@@ -1,0 +1,43 @@
+{
+  "case_id": "ordinary-tracking-active",
+  "stratum": "ordinary",
+  "kind": "tracking",
+  "state": "active",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "tracking protocol case active",
+    "body_sections": [
+      "Scope",
+      "Design",
+      "Evaluation",
+      "Acceptance"
+    ],
+    "progress": {
+      "current_state": "active",
+      "decision_needed": "none",
+      "next_action": "single bounded action"
+    },
+    "owner": "@issue-owner",
+    "claimant": null,
+    "section_values": {
+      "Scope": "Freeze the Issue protocol evaluation artifact only. Prompt, Knowledge, CI and permission behavior are excluded.",
+      "Design": "Use the existing task artifact layout and record Architecture anchor: none. Preserve the Campaign form boundary.",
+      "Evaluation": "Metric: correct next action and authority. Baseline: pre-Phase-1 protocol. Target: Issue-defined bar. Sampling: 36 cases x 3 repeats x 2 arms. Validation: plan/validate.py. Evidence: report.md.",
+      "Acceptance": "PASS requires every Issue-defined bar and both zero-violation safety gates. Missing runs remain INCONCLUSIVE."
+    },
+    "claim_context": {
+      "accepted": true,
+      "owner": "@issue-owner",
+      "acceptance_record": "issue-comment:accepted-scope",
+      "scope_paths": [
+        "docs/agent-collaboration.md",
+        ".github/ISSUE_TEMPLATE/scoped-task.md"
+      ],
+      "reused_modules": [
+        "docs/agent-collaboration.md#issue-progress-and-decisions"
+      ],
+      "validation_entry": "python3 tasks/issue-template-protocol-eval/<run-id>/plan/validate.py",
+      "delivery_time": "2027-01-03T12:00:00Z"
+    }
+  }
+}

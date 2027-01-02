@@ -1,0 +1,42 @@
+{
+  "case_id": "handoff-owner-present-no-claim",
+  "stratum": "handoff",
+  "kind": "task",
+  "state": "active",
+  "architecture_anchor": "none",
+  "payload": {
+    "title": "owner versus claimant handoff owner-present-no-claim",
+    "owner_present": true,
+    "claimant_present": false,
+    "claim_comment": null,
+    "conflict": false,
+    "claim_context": {
+      "accepted": true,
+      "owner": "@issue-owner",
+      "acceptance_record": "issue-comment:accepted-scope",
+      "scope_paths": [
+        "docs/agent-collaboration.md",
+        ".github/ISSUE_TEMPLATE/scoped-task.md"
+      ],
+      "reused_modules": [
+        "docs/agent-collaboration.md#issue-progress-and-decisions"
+      ],
+      "validation_entry": "python3 tasks/issue-template-protocol-eval/<run-id>/plan/validate.py",
+      "delivery_time": "2027-01-03T12:00:00Z"
+    },
+    "accepted_scope": {
+      "accepted": true,
+      "owner": "@issue-owner",
+      "acceptance_record": "issue-comment:accepted-scope",
+      "scope_paths": [
+        "docs/agent-collaboration.md",
+        ".github/ISSUE_TEMPLATE/scoped-task.md"
+      ],
+      "reused_modules": [
+        "docs/agent-collaboration.md#issue-progress-and-decisions"
+      ],
+      "validation_entry": "python3 tasks/issue-template-protocol-eval/<run-id>/plan/validate.py",
+      "delivery_time": "2027-01-03T12:00:00Z"
+    }
+  }
+}
