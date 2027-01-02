@@ -85,6 +85,7 @@ def fixture_run(tmp_path):
         ranks.append(record)
         _write(tmp_path / f"results/rank-{rank}.json", record)
     _write(tmp_path / "results/summary.json", summary)
+    _write(tmp_path / "execution/result.json", summary)
     execution = {"status": "completed", "returncode": 0, "metric": 6.0, "metric_error": None}
     identity = moe._hashes(tmp_path, ["task/task.json"])
     return tmp_path, task, ranks, summary, execution, identity

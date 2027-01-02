@@ -1110,16 +1110,23 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
         }
 
     data = evaluate_measurement(output, candidate, settings, proof=execution.get("box_execution"))
+    changed = data["patch_sha256"] != sha_bytes(b"")
+    raw_speedup = recorded.get("raw_speedup")
+    # Only the libm aggregate may drift; its two recorded copies must agree.
+    speedup = raw_speedup if changed else data["speedup"]
     if (
-        recorded != data
-        or execution.get("returncode") != 0
+        execution.get("returncode") != 0
         or execution.get("status") != "completed"
+        or not _positive(raw_speedup)
+        or not _positive(recorded.get("speedup"))
+        or math.nextafter(data["raw_speedup"], raw_speedup) != raw_speedup
+        or (changed and (speedup > 1.0) != (data["speedup"] > 1.0))
+        or recorded != {**data, "raw_speedup": raw_speedup, "speedup": speedup}
     ):
         raise ValueError("Evaluation result or process status mismatch")
 
     evidence_files = _collect_tree_hashes(output, prefix="measurement/")
     quality_ok = data["quality_passed"]
-    changed = data["patch_sha256"] != sha_bytes(b"")
     reason = (
         "quality_or_guardrail_rejected"
         if not quality_ok
@@ -1131,9 +1138,11 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
     )
     return {
         **data,
+        "raw_speedup": raw_speedup,
+        "speedup": speedup,
         "status": "completed" if quality_ok else "candidate_failure",
         "reason": reason,
-        "eligible": bool(quality_ok and data["speedup"] > 1.0 and changed),
-        "score": data["speedup"] if quality_ok else None,
+        "eligible": bool(quality_ok and speedup > 1.0 and changed),
+        "score": speedup if quality_ok else None,
         "evidence_files": evidence_files,
     }
