@@ -3,16 +3,19 @@
 
 import argparse
 import ast
+import difflib
 import hashlib
 import json
 import math
 import os
 import re
+import runpy
 import statistics
 import subprocess
 import sys
 import tempfile
 import urllib.parse
+from collections import Counter
 from pathlib import Path
 
 ALLOWED_SCOPE = "vllm_ascend/"
@@ -29,6 +32,7 @@ DISALLOWED_PREFIXES = (
 )
 DISALLOWED_SUFFIXES = (".pyc", ".pyo", ".so", ".o", ".a", ".egg-info", ".run")
 NATIVE_BUILD_FAILED_EXIT_CODE = 3
+CANDIDATE_CODE_ERROR_EXIT_CODE = 3
 CLEANUP_FAILURE_EXIT_CODE = 86
 STATIC_FAILURE_REASONS = frozenset(
     {
@@ -1815,6 +1819,846 @@ def _reproduce_static_failure(candidate: Path, settings: dict) -> str | None:
     return None
 
 
+_EXCEPTION_RE = re.compile(r"\b(\w+(?:Error|Exception)):")
+_DIAGNOSTIC_RE = re.compile(r"^(\w+Error) at (.+):(\d+)$")
+_FRAME_RE = re.compile(r'File "([^"]+)", line (\d+)')
+_PROCESS_RE = re.compile(r"\(([A-Za-z_]\w* pid=\d+)\)")
+_ACLNN_PARAM_RE = re.compile(r"\b(?:AclNN_Parameter_Error|Invalid_Argument\w*)\(")
+_UNEXPECTED_KW_RE = re.compile(
+    r"TypeError:\s+([A-Za-z_][\w.]*)\(\)\s+got an unexpected keyword argument '([A-Za-z_]\w*)'"
+)
+_MISSING_ARG_RE = re.compile(
+    r"TypeError:\s+([A-Za-z_][\w.]*)\(\)\s+missing \d+ required "
+    r"(positional|keyword-only) arguments?:\s+(.+)"
+)
+_POSITIONAL_ARITY_RE = re.compile(
+    r"TypeError:\s+([A-Za-z_][\w.]*)\(\)\s+takes (?:from (\d+) to )?(\d+) "
+    r"positional arguments? but (\d+) (?:was|were) given"
+)
+_QUOTED_ARG_RE = re.compile(r"'([A-Za-z_]\w*)'")
+_NATIVE_ERROR_RE = re.compile(r"\b(?:ERROR|FATAL|CRITICAL)\b", re.I)
+_NATIVE_FAILURE_RE = re.compile(
+    r"\bout of memory\b|\bOOM\b|failed to allocate|allocation failed|device (?:lost|unavailable)|"
+    r"no space left|permission denied|connection (?:lost|closed|refused|reset|aborted)|"
+    r"\bACL_ERROR\w*\b|"
+    r"\btimed out\b|\btimeout (?:occurred|exceeded|expired|reached|waiting)\b|"
+    r"\b(?:HCCL|NCCL|driver)\b.{0,80}\b(?:failed|failure|timed out|timeout occurred)\b",
+    re.I,
+)
+_INFRA_EXCEPTION_KINDS = frozenset(
+    {"MemoryError", "OutOfMemoryError", "OSError", "TimeoutError", "PermissionError"}
+)
+
+
+def _parse_signature_type_error(message: str) -> tuple | None:
+    if match := _UNEXPECTED_KW_RE.match(message):
+        return ("unexpected_kw", match[1], match[2])
+    if match := _MISSING_ARG_RE.match(message):
+        names = tuple(_QUOTED_ARG_RE.findall(match[3]))
+        if names:
+            return ("missing_arg", match[1], match[2], names)
+        return None
+    if match := _POSITIONAL_ARITY_RE.match(message):
+        hi = int(match[3])
+        lo = int(match[2]) if match[2] is not None else hi
+        return ("positional_arity", match[1], lo, hi, int(match[4]))
+    return None
+
+
+def _scan_phase_evidence(
+    log: Path, offset: int, environment_error
+) -> tuple[bool, list[tuple[str, int, str]], list[tuple]]:
+    """Scan the entire failed phase, vetoing infra faults and recording extra candidate sites."""
+    location = re.compile(rf'(?:.*/)?({re.escape(ALLOWED_SCOPE)}[\w./-]+\.py)')
+    steps: dict[str, int] = {}
+    sites: dict[str, tuple[tuple[str, int], int]] = {}
+    extra_sites: set[tuple[str, int, str]] = set()
+    sig_errors: set[tuple] = set()
+    with log.open(encoding="utf-8", errors="replace") as stream:
+        stream.seek(offset)
+        for line in stream:
+            if _NATIVE_ERROR_RE.search(line) and _NATIVE_FAILURE_RE.search(line):
+                return False, [], []
+            process = _PROCESS_RE.search(line)
+            key = process[1] if process else ""
+            step = steps.get(key, 0) + 1
+            steps[key] = step
+            if "Traceback (most recent call last)" in line:
+                if process is None:
+                    sites.clear()
+                else:
+                    sites.pop(key, None)
+            if 'File "' in line:
+                frame = _FRAME_RE.search(line)
+                if not frame or len(frame[2]) > 8:
+                    if process is None:
+                        sites.clear()
+                    else:
+                        sites.pop(key, None)
+                    continue
+                path, row = frame.groups()
+                if match := location.fullmatch(path):
+                    sites[key] = ((match[1], int(row)), step)
+                elif "/torch/nn/" in path or path.endswith("/torch/_ops.py"):
+                    if key in sites:
+                        sites[key] = (sites[key][0], step)
+                else:
+                    if process is None:
+                        sites.clear()
+                    else:
+                        sites.pop(key, None)
+                continue
+            error = _EXCEPTION_RE.search(line)
+            if not error:
+                continue
+            kind = error[1]
+            message = line[error.start() :].strip()
+            if kind in _INFRA_EXCEPTION_KINDS or environment_error(message):
+                return False, [], []
+            if sig := _parse_signature_type_error(message):
+                sig_errors.add(sig)
+            entry = sites.pop(key, None)
+            if not entry:
+                continue
+            (site_path, site_row), frame_step = entry
+            if (
+                step - frame_step > 5
+                or ".." in Path(site_path).parts
+                or len(site_path) > 256
+                or not site_row
+            ):
+                continue
+            if (kind == "RuntimeError" and _ACLNN_PARAM_RE.search(message)) or (
+                kind == "ValidationError"
+            ):
+                extra_sites.add((site_path, site_row, kind))
+    return True, sorted(extra_sites), sorted(sig_errors)
+
+
+_TRY_TYPES = tuple(t for t in (ast.Try, getattr(ast, "TryStar", None)) if t is not None)
+_MATCH_TYPE = getattr(ast, "Match", None)
+
+
+def _compound_key(node: ast.stmt) -> tuple | None:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return (type(node).__name__, node.name)
+    if isinstance(node, (ast.If, ast.While)):
+        return (type(node).__name__, ast.dump(node.test))
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        return (type(node).__name__, ast.dump(node.target), ast.dump(node.iter))
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return (type(node).__name__, tuple(ast.dump(item) for item in node.items))
+    if isinstance(node, _TRY_TYPES):
+        return (type(node).__name__,)
+    if _MATCH_TYPE is not None and isinstance(node, _MATCH_TYPE):
+        return ("Match", ast.dump(node.subject))
+    return None
+
+
+def _compound_header_info(node: ast.stmt) -> tuple[int, int, str]:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        header_end = max(node.lineno, node.body[0].lineno - 1) if node.body else node.lineno
+        start = min((d.lineno for d in node.decorator_list), default=node.lineno)
+        decos = [ast.dump(d) for d in node.decorator_list]
+        ret = ast.dump(node.returns) if node.returns else ""
+        return start, header_end, f"def:{node.name}:{ast.dump(node.args)}:{decos}:{ret}"
+    if isinstance(node, ast.ClassDef):
+        header_end = max(node.lineno, node.body[0].lineno - 1) if node.body else node.lineno
+        start = min((d.lineno for d in node.decorator_list), default=node.lineno)
+        bases = [ast.dump(b) for b in node.bases]
+        kws = [ast.dump(k) for k in node.keywords]
+        decos = [ast.dump(d) for d in node.decorator_list]
+        return start, header_end, f"class:{node.name}:{bases}:{kws}:{decos}"
+    if isinstance(node, (ast.If, ast.While)):
+        end = node.test.end_lineno or node.lineno
+        return node.lineno, end, f"{type(node).__name__}:{ast.dump(node.test)}"
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        end = node.iter.end_lineno or node.lineno
+        fp = f"{type(node).__name__}:{ast.dump(node.target)}:{ast.dump(node.iter)}"
+        return node.lineno, end, fp
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        end = max((item.context_expr.end_lineno or node.lineno) for item in node.items)
+        items = [ast.dump(item) for item in node.items]
+        return node.lineno, end, f"{type(node).__name__}:{items}"
+    if _MATCH_TYPE is not None and isinstance(node, _MATCH_TYPE):
+        end = node.subject.end_lineno or node.lineno
+        return node.lineno, end, f"Match:{ast.dump(node.subject)}"
+    return node.lineno, node.lineno, type(node).__name__
+
+
+def _compound_header_nodes(node: ast.stmt) -> tuple[ast.AST, ...]:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        parts: list[ast.AST] = [node.args, *node.decorator_list]
+        if node.returns is not None:
+            parts.append(node.returns)
+        return tuple(parts)
+    if isinstance(node, ast.ClassDef):
+        return tuple([*node.bases, *node.keywords, *node.decorator_list])
+    if isinstance(node, (ast.If, ast.While)):
+        return (node.test,)
+    if isinstance(node, (ast.For, ast.AsyncFor)):
+        return (node.target, node.iter)
+    if isinstance(node, (ast.With, ast.AsyncWith)):
+        return tuple(node.items)
+    if _MATCH_TYPE is not None and isinstance(node, _MATCH_TYPE):
+        return (node.subject,)
+    return ()
+
+
+def _split_if_chain(
+    node: ast.If,
+) -> tuple[list[tuple[ast.If, ast.expr, list[ast.stmt]]], list[ast.stmt]]:
+    branches: list[tuple[ast.If, ast.expr, list[ast.stmt]]] = []
+    cur: ast.If = node
+    while True:
+        branches.append((cur, cur.test, cur.body))
+        if len(cur.orelse) == 1 and isinstance(cur.orelse[0], ast.If):
+            cur = cur.orelse[0]
+        else:
+            return branches, cur.orelse
+
+
+def _compare_if(
+    base_node: ast.If,
+    cand_node: ast.If,
+    changed_ranges: list[tuple[int, int]],
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+) -> None:
+    b_branches, b_else = _split_if_chain(base_node)
+    c_branches, c_else = _split_if_chain(cand_node)
+    if len(b_branches) == len(c_branches) == 1:
+        _, _, base_fp = _compound_header_info(base_node)
+        start, end, cand_fp = _compound_header_info(cand_node)
+        if cand_fp != base_fp:
+            changed_ranges.append((start, end))
+            changed_stmts.append(
+                (start, end, _compound_header_nodes(cand_node), _compound_header_nodes(base_node))
+            )
+            if b_else and c_else:
+                b_body_d = [ast.dump(s) for s in base_node.body]
+                b_else_d = [ast.dump(s) for s in b_else]
+                c_body_d = [ast.dump(s) for s in cand_node.body]
+                c_else_d = [ast.dump(s) for s in c_else]
+                if b_body_d == c_else_d or b_else_d == c_body_d:
+                    _align_block(base_node.body, c_else, changed_ranges, changed_stmts)
+                    _align_block(b_else, cand_node.body, changed_ranges, changed_stmts)
+                    return
+        _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
+        _align_block(b_else, c_else, changed_ranges, changed_stmts)
+        return
+
+    b_keys = [ast.dump(test) for _, test, _ in b_branches]
+    c_keys = [ast.dump(test) for _, test, _ in c_branches]
+    b_counts = Counter(b_keys)
+    c_counts = Counter(c_keys)
+    b_unique = {k: i for i, k in enumerate(b_keys) if b_counts[k] == 1}
+    paired_b: set[int] = set()
+    paired_c: set[int] = set()
+    for j, ckey in enumerate(c_keys):
+        if c_counts[ckey] == 1 and ckey in b_unique:
+            bi = b_unique[ckey]
+            paired_b.add(bi)
+            paired_c.add(j)
+            _align_block(b_branches[bi][2], c_branches[j][2], changed_ranges, changed_stmts)
+    rem_b = [b_branches[i] for i in range(len(b_branches)) if i not in paired_b]
+    rem_c = [c_branches[j] for j in range(len(c_branches)) if j not in paired_c]
+    if len(rem_b) == len(rem_c) == 1:
+        b_if, _, b_body = rem_b[0]
+        c_if, _, c_body = rem_c[0]
+        start, end, _ = _compound_header_info(c_if)
+        changed_ranges.append((start, end))
+        changed_stmts.append(
+            (start, end, _compound_header_nodes(c_if), _compound_header_nodes(b_if))
+        )
+        _align_block(b_body, c_body, changed_ranges, changed_stmts)
+    elif not rem_b:
+        base_stmt_dumps, base_header_fps = _stmt_fingerprints([base_node])
+        for c_if, _, c_body in rem_c:
+            start, end, header_fp = _compound_header_info(c_if)
+            if header_fp not in base_header_fps:
+                changed_ranges.append((start, end))
+                changed_stmts.append((start, end, _compound_header_nodes(c_if), ()))
+            for stmt in c_body:
+                _record_new_stmt(
+                    stmt, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+                )
+    if b_else or not rem_b:
+        _align_block(b_else, c_else, changed_ranges, changed_stmts)
+    elif c_else:
+        rem_stmt_dumps, rem_header_fps = _stmt_fingerprints(
+            [s for _, _, body in rem_b for s in body]
+        )
+        for stmt in c_else:
+            _record_new_stmt(stmt, rem_stmt_dumps, rem_header_fps, changed_ranges, changed_stmts)
+
+
+def _compare_compound(
+    base_node: ast.stmt,
+    cand_node: ast.stmt,
+    changed_ranges: list[tuple[int, int]],
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+) -> None:
+    if isinstance(base_node, ast.If) and isinstance(cand_node, ast.If):
+        _compare_if(base_node, cand_node, changed_ranges, changed_stmts)
+        return
+    _, _, base_fp = _compound_header_info(base_node)
+    start, end, cand_fp = _compound_header_info(cand_node)
+    if cand_fp != base_fp:
+        changed_ranges.append((start, end))
+        changed_stmts.append(
+            (start, end, _compound_header_nodes(cand_node), _compound_header_nodes(base_node))
+        )
+    if isinstance(base_node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
+    elif isinstance(base_node, (ast.While, ast.For, ast.AsyncFor)):
+        _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
+        _align_block(base_node.orelse, cand_node.orelse, changed_ranges, changed_stmts)
+    elif isinstance(base_node, (ast.With, ast.AsyncWith)):
+        _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
+    elif isinstance(base_node, _TRY_TYPES):
+        _align_block(base_node.body, cand_node.body, changed_ranges, changed_stmts)
+        _align_handlers(base_node.handlers, cand_node.handlers, changed_ranges, changed_stmts)
+        _align_block(base_node.orelse, cand_node.orelse, changed_ranges, changed_stmts)
+        _align_block(base_node.finalbody, cand_node.finalbody, changed_ranges, changed_stmts)
+    elif _MATCH_TYPE is not None and isinstance(base_node, _MATCH_TYPE):
+        _align_match_cases(base_node.cases, cand_node.cases, changed_ranges, changed_stmts)
+
+
+def _stmt_fingerprints(stmts: list[ast.stmt]) -> tuple[set[str], set[str]]:
+    stmt_dumps: set[str] = set()
+    header_fps: set[str] = set()
+
+    def walk_block(items: list[ast.stmt]) -> None:
+        for node in items:
+            stmt_dumps.add(ast.dump(node))
+            if _compound_key(node) is not None:
+                header_fps.add(_compound_header_info(node)[2])
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                walk_block(node.body)
+            elif isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+                walk_block(node.body)
+                walk_block(node.orelse)
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                walk_block(node.body)
+            elif isinstance(node, _TRY_TYPES):
+                walk_block(node.body)
+                for handler in node.handlers:
+                    htype = ast.dump(handler.type) if handler.type else ""
+                    header_fps.add(f"Except:{htype}:{handler.name or ''}")
+                    walk_block(handler.body)
+                walk_block(node.orelse)
+                walk_block(node.finalbody)
+            elif _MATCH_TYPE is not None and isinstance(node, _MATCH_TYPE):
+                for case in node.cases:
+                    walk_block(case.body)
+
+    walk_block(stmts)
+    return stmt_dumps, header_fps
+
+
+def _record_new_stmt(
+    node: ast.stmt,
+    base_stmt_dumps: set[str],
+    base_header_fps: set[str],
+    changed_ranges: list[tuple[int, int]],
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+) -> None:
+    if ast.dump(node) in base_stmt_dumps:
+        return
+    if _compound_key(node) is None:
+        end = node.end_lineno or node.lineno
+        changed_ranges.append((node.lineno, end))
+        changed_stmts.append((node.lineno, end, (node,), ()))
+        return
+    start, end, header_fp = _compound_header_info(node)
+    if header_fp not in base_header_fps:
+        changed_ranges.append((start, end))
+        header_nodes = _compound_header_nodes(node)
+        if header_nodes:
+            changed_stmts.append((start, end, header_nodes, ()))
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        for child in node.body:
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
+    elif isinstance(node, (ast.If, ast.While, ast.For, ast.AsyncFor)):
+        for child in node.body:
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
+        for child in node.orelse:
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
+    elif isinstance(node, (ast.With, ast.AsyncWith)):
+        for child in node.body:
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
+    elif isinstance(node, _TRY_TYPES):
+        for child in node.body:
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
+        for handler in node.handlers:
+            htype = ast.dump(handler.type) if handler.type else ""
+            if f"Except:{htype}:{handler.name or ''}" not in base_header_fps:
+                hend = (handler.type.end_lineno if handler.type else None) or handler.lineno
+                changed_ranges.append((handler.lineno, hend))
+            for child in handler.body:
+                _record_new_stmt(
+                    child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+                )
+        for child in node.orelse:
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
+        for child in node.finalbody:
+            _record_new_stmt(
+                child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+            )
+    elif _MATCH_TYPE is not None and isinstance(node, _MATCH_TYPE):
+        for case in node.cases:
+            for child in case.body:
+                _record_new_stmt(
+                    child, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+                )
+
+
+def _align_handlers(
+    base_handlers: list[ast.ExceptHandler],
+    cand_handlers: list[ast.ExceptHandler],
+    changed_ranges: list[tuple[int, int]],
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+) -> None:
+    def _hkey(handler: ast.ExceptHandler) -> tuple[str, str]:
+        return (ast.dump(handler.type) if handler.type else "", handler.name or "")
+
+    base_by_key = Counter(_hkey(h) for h in base_handlers)
+    cand_by_key = Counter(_hkey(h) for h in cand_handlers)
+    base_unique = {_hkey(h): i for i, h in enumerate(base_handlers) if base_by_key[_hkey(h)] == 1}
+    paired_b: set[int] = set()
+    paired_c: set[int] = set()
+    for idx, ch in enumerate(cand_handlers):
+        key = _hkey(ch)
+        if cand_by_key[key] == 1 and key in base_unique:
+            bi = base_unique[key]
+            paired_b.add(bi)
+            paired_c.add(idx)
+            _align_block(base_handlers[bi].body, ch.body, changed_ranges, changed_stmts)
+    rem_b = [h for i, h in enumerate(base_handlers) if i not in paired_b]
+    rem_c = [h for i, h in enumerate(cand_handlers) if i not in paired_c]
+    if len(rem_b) == len(rem_c) == 1:
+        bh, ch = rem_b[0], rem_c[0]
+        if _hkey(bh) != _hkey(ch):
+            hend = (ch.type.end_lineno if ch.type else None) or ch.lineno
+            changed_ranges.append((ch.lineno, hend))
+        _align_block(bh.body, ch.body, changed_ranges, changed_stmts)
+    elif not rem_b:
+        base_stmt_dumps, base_header_fps = _stmt_fingerprints(
+            [s for h in base_handlers for s in h.body]
+        )
+        for ch in rem_c:
+            hend = (ch.type.end_lineno if ch.type else None) or ch.lineno
+            changed_ranges.append((ch.lineno, hend))
+            for stmt in ch.body:
+                _record_new_stmt(
+                    stmt, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+                )
+
+
+def _align_match_cases(
+    base_cases: list,
+    cand_cases: list,
+    changed_ranges: list[tuple[int, int]],
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+) -> None:
+    def _ckey(case) -> tuple[str, str]:
+        return (ast.dump(case.pattern), ast.dump(case.guard) if case.guard else "")
+
+    base_by_key = Counter(_ckey(c) for c in base_cases)
+    cand_by_key = Counter(_ckey(c) for c in cand_cases)
+    base_unique = {_ckey(c): i for i, c in enumerate(base_cases) if base_by_key[_ckey(c)] == 1}
+    paired_b: set[int] = set()
+    paired_c: set[int] = set()
+    for idx, cc in enumerate(cand_cases):
+        key = _ckey(cc)
+        if cand_by_key[key] == 1 and key in base_unique:
+            bi = base_unique[key]
+            paired_b.add(bi)
+            paired_c.add(idx)
+            _align_block(base_cases[bi].body, cc.body, changed_ranges, changed_stmts)
+    rem_b = [c for i, c in enumerate(base_cases) if i not in paired_b]
+    rem_c = [c for i, c in enumerate(cand_cases) if i not in paired_c]
+    if len(rem_b) == len(rem_c) == 1:
+        _align_block(rem_b[0].body, rem_c[0].body, changed_ranges, changed_stmts)
+    elif not rem_b:
+        base_stmt_dumps, base_header_fps = _stmt_fingerprints(
+            [s for c in base_cases for s in c.body]
+        )
+        for cc in rem_c:
+            for stmt in cc.body:
+                _record_new_stmt(
+                    stmt, base_stmt_dumps, base_header_fps, changed_ranges, changed_stmts
+                )
+
+
+def _align_block(
+    base_stmts: list[ast.stmt],
+    cand_stmts: list[ast.stmt],
+    changed_ranges: list[tuple[int, int]],
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+) -> None:
+    base_dumps = [ast.dump(s) for s in base_stmts]
+    cand_dumps = [ast.dump(s) for s in cand_stmts]
+    prefix = 0
+    limit = min(len(base_dumps), len(cand_dumps))
+    while prefix < limit and base_dumps[prefix] == cand_dumps[prefix]:
+        prefix += 1
+    b_end = len(base_dumps)
+    c_end = len(cand_dumps)
+    while b_end > prefix and c_end > prefix and base_dumps[b_end - 1] == cand_dumps[c_end - 1]:
+        b_end -= 1
+        c_end -= 1
+    b_mid = base_stmts[prefix:b_end]
+    c_mid = cand_stmts[prefix:c_end]
+    if not c_mid:
+        return
+    b_mid_dumps = base_dumps[prefix:b_end]
+    c_mid_dumps = cand_dumps[prefix:c_end]
+    b_unmatched: list[ast.stmt] = []
+    c_unmatched: list[ast.stmt] = []
+    matcher = difflib.SequenceMatcher(None, b_mid_dumps, c_mid_dumps, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("delete", "replace"):
+            b_unmatched.extend(b_mid[i1:i2])
+        if tag in ("insert", "replace"):
+            c_unmatched.extend(c_mid[j1:j2])
+    if not c_unmatched:
+        return
+
+    b_all_stmt_dumps, b_all_header_fps = _stmt_fingerprints(b_unmatched)
+    paired_b: set[int] = set()
+    paired_c: set[int] = set()
+
+    b_dump_indices: dict[str, list[int]] = {}
+    for i, bnode in enumerate(b_unmatched):
+        b_dump_indices.setdefault(ast.dump(bnode), []).append(i)
+    for j, cnode in enumerate(c_unmatched):
+        indices = b_dump_indices.get(ast.dump(cnode))
+        if indices:
+            bi = indices.pop(0)
+            paired_b.add(bi)
+            paired_c.add(j)
+
+    b_key_counts = Counter(
+        _compound_key(b_unmatched[i])
+        for i in range(len(b_unmatched))
+        if i not in paired_b and _compound_key(b_unmatched[i]) is not None
+    )
+    c_key_counts = Counter(
+        _compound_key(c_unmatched[j])
+        for j in range(len(c_unmatched))
+        if j not in paired_c and _compound_key(c_unmatched[j]) is not None
+    )
+    b_unique = {
+        _compound_key(b_unmatched[i]): i
+        for i in range(len(b_unmatched))
+        if i not in paired_b and b_key_counts.get(_compound_key(b_unmatched[i])) == 1
+    }
+    for j, cnode in enumerate(c_unmatched):
+        if j in paired_c:
+            continue
+        ckey = _compound_key(cnode)
+        if ckey is not None and c_key_counts.get(ckey) == 1 and ckey in b_unique:
+            bi = b_unique[ckey]
+            paired_b.add(bi)
+            paired_c.add(j)
+            _compare_compound(b_unmatched[bi], cnode, changed_ranges, changed_stmts)
+
+    def_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    b_type_counts = Counter(
+        type(b_unmatched[i])
+        for i in range(len(b_unmatched))
+        if i not in paired_b
+        and _compound_key(b_unmatched[i]) is not None
+        and not isinstance(b_unmatched[i], def_types)
+    )
+    c_type_counts = Counter(
+        type(c_unmatched[j])
+        for j in range(len(c_unmatched))
+        if j not in paired_c
+        and _compound_key(c_unmatched[j]) is not None
+        and not isinstance(c_unmatched[j], def_types)
+    )
+    b_unique_type = {
+        type(b_unmatched[i]): i
+        for i in range(len(b_unmatched))
+        if i not in paired_b
+        and not isinstance(b_unmatched[i], def_types)
+        and b_type_counts.get(type(b_unmatched[i])) == 1
+    }
+    for j, cnode in enumerate(c_unmatched):
+        if j in paired_c or isinstance(cnode, def_types):
+            continue
+        ctype = type(cnode)
+        if c_type_counts.get(ctype) == 1 and ctype in b_unique_type:
+            bi = b_unique_type[ctype]
+            paired_b.add(bi)
+            paired_c.add(j)
+            _compare_compound(b_unmatched[bi], cnode, changed_ranges, changed_stmts)
+
+    rem_b = [b_unmatched[i] for i in range(len(b_unmatched)) if i not in paired_b]
+    rem_c = [c_unmatched[j] for j in range(len(c_unmatched)) if j not in paired_c]
+    rem_b_compound_types = {
+        type(b)
+        for b in rem_b
+        if _compound_key(b) is not None and not isinstance(b, def_types)
+    }
+    rem_b_def_keys = {_compound_key(b) for b in rem_b if isinstance(b, def_types)}
+    rem_b_leaf_nodes = tuple(b for b in rem_b if _compound_key(b) is None)
+    for cnode in rem_c:
+        if ast.dump(cnode) in b_all_stmt_dumps:
+            continue
+        ckey = _compound_key(cnode)
+        if ckey is not None:
+            if isinstance(cnode, def_types):
+                if ckey in rem_b_def_keys:
+                    continue
+            elif type(cnode) in rem_b_compound_types:
+                continue
+            _record_new_stmt(
+                cnode, b_all_stmt_dumps, b_all_header_fps, changed_ranges, changed_stmts
+            )
+            continue
+        end = cnode.end_lineno or cnode.lineno
+        changed_ranges.append((cnode.lineno, end))
+        changed_stmts.append((cnode.lineno, end, (cnode,), rem_b_leaf_nodes))
+
+
+def _changed_file_regions(
+    engine: Path, path: str
+) -> tuple[
+    list[tuple[int, int]],
+    list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]],
+]:
+    base_tree = ast.parse(_baseline_file_bytes(engine, path))
+    cand_tree = ast.parse((engine / path).read_bytes())
+    changed_ranges: list[tuple[int, int]] = []
+    changed_stmts: list[tuple[int, int, tuple[ast.AST, ...], tuple[ast.AST, ...]]] = []
+    if isinstance(base_tree, ast.Module) and isinstance(cand_tree, ast.Module):
+        _align_block(base_tree.body, cand_tree.body, changed_ranges, changed_stmts)
+    return changed_ranges, changed_stmts
+
+
+def _scoped_functions(
+    tree: ast.AST,
+) -> list[tuple[tuple[str, ...], ast.FunctionDef | ast.AsyncFunctionDef]]:
+    found: list[tuple[tuple[str, ...], ast.FunctionDef | ast.AsyncFunctionDef]] = []
+
+    def visit(node: ast.AST, scope: tuple[str, ...]) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            found.append((scope, node))
+            scope = (*scope, node.name)
+        elif isinstance(node, ast.ClassDef):
+            scope = (*scope, node.name)
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope)
+
+    visit(tree, ("<module>",))
+    return found
+
+
+def _baseline_file_bytes(engine: Path, path: str) -> bytes:
+    try:
+        return subprocess.check_output(
+            ["git", "show", f"HEAD:{path}"], cwd=engine, stderr=subprocess.DEVNULL, timeout=30
+        )
+    except subprocess.CalledProcessError:
+        return b""
+
+
+def _edited_statement_changed(engine: Path, path: str, row: int) -> bool:
+    changed_ranges, _ = _changed_file_regions(engine, path)
+    return any(start <= row <= end for start, end in changed_ranges)
+
+
+def _edited_call_site(engine: Path, path: str, row: int, added: dict) -> bool:
+    _, changed_stmts = _changed_file_regions(engine, path)
+    for stmt_start, stmt_end, cand_nodes, base_nodes in changed_stmts:
+        if not (stmt_start <= row <= stmt_end):
+            continue
+        base_calls = Counter(
+            ast.dump(n)
+            for root in base_nodes
+            for n in ast.walk(root)
+            if isinstance(n, ast.Call)
+        )
+        cand_call_nodes = [
+            n for root in cand_nodes for n in ast.walk(root) if isinstance(n, ast.Call)
+        ]
+        cand_calls = Counter(ast.dump(n) for n in cand_call_nodes)
+        for call in cand_call_nodes:
+            end = call.end_lineno or call.lineno
+            if call.lineno != row:
+                continue
+            if not any((path, line_no) in added for line_no in range(call.lineno, end + 1)):
+                continue
+            if cand_calls[ast.dump(call)] > base_calls[ast.dump(call)]:
+                return True
+    return False
+
+
+def _arg_spec(args: ast.arguments) -> dict:
+    pos_all = [*args.posonlyargs, *args.args]
+    min_pos = len(pos_all) - len(args.defaults)
+    max_pos = None if args.vararg is not None else len(pos_all)
+    return {
+        "min_pos": min_pos,
+        "max_pos": max_pos,
+        "req_pos": {arg.arg for arg in pos_all[:min_pos]},
+        "req_kw": {
+            arg.arg
+            for arg, default in zip(args.kwonlyargs, args.kw_defaults)
+            if default is None
+        },
+        "kw_accepts": {arg.arg for arg in (*args.args, *args.kwonlyargs)},
+        "has_kwarg": args.kwarg is not None,
+    }
+
+
+def _signature_causes_error(
+    base_args: ast.arguments, cand_args: ast.arguments, sig_error: tuple
+) -> bool:
+    base = _arg_spec(base_args)
+    cand = _arg_spec(cand_args)
+    kind = sig_error[0]
+    if kind == "unexpected_kw":
+        arg = sig_error[2]
+        base_accepted = base["has_kwarg"] or arg in base["kw_accepts"]
+        cand_accepted = cand["has_kwarg"] or arg in cand["kw_accepts"]
+        return base_accepted and not cand_accepted
+    if kind == "missing_arg":
+        arg_kind, names = sig_error[2], sig_error[3]
+        bucket = "req_pos" if arg_kind == "positional" else "req_kw"
+        return all(name in cand[bucket] and name not in base[bucket] for name in names)
+    if kind == "positional_arity":
+        lo, hi, given = sig_error[2], sig_error[3], sig_error[4]
+        if cand["min_pos"] != lo or cand["max_pos"] != hi or given <= hi:
+            return False
+        return base["max_pos"] is None or base["max_pos"] >= given
+    return False
+
+
+def _edited_signature_site(
+    engine: Path, changed_py: list[str], sig_error: tuple, added: dict
+) -> tuple[str, int] | None:
+    qual_parts = sig_error[1].split(".")
+    func_name = qual_parts[-1]
+    expected_scope = ("<module>", *qual_parts[:-1])
+    for path in changed_py:
+        base_matches = [
+            fn
+            for scope, fn in _scoped_functions(ast.parse(_baseline_file_bytes(engine, path)))
+            if scope == expected_scope and fn.name == func_name
+        ]
+        if len(base_matches) != 1:
+            continue
+        base_fn = base_matches[0]
+        cand_matches = [
+            fn
+            for scope, fn in _scoped_functions(ast.parse((engine / path).read_bytes()))
+            if scope == expected_scope and fn.name == func_name
+        ]
+        if len(cand_matches) != 1:
+            continue
+        cand_fn = cand_matches[0]
+        header_end = (
+            max(cand_fn.lineno, cand_fn.body[0].lineno - 1) if cand_fn.body else cand_fn.lineno
+        )
+        if not any((path, line_no) in added for line_no in range(cand_fn.lineno, header_end + 1)):
+            continue
+        if _signature_causes_error(base_fn.args, cand_fn.args, sig_error):
+            return path, cand_fn.lineno
+    return None
+
+
+def service_failure(output: Path, repo: Path | str, commit: str, log_offset: int) -> dict | None:
+    """Attribute a 1P1D candidate service failure deterministically at run and replay time."""
+    if type(log_offset) is not int or log_offset < 0:
+        return None
+    output_path = Path(output)
+    if output_path.is_symlink() or not output_path.is_dir():
+        return None
+    server_log = output_path / "server.log"
+    if server_log.is_symlink() or not server_log.is_file():
+        return None
+    patch_path = output_path / "engine.patch"
+    if patch_path.is_symlink() or not patch_path.is_file():
+        return None
+    helper = Path(__file__).with_name("candidate_errors.py")
+    if helper.is_file():
+        loaded = runpy.run_path(str(helper))
+        startup_failure = loaded["startup_failure"]
+        candidate_diagnostic = loaded["candidate_diagnostic"]
+    else:
+        from inferrsi.benchmark.candidate_errors import candidate_diagnostic, startup_failure
+
+    patch = patch_path.read_bytes()
+    resolved_output = output_path.resolve()
+
+    def refine_diagnostic(log, added, diagnostic, environment_error):
+        clear, extra_sites, sig_errors = _scan_phase_evidence(log, log_offset, environment_error)
+        if not clear:
+            return None
+        changed = {path for path, _ in added}
+        direct_match = _DIAGNOSTIC_RE.fullmatch(diagnostic) if diagnostic else None
+        observations = set()
+        if not direct_match:
+            candidate_diagnostic(
+                log,
+                ALLOWED_SCOPE,
+                lambda path, row: added.get((path, row)),
+                observations=observations,
+                log_offset=log_offset,
+            )
+        candidates = sorted(
+            {
+                *((path, row, kind) for path, row, kind, _, _ in observations if path in changed),
+                *(site for site in extra_sites if site[0] in changed),
+            }
+        )
+        changed_py = sorted(
+            path for path in changed if path.startswith(ALLOWED_SCOPE) and path.endswith(".py")
+        )
+        if not direct_match and not candidates and not (sig_errors and changed_py):
+            return None
+        with tempfile.TemporaryDirectory(prefix="inferrsi-pd-error-") as tmp:
+            engine = Path(tmp) / "engine"
+            checkout_and_patch(Path(repo), commit, patch, engine)
+            if direct_match:
+                diag_path, diag_row = direct_match[2], int(direct_match[3])
+                if diag_path in changed and _edited_statement_changed(engine, diag_path, diag_row):
+                    return diagnostic
+            for path, row, kind in candidates:
+                if _edited_call_site(engine, path, row, added):
+                    return f"{kind} at {path}:{row}"
+            for sig_error in sig_errors:
+                matched = _edited_signature_site(engine, changed_py, sig_error, added)
+                if matched is not None:
+                    return f"TypeError at {matched[0]}:{matched[1]}"
+        return None
+
+    return startup_failure(
+        resolved_output,
+        patch,
+        ALLOWED_SCOPE,
+        ("server.log",),
+        log_offset=log_offset,
+        refine_diagnostic=refine_diagnostic,
+    )
+
+
 def assess(directory: Path, settings: dict, execution: dict) -> dict:
     output = Path(directory) / "measurement"
     result_path = output / "result.json"
@@ -1848,6 +2692,9 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
         build_log = output / "build.log"
         if (
             (output / "checkout-receipt.json").exists()
+            or (output / "checkout-receipt.json").is_symlink()
+            or (output / "server.log").exists()
+            or (output / "server.log").is_symlink()
             or not build_log.is_file()
             or build_log.is_symlink()
         ):
@@ -1887,6 +2734,42 @@ def assess(directory: Path, settings: dict, execution: dict) -> dict:
             raise ValueError("Native build failure record disagrees with replay evidence")
         return {
             **candidate_failure_result(candidate, "native_build_failed"),
+            "diagnostic": recorded["diagnostic"],
+            "quality_passed": None,
+            "evidence_files": files,
+        }
+
+    if (
+        execution.get("returncode") == CANDIDATE_CODE_ERROR_EXIT_CODE
+        and execution.get("status") == "failed"
+    ):
+        files = _collect_tree_hashes(output, prefix="measurement/")
+        offset = recorded.get("log_offset", 0)
+        server_log = output / "server.log"
+        proof = execution.get("box_execution")
+        if (
+            (output / "checkout-receipt.json").exists()
+            or (output / "checkout-receipt.json").is_symlink()
+            or (output / "box-receipt.json").exists()
+            or (output / "box-receipt.json").is_symlink()
+            or (isinstance(proof, dict) and proof.get("cleanup_verified") is not True)
+            or type(offset) is not int
+            or offset < 0
+            or not server_log.is_file()
+            or server_log.is_symlink()
+            or offset >= server_log.stat().st_size
+        ):
+            raise ValueError("Invalid candidate failure evidence")
+        patch = _check_inputs(output, candidate, settings)
+        if not patch:
+            raise ValueError("Invalid candidate failure evidence")
+        commit = settings["baseline_vllm_ascend_commit"]
+        _validate_patch_offline(Path(settings["repo"]), commit, patch)
+        expected = service_failure(output, settings["repo"], commit, offset)
+        if not expected or recorded != expected:
+            raise ValueError("Invalid candidate failure evidence")
+        return {
+            **candidate_failure_result(candidate, "candidate_code_error"),
             "diagnostic": recorded["diagnostic"],
             "quality_passed": None,
             "evidence_files": files,
