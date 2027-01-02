@@ -108,12 +108,19 @@ def fixed_serve_env(backend):
 
 
 def workload_sha256(backend):
-    """Fingerprint the measured contract, including backend-specific server settings."""
+    """Fingerprint the measured contract and the Ascend task implementation."""
     measured = {key: SPEC[key]
                 for key in ("request", "scenarios", "serve_defaults", "serve_by_backend")
                 if key in SPEC}
     if env := fixed_serve_env(backend):
         measured["serve_env"] = env
+    # The runtime/protocol fix changes the Ascend task package. Keep the
+    # historical CUDA fingerprint valid while forcing a fresh Ascend reference
+    # whenever any evaluated task file changes.
+    if backend == "ascend":
+        measured["task_files"] = {
+            name: hashlib.sha256(TASK_BYTES[name]).hexdigest() for name in TASK_FILES
+        }
     canonical = json.dumps(measured, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 

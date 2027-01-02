@@ -268,8 +268,21 @@ def workload_digest(serve_env=None):
     workload = {k: SPEC[k] for k in keys}
     if serve_env:
         workload["serve_env"] = serve_env
+        if serve_env == ASCEND_ENV:
+            workload["task_files"] = {
+                name: hashlib.sha256(PROTOCOL.TASK_BYTES[name]).hexdigest()
+                for name in PROTOCOL.TASK_FILES
+            }
     canonical = json.dumps(workload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def test_task_file_fingerprint_is_ascend_only(monkeypatch):
+    ascend = PROTOCOL.workload_sha256("ascend")
+    cuda = PROTOCOL.workload_sha256("cuda")
+    monkeypatch.setitem(PROTOCOL.TASK_BYTES, "TASK.md", PROTOCOL.TASK_BYTES["TASK.md"] + b"\n")
+    assert PROTOCOL.workload_sha256("ascend") != ascend
+    assert PROTOCOL.workload_sha256("cuda") == cuda
 
 
 def test_legacy_workload_is_valid_only_for_cuda(engine):

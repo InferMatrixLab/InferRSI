@@ -217,6 +217,25 @@ def server_environment(engine, log_path, backend, ipc_root):
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env.update(fixed_serve_env(backend))
     if backend == "ascend":
+        # CANN initializes ACL compilation lazily on the first request. A
+        # scheduler or parent shell may export ASCEND_CACHE_PATH without
+        # creating it, which lets readiness pass and then turns the first
+        # request into an opaque ACL 500. Make the path usable before launch
+        # and keep the default inside the isolated run root.
+        configured_cache = env.get("ASCEND_CACHE_PATH", "").strip()
+        cache_path = (
+            Path(configured_cache).expanduser()
+            if configured_cache else Path(ipc_root) / "ascend-cache"
+        ).resolve()
+        try:
+            cache_path.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                    prefix=".inferrsi-ascend-cache-", dir=cache_path):
+                pass
+        except OSError as error:
+            raise InfrastructureError(
+                f"ASCEND_CACHE_PATH is not writable {cache_path}: {error}") from None
+        env["ASCEND_CACHE_PATH"] = str(cache_path)
         env.setdefault("HF_HUB_OFFLINE", "1")
         env.setdefault("VLLM_WORKER_MULTIPROC_METHOD", "spawn")
         env.setdefault("PYTORCH_NPU_ALLOC_CONF", "expandable_segments:True")
