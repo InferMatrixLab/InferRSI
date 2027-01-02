@@ -81,10 +81,8 @@ class InstalledFindings:
         record = source.record
         identity = ref.removeprefix("checkout:")
         matches = _findings(record, identity)
-        if any(
-            not self._finding(ref, revision, source.finding_locator(index)).bodies
-            for index in range(len(matches))
-        ):
+        locators = tuple(source.finding_locator(i) for i in range(len(matches)))
+        if any(not self._finding(ref, revision, locator).bodies for locator in locators):
             return None
         guide = self._resource(ref, revision, source.body)
         if len(guide.bodies) != 1:
@@ -115,6 +113,7 @@ class InstalledFindings:
             source_location="installed",
             locally_verified=True,
             findings=matches,
+            finding_locators=locators,
             source_url=_source_url(record),
             backend=record.get("backend", ""),
         )
@@ -126,19 +125,16 @@ class InstalledFindings:
     def session_read_args(
         self, document: Document, revision: str, query_tokens: list[str],
     ) -> list[str]:
-        """Bind a scoped negative lead to its evidence, including the limits L0 omits."""
         ref = document.qualified
-        indices = document.relevant_finding_indices(query_tokens)
-        if indices:
+        indices = document.relevant_finding_indices(query_tokens, require_overlap=True)
+        if indices and document.finding_locators:
             first = indices[0]
             lead = document.findings[first]
             if (lead.scope in ("local", "regime_bound")
                     and lead.outcome in ("no_gain", "rejected", "inconclusive", "failure_signal")):
-                source = self._source(ref, revision)
-                if source is not None:
-                    return self._read_args(
-                        ref, revision, "--layer", "L1", "--finding", source.finding_locator(first)
-                    )
+                return self._read_args(
+                    ref, revision, "--layer", "L1", "--finding", document.finding_locators[first]
+                )
         return self._read_args(ref, revision)
 
     def find_view(

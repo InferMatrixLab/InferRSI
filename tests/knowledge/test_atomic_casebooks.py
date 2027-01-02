@@ -172,12 +172,36 @@ def case_sources(root, originals):
 
 @pytest.fixture(scope="module")
 def installed_cases(tmp_path_factory, originals):
-    root = tmp_path_factory.mktemp("cases")
+    return install_cases(tmp_path_factory.mktemp("cases"), originals)
+
+
+def install_cases(root, originals, *, extra_roots=()):
     author, release = case_sources(root, originals)
+    if extra_roots:
+        path = author / "compositions/case.qwen-ascend-rejected-directions.json"
+        spec = json.loads(path.read_bytes())
+        route = spec["metadata"]["composition"]["routes"]["finding-2"]
+        route["required"][:0] = extra_roots
+        write_json(path, spec)
     target = root / "installed"
     generation = build_generation(author, target, permits=allow,
                                   source_roots={RELEASE_COMMIT: release})
     return InstalledGeneration(target, expected=generation)
+
+
+@pytest.mark.skipif(not shutil.which("rg"), reason="requires ripgrep")
+def test_literal_case_hit_preserves_navigation(installed_cases):
+    ref = "checkout:case.qwen-ascend-rejected-directions"
+    source = AtomicKnowledgeCLI(installed_cases).find_source(
+        "TASK_QUEUE_ENABLE", kinds=("case",), backend=None, repo=None, tier=None,
+        scenario=None, revisions=None, limit=20, explain=False,
+        ranking_policy=DEFAULT_RANKING_POLICY,
+    )
+    result = source.ripgrep(lambda: 5)
+    hit = next(row for row in result["items"] if row["material_ref"] == ref)
+    assert hit["material_read_args"] == [
+        "read", ref, "--revision", installed_cases.compositions[ref]["revision"],
+    ]
 
 
 def test_session_case_read_includes_the_ranked_risk_and_its_limits(installed_cases):
@@ -219,9 +243,19 @@ def test_session_preserves_navigation_for_other_leads(installed_cases, scope, ou
     revision = installed_cases.compositions[ref]["revision"]
     document = cli.findings.document(ref, revision)
     lead = replace(document.findings[0], scope=scope, outcome=outcome)
-    # A negative finding lower in the list must not redirect the requested lead.
     document.findings = (lead, *document.findings[1:])
-    assert cli.findings.session_read_args(document, revision, []) == [
+    assert document.relevant_finding_indices(["recomputation"], require_overlap=True)[0] == 0
+    assert cli.findings.session_read_args(document, revision, ["recomputation"]) == [
+        "read", ref, "--revision", revision,
+    ]
+
+
+def test_unmatched_query_keeps_case_navigation(installed_cases):
+    ref = "checkout:case.qwen-ascend-rejected-directions"
+    cli = AtomicKnowledgeCLI(installed_cases)
+    revision = installed_cases.compositions[ref]["revision"]
+    document = cli.findings.document(ref, revision)
+    assert cli.findings.session_read_args(document, revision, ["unmatched"]) == [
         "read", ref, "--revision", revision,
     ]
 

@@ -1,6 +1,7 @@
 """Opt-in knowledge retrieval for an ordinary session."""
 
 import hashlib
+import json
 import os
 import time
 from pathlib import Path
@@ -275,6 +276,25 @@ def _select_shortlist(question, provider, references, hits, previews, *,
     return result
 
 
+def _case_excerpts(sources):
+    selected = {}
+    for source in sources:
+        body = source[1].lstrip()
+        try:
+            if body.startswith("{"):
+                fields = json.loads(body)
+                if {"direction", "outcome", "reason"} <= fields.keys():
+                    selected["finding"] = source
+            else:
+                fields = json.loads("{" + body + "}")
+                for key in ("applicability", "limitations"):
+                    if key in fields:
+                        selected.setdefault(key, source)
+        except json.JSONDecodeError:
+            continue
+    return sorted(sources, key=lambda source: source not in selected.values())
+
+
 def _research(root, question, provider, find, read, check_scope):
     query = _text(provider("query", {"question": question}), 512)
     check_scope()
@@ -299,6 +319,9 @@ def _research(root, question, provider, find, read, check_scope):
                 sources.append(({"receipt": reference, "ref": context["ref"],
                                  "revision": context["revision"],
                                  "resource": resource["path"]}, resource["content"]))
+    request = delivery["request"]
+    if request.get("layer") == "L1" and request.get("finding"):
+        sources = _case_excerpts(sources)
     return sources[:3]
 
 
