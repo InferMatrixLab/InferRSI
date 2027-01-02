@@ -7,7 +7,8 @@ from importlib.resources import files
 from typing import Any
 
 REPO_TYPES = (
-    "vllm", "vllm_omni", "vllm_gr", "afd_plugin", "vllm_rlt", "strata", "sglang", "sglang_omni"
+    "vllm", "vllm_omni", "vllm_gr", "vllm_musa", "afd_plugin", "vllm_rlt", "strata", "sglang",
+    "sglang_omni"
 )
 
 

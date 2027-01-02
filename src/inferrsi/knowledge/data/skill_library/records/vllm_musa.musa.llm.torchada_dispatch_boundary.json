@@ -1,0 +1,224 @@
+{
+  "id": "vllm_musa.musa.llm.torchada_dispatch_boundary",
+  "title": "torchada makes CUDA source run on MUSA, so verify the dispatched kernel instead of assuming a CUDA tuning result carries over",
+  "backend": "musa",
+  "scenario": "llm.serving",
+  "summary": "The plugin imports torchada before torch so that torch.cuda/torch.device are redirected to MUSA, and the platform plugin treats torchada.is_musa_platform() as its primary signal. A CUDA-shaped fast path can therefore be present in the source and still be executed by a different implementation on MUSA; an optimization must be attributed to the kernel that actually ran.",
+  "tags": [
+    "torchada",
+    "dispatch",
+    "porting",
+    "measurement",
+    "cuda_compat"
+  ],
+  "sources": [
+    {
+      "id": "init",
+      "url": "https://github.com/MooreThreads/vllm-musa/blob/7d5371a5ecfd1e04ea303f847e75cf3747e92fcd/vllm_musa/__init__.py",
+      "type": "source_code",
+      "commit": "7d5371a5ecfd1e04ea303f847e75cf3747e92fcd",
+      "accessed_at": "2026-11-18",
+      "locator": "Lines 28-34: the torchada import placed before any torch.device(\"cuda:X\") use."
+    },
+    {
+      "id": "platform",
+      "url": "https://github.com/MooreThreads/vllm-musa/blob/7d5371a5ecfd1e04ea303f847e75cf3747e92fcd/vllm_musa/platform.py",
+      "type": "source_code",
+      "commit": "7d5371a5ecfd1e04ea303f847e75cf3747e92fcd",
+      "accessed_at": "2026-11-18",
+      "locator": "Line 1046: the note in MtmlMUSAPlatform.get_device_capability comparing logical torch.musa ids with the unremapped pymtml handle."
+    }
+  ],
+  "applicability": {
+    "hardware": [
+      "Moore Threads MUSA GPU; no SKU-specific claim is made here"
+    ],
+    "software": [
+      "MooreThreads/vllm-musa at 7d5371a5ecfd1e04ea303f847e75cf3747e92fcd",
+      "torchada, torch_musa and the pinned MUSA toolchain of that revision"
+    ],
+    "models": [
+      "Any model whose kernels were tuned on CUDA and then run unchanged on MUSA"
+    ],
+    "conditions": [
+      "Relevant to any port of a CUDA-only optimization, including fused ops, graph capture and attention backends",
+      "Not a claim that a specific CUDA optimization is unavailable on MUSA"
+    ]
+  },
+  "claims": [
+    {
+      "id": "import-order",
+      "kind": "source_code",
+      "use": "mechanism",
+      "description": "__init__.py imports torchada before torch, with a comment that this must happen before any torch.device(\"cuda:X\") call because it patches torch.cuda to redirect to MUSA.",
+      "when": {},
+      "evidence_refs": [
+        "init"
+      ],
+      "limitations": [
+        "The import order is a module-level statement; a plugin that imports torch first would bypass the redirection."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The module header states the ordering requirement and why it exists.",
+        "revisit_when": [
+          "torchada changes how it patches torch.cuda",
+          "the plugin starts loading torch itself before importing torchada"
+        ]
+      }
+    },
+    {
+      "id": "plugin-selection",
+      "kind": "source_code",
+      "use": "mechanism",
+      "description": "musa_platform_plugin() returns the MUSA platform when torchada.is_musa_platform() is true and otherwise falls back to importing torch_musa, so availability of the compat layer is itself part of the runtime identity.",
+      "when": {},
+      "evidence_refs": [
+        "init"
+      ],
+      "limitations": [
+        "The fallback proves an import succeeded, not that the same kernel implementations are selected."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "musa_platform_plugin reads the torchada predicate first and falls back to torch_musa.",
+        "revisit_when": [
+          "either compatibility layer changes its detection predicate",
+          "a third path is added to the platform selection"
+        ]
+      }
+    },
+    {
+      "id": "silent-fallback",
+      "kind": "review_finding",
+      "use": "observation",
+      "description": "A CUDA-specific optimization can compile and run through the compatibility layer without exercising the kernel its CUDA result was measured on; a gain measured on CUDA is therefore a hypothesis about MUSA, not evidence for it.",
+      "when": {},
+      "evidence_refs": [
+        "init",
+        "platform"
+      ],
+      "limitations": [
+        "This is a reading of how the layer redirects, not a measurement of any specific fallback.",
+        "It does not name which CUDA optimizations do or do not exist on MUSA."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "Both the redirection in __init__.py and the logical-id note in platform.py show the runtime can substitute an implementation.",
+        "revisit_when": [
+          "a profile shows a CUDA path running unchanged on MUSA",
+          "the compatibility layer stops redirecting device calls"
+        ]
+      }
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "record-versions",
+      "text": "Record torchada, torch_musa, torch and the MUSA toolkit versions next to every measurement; a different compat-layer revision is a different runtime.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:vllm_musa.musa.llm.torchada_dispatch_boundary",
+          "id": "import-order"
+        },
+        {
+          "ref": "package:vllm_musa.musa.llm.torchada_dispatch_boundary",
+          "id": "plugin-selection"
+        }
+      ],
+      "limitations": [
+        "The tuple is large; record the ones the profile can attribute."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The import order and the plugin predicate both key off the compat-layer revision.",
+        "revisit_when": [
+          "the version probe changes what it reports"
+        ]
+      }
+    },
+    {
+      "id": "attribute-gain",
+      "text": "Attribute a gain to a named kernel or graph from a profile, and keep the profile beside the engine-level number.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:vllm_musa.musa.llm.torchada_dispatch_boundary",
+          "id": "silent-fallback"
+        }
+      ],
+      "limitations": [
+        "A profile names what ran; it does not by itself prove the candidate caused the difference."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "A fallback that silently wins is only visible per kernel.",
+        "revisit_when": [
+          "profiling granularity changes"
+        ]
+      }
+    },
+    {
+      "id": "prove-dispatch",
+      "text": "When porting a CUDA fast path, first prove the target backend is selected (dispatch check), then measure; a fallback path that silently wins is the common false positive.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:vllm_musa.musa.llm.torchada_dispatch_boundary",
+          "id": "plugin-selection"
+        },
+        {
+          "ref": "package:vllm_musa.musa.llm.torchada_dispatch_boundary",
+          "id": "silent-fallback"
+        }
+      ],
+      "limitations": [
+        "A dispatch check shows selection at one call site, not for the whole graph."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "Selection is observable through the plugin predicate before any timing.",
+        "revisit_when": [
+          "the plugin exposes the selected backend differently"
+        ]
+      }
+    }
+  ],
+  "validation_plan": [
+    "Profile one steady-state step on MUSA and list the top kernels; confirm the intended kernel names appear rather than generic or fallback ones.",
+    "Compare against the same step with the candidate disabled, holding device, dtype, shapes and warmup identical.",
+    "Re-run the A/B after pinning the compat-layer versions to show the result is not version drift."
+  ],
+  "limitations": [
+    "Source-derived reading; no MUSA hardware measurement backed this record.",
+    "Kernel names and dispatch rules depend on the exact torchada/torch_musa/plugin tuple.",
+    "This record does not name which CUDA optimizations do or do not exist on MUSA."
+  ],
+  "schema_version": 2,
+  "repo": "vllm_musa",
+  "component": "llm",
+  "status": "imported",
+  "verification": {
+    "locally_verified": false,
+    "evidence_level": "guidance"
+  },
+  "tier": "contribution",
+  "when": {},
+  "downstream_impact": [
+    "Any CUDA technique imported here must be re-measured on MUSA before it is offered as a candidate; the compatibility layer makes the source look portable when the kernel is not.",
+    "Repeatability requires the compatibility-layer tuple in the evidence; two campaigns on different torchada revisions are not the same environment."
+  ]
+}

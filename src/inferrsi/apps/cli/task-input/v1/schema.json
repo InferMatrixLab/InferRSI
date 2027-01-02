@@ -79,6 +79,7 @@
                 "vllm",
                 "vllm_omni",
                 "vllm_gr",
+                "vllm_musa",
                 "afd_plugin",
                 "vllm_rlt",
                 "strata",
@@ -176,6 +177,7 @@
                 "cuda",
                 "rocm",
                 "ascend",
+                "musa",
                 "mlx"
               ]
             }

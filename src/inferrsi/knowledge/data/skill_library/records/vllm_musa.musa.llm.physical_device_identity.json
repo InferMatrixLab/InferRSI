@@ -1,0 +1,216 @@
+{
+  "id": "vllm_musa.musa.llm.physical_device_identity",
+  "title": "MUSA device identity: pymtml reports physical ids, MUSA_VISIBLE_DEVICES remaps only torch",
+  "backend": "musa",
+  "scenario": "llm.serving",
+  "summary": "The plugin's MTML/pymtml path answers with physical device ids and is explicitly documented as unaffected by MUSA_VISIBLE_DEVICES, while torch.musa applies logical ids. A campaign that pins cards only through MUSA_VISIBLE_DEVICES can therefore measure a different physical device than the one it names, and two arms can land on different cards.",
+  "tags": [
+    "device_selection",
+    "pymtml",
+    "mtml",
+    "musa_visible_devices",
+    "measurement_identity",
+    "trap"
+  ],
+  "sources": [
+    {
+      "id": "env",
+      "url": "https://github.com/MooreThreads/vllm-musa/blob/7d5371a5ecfd1e04ea303f847e75cf3747e92fcd/vllm_musa/platform.py",
+      "type": "source_code",
+      "commit": "7d5371a5ecfd1e04ea303f847e75cf3747e92fcd",
+      "accessed_at": "2026-11-18",
+      "locator": "Lines 376-378: the MUSA_VISIBLE_DEVICES device-control variable and the Ray counterpart."
+    },
+    {
+      "id": "mtml",
+      "url": "https://github.com/MooreThreads/vllm-musa/blob/7d5371a5ecfd1e04ea303f847e75cf3747e92fcd/vllm_musa/platform.py",
+      "type": "source_code",
+      "commit": "7d5371a5ecfd1e04ea303f847e75cf3747e92fcd",
+      "accessed_at": "2026-11-18",
+      "locator": "Lines 1036-1046: the MTML note and MtmlMUSAPlatform.get_device_capability's id handling."
+    }
+  ],
+  "applicability": {
+    "hardware": [
+      "Moore Threads MUSA GPU; the SKU and driver are not stated by the cited source"
+    ],
+    "software": [
+      "MooreThreads/vllm-musa at 7d5371a5ecfd1e04ea303f847e75cf3747e92fcd",
+      "torch_musa plus mthreads-ml-py (pymtml); torchada is imported by the plugin"
+    ],
+    "models": [
+      "Any model served through the vllm-musa platform plugin"
+    ],
+    "conditions": [
+      "Applies whenever MUSA_VISIBLE_DEVICES is set to a subset or a reordering",
+      "The cited commit also removed a baked MUSA_VISIBLE_DEVICES=all default from the image"
+    ]
+  },
+  "claims": [
+    {
+      "id": "mtml-physical",
+      "kind": "source_code",
+      "use": "mechanism",
+      "description": "platform.py states that MTML is not affected by MUSA_VISIBLE_DEVICES and that its functions work on real physical device ids.",
+      "when": {},
+      "evidence_refs": [
+        "mtml"
+      ],
+      "limitations": [
+        "The statement describes intent; it is not a measurement of what pymtml returns under a remapping."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The comment above MtmlMUSAPlatform states the MTML behaviour directly.",
+        "revisit_when": [
+          "the plugin starts applying the remapping to MTML",
+          "pymtml gains its own visibility filter"
+        ]
+      }
+    },
+    {
+      "id": "capability-note",
+      "kind": "source_code",
+      "use": "mechanism",
+      "description": "The MtmlMUSAPlatform device-capability path carries an explicit note that torch.musa uses logical ids while pymtml does not remap, so it queries the handle by the caller-supplied id rather than by the torch index.",
+      "when": {},
+      "evidence_refs": [
+        "mtml"
+      ],
+      "limitations": [
+        "The note covers get_device_capability; other pymtml calls may differ."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The method comment contrasts the two id spaces at the call site.",
+        "revisit_when": [
+          "the capability path changes how it obtains the handle"
+        ]
+      }
+    },
+    {
+      "id": "remap-only-torch",
+      "kind": "review_finding",
+      "use": "observation",
+      "description": "Because only torch applies the remapping, an experiment that selects devices solely through MUSA_VISIBLE_DEVICES has no guarantee that a vendor-tool reading of card N and a torch run on logical device N name the same physical card.",
+      "when": {},
+      "evidence_refs": [
+        "env",
+        "mtml"
+      ],
+      "limitations": [
+        "Card order is stable on a host with no other tenant, which is exactly the case a shared machine breaks.",
+        "The record does not claim any particular harness reads ids the wrong way."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The environment variable and the MTML note together show one remapped and one unremapped id space.",
+        "revisit_when": [
+          "a harness starts remapping pymtml output",
+          "the evidence format starts carrying physical UUIDs"
+        ]
+      }
+    }
+  ],
+  "recommendations": [
+    {
+      "id": "record-physical",
+      "text": "Record the physical id, UUID and name read through pymtml for every campaign arm, not only the MUSA_VISIBLE_DEVICES string.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:vllm_musa.musa.llm.physical_device_identity",
+          "id": "mtml-physical"
+        }
+      ],
+      "limitations": [
+        "Requires pymtml access on the host; a container without it cannot record the identity."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "The physical id is the only identity MTML reports without remapping.",
+        "revisit_when": [
+          "pymtml becomes unavailable or changes its record shape"
+        ]
+      }
+    },
+    {
+      "id": "pin-by-uuid",
+      "text": "Prefer selecting devices by UUID when the harness supports it; otherwise pin both the physical ids and the env remapping and state the mapping in the evidence.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:vllm_musa.musa.llm.physical_device_identity",
+          "id": "remap-only-torch"
+        }
+      ],
+      "limitations": [
+        "A UUID pin still needs the env remapping recorded to explain the logical indices a profile shows."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "A UUID survives renumbering in a way the environment string does not.",
+        "revisit_when": [
+          "the harness gains a first-class UUID selector"
+        ]
+      }
+    },
+    {
+      "id": "assert-uuid-set",
+      "text": "Before comparing arms, assert the same physical UUID set on both sides; a differing UUID set invalidates the comparison even when the env string is identical.",
+      "when": {},
+      "requires": [
+        {
+          "ref": "package:vllm_musa.musa.llm.physical_device_identity",
+          "id": "remap-only-torch"
+        }
+      ],
+      "limitations": [
+        "Only applies when both arms ran on the same host; a cross-host comparison needs the host identity too."
+      ],
+      "review": {
+        "state": "active",
+        "evidence": "source",
+        "checked_through": "2026-12-13T12:40:00Z",
+        "reason": "Identical env strings do not imply identical physical cards.",
+        "revisit_when": [
+          "the campaign runner starts enforcing this itself"
+        ]
+      }
+    }
+  ],
+  "validation_plan": [
+    "On the target host, print pymtml index/UUID/name and torch.musa device properties with and without MUSA_VISIBLE_DEVICES set, and record both.",
+    "Run one pair of arms with the identical physical UUID set and confirm the harness reports the same device identity for both.",
+    "Repeat with a reordered MUSA_VISIBLE_DEVICES to confirm the trap and to show the identity check catches it."
+  ],
+  "limitations": [
+    "Source-derived reading of the plugin; it was not exercised on MUSA hardware while this record was written.",
+    "The exact remapping semantics belong to torch_musa and may change independently of the plugin.",
+    "A UUID check proves identity, not performance; it is a precondition for a valid A/B comparison only."
+  ],
+  "schema_version": 2,
+  "repo": "vllm_musa",
+  "component": "llm",
+  "status": "imported",
+  "verification": {
+    "locally_verified": false,
+    "evidence_level": "guidance"
+  },
+  "tier": "contribution",
+  "when": {},
+  "downstream_impact": [
+    "A campaign that pins cards only through MUSA_VISIBLE_DEVICES can measure a device other than the one it names, so identity has to come from the vendor tool rather than the environment.",
+    "Two arms are comparable only when the physical UUID sets match; otherwise the comparison mixes card-to-card variation into the candidate's effect."
+  ]
+}
