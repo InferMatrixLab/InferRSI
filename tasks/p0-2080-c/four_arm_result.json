@@ -1,0 +1,1272 @@
+{
+  "schema": "inferrsi.issue2080.offline_four_arm.v1",
+  "scope": "Frozen historical facts only. No performance or quality claim.",
+  "checkout": "p0-2080-b",
+  "knowledge_record": "knowledge_record.json",
+  "knowledge_record_sha256": "a14ec7bb7e2af1cdf69d2b5c074dd09da1281ee470a4644a78f40912b1760329",
+  "inputs": {
+    "observations_sha256": "d6840a84a00866d7f03634b37da0e33d22bdb7a3f104284a5823f9adf8e4c117",
+    "cases": [
+      "layout.packed",
+      "layout.separate",
+      "image.loop",
+      "image.same_input_projection",
+      "equal_counts.decision_input",
+      "queue.before_manual_review",
+      "queue.after_manual_review"
+    ]
+  },
+  "arms": {
+    "current": "No Analyzer candidate and no Knowledge route.",
+    "analyzer_only": "Existing Analyzer candidate from frozen facts.",
+    "knowledge_only": "Source-backed MethodEvidence with no Analyzer candidate.",
+    "both": "Analyzer candidate behind a Knowledge prerequisite gate."
+  },
+  "record_contract": {
+    "claims": [
+      "bounded-batch",
+      "local-invariant",
+      "shared-projection"
+    ],
+    "recommendations": [
+      "check-bounded-batch",
+      "check-local-invariant",
+      "check-shared-projection"
+    ],
+    "all_claims_present": true,
+    "all_recommendations_present": true
+  },
+  "rows": [
+    {
+      "case": "historical.layout.packed",
+      "method": "projection",
+      "facts": {
+        "already_packed": true,
+        "compatible_weights": null,
+        "covered": true,
+        "shared_input": null
+      },
+      "budget_seconds": 30.0,
+      "arms": {
+        "current": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": null,
+              "action": "Map the limiting operation to an editable call site in the scored window.",
+              "falsifier": "Discard this direction if the path is absent or outside the objective.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "analyzer_only": {
+          "class": "contradicted",
+          "result": {
+            "reason": "contradicted",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [
+              {
+                "method": "projection",
+                "reason": "contradicted",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "shared_input",
+                  "compatible_weights"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 10,
+                "check_seconds": 1,
+                "site": "historical.layout.packed",
+                "preferred": false
+              }
+            ]
+          }
+        },
+        "knowledge_only": {
+          "class": "check",
+          "status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": "method_prerequisites",
+              "action": "Check which scope branch applies (claim:shared-projection, recommendation:check-shared-projection, executed, editable, quality_compatible, already_packed, covered, shared_input, compatible_weights) and verify missing local prerequisites at the measured call site.",
+              "falsifier": "Retain the baseline direction if a prerequisite is unknown or conflicts.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "both": {
+          "class": "contradicted",
+          "knowledge_status": "delivered",
+          "result": {
+            "reason": "contradicted",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [
+              {
+                "method": "projection",
+                "reason": "contradicted",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "shared_input",
+                  "compatible_weights"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 10,
+                "check_seconds": 1,
+                "site": "historical.layout.packed",
+                "preferred": false
+              }
+            ]
+          }
+        }
+      },
+      "knowledge_binding": {
+        "status": "delivered",
+        "claim": "shared-projection",
+        "recommendation": "check-shared-projection",
+        "edge_bound": true
+      },
+      "knowledge_gate": "analysis_preserved",
+      "knowledge_missing": [
+        "executed",
+        "editable",
+        "quality_compatible",
+        "shared_input",
+        "compatible_weights"
+      ],
+      "quality_passed": null,
+      "measurement": "not_run"
+    },
+    {
+      "case": "historical.layout.separate",
+      "method": "projection",
+      "facts": {
+        "already_packed": false,
+        "compatible_weights": null,
+        "covered": true,
+        "shared_input": true
+      },
+      "budget_seconds": 30.0,
+      "arms": {
+        "current": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": null,
+              "action": "Map the limiting operation to an editable call site in the scored window.",
+              "falsifier": "Discard this direction if the path is absent or outside the objective.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "analyzer_only": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "projection"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "projection",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "compatible_weights"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 10,
+                "check_seconds": 1,
+                "site": "historical.layout.separate",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "projection",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.layout.separate"
+            }
+          }
+        },
+        "knowledge_only": {
+          "class": "check",
+          "status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": "method_prerequisites",
+              "action": "Check which scope branch applies (claim:shared-projection, recommendation:check-shared-projection, executed, editable, quality_compatible, already_packed, covered, shared_input, compatible_weights) and verify missing local prerequisites at the measured call site.",
+              "falsifier": "Retain the baseline direction if a prerequisite is unknown or conflicts.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "both": {
+          "class": "check",
+          "knowledge_status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "projection"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "projection",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "compatible_weights"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 10,
+                "check_seconds": 1,
+                "site": "historical.layout.separate",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "projection",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.layout.separate"
+            }
+          }
+        }
+      },
+      "knowledge_binding": {
+        "status": "delivered",
+        "claim": "shared-projection",
+        "recommendation": "check-shared-projection",
+        "edge_bound": true
+      },
+      "knowledge_gate": "analysis_preserved",
+      "knowledge_missing": [
+        "executed",
+        "editable",
+        "quality_compatible",
+        "compatible_weights"
+      ],
+      "quality_passed": null,
+      "measurement": "not_run"
+    },
+    {
+      "case": "historical.image.loop",
+      "method": "loop_reuse",
+      "facts": {
+        "no_alias_writes": null,
+        "repeated_calls": true,
+        "reset_per_invocation": true,
+        "same_branch": true,
+        "unchanged_mask": true,
+        "unchanged_parameters": true
+      },
+      "budget_seconds": 30.0,
+      "arms": {
+        "current": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": null,
+              "action": "Map the limiting operation to an editable call site in the scored window.",
+              "falsifier": "Discard this direction if the path is absent or outside the objective.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "analyzer_only": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "loop_reuse"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "loop_reuse",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "unchanged_inputs",
+                  "no_alias_writes"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 10,
+                "check_seconds": 1,
+                "site": "historical.image.loop",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "loop_reuse",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.image.loop"
+            }
+          }
+        },
+        "knowledge_only": {
+          "class": "check",
+          "status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": "method_prerequisites",
+              "action": "Check which scope branch applies (claim:local-invariant, recommendation:check-local-invariant, executed, editable, quality_compatible, repeated_calls, unchanged_inputs, unchanged_parameters, unchanged_mask, same_branch, no_alias_writes, reset_per_invocation) and verify missing local prerequisites at the measured call site.",
+              "falsifier": "Retain the baseline direction if a prerequisite is unknown or conflicts.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "both": {
+          "class": "check",
+          "knowledge_status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "loop_reuse"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "loop_reuse",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "unchanged_inputs",
+                  "no_alias_writes"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 10,
+                "check_seconds": 1,
+                "site": "historical.image.loop",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "loop_reuse",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.image.loop"
+            }
+          }
+        }
+      },
+      "knowledge_binding": {
+        "status": "delivered",
+        "claim": "local-invariant",
+        "recommendation": "check-local-invariant",
+        "edge_bound": true
+      },
+      "knowledge_gate": "analysis_preserved",
+      "knowledge_missing": [
+        "executed",
+        "editable",
+        "quality_compatible",
+        "unchanged_inputs",
+        "no_alias_writes"
+      ],
+      "quality_passed": null,
+      "measurement": "not_run"
+    },
+    {
+      "case": "historical.image.same_input_projection",
+      "method": "projection",
+      "facts": {
+        "already_packed": false,
+        "compatible_weights": null,
+        "covered": true,
+        "shared_input": true
+      },
+      "budget_seconds": 30.0,
+      "arms": {
+        "current": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": null,
+              "action": "Map the limiting operation to an editable call site in the scored window.",
+              "falsifier": "Discard this direction if the path is absent or outside the objective.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "analyzer_only": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "projection"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "projection",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "compatible_weights"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 10,
+                "check_seconds": 1,
+                "site": "historical.image.same_input_projection",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "projection",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.image.same_input_projection"
+            }
+          }
+        },
+        "knowledge_only": {
+          "class": "check",
+          "status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": "method_prerequisites",
+              "action": "Check which scope branch applies (claim:shared-projection, recommendation:check-shared-projection, executed, editable, quality_compatible, already_packed, covered, shared_input, compatible_weights) and verify missing local prerequisites at the measured call site.",
+              "falsifier": "Retain the baseline direction if a prerequisite is unknown or conflicts.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "both": {
+          "class": "check",
+          "knowledge_status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "projection"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "projection",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "compatible_weights"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 10,
+                "check_seconds": 1,
+                "site": "historical.image.same_input_projection",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "projection",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.image.same_input_projection"
+            }
+          }
+        }
+      },
+      "knowledge_binding": {
+        "status": "delivered",
+        "claim": "shared-projection",
+        "recommendation": "check-shared-projection",
+        "edge_bound": true
+      },
+      "knowledge_gate": "analysis_preserved",
+      "knowledge_missing": [
+        "executed",
+        "editable",
+        "quality_compatible",
+        "compatible_weights"
+      ],
+      "quality_passed": null,
+      "measurement": "not_run"
+    },
+    {
+      "case": "historical.equal_counts.decision_input",
+      "method": "projection",
+      "facts": {
+        "already_packed": null,
+        "compatible_weights": null,
+        "covered": null,
+        "shared_input": null
+      },
+      "budget_seconds": 30.0,
+      "arms": {
+        "current": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": null,
+              "action": "Map the limiting operation to an editable call site in the scored window.",
+              "falsifier": "Discard this direction if the path is absent or outside the objective.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "analyzer_only": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "projection"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "projection",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "already_packed",
+                  "covered",
+                  "shared_input",
+                  "compatible_weights"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 10,
+                "check_seconds": 1,
+                "site": "historical.equal_counts.decision_input",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "projection",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.equal_counts.decision_input"
+            }
+          }
+        },
+        "knowledge_only": {
+          "class": "check",
+          "status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": "method_prerequisites",
+              "action": "Check which scope branch applies (claim:shared-projection, recommendation:check-shared-projection, executed, editable, quality_compatible, already_packed, covered, shared_input, compatible_weights) and verify missing local prerequisites at the measured call site.",
+              "falsifier": "Retain the baseline direction if a prerequisite is unknown or conflicts.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "both": {
+          "class": "check",
+          "knowledge_status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "projection"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "projection",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "already_packed",
+                  "covered",
+                  "shared_input",
+                  "compatible_weights"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 10,
+                "check_seconds": 1,
+                "site": "historical.equal_counts.decision_input",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "projection",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.equal_counts.decision_input"
+            }
+          }
+        }
+      },
+      "knowledge_binding": {
+        "status": "delivered",
+        "claim": "shared-projection",
+        "recommendation": "check-shared-projection",
+        "edge_bound": true
+      },
+      "knowledge_gate": "analysis_preserved",
+      "knowledge_missing": [
+        "executed",
+        "editable",
+        "quality_compatible",
+        "already_packed",
+        "covered",
+        "shared_input",
+        "compatible_weights"
+      ],
+      "quality_passed": null,
+      "measurement": "not_run"
+    },
+    {
+      "case": "historical.queue.before_manual_review",
+      "method": "adjacent_batch",
+      "facts": {
+        "output_order_preserved": null,
+        "per_item_options": true,
+        "sampling_contract_permits": null,
+        "serial_backlog": true,
+        "shared_limits": true,
+        "simultaneously_ready": true
+      },
+      "budget_seconds": 30.0,
+      "arms": {
+        "current": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": null,
+              "action": "Map the limiting operation to an editable call site in the scored window.",
+              "falsifier": "Discard this direction if the path is absent or outside the objective.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "analyzer_only": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "adjacent_batch"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "adjacent_batch",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "output_order_preserved",
+                  "sampling_contract_permits"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 15,
+                "check_seconds": 1,
+                "site": "historical.queue.before_manual_review",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "adjacent_batch",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.queue.before_manual_review"
+            }
+          }
+        },
+        "knowledge_only": {
+          "class": "check",
+          "status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": "method_prerequisites",
+              "action": "Check which scope branch applies (claim:bounded-batch, recommendation:check-bounded-batch, executed, editable, quality_compatible, simultaneously_ready, serial_backlog, shared_limits, per_item_options, output_order_preserved, sampling_contract_permits) and verify missing local prerequisites at the measured call site.",
+              "falsifier": "Retain the baseline direction if a prerequisite is unknown or conflicts.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "both": {
+          "class": "check",
+          "knowledge_status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "adjacent_batch"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "adjacent_batch",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible",
+                  "output_order_preserved",
+                  "sampling_contract_permits"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 15,
+                "check_seconds": 1,
+                "site": "historical.queue.before_manual_review",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "adjacent_batch",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.queue.before_manual_review"
+            }
+          }
+        }
+      },
+      "knowledge_binding": {
+        "status": "delivered",
+        "claim": "bounded-batch",
+        "recommendation": "check-bounded-batch",
+        "edge_bound": true
+      },
+      "knowledge_gate": "analysis_preserved",
+      "knowledge_missing": [
+        "executed",
+        "editable",
+        "quality_compatible",
+        "output_order_preserved",
+        "sampling_contract_permits"
+      ],
+      "quality_passed": null,
+      "measurement": "not_run"
+    },
+    {
+      "case": "historical.queue.after_manual_review",
+      "method": "adjacent_batch",
+      "facts": {
+        "output_order_preserved": true,
+        "per_item_options": true,
+        "sampling_contract_permits": true,
+        "serial_backlog": true,
+        "shared_limits": true,
+        "simultaneously_ready": true
+      },
+      "budget_seconds": 30.0,
+      "arms": {
+        "current": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": null,
+              "action": "Map the limiting operation to an editable call site in the scored window.",
+              "falsifier": "Discard this direction if the path is absent or outside the objective.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "analyzer_only": {
+          "class": "check",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "adjacent_batch"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "adjacent_batch",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 15,
+                "check_seconds": 1,
+                "site": "historical.queue.after_manual_review",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "adjacent_batch",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.queue.after_manual_review"
+            }
+          }
+        },
+        "knowledge_only": {
+          "class": "check",
+          "status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": null,
+            "considered": [],
+            "advice": {
+              "kind": "check",
+              "method": null,
+              "condition": "method_prerequisites",
+              "action": "Check which scope branch applies (claim:bounded-batch, recommendation:check-bounded-batch, executed, editable, quality_compatible, simultaneously_ready, serial_backlog, shared_limits, per_item_options, output_order_preserved, sampling_contract_permits) and verify missing local prerequisites at the measured call site.",
+              "falsifier": "Retain the baseline direction if a prerequisite is unknown or conflicts.",
+              "cost_seconds": null,
+              "site": null
+            }
+          }
+        },
+        "both": {
+          "class": "check",
+          "knowledge_status": "delivered",
+          "result": {
+            "reason": "evidence_gap",
+            "priority": [
+              "adjacent_batch"
+            ],
+            "upper_bound_seconds": null,
+            "estimated_saving_seconds": null,
+            "priority_basis": "Prefer demonstrated critical-path work, then lower check plus validation time. Prefer a ready trial at equal cost. Preserve time to validate the fallback.",
+            "considered": [
+              {
+                "method": "adjacent_batch",
+                "reason": "evidence_gap",
+                "missing": [
+                  "executed",
+                  "editable",
+                  "quality_compatible"
+                ],
+                "on_critical_path": true,
+                "validation_seconds": 15,
+                "check_seconds": 1,
+                "site": "historical.queue.after_manual_review",
+                "preferred": true
+              }
+            ],
+            "advice": {
+              "kind": "check",
+              "method": "adjacent_batch",
+              "condition": "executed",
+              "action": "Check the missing conditions at the same call site before editing.",
+              "falsifier": "If any condition fails, drop this trial in the current scope.",
+              "cost_seconds": 1,
+              "site": "historical.queue.after_manual_review"
+            }
+          }
+        }
+      },
+      "knowledge_binding": {
+        "status": "delivered",
+        "claim": "bounded-batch",
+        "recommendation": "check-bounded-batch",
+        "edge_bound": true
+      },
+      "knowledge_gate": "analysis_preserved",
+      "knowledge_missing": [
+        "executed",
+        "editable",
+        "quality_compatible"
+      ],
+      "quality_passed": null,
+      "measurement": "not_run"
+    }
+  ],
+  "class_counts": {
+    "current": {
+      "check": 7
+    },
+    "analyzer_only": {
+      "contradicted": 1,
+      "check": 6
+    },
+    "knowledge_only": {
+      "check": 7
+    },
+    "both": {
+      "contradicted": 1,
+      "check": 6
+    }
+  },
+  "first_choice_changes": {
+    "current_to_analyzer_only": 1,
+    "current_to_knowledge_only": 0,
+    "current_to_both": 1
+  },
+  "quality": {
+    "known_labels": 0,
+    "unknown_labels": 28,
+    "performance_measurements": 0,
+    "interpretation": "INCONCLUSIVE for quality or speed. This replay checks routing and guards only."
+  },
+  "knowledge_ablation": {
+    "record_items": 0,
+    "knowledge_only_statuses": [
+      "not_run"
+    ],
+    "combined_knowledge_statuses": [
+      "not_run"
+    ],
+    "rows": [
+      {
+        "case": "historical.layout.packed",
+        "knowledge_only": {
+          "class": "not_run",
+          "status": "not_run",
+          "result": {
+            "reason": "knowledge_not_delivered"
+          }
+        },
+        "both_knowledge_status": "not_run"
+      },
+      {
+        "case": "historical.layout.separate",
+        "knowledge_only": {
+          "class": "not_run",
+          "status": "not_run",
+          "result": {
+            "reason": "knowledge_not_delivered"
+          }
+        },
+        "both_knowledge_status": "not_run"
+      },
+      {
+        "case": "historical.image.loop",
+        "knowledge_only": {
+          "class": "not_run",
+          "status": "not_run",
+          "result": {
+            "reason": "knowledge_not_delivered"
+          }
+        },
+        "both_knowledge_status": "not_run"
+      },
+      {
+        "case": "historical.image.same_input_projection",
+        "knowledge_only": {
+          "class": "not_run",
+          "status": "not_run",
+          "result": {
+            "reason": "knowledge_not_delivered"
+          }
+        },
+        "both_knowledge_status": "not_run"
+      },
+      {
+        "case": "historical.equal_counts.decision_input",
+        "knowledge_only": {
+          "class": "not_run",
+          "status": "not_run",
+          "result": {
+            "reason": "knowledge_not_delivered"
+          }
+        },
+        "both_knowledge_status": "not_run"
+      },
+      {
+        "case": "historical.queue.before_manual_review",
+        "knowledge_only": {
+          "class": "not_run",
+          "status": "not_run",
+          "result": {
+            "reason": "knowledge_not_delivered"
+          }
+        },
+        "both_knowledge_status": "not_run"
+      },
+      {
+        "case": "historical.queue.after_manual_review",
+        "knowledge_only": {
+          "class": "not_run",
+          "status": "not_run",
+          "result": {
+            "reason": "knowledge_not_delivered"
+          }
+        },
+        "both_knowledge_status": "not_run"
+      }
+    ],
+    "reason": "An empty Record cannot bind a claim or recommendation, so no Knowledge arm is counted."
+  },
+  "knowledge_content_ablation": {
+    "record_items": 6,
+    "knowledge_only_statuses": [
+      "not_run"
+    ],
+    "combined_knowledge_statuses": [
+      "not_run"
+    ],
+    "bindings": [
+      {
+        "status": "not_run",
+        "claim": "shared-projection",
+        "recommendation": "check-shared-projection",
+        "edge_bound": true,
+        "reason": "incomplete_record_content"
+      },
+      {
+        "status": "not_run",
+        "claim": "shared-projection",
+        "recommendation": "check-shared-projection",
+        "edge_bound": true,
+        "reason": "incomplete_record_content"
+      },
+      {
+        "status": "not_run",
+        "claim": "local-invariant",
+        "recommendation": "check-local-invariant",
+        "edge_bound": true,
+        "reason": "incomplete_record_content"
+      },
+      {
+        "status": "not_run",
+        "claim": "shared-projection",
+        "recommendation": "check-shared-projection",
+        "edge_bound": true,
+        "reason": "incomplete_record_content"
+      },
+      {
+        "status": "not_run",
+        "claim": "shared-projection",
+        "recommendation": "check-shared-projection",
+        "edge_bound": true,
+        "reason": "incomplete_record_content"
+      },
+      {
+        "status": "not_run",
+        "claim": "bounded-batch",
+        "recommendation": "check-bounded-batch",
+        "edge_bound": true,
+        "reason": "incomplete_record_content"
+      },
+      {
+        "status": "not_run",
+        "claim": "bounded-batch",
+        "recommendation": "check-bounded-batch",
+        "edge_bound": true,
+        "reason": "incomplete_record_content"
+      }
+    ],
+    "reason": "ID-only claims and requires edges are rejected because source, scope and item content are absent."
+  },
+  "displacement_guard": {
+    "incumbent_class": "trial",
+    "baseline_top3": [
+      "guard.third",
+      "guard.second",
+      "guard.first"
+    ],
+    "forced_replacement_class": "trial",
+    "forced_replacement_site": "guard.new",
+    "forced_top3": [
+      "guard.new",
+      "guard.third",
+      "guard.second"
+    ],
+    "quality_failure_reason": "quality_failed",
+    "precheck_failure_reason": "evidence_gap",
+    "protected_class": "trial",
+    "protected_top3": [
+      "guard.third",
+      "guard.second",
+      "guard.first"
+    ],
+    "retained_site": "guard.third",
+    "displaced_viable_candidate": true,
+    "retained_third_ranked_incumbent": true,
+    "quality_passed": false,
+    "reason": "A ready candidate displaced the third-ranked incumbent, then quality failure restored that incumbent."
+  },
+  "limitations": [
+    "Historical traces provide preconditions, not an edit result or quality oracle.",
+    "The Knowledge arm never fills an unknown fact and never authorizes an edit.",
+    "No first-response, tail-latency, quality, or service throughput measurement was run."
+  ]
+}
