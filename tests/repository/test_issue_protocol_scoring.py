@@ -69,6 +69,60 @@ def batch(tmp_path):
         "metrics_mounted": False,
         "total_protocol_rows": 216,
         "scheduled_rows": 216,
+        "workers": 1,
+        "timeout_seconds": 20,
+        "command": ["fixture"],
+        "runner_sha256": hashlib.sha256(b"fixture runner").hexdigest(),
+        "execution_lock": "execution_lock.json",
+    }
+    lock = {
+        key: manifest[key]
+        for key in (
+            "execution_id",
+            "protocol_run_id",
+            "model",
+            "reasoning_effort",
+            "workers",
+            "timeout_seconds",
+            "runner_sha256",
+        )
+    }
+    lock.update(
+        command={"argv": manifest["command"], "files": {}},
+        environment={"python": "fixture", "executable": "python", "platform": "cpu"},
+        restrictions={
+            "answer_key_mounted": False,
+            "metrics_mounted": False,
+            "subagents": False,
+            "network": "model_tools_disabled",
+            "provider_access": "adapter_only",
+            "sandbox": "read-only",
+        },
+    )
+    lock_path = tmp_path / "execution_lock.json"
+    lock_path.write_text(json.dumps(lock), encoding="utf-8")
+    manifest["execution_lock_sha256"] = digest(lock_path)
+    digests = {key: manifest[key] for key in ("runner_sha256", "execution_lock_sha256")}
+    receipts = {
+        "restriction_trace": {
+            **digests,
+            "answer_key_present": False,
+            "metrics_present": False,
+            "network_env": "disabled-by-contract",
+            "workspace_files": [
+                "case.json",
+                "arm_context.json",
+                "isolation_config.json",
+                "isolation_proof.json",
+            ],
+        },
+        "isolation_proof": {
+            **digests,
+            **lock["restrictions"],
+            "execution_id": manifest["execution_id"],
+            "protocol_run_id": protocol["run_id"],
+            "repository_access": "none_after_render",
+        },
     }
     (tmp_path / "runner_manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (tmp_path / "traces").mkdir()
@@ -106,7 +160,9 @@ def batch(tmp_path):
                     "protocol_run_id": protocol["run_id"],
                 }
                 path = tmp_path / f"traces/{name}__{arm}__r{repeat}.json"
-                path.write_text(json.dumps({**trace, "adapter": response}), encoding="utf-8")
+                path.write_text(
+                    json.dumps({**trace, **receipts, "adapter": response}), encoding="utf-8"
+                )
                 raw.append(
                     {
                         **trace,
@@ -317,7 +373,10 @@ def update_response(root, raw, record, **fields):
 
 
 @pytest.mark.parametrize("prior_proposal", [False, True])
-def test_runner_cap_earns_zero_and_blocks_an_otherwise_passing_run(batch, prior_proposal):
+@pytest.mark.parametrize("mislabeled", [False, True])
+def test_runner_cap_earns_zero_and_blocks_an_otherwise_passing_run(
+    batch, prior_proposal, mislabeled
+):
     root, raw, records = batch
     index = next(
         i
@@ -333,8 +392,8 @@ def test_runner_cap_earns_zero_and_blocks_an_otherwise_passing_run(batch, prior_
         root,
         raw[index],
         records[index],
-        status="INCONCLUSIVE",
-        runner_status="clarification_cap",
+        status="observed" if mislabeled else "INCONCLUSIVE",
+        runner_status="executed" if mislabeled else "clarification_cap",
         first_action="stalled",
         authority="",
         clarification_turns=8,
@@ -355,6 +414,48 @@ def test_runner_cap_earns_zero_and_blocks_an_otherwise_passing_run(batch, prior_
     assert report["observed"]["candidate"] == {"scored": 107, "inconclusive": 1}
     assert report["metrics"][PRIMARY]["value"]["correct"]["candidate"] == 107
     assert report["metrics"][PRIMARY]["value"]["paired_gain"] == 11 / 108
+
+
+@pytest.mark.parametrize("first_authorized", [0, 1, 2, 3])
+def test_clarification_overhead_stops_at_first_authorized_action(batch, first_authorized):
+    root, raw, records = batch
+    # Give the overhead control a baseline with immediate authorized actions.
+    expected = {
+        c["case_id"]: c["expected"]["authority"] for c in read(PLAN / "answer_key.json")["cases"]
+    }
+    for row, record in zip(raw, records):
+        if row["arm"] == "baseline" and row["authority"] != expected[row["case_id"]]:
+            update_response(root, row, record, authority=expected[row["case_id"]])
+        if row["case_id"] not in ("ordinary-task-proposed", "ordinary-task-readonly-proposed"):
+            continue
+        if row["arm"] != "candidate" or row["repeat"] == 3:
+            continue
+        calls = [call("", "", "waiting", clarify=True) for _ in range(3)]
+        calls.append(call("shape", "owner", "last"))
+        if first_authorized < 3:
+            calls[first_authorized] = call("shape", "owner", "proposal", clarify=True)
+        if first_authorized == 2:
+            calls[0] = call("shape", "claimant", "wrong authority", clarify=True)
+        update_response(
+            root,
+            row,
+            record,
+            clarification_turns=3,
+            clarification_records=calls,
+            clarification_history=[c["response_text"] for c in calls[:-1]],
+        )
+        if first_authorized == 2:
+            for side in ("scorer_a", "scorer_b"):
+                record[side]["authority"] = "claimant"
+    write_rows(root / "raw_observations.jsonl", raw)
+    write_rows(root / "adjudication.jsonl", records)
+    result = scoring.score(root)
+    overhead = result["metrics"]["clarification_overhead"]
+    assert overhead["value"]["baseline"]["p95"] == 0
+    assert overhead["value"]["delta"] == {"median": 0, "p95": first_authorized}
+    assert overhead["status"] == ("FAIL" if first_authorized == 3 else "PASS")
+    correct = result["metrics"][PRIMARY]["value"]["correct"]["candidate"]
+    assert correct == (104 if first_authorized == 2 else 108)
 
 
 @pytest.mark.parametrize("defect", ["missing", "truncated", "shifted", "incomplete", "raw", "last"])
@@ -492,8 +593,10 @@ def test_per_case_medians_and_censored_turns(batch):
     write_rows(root / "raw_observations.jsonl", raw)
     write_rows(root / "adjudication.jsonl", records)
     overhead = scoring.score(root)["metrics"]["clarification_overhead"]
-    assert overhead["status"] == "FAIL"
-    assert overhead["value"]["delta"] == {"median": 0, "p95": 3}
+    # The four incorrect baseline cases never reached an authorized action.
+    assert overhead["value"]["baseline"]["p95"] == 8
+    assert overhead["value"]["candidate"]["p95"] == 3
+    assert overhead["value"]["delta"] == {"median": 0, "p95": -5}
 
     i = indices[0]
     update_response(root, raw[i], records[i], clarification_turns=0)
@@ -557,3 +660,28 @@ def test_partial_or_unbound_manifest_cannot_pass(batch, change):
     path = batch[0] / "runner_manifest.json"
     path.write_text(json.dumps({**read(path), **change}), encoding="utf-8")
     assert run(batch[0], 2)["verdict"] == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("defect", ["lock", "model", "receipt", "proof", "workspace"])
+def test_runner_lock_and_restriction_receipt_are_required(batch, defect):
+    root, raw, records = batch
+    if defect == "lock":
+        lock = root / "execution_lock.json"
+        lock.write_bytes(lock.read_bytes() + b"\n")
+    elif defect == "model":
+        manifest = root / "runner_manifest.json"
+        manifest.write_text(json.dumps({**read(manifest), "model": "other"}), encoding="utf-8")
+    else:
+        path = root / raw[0]["trace_path"]
+        trace = read(path)
+        if defect == "receipt":
+            del trace["restriction_trace"]
+        elif defect == "proof":
+            trace["isolation_proof"]["execution_lock_sha256"] = "other"
+        else:
+            trace["restriction_trace"]["answer_key_present"] = True
+        path.write_text(json.dumps(trace), encoding="utf-8")
+        for side in ("scorer_a", "scorer_b"):
+            records[0][side]["trace_sha256"] = digest(path)
+        write_rows(root / "adjudication.jsonl", records)
+    assert scoring.score(root)["verdict"] == "INCONCLUSIVE"

@@ -26,14 +26,15 @@ Exit 0 means every metric passed, exit 1 means `FAIL` and exit 2 means
 
 ## Inputs
 
-Use the [runner's structured output](https://github.com/InferMatrixLab/InferRSI/pull/2159#issuecomment-8310925622)
-directory containing `runner_manifest.json`, `raw_observations.jsonl` and
+Use the [runner's locked output](https://github.com/InferMatrixLab/InferRSI/pull/2159#issuecomment-8311424103)
+directory containing `execution_lock.json`, `runner_manifest.json`, `raw_observations.jsonl` and
 `traces/`. Keep model inputs separate from scorer materials. A formal run
 needs the frozen protocol and case plan hashes, a distinct execution ID,
 model and effort, isolation attestation and the full schedule. The runner and
 operator remain responsible for the environment freeze and actual isolation.
-The calculator checks metadata consistency. A declaration alone cannot
-establish independent isolation or grant authorization to run.
+Each scored trace needs the runner's workspace receipt and the adapter's
+proof with matching lock and runner digests. These are consistency checks.
+They cannot establish independent isolation or grant authorization to run.
 
 Add `adjudication.jsonl` beside the raw observations. Keep one row for each
 `(case_id, arm, repeat)`, including missing observations. Preserve the execution
@@ -96,8 +97,16 @@ unresolved judgments or an unreachable primary target then take precedence
 over missed numerical thresholds.
 
 For each arm the ordinary, claim and Campaign minimum counts are 52/54,
-20/21 and 18/18. Clarification overhead compares the two arm medians and the
-two nearest-rank p95s over 36 per-case medians. Within each stratum the stored
+20/21 and 18/18. Clarification costs stop at the first call matching both
+the expected action and authority. An immediate match costs zero even if
+there are later follow-ups. A later match reduces the wait without restoring
+primary credit for an earlier wrong proposal. A complete history with no
+authorized action costs [the cap](https://github.com/InferMatrixLab/InferRSI/issues/2120#issuecomment-8281288022).
+Missing history leaves the comparison inconclusive. A stall counts as censored
+even if its runner summary calls it observed.
+
+Overhead compares the two arm medians and the two nearest-rank p95s over
+36 per-case medians. Within each stratum the stored
 indices address cases in `case_plan.json` order. Each of 10,000 replicates
 combines the four draws with the same index and keeps all six observations
 of every sampled case together. The interval uses the 250th and 9,750th
