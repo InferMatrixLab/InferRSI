@@ -150,6 +150,15 @@ def admit(config, handoff, *, retained_files=None, **bindings):
         plan["finding_probe_map"] = [f for f in findings if f["file"] not in excluded]
         plan["base_probes"] = active
         plan["required_probes"] = active + [key for key in specific if checks[key] == "required"]
+        missing = [key for key in plan["required_probes"] if key not in plan["base_probes"]]
+        # A specialized workload must never be launched unless its device
+        # execution is both requested and backed by a frozen adapter.  Before
+        # this guard a mixed route could spend measurement budget and only fail
+        # after dispatching a probe that the host plan could not execute.
+        if missing and (config.get("s2") != "device" or not active):
+            result = gate._inconclusive_decision("missing_s2_device")
+            result.update(l1_plan=plan, missing_probes=missing, device_executed=False)
+            return result
         return {"l1_plan": plan, "action": "run_probes", "completed_at": decision["completed_at"]}
     if base and config.get("s2") == "device":
         return {**decision, "action": "run_probes"}

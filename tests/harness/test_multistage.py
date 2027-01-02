@@ -71,7 +71,7 @@ def test_s2_mixed_route_keeps_supported_checks(tmp_path):
         return result["verdict"]
 
     assert _s2_policy.unperformed(plan["s2_policy"], {"evidence": proof}) == [
-        {"rule_version": "s2-capability-v1", "check": "L1_A",
+        {"rule_version": "s2-capability-v2", "check": "L1_A",
          "status": "not_performed", "reason": "no_adapter"},
     ]
     assert verdict() == "PASS"
@@ -83,6 +83,38 @@ def test_s2_mixed_route_keeps_supported_checks(tmp_path):
     started = {"device_executed": True, "workloads": {"L1_B": {"cases": []}}}
     missing = _s2_policy.unperformed(plan["s2_policy"], {"evidence": started})
     assert missing[1]["check"] == "L1_B" and missing[1]["reason"] == "missing_required_evidence"
+
+
+def test_s2_refuses_specialized_probe_without_frozen_device_capability(tmp_path):
+    """Mixed routes must stop before measurement when no adapter can run the probe."""
+    policy = _s2_policy.freeze()
+
+    def suggest(handoff):
+        handoff["suggested_checks"].append("immediate_stream_consumer")
+        handoff["warn_count"] = 1
+        handoff["findings"] = [{
+            "severity": "WARN", "rule_id": "PY_STREAM_MISSING_JOIN",
+            "file": "scheduler/policy.py",
+        }]
+
+    result = admit(
+        tmp_path, ["kernels/op.py", "scheduler/policy.py", "models/layer.py"],
+        edit=suggest, s2_policy=policy,
+    )
+    assert result["action"] == "settle"
+    assert result["verdict"] == "INCONCLUSIVE"
+    assert result["private_reason"] == "missing_s2_device"
+    assert result["allow_downstream"] is False
+    assert result["device_executed"] is False
+    assert result["missing_probes"] == ["multistream_fork_join"]
+    assert result["l1_plan"]["required_probes"] == ["multistream_fork_join"]
+
+
+def test_s2_legacy_policy_remains_replayable():
+    policy = _s2_policy.freeze()
+    policy["rule_version"] = "s2-capability-v1"
+    attempt = _s2_policy.for_attempt(policy, ["L1_A"])
+    assert attempt["rule_version"] == "s2-capability-v1"
 
 
 @pytest.mark.parametrize("source", ["kernels/op.py", "scheduler/policy.py", None])
@@ -115,7 +147,7 @@ def test_s2_only_skips_probes_bound_to_a_frozen_gap(tmp_path, source, active):
     expected = "task_checks_pending" if source == op else "incomplete_probe_coverage"
     assert result["basis"] == expected
     records = _s2_policy.unperformed(plan["s2_policy"], {"evidence": proof})
-    assert records[-1] == {"rule_version": "s2-capability-v1", "check": probe,
+    assert records[-1] == {"rule_version": "s2-capability-v2", "check": probe,
                            "status": "not_performed",
                            "reason": "no_adapter" if source == op else "missing_required_evidence"}
 
@@ -203,7 +235,7 @@ def test_s2_uses_frozen_deployment_for_device_coverage(conditions, reason):
     adapter = {"schema_version": 1, "model": "qwen2", "graph_required": False,
                "entries": {"L1_A": "kernels/op.py", "L1_B": "models/layer.py"}}
     policy = _s2_policy.freeze({"conditions": conditions}, adapter, ["L1_A", "L1_B"])
-    assert policy["rule_version"] == "s2-capability-v1"
+    assert policy["rule_version"] == "s2-capability-v2"
     assert policy["checks"] == {"L1_A": reason, "L1_B": reason}
     assert "multistream_fork_join" in policy["workload_probes"]
 
@@ -252,7 +284,7 @@ def test_sequential_screen_once_replay_and_settle(tmp_path, path, skipped):
     assert recovered["status"] == "verified", recovered
     assert recovered["public_report"] is None and recovered["verdict"] == "PASS"
     assert recovered["device_checks"] == [
-        {"rule_version": "s2-capability-v1", "check": key, "status": "not_performed",
+        {"rule_version": "s2-capability-v2", "check": key, "status": "not_performed",
          "reason": skipped.get(key, "not_applicable")} for key in ("L1_A", "L1_B")
     ]
     assert replay_project(c.root, record["path"])["status"] == "verified"
@@ -308,7 +340,7 @@ def test_service_missing_adapter_follows_frozen_policy(tmp_path, capsys, monkeyp
         assert checked["status"] == "verified" and not checked["device_executed"]
         assert checked["device_checks"][1]["reason"] == "no_adapter"
         assert checked["device_checks"][2] == {
-            "rule_version": "s2-capability-v1", "check": "multistream_fork_join",
+            "rule_version": "s2-capability-v2", "check": "multistream_fork_join",
             "status": "not_performed", "reason": "no_adapter",
         }
         settlement = root / ".private" / f"precheck-settlement-{attempt['attempt_id']}.json"
@@ -445,11 +477,11 @@ def test_s2_requests_device_only_for_matching_deployment(
     checked = replay(campaign["root"], attempt["path"])
     assert checked["status"] == "verified"
     assert checked["device_checks"][1] == {
-        "rule_version": "s2-capability-v1", "check": "L1_B", "status": "not_performed",
+        "rule_version": "s2-capability-v2", "check": "L1_B", "status": "not_performed",
         "reason": reason or "missing_required_evidence",
     }
     assert checked["device_checks"][2] == {
-        "rule_version": "s2-capability-v1", "check": "cache_content_aliasing",
+        "rule_version": "s2-capability-v2", "check": "cache_content_aliasing",
         "status": "not_performed", "reason": reason if eligible else "missing_required_evidence",
     }
 

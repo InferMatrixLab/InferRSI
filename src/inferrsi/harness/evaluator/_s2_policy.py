@@ -2,7 +2,11 @@
 
 from ._diagnostics import validate_rel_candidate_path
 
-VERSION = "s2-capability-v1"
+# Admission semantics changed from dispatching an unbound specialized probe to
+# refusing the attempt before measurement.  A new version keeps old frozen
+# sessions replayable under their original contract.
+VERSION = "s2-capability-v2"
+LEGACY_VERSIONS = frozenset({"s2-capability-v1"})
 WORKLOADS = {"R1_kernel": "L1_A", "R3_model_graph": "L1_B"}
 WORKLOAD_PROBES = (
     "cache_content_aliasing", "env_invariance", "graph_and_trace_attribution",
@@ -102,7 +106,7 @@ def shared_gap(checks, roles):
 
 
 def for_attempt(policy, matched):
-    if policy.get("rule_version") != VERSION:
+    if policy.get("rule_version") not in {VERSION, *LEGACY_VERSIONS}:
         raise ValueError("Unsupported S2 device policy")
     checks = {}
     for key in WORKLOADS.values():
@@ -112,7 +116,7 @@ def for_attempt(policy, matched):
         elif value != "required" and value not in GAPS:
             value = _UNKNOWN
         checks[key] = value
-    return {"rule_version": VERSION, "checks": checks}
+    return {"rule_version": policy["rule_version"], "checks": checks}
 
 
 def unperformed(policy, receipt):
