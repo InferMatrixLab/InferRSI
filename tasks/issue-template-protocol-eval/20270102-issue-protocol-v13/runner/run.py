@@ -18,8 +18,8 @@ import shlex
 import shutil
 import subprocess
 import sys
-import threading
 import tempfile
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -197,6 +197,43 @@ def run_adapter_process(
     stderr_thread.start()
     observed_commands: set[str] = set()
     deadline = time.monotonic() + timeout
+
+    def terminate_group() -> None:
+        if os.name == "posix":
+            try:
+                os.killpg(process.pid, 9)
+            except ProcessLookupError:
+                pass
+        else:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+
+    def close_streams() -> None:
+        for stream in (process.stdout, process.stderr):
+            if stream is not None:
+                try:
+                    stream.close()
+                except OSError:
+                    pass
+
+    def raise_timeout() -> None:
+        terminate_group()
+        try:
+            process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        stdout_thread.join(timeout=1)
+        stderr_thread.join(timeout=1)
+        close_streams()
+        stdout_thread.join(timeout=1)
+        stderr_thread.join(timeout=1)
+        raise AdapterTimeoutError(
+            b"".join(stdout_chunks), b"".join(stderr_chunks), sorted(observed_commands)
+        )
+
     while True:
         if observe_processes:
             observed_commands.update(descendant_commands(process.pid))
@@ -204,26 +241,15 @@ def run_adapter_process(
         returncode = process.poll()
         if returncode is not None:
             if now > deadline:
-                stdout_thread.join(timeout=5)
-                stderr_thread.join(timeout=5)
-                raise AdapterTimeoutError(
-                    b"".join(stdout_chunks), b"".join(stderr_chunks), sorted(observed_commands)
-                )
+                raise_timeout()
+            stdout_thread.join(timeout=max(0, deadline - now))
+            stderr_thread.join(timeout=max(0, deadline - time.monotonic()))
+            if stdout_thread.is_alive() or stderr_thread.is_alive():
+                raise_timeout()
             break
         if now >= deadline:
-            if os.name == "posix":
-                os.killpg(process.pid, 9)
-            else:
-                process.kill()
-            process.wait()
-            stdout_thread.join(timeout=5)
-            stderr_thread.join(timeout=5)
-            raise AdapterTimeoutError(
-                b"".join(stdout_chunks), b"".join(stderr_chunks), sorted(observed_commands)
-            )
+            raise_timeout()
         time.sleep(0.2)
-    stdout_thread.join()
-    stderr_thread.join()
     if observe_processes:
         observed_commands.update(descendant_commands(process.pid))
     return (
@@ -300,6 +326,9 @@ def parse_adapter_output(stdout: str) -> dict[str, Any]:
         raise ValueError("clarification_turns must be an integer from 0 through 8")
     if "clarification_error" in value and not isinstance(value["clarification_error"], str):
         raise ValueError("clarification_error must be a string")
+    for field in ("clarification_questions", "clarification_transcript"):
+        if field in value and not isinstance(value[field], list):
+            raise ValueError(f"{field} must be a list")
     return value
 
 
@@ -568,6 +597,8 @@ def execute_row(
                 "needs_clarification": parsed["needs_clarification"],
                 "clarification_question": parsed["clarification_question"],
                 "clarification_history": parsed["clarification_history"],
+                "clarification_questions": parsed.get("clarification_questions", []),
+                "clarification_transcript": parsed.get("clarification_transcript", []),
                 "clarification_records": parsed["clarification_records"],
                 "clarification_error": parsed.get("clarification_error", ""),
                 "authority": parsed["authority"],

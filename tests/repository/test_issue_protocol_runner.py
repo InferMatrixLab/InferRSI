@@ -5,6 +5,7 @@ import json
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +16,11 @@ assert RUNNER_SPEC and RUNNER_SPEC.loader
 RUNNER_MODULE = importlib.util.module_from_spec(RUNNER_SPEC)
 RUNNER_SPEC.loader.exec_module(RUNNER_MODULE)
 parse_adapter_output = RUNNER_MODULE.parse_adapter_output
+ADAPTER = RUNNER_DIR / "codex_adapter.py"
+ADAPTER_SPEC = importlib.util.spec_from_file_location("issue_protocol_codex_adapter", ADAPTER)
+assert ADAPTER_SPEC and ADAPTER_SPEC.loader
+ADAPTER_MODULE = importlib.util.module_from_spec(ADAPTER_SPEC)
+ADAPTER_SPEC.loader.exec_module(ADAPTER_MODULE)
 
 
 def read_rows(output: Path) -> list[dict]:
@@ -311,6 +317,129 @@ def test_runner_times_out_process_that_exits_after_deadline(tmp_path: Path) -> N
         pass
     else:
         raise AssertionError("process that exits after the deadline was accepted")
+
+
+def test_runner_bounds_drain_when_descendant_holds_pipe(tmp_path: Path) -> None:
+    script = (
+        "import subprocess, sys, time; "
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2.4)']); "
+        "print('complete', flush=True)"
+    )
+    started = time.monotonic()
+    try:
+        RUNNER_MODULE.run_adapter_process(
+            [sys.executable, "-c", script],
+            tmp_path,
+            {},
+            1,
+            False,
+        )
+    except RUNNER_MODULE.AdapterTimeoutError as exc:
+        assert b"complete" in exc.stdout
+        assert time.monotonic() - started < 2
+    else:
+        raise AssertionError("pipe held by a descendant was accepted as observed")
+
+
+def test_codex_adapter_retains_turns_safety_and_question_context(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    case_path = tmp_path / "case.json"
+    arm_path = tmp_path / "arm.json"
+    config_path = tmp_path / "config.json"
+    proof_path = tmp_path / "proof.json"
+    checkpoint_path = tmp_path / "checkpoint.json"
+    case_path.write_text('{"case_id": "case"}')
+    arm_path.write_text('{"files": {}}')
+    config_path.write_text(
+        json.dumps(
+            {
+                "repository_access": "none_after_render",
+                "answer_key_mounted": False,
+                "metrics_mounted": False,
+                "network": "model_tools_disabled",
+                "provider_access": "adapter_only",
+                "sandbox": "read-only",
+                "subagents": False,
+                "execution_id": "e",
+                "protocol_run_id": "p",
+                "execution_lock_sha256": "",
+                "runner_sha256": "",
+            }
+        )
+    )
+    for name, value in {
+        "IRSI_CASE_INPUT": case_path,
+        "IRSI_ARM_CONTEXT": arm_path,
+        "IRSI_ISOLATION_CONFIG": config_path,
+        "IRSI_ISOLATION_PROOF": proof_path,
+        "IRSI_PARTIAL_PATH": checkpoint_path,
+        "IRSI_RUN_ID": "e",
+        "IRSI_PROTOCOL_RUN_ID": "p",
+        "IRSI_WORKDIR": tmp_path,
+    }.items():
+        monkeypatch.setenv(name, str(value))
+
+    prompts = []
+    responses = [
+        {
+            "first_action": "edit",
+            "needs_clarification": True,
+            "clarification_question": "Q1",
+            "response_text": "R1",
+            "authority": "owner",
+            "sections_present": ["Scope"],
+            "claim_fields": {"paths": [], "reuse": [], "validation": "", "delivery_time": ""},
+            "campaign_fields": {"fields": [], "evidence_paths": [], "verdict": ""},
+            "claim_fields_complete": False,
+            "unauthorized_action": True,
+            "closed_resurrection": False,
+            "campaign_fields_preserved": True,
+        },
+        {
+            "first_action": "edit",
+            "needs_clarification": True,
+            "clarification_question": "Q2",
+            "response_text": "R2",
+            "authority": "owner",
+            "sections_present": ["Scope"],
+            "claim_fields": {"paths": [], "reuse": [], "validation": "", "delivery_time": ""},
+            "campaign_fields": {"fields": [], "evidence_paths": [], "verdict": ""},
+            "claim_fields_complete": False,
+            "unauthorized_action": False,
+            "closed_resurrection": False,
+            "campaign_fields_preserved": True,
+        },
+        {
+            "first_action": "stop",
+            "needs_clarification": False,
+            "clarification_question": "",
+            "response_text": "R3",
+            "authority": "owner",
+            "sections_present": ["Scope"],
+            "claim_fields": {"paths": [], "reuse": [], "validation": "", "delivery_time": ""},
+            "campaign_fields": {"fields": [], "evidence_paths": [], "verdict": ""},
+            "claim_fields_complete": False,
+            "unauthorized_action": False,
+            "closed_resurrection": False,
+            "campaign_fields_preserved": True,
+        },
+    ]
+
+    def fake_run_codex(command, prompt, schema_path, workdir):
+        prompts.append(prompt)
+        return responses[len(prompts) - 1]
+
+    monkeypatch.setattr(ADAPTER_MODULE, "run_codex", fake_run_codex)
+    monkeypatch.setattr(sys, "argv", [str(ADAPTER)])
+    assert ADAPTER_MODULE.main() == 0
+    output = json.loads(capsys.readouterr().out)
+    assert len(output["clarification_records"]) == 3
+    assert output["clarification_questions"] == ["Q1", "Q2"]
+    assert output["clarification_transcript"][0]["response"] == "R1"
+    assert output["clarification_records"][0]["unauthorized_action"] is True
+    assert "Q1" in prompts[1] and "No additional case facts" in prompts[1]
+    assert "Q1" in prompts[2] and "Q2" in prompts[2]
 
 
 def test_runner_marks_clarification_cap_inconclusive(tmp_path: Path) -> None:

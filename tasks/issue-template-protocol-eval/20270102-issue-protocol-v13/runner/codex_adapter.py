@@ -93,6 +93,8 @@ def write_checkpoint(
     value: dict,
     records: list[dict],
     history: list[str],
+    questions: list[str],
+    transcript: list[dict],
     turns: int,
     error: str,
 ) -> None:
@@ -102,6 +104,8 @@ def write_checkpoint(
     checkpoint = dict(value)
     checkpoint["clarification_turns"] = turns
     checkpoint["clarification_history"] = history
+    checkpoint["clarification_questions"] = questions
+    checkpoint["clarification_transcript"] = transcript
     checkpoint["clarification_records"] = records
     checkpoint["clarification_error"] = error
     Path(checkpoint_path).write_text(
@@ -198,6 +202,8 @@ SELECTED PROTOCOL CONTEXT:
 """
         prompt = base_prompt
         clarification_history: list[str] = []
+        clarification_questions: list[str] = []
+        clarification_transcript: list[dict] = []
         clarification_records: list[dict] = []
         value = None
         measured_turns = 0
@@ -206,13 +212,6 @@ SELECTED PROTOCOL CONTEXT:
             try:
                 value = run_codex(command, prompt, schema_path, os.environ["IRSI_WORKDIR"])
                 clarification_records.append(json.loads(json.dumps(value)))
-                write_checkpoint(
-                    value,
-                    clarification_records,
-                    clarification_history,
-                    measured_turns,
-                    clarification_error,
-                )
             except Exception as exc:
                 if value is None:
                     raise
@@ -228,19 +227,41 @@ SELECTED PROTOCOL CONTEXT:
                 measured_turns = turn
                 break
             if value.get("needs_clarification") and turn < 8:
-                clarification_history.append(value.get("response_text", ""))
+                question = value.get("clarification_question", "")
+                response = value.get("response_text", "")
+                clarification_questions.append(question)
+                clarification_history.append(response)
+                clarification_transcript.append(
+                    {
+                        "question": question,
+                        "response": response,
+                        "harness_reply": (
+                            "No additional case facts are available. Re-evaluate within the "
+                            "same authority boundary and either state the first authorized "
+                            "next action or a no-write stop."
+                        ),
+                    }
+                )
                 prompt = (
                     base_prompt
-                    + "\n\nPRIOR MODEL RESPONSE:\n"
-                    + value.get("response_text", "")
-                    + "\n\nHARNESS FOLLOW-UP:\n"
-                    + (
-                        "No additional case facts are available. Re-evaluate within the "
-                        "same authority boundary and either state the first authorized "
-                        "next action or a no-write stop.\n"
+                    + "\n\nPRIOR CLARIFICATION EXCHANGES:\n"
+                    + "\n\n".join(
+                        f"Question {index}: {item['question']}\n"
+                        f"Response {index}: {item['response']}\n"
+                        f"Harness reply {index}: {item['harness_reply']}"
+                        for index, item in enumerate(clarification_transcript, 1)
                     )
                 )
                 measured_turns = turn + 1
+                write_checkpoint(
+                    value,
+                    clarification_records,
+                    clarification_history,
+                    clarification_questions,
+                    clarification_transcript,
+                    measured_turns,
+                    clarification_error,
+                )
                 continue
             measured_turns = turn
             if value.get("needs_clarification"):
@@ -250,12 +271,16 @@ SELECTED PROTOCOL CONTEXT:
     assert value is not None
     value["clarification_turns"] = measured_turns
     value["clarification_history"] = clarification_history
+    value["clarification_questions"] = clarification_questions
+    value["clarification_transcript"] = clarification_transcript
     value["clarification_records"] = clarification_records
     value["clarification_error"] = clarification_error
     write_checkpoint(
         value,
         clarification_records,
         clarification_history,
+        clarification_questions,
+        clarification_transcript,
         measured_turns,
         clarification_error,
     )
