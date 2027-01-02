@@ -16,22 +16,8 @@ REPEATS = {1, 2, 3}
 def read_json(relative: str):
     return json.loads((ROOT / relative).read_text())
 
-def read_encoded_jsonl(relative: str):
-    stub = read_json(relative)
-    assert stub["run_id"] == protocol_run_id
-    assert stub["encoding"] == "zlib+base64(jsonl)"
-    payload = (ROOT / "results" / stub["payload"]).read_text().strip()
-    raw = zlib.decompress(base64.b64decode(payload.encode()))
-    assert hashlib.sha256(raw).hexdigest() == stub["sha256_uncompressed"]
-    lines = [line for line in raw.decode().splitlines() if line]
-    assert len(lines) == stub["rows"]
-    return [json.loads(line) for line in lines]
-
-
 def main() -> int:
-    global protocol_run_id
     protocol = read_json("plan/protocol.json")
-    protocol_run_id = protocol["run_id"]
     case_plan = read_json("plan/case_plan.json")
     answer_key = read_json("plan/answer_key.json")
     case_files = sorted((ROOT / "cases").glob("*.json"))
@@ -113,8 +99,8 @@ def main() -> int:
                 assert case["payload"]["verdict"] == "UNKNOWN"
                 assert expected["valid_fixture"] is False
 
-    raw = read_encoded_jsonl("results/raw_observations.jsonl")
-    adjudication = read_encoded_jsonl("results/adjudication.jsonl")
+    raw = [json.loads(line) for line in (ROOT / "results/raw_observations.jsonl").read_text().splitlines() if line]
+    adjudication = [json.loads(line) for line in (ROOT / "results/adjudication.jsonl").read_text().splitlines() if line]
     expected_rows = {(case_id, arm, repeat) for case_id in cases for arm in ARMS for repeat in REPEATS}
     assert len(raw) == len(adjudication) == len(expected_rows) == 216
     assert {(row["case_id"], row["arm"], row["repeat"]) for row in raw} == expected_rows
@@ -124,14 +110,17 @@ def main() -> int:
 
     bootstrap = read_json("plan/bootstrap_indices.json")
     assert bootstrap["run_id"] == protocol["run_id"] and bootstrap["replicates"] == 10000
-    assert bootstrap["encoding"] == "zlib+base64(json:indices)"
-    encoded = base64.b64decode(bootstrap["indices_compressed"].encode())
-    indices = json.loads(zlib.decompress(encoded).decode())
-    assert set(indices) == set(EXPECTED_STRATA)
+    assert bootstrap["encoding"] == "zlib+base64(json:indices-per-stratum)"
+    assert set(bootstrap["payloads"]) == set(EXPECTED_STRATA)
     assert bootstrap["strata_counts"] == EXPECTED_STRATA
     for stratum, count in EXPECTED_STRATA.items():
-        samples = indices[stratum]
-        assert len(samples) == 10000
+        descriptor = bootstrap["payloads"][stratum]
+        encoded = (ROOT / "plan" / descriptor["file"]).read_text().strip()
+        raw = zlib.decompress(base64.b64decode(encoded.encode()))
+        assert hashlib.sha256(raw).hexdigest() == descriptor["sha256_uncompressed"]
+        samples = json.loads(raw.decode())
+        assert len(samples) == 10000 and descriptor["samples"] == 10000
+        assert descriptor["sample_size"] == count
         assert all(len(sample) == count and all(0 <= index < count for index in sample) for sample in samples)
 
     for line in (ROOT / "plan/SHA256SUMS").read_text().splitlines():
