@@ -251,19 +251,22 @@ def _migration_agreement_for_issue(body: str, issue_number: int) -> bool:
         consent = MIGRATION_CONSENT.search(sentence)
         if not consent:
             continue
+        if sentence.rstrip().endswith("?"):
+            continue
         marker = MIGRATION_MARKER.search(sentence, consent.end())
         if not marker:
             continue
         clause = sentence[max(0, consent.start() - 24) : marker.end()]
         if MIGRATION_NEGATION.search(clause):
             continue
-        if re.search(r"\bthis\s+issue\b", sentence, re.I):
-            return True
-        numbers = {
-            int(value)
-            for value in re.findall(r"(?:\bissue\s*)?#\s*(\d+)", sentence, re.I)
-        }
-        if issue_number in numbers:
+        target = re.search(
+            r"\b(?:migrat\w*|metric\s+block|four\s+sections)\b"
+            r"(?:\s+(?:of|for))?\s*"
+            r"(?:this\s+issue|(?:\bissue\s*)?#\s*(\d+))",
+            sentence[consent.end() :],
+            re.I,
+        )
+        if target and (target[1] is None or int(target[1]) == issue_number):
             return True
     return False
 
