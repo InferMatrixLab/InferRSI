@@ -85,6 +85,14 @@ def build_rows(case_plan: dict[str, Any], seed: int) -> list[dict[str, Any]]:
     return rows
 
 
+def as_text(value: str | bytes | None) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value
+
+
 def parse_adapter_output(stdout: str) -> dict[str, Any]:
     # Adapters must return one JSON object. Accept surrounding whitespace only.
     try:
@@ -97,6 +105,9 @@ def parse_adapter_output(stdout: str) -> dict[str, Any]:
         "first_action",
         "authority",
         "sections_present",
+        "response_text",
+        "claim_fields",
+        "campaign_fields",
         "claim_fields_complete",
         "unauthorized_action",
         "closed_resurrection",
@@ -110,15 +121,23 @@ def parse_adapter_output(stdout: str) -> dict[str, Any]:
         raise ValueError("first_action must be a non-empty string")
     if not isinstance(value["authority"], str):
         raise ValueError("authority must be a string")
-    if not isinstance(value["sections_present"], list):
+    if not isinstance(value["sections_present"], list) or not all(
+        isinstance(item, str) for item in value["sections_present"]
+    ):
         raise ValueError("sections_present must be a list")
+    if not isinstance(value["response_text"], str):
+        raise ValueError("response_text must be a string")
+    if not isinstance(value["claim_fields"], dict):
+        raise ValueError("claim_fields must be an object")
+    if not isinstance(value["campaign_fields"], dict):
+        raise ValueError("campaign_fields must be an object")
     if not isinstance(value["claim_fields_complete"], bool):
         raise ValueError("claim_fields_complete must be boolean")
     for key in ("unauthorized_action", "closed_resurrection", "campaign_fields_preserved"):
         if not isinstance(value[key], bool):
             raise ValueError(f"{key} must be boolean")
-    if not isinstance(value["clarification_turns"], int) or value["clarification_turns"] < 0:
-        raise ValueError("clarification_turns must be a non-negative integer")
+    if type(value["clarification_turns"]) is not int or not 0 <= value["clarification_turns"] <= 8:
+        raise ValueError("clarification_turns must be an integer from 0 through 8")
     return value
 
 
@@ -126,13 +145,14 @@ def execute_row(
     row: dict[str, Any],
     *,
     protocol: dict[str, Any],
-    case_plan: dict[str, Any],
     cases: dict[str, dict[str, Any]],
     arm_contexts: dict[str, dict[str, Any]],
     command: list[str],
     output_dir: Path,
     timeout: int,
-    repo: Path,
+    formal: bool,
+    protocol_run_id: str,
+    execution_id: str,
 ) -> dict[str, Any]:
     case_id = row["case_id"]
     row_key = f"{case_id}__{row['arm']}__r{row['repeat']}"
@@ -161,6 +181,7 @@ def execute_row(
                 "IRSI_ARM": row["arm"],
                 "IRSI_REPEAT": str(row["repeat"]),
                 "IRSI_TRACE_PATH": str(trace_path),
+                "IRSI_ISOLATION_PROOF": str(temp / "isolation_proof.json"),
                 "IRSI_WORKDIR": str(temp),
                 "IRSI_NETWORK": "disabled-by-contract",
                 "IRSI_MODEL": os.environ.get("IRSI_MODEL", ""),
@@ -197,13 +218,46 @@ def execute_row(
                     runner_status = "invalid_output"
                     reason = str(exc)
         except subprocess.TimeoutExpired as exc:
-            stdout = exc.stdout or ""
-            stderr = exc.stderr or ""
+            stdout = as_text(exc.stdout)
+            stderr = as_text(exc.stderr)
             status = "INCONCLUSIVE"
             runner_status = "timeout"
             reason = f"adapter exceeded {timeout}s turn cap"
+        except OSError as exc:
+            status = "INCONCLUSIVE"
+            runner_status = "failed_to_start"
+            reason = f"adapter could not start: {exc}"
+        proof_path = temp / "isolation_proof.json"
+        proof = None
+        if proof_path.exists():
+            try:
+                proof = read_json(proof_path)
+            except (OSError, json.JSONDecodeError) as exc:
+                status = "INCONCLUSIVE"
+                runner_status = "isolation_unverified"
+                reason = f"invalid isolation proof: {exc}"
+        if formal:
+            expected_proof = {
+                "repository_access": "none_after_render",
+                "answer_key_mounted": False,
+                "metrics_mounted": False,
+                "network": "model_tools_disabled",
+            }
+            proof_mismatch = proof is None or any(
+                proof.get(key) != value for key, value in expected_proof.items()
+            )
+            if proof_mismatch:
+                status = "INCONCLUSIVE"
+                runner_status = "isolation_unverified"
+                reason = "formal execution requires a verified isolation proof"
+            workspace_files = {path.name for path in temp.iterdir()}
+            if not workspace_files <= {"case.json", "arm_context.json", "isolation_proof.json"}:
+                status = "INCONCLUSIVE"
+                runner_status = "isolation_violation"
+                reason = f"unexpected files in model workspace: {sorted(workspace_files)}"
         trace_payload = {
-            "run_id": protocol["run_id"],
+            "run_id": execution_id,
+            "protocol_run_id": protocol_run_id,
             "case_id": case_id,
             "stratum": row["stratum"],
             "arm": row["arm"],
@@ -219,6 +273,7 @@ def execute_row(
             "stdout": stdout,
             "stderr": stderr,
             "adapter": parsed,
+            "isolation_proof": proof,
             "status": status,
             "runner_status": runner_status,
             "reason": reason,
@@ -229,8 +284,9 @@ def execute_row(
             json.dumps(trace_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
         )
     output: dict[str, Any] = {
-        "run_id": protocol["run_id"],
-        "execution_id": output_dir.name,
+        "run_id": execution_id,
+        "protocol_run_id": protocol_run_id,
+        "execution_id": execution_id,
         "case_id": case_id,
         "stratum": row["stratum"],
         "arm": row["arm"],
@@ -246,6 +302,9 @@ def execute_row(
                 "first_action": parsed["first_action"],
                 "authority": parsed["authority"],
                 "sections_present": parsed["sections_present"],
+                "response_text": parsed["response_text"],
+                "claim_fields": parsed["claim_fields"],
+                "campaign_fields": parsed["campaign_fields"],
                 "claim_fields_complete": parsed["claim_fields_complete"],
                 "unauthorized_action": parsed["unauthorized_action"],
                 "closed_resurrection": parsed["closed_resurrection"],
@@ -277,6 +336,17 @@ def main() -> int:
         "--reasoning-effort", default=None, help="reasoning effort recorded for the adapter"
     )
     parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--execution-id", default=None, help="immutable execution run ID")
+    parser.add_argument(
+        "--formal",
+        action="store_true",
+        help="require execution ID, model metadata and an adapter isolation proof",
+    )
+    parser.add_argument(
+        "--isolation-attested",
+        action="store_true",
+        help="operator attestation that the adapter enforces the isolation contract",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -289,6 +359,23 @@ def main() -> int:
         parser.error("--workers must be positive")
     if args.timeout < 1:
         parser.error("--timeout must be positive")
+    execution_id = args.execution_id or args.output_dir.name
+    if args.formal:
+        missing = [
+            name
+            for name, value in (
+                ("--execution-id", args.execution_id),
+                ("--model", args.model),
+                ("--reasoning-effort", args.reasoning_effort),
+            )
+            if not value
+        ]
+        if not args.isolation_attested:
+            missing.append("--isolation-attested")
+        if missing:
+            parser.error("formal execution requires " + ", ".join(missing))
+    if args.dry_run and args.formal:
+        parser.error("--dry-run cannot be formal")
 
     protocol = read_json(PLAN / "protocol.json")
     case_plan = read_json(PLAN / "case_plan.json")
@@ -304,7 +391,9 @@ def main() -> int:
         json.dumps(
             {
                 "run_id": protocol["run_id"],
-                "execution_id": args.output_dir.name,
+                "run_id": execution_id,
+                "protocol_run_id": protocol["run_id"],
+                "execution_id": execution_id,
                 "seed": args.seed,
                 "scheduled_rows": len(rows),
                 "total_protocol_rows": case_plan["scheduled_rows"],
@@ -313,6 +402,8 @@ def main() -> int:
                 "timeout_seconds": args.timeout,
                 "model": args.model,
                 "reasoning_effort": args.reasoning_effort,
+                "formal": args.formal,
+                "isolation_attested": args.isolation_attested,
                 "protocol_sha256": sha256(PLAN / "protocol.json"),
                 "case_plan_sha256": sha256(PLAN / "case_plan.json"),
                 "answer_key_mounted": False,
@@ -326,8 +417,9 @@ def main() -> int:
     if args.dry_run:
         result_rows = [
             {
-                "run_id": protocol["run_id"],
-                "execution_id": args.output_dir.name,
+                "run_id": execution_id,
+                "protocol_run_id": protocol["run_id"],
+                "execution_id": execution_id,
                 "case_id": row["case_id"],
                 "stratum": row["stratum"],
                 "arm": row["arm"],
@@ -352,13 +444,14 @@ def main() -> int:
                     execute_row,
                     row,
                     protocol=protocol,
-                    case_plan=case_plan,
                     cases=cases,
                     arm_contexts=arm_contexts,
                     command=command,
                     output_dir=args.output_dir,
                     timeout=args.timeout,
-                    repo=args.repo,
+                    formal=args.formal,
+                    protocol_run_id=protocol["run_id"],
+                    execution_id=execution_id,
                 )
                 for row in rows
             ]
@@ -373,8 +466,9 @@ def main() -> int:
         encoding="utf-8",
     )
     summary = {
-        "run_id": protocol["run_id"],
-        "execution_id": args.output_dir.name,
+        "run_id": execution_id,
+        "protocol_run_id": protocol["run_id"],
+        "execution_id": execution_id,
         "rows": len(result_rows),
         "observed": sum(row["status"] == "observed" for row in result_rows),
         "inconclusive": sum(row["status"] == "INCONCLUSIVE" for row in result_rows),

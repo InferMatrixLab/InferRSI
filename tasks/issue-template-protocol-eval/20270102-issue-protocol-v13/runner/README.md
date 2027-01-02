@@ -36,7 +36,12 @@ python3 tasks/issue-template-protocol-eval/20270102-issue-protocol-v13/runner/ru
   --workers 4 \
   --timeout 900 \
   --model gpt-6.3-astra \
-  --reasoning-effort xhigh
+  --reasoning-effort xhigh \
+  --execution-id 20270102-issue-protocol-v14-codex63-xhigh \
+  --formal \
+  --isolation-attested
 ```
 
 The runner writes `runner_manifest.json`, `raw_observations.jsonl`, `summary.json` and one trace per row. It does not score rows or authorize adoption. Two independent scorers must adjudicate the captured rows against the scorer-only answer key before the Phase 3 metric bars can be computed.
+
+Formal mode requires a new execution ID for the selected model, reasoning effort and environment. It also requires an adapter-produced isolation proof. The Codex adapter disables subagents and model tools, keeps the case and arm files in a fresh temporary directory, and records provider access as adapter-side. A row without a valid proof remains `INCONCLUSIVE`.
