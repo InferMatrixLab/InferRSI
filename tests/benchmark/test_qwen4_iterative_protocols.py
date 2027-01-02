@@ -4507,6 +4507,108 @@ def test_pd_decode_service_failure_attribution_interleaved_ops_and_vetoes(tmp_pa
     )
     assert run_case("cross-branch-cosmetic", cross_branch_edit, single_op_trace)[0] is None
 
+    cond_and_sibling_edit = base_source.replace(
+        "    if mask is None:\n"
+        "        return torch.ops._C_ascend.single_op(x, mask=mask)\n"
+        "    return torch.ops._C_ascend.single_op(x, mask=True)\n",
+        "    if None is mask:\n"
+        "        return torch.ops._C_ascend.single_op(x, mask = mask)\n"
+        "    fallback = True\n"
+        "    return torch.ops._C_ascend.single_op(x, mask=fallback)\n",
+    )
+    assert run_case("cond-and-sibling-cosmetic", cond_and_sibling_edit, single_op_trace)[0] is None
+
+    cond_sibling_pos_trace = single_op_trace.replace("line 11", "line 13")
+    cond_sibling_pos, _ = run_case(
+        "cond-and-sibling-positive", cond_and_sibling_edit, cond_sibling_pos_trace
+    )
+    assert cond_sibling_pos is not None
+    assert cond_sibling_pos["diagnostic"] == f"RuntimeError at {rel}:13"
+
+    multi_if_repo = tmp_path / "repo-multi-if"
+    multi_if_base = (
+        "def run_branches(x, a, b):\n"
+        "    if a:\n"
+        "        return int(x, base=10)\n"
+        "    if b:\n"
+        "        return int(x, base=16)\n"
+        "    return 0\n"
+    )
+    multi_if_commit = _init_git_repo(
+        multi_if_repo, {"vllm_ascend/__init__.py": "", rel: multi_if_base}
+    )
+    multi_if_cand = (
+        "def run_branches(x, a, b):\n"
+        "    if not (not a):\n"
+        "        return int(x, base = 10)\n"
+        "    if not (not b):\n"
+        "        return int(x, base = 16)\n"
+        "    extra = 1\n"
+        "    return extra\n"
+    )
+    multi_if_dir = tmp_path / "ambiguous-multi-if"
+    multi_if_dir.mkdir()
+    (multi_if_dir / "engine.patch").write_text(
+        _make_patch_from_repo(multi_if_repo, multi_if_commit, {rel: multi_if_cand}),
+        encoding="utf-8",
+    )
+    (multi_if_dir / "server.log").write_text(
+        "".join(
+            [
+                tp0 + "Traceback (most recent call last):\n",
+                tp0 + f'  File "{multi_if_repo / rel}", line 3, in run_branches\n',
+                tp0 + "    return int(x, base = 10)\n",
+                tp0 + "ValueError: invalid literal for int() with base 10: 'xx'\n",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert protocol["service_failure"](multi_if_dir, multi_if_repo, multi_if_commit, 0) is None
+
+    reordered_try_base = (
+        "def run_try(x):\n"
+        "    try:\n"
+        "        return int(x, base=10)\n"
+        "    except ValueError:\n"
+        "        return int(x, base=16)\n"
+        "    except TypeError:\n"
+        "        return int(x, base=8)\n"
+    )
+    reordered_try_repo = tmp_path / "repo-reordered-try"
+    reordered_try_commit = _init_git_repo(
+        reordered_try_repo, {"vllm_ascend/__init__.py": "", rel: reordered_try_base}
+    )
+    reordered_try_cand = (
+        "def run_try(x):\n"
+        "    try:\n"
+        "        return int(x, base=10)\n"
+        "    except TypeError:\n"
+        "        return int(x, base = 8)\n"
+        "    except ValueError:\n"
+        "        return int(x, base = 16)\n"
+    )
+    reordered_try_dir = tmp_path / "reordered-try"
+    reordered_try_dir.mkdir()
+    (reordered_try_dir / "engine.patch").write_text(
+        _make_patch_from_repo(reordered_try_repo, reordered_try_commit, {rel: reordered_try_cand}),
+        encoding="utf-8",
+    )
+    (reordered_try_dir / "server.log").write_text(
+        "".join(
+            [
+                tp0 + "Traceback (most recent call last):\n",
+                tp0 + f'  File "{reordered_try_repo / rel}", line 5, in run_try\n',
+                tp0 + "    return int(x, base = 8)\n",
+                tp0 + "ValueError: invalid literal for int() with base 8: 'xx'\n",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    assert (
+        protocol["service_failure"](reordered_try_dir, reordered_try_repo, reordered_try_commit, 0)
+        is None
+    )
+
     other_branch_trace = single_op_trace.replace("line 11", "line 12")
     other_branch_res, _ = run_case("other-branch-semantic", cross_branch_edit, other_branch_trace)
     assert other_branch_res is not None
