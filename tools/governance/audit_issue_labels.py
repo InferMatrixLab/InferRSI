@@ -71,9 +71,29 @@ FIELD = re.compile(
 HEADING = re.compile(r"^(#{2,6})[ \t]+([^\n]+?)[ \t]*$", re.M)
 
 
+def _contract_text(body: str) -> str:
+    """Remove quoted/fenced material while retaining Markdown continuations."""
+    lines = []
+    fence = None
+    for line in re.sub(r"<!--.*?-->", "", body or "", flags=re.S).splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith(">"):
+            continue
+        marker = re.match(r"^(`{3,}|~{3,})", stripped)
+        if marker:
+            run = marker[1]
+            if fence is None:
+                fence = run
+            elif run.startswith(fence) and not stripped[len(run) :].strip():
+                fence = None
+        elif fence is None:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def _sections(body: str) -> dict[str, list[str]]:
     """Return visible Markdown section bodies keyed by their exact heading text."""
-    text = own_text(body or "")
+    text = _contract_text(body)
     matches = list(HEADING.finditer(text))
     sections: dict[str, list[str]] = {}
     for index, match in enumerate(matches):
@@ -96,12 +116,13 @@ def _field_values(section: str) -> dict[str, list[str]]:
     )
     current: str | None = None
     for line in section.splitlines():
+        if current and line.startswith(("  ", "\t")) and line.strip():
+            values[current][-1] = f"{values[current][-1]} {line.strip()}".strip()
+            continue
         match = pattern.match(line)
         if match:
             current = match[1].strip()
             values.setdefault(current, []).append(match[2].strip())
-        elif current and line.startswith(("  ", "\t")) and line.strip():
-            values[current][-1] = f"{values[current][-1]} {line.strip()}".strip()
     return values
 
 
@@ -210,7 +231,7 @@ def _campaign_contract(body: str) -> list[str]:
 
 
 def _campaign_value(name: str, value: str) -> bool:
-    text = own_text(value or "").strip()
+    text = _contract_text(value or "").strip()
     if not text or _placeholder(text):
         return False
     if name == "Verdict":
@@ -267,7 +288,7 @@ def _migration_agreement_for_issue(body: str, issue_number: int) -> bool:
         target = re.search(
             r"(?:\b(?:migrat\w*|metric\s+block|four\s+sections)\b|迁移|指标块|四段|四节)"
             r"(?:\s+(?:of|for))?\s*"
-            r"(?:this\s+issue|本(?:\s*issue)?|(?:\bissue\s*)?#\s*(\d+))",
+            r"(?:this\s+issue|本\s*issue|本单|(?:\bissue\s*)?#\s*(\d+))",
             sentence[consent.end() :],
             re.I,
         )

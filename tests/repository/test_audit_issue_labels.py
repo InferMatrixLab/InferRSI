@@ -219,6 +219,12 @@ INCONCLUSIVE
     findings = codes(audit.audit_object(issue, [], {}, {}, None))
     assert "campaign-contract" not in findings
     assert "ordinary-sections" not in findings
+    issue["body"] = issue["body"].replace(
+        "plan:", "    plan:"
+    ).replace("results:", "    results:").replace("patch:", "    patch:").replace(
+        "validator:", "    validator:"
+    )
+    assert "campaign-contract" not in codes(audit.audit_object(issue, [], {}, {}, None))
 
 
 def test_campaign_contract_rejects_empty_required_values_and_invalid_verdict():
@@ -335,11 +341,36 @@ def test_legacy_issue_keeps_accepted_criteria_until_author_migrates():
         "I agree to migrate this Issue. No baseline exists yet.",
         "我不同意迁移本单。",
         "我同意迁移本单吗？",
+        "我同意迁移本地数据库。",
     ):
         migration["body"] = body
         expected = body == "I agree to migrate this Issue. No baseline exists yet."
         findings = codes(audit.audit_object(issue, [migration], {}, {}, None))
         assert ("ordinary-sections" in findings) is expected
+
+
+def test_multiline_evaluation_fields_keep_indented_continuations():
+    body = ORDINARY_BODY
+    replacements = {
+        "name, formula and unit": "name, formula\n    and unit: p99 latency in ms",
+        "current repository template": (
+            "no baseline is available\n"
+            "    because the contract is new; substitute comparator: fixture control"
+        ),
+        "six fields present": "numeric threshold,\n    exact count or rate: p99 <= 10 ms",
+        "one fixture, three runs": (
+            "cases/workload,\n    sample count, repetitions and environment: 36 x 3 in CI"
+        ),
+        "pytest repository audit": (
+            "command, replay,\n    fixture or review artifact: pytest -q tests/repository"
+        ),
+    }
+    for old, new in replacements.items():
+        body = body.replace(old, new)
+    issue = obj(["area:process", KIND, "status:accepted"], pr=False)
+    issue.update(created_at=audit.METRIC_RULE_AT, body=body)
+    findings = codes(audit.audit_object(issue, [], {}, {}, None))
+    assert "evaluation-metric-block" not in findings
 
 
 def test_new_bug_and_docs_issues_use_the_ordinary_contract():
